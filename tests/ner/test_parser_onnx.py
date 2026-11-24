@@ -97,3 +97,72 @@ def test_the_torch_runtime_runs_a_parser_that_has_no_torch_checkpoint_on_onnx(pa
     # The directory holds the ONNX bundle (onnx/) and no torch checkpoint file.
     parser = load_ref_parser(str(root), device="cpu", revision=None, settings=GlobalSettings())
     assert isinstance(parser, OnnxRefParser)
+
+
+def test_parse_batch_records_per_ref_diagnostics_in_input_order(pair):
+    _torch_parser, onnx_parser, _ = pair
+    out = onnx_parser.parse_batch(REFS, batch_size=2)
+    assert len(out) == len(REFS)
+    diags = onnx_parser.last_diagnostics
+    assert len(diags) == len(REFS)
+    # Empty/whitespace entries get neutral diagnostics without consuming slots.
+    assert diags[2] == {"truncated": False, "min_marginal": None, "mean_marginal": None}
+    assert diags[4] == {"truncated": False, "min_marginal": None, "mean_marginal": None}
+    # REFS[3] exceeds max_seq_len=16; others do not.
+    assert [d["truncated"] for d in diags] == [False, False, False, True, False, False]
+    assert onnx_parser.last_truncated_count == 1
+    for idx in (0, 1, 3, 5):
+        min_m = diags[idx]["min_marginal"]
+        mean_m = diags[idx]["mean_marginal"]
+        assert min_m is not None and mean_m is not None
+        assert 0.0 <= min_m <= mean_m <= 1.0
+
+
+def test_parse_batch_diagnostics_match_crf_marginals_directly(pair):
+    from bibr.ner.crf_numpy import marginals, viterbi_decode
+    from bibr.utils.onnx_tokenizer import encode_batch
+
+    _torch_parser, onnx_parser, _ = pair
+    text = REFS[0]
+    onnx_parser.parse_batch([text], batch_size=1)
+    diag = onnx_parser.last_diagnostics[0]
+
+    batch = encode_batch(
+        onnx_parser.tokenizer,
+        [text],
+        max_length=onnx_parser.max_seq_len,
+        add_special_tokens=False,
+    )
+    emissions = onnx_parser._emissions(batch.input_ids, batch.attention_mask)
+    path = viterbi_decode(
+        emissions,
+        batch.attention_mask,
+        start_transitions=onnx_parser.start_transitions,
+        end_transitions=onnx_parser.end_transitions,
+        transitions=onnx_parser.transitions,
+    )[0]
+    seq_len = int(batch.attention_mask[0].sum())
+    post = marginals(
+        emissions[0, :seq_len],
+        start_transitions=onnx_parser.start_transitions,
+        end_transitions=onnx_parser.end_transitions,
+        transitions=onnx_parser.transitions,
+    )
+    probs = post[np.arange(seq_len), path]
+    assert diag["min_marginal"] == pytest.approx(float(probs.min()))
+    assert diag["mean_marginal"] == pytest.approx(float(probs.mean()))
+
+
+def test_parse_batch_diagnostics_survive_gpu_oom_splits(pair):
+    from tests.test_gpu_oom_retries import ARENA_OOM, _on_failing_gpu
+
+    _torch_parser, onnx_parser, _ = pair
+    expected_out = onnx_parser.parse_batch(REFS, batch_size=4)
+    expected_diags = list(onnx_parser.last_diagnostics)
+    expected_trunc = onnx_parser.last_truncated_count
+
+    _on_failing_gpu(onnx_parser, ARENA_OOM, fits=1)
+    got_out = onnx_parser.parse_batch(REFS, batch_size=4)
+    assert got_out == expected_out
+    assert onnx_parser.last_diagnostics == expected_diags
+    assert onnx_parser.last_truncated_count == expected_trunc

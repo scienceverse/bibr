@@ -3717,15 +3717,33 @@ class ReferenceExtractor:
         from bibr.clients.ref_llm import parse_batch
         from bibr.extract.ref_review import fold, improves, reasons
 
+        self._last_ner_diagnostics = None
         aligned = await asyncio.to_thread(self._parse_references_ner_aligned, ref_strings)
+        raw_diagnostics = getattr(self, "_last_ner_diagnostics", None)
+        diagnostics: list[dict[str, Any] | None] = (
+            list(raw_diagnostics)
+            if isinstance(raw_diagnostics, list) and len(raw_diagnostics) == len(ref_strings)
+            else [None] * len(ref_strings)
+        )
         if not self._settings.REF_NER_LLM_FALLBACK or self._llm_skipped:
             return aligned
         kwargs: dict[str, Any] = {
             "min_coverage": self._settings.REF_NER_LLM_MIN_COVERAGE,
             "long_chars": self._settings.REF_NER_LLM_LONG_CHARS,
         }
+
+        def _review_kwargs(index: int) -> dict[str, Any]:
+            diag = diagnostics[index]
+            if not isinstance(diag, dict):
+                return kwargs
+            return {
+                **kwargs,
+                "truncated": bool(diag.get("truncated", False)),
+                "min_marginal": diag.get("min_marginal"),
+            }
+
         flagged = [
-            (i, reasons(text, ref, **kwargs))
+            (i, reasons(text, ref, **_review_kwargs(i)))
             for i, (text, ref) in enumerate(zip(ref_strings, aligned, strict=True))
         ]
         flagged = [(i, flags) for i, flags in flagged if flags]
@@ -3760,7 +3778,7 @@ class ReferenceExtractor:
                     receipt["failed"] += 1
                     continue
                 current = aligned[index]
-                if not improves(ref_strings[index], current, candidate, **kwargs):
+                if not improves(ref_strings[index], current, candidate, **_review_kwargs(index)):
                     receipt["rejected"] += 1
                     continue
                 if current is not None:
@@ -3853,6 +3871,7 @@ class ReferenceExtractor:
         :meth:`_parse_references_ner`; evaluation uses the alignment to keep
         invalid outputs in metric denominators.
         """
+        self._last_ner_diagnostics: list[dict[str, Any]] | None = None
         ref_parser = _get_ner_parser(self._settings, self._memory_mode)
         parser_inputs = _strip_enum_markers(ref_strings)
         lock = inference_lock_for(getattr(ref_parser, "session", None))
@@ -3870,6 +3889,11 @@ class ReferenceExtractor:
                 raise
             self._override_inference_ran("NER_PARSER_CKPT")
             truncated = getattr(ref_parser, "last_truncated_count", 0)
+            raw_diagnostics = getattr(ref_parser, "last_diagnostics", None)
+        if isinstance(raw_diagnostics, list) and len(raw_diagnostics) == len(ref_strings):
+            self._last_ner_diagnostics = [
+                dict(d) if isinstance(d, dict) else {} for d in raw_diagnostics
+            ]
         if isinstance(truncated, int) and truncated > 0:
             self._record_warning(
                 WarningCode.REF_PARSE_TRUNCATED,

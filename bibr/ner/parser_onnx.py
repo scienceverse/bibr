@@ -14,6 +14,7 @@ import logging
 import threading
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -22,7 +23,7 @@ from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
 from bibr.utils.onnx_tokenizer import encode_batch, load_tokenizer
 from bibr.utils.text import strip_lone_surrogates
 
-from .crf_numpy import viterbi_decode
+from .crf_numpy import marginals, viterbi_decode
 from .decode import decode_bio_spans, map_fields_to_paper_ref
 from .tags import BIO_TAGS
 
@@ -53,6 +54,8 @@ class OnnxRefParser:
     runtime = "onnx"
     #: References the last ``parse_batch`` cut off at ``max_seq_len`` tokens.
     last_truncated_count = 0
+    #: Per-reference truncation + CRF marginal confidence from the last ``parse_batch``.
+    last_diagnostics: list[dict[str, Any]] = []
 
     def __init__(
         self,
@@ -85,6 +88,7 @@ class OnnxRefParser:
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._cpu_session = None
         self._cpu_session_lock = threading.Lock()
+        self.last_diagnostics = []
 
     def check_graph(self) -> None:
         """Run the graph on references, in two shapes ``parse_batch`` sends.
@@ -161,6 +165,9 @@ class OnnxRefParser:
         length. Output order matches the input.
         """
         results: list[dict[str, str | int]] = [{} for _ in ref_texts]
+        diagnostics: list[dict[str, Any]] = [
+            {"truncated": False, "min_marginal": None, "mean_marginal": None} for _ in ref_texts
+        ]
         slots = [i for i, t in enumerate(ref_texts) if t and t.strip()]
         slots.sort(key=lambda i: len(ref_texts[i]))
         step = max(1, batch_size)
@@ -185,18 +192,21 @@ class OnnxRefParser:
                 ),
                 on_gpu=on_gpu,
             )
-            for slot, (result, cut) in zip(chunk_slots, parsed, strict=True):
+            for slot, (result, diag) in zip(chunk_slots, parsed, strict=True):
                 results[slot] = result
-                truncated += cut
+                diagnostics[slot] = diag
+                if diag["truncated"]:
+                    truncated += 1
         self.last_truncated_count = truncated
+        self.last_diagnostics = diagnostics
         if truncated:
             logger.debug("NER parser truncated %d of %d references", truncated, len(slots))
         return results
 
     def _parse_chunk(
         self, texts: Sequence[str], *, session=None
-    ) -> list[tuple[dict[str, str | int], int]]:
-        """Each text's parsed fields and whether it was truncated (1/0), in order."""
+    ) -> list[tuple[dict[str, str | int], dict[str, Any]]]:
+        """Each text's parsed fields and per-reference diagnostics, in order."""
         # parse_batch has already stripped lone surrogates from every text.
         batch = encode_batch(
             self.tokenizer,
@@ -206,7 +216,10 @@ class OnnxRefParser:
             already_sanitized=True,
         )
         if batch.input_ids.shape[1] == 0:
-            return [({}, 0) for _ in texts]
+            return [
+                ({}, {"truncated": False, "min_marginal": None, "mean_marginal": None})
+                for _ in texts
+            ]
         emissions = self._emissions(batch.input_ids, batch.attention_mask, session=session)
         paths = viterbi_decode(
             emissions,
@@ -215,13 +228,36 @@ class OnnxRefParser:
             end_transitions=self.end_transitions,
             transitions=self.transitions,
         )
-        return [
-            (
-                self._decode(path, offsets[: len(path)], text),
-                count_truncated([text], [offsets], self.max_seq_len),
+        out: list[tuple[dict[str, str | int], dict[str, Any]]] = []
+        for row_idx, (path, offsets, text) in enumerate(
+            zip(paths, batch.offsets, texts, strict=True)
+        ):
+            seq_len = int(batch.attention_mask[row_idx].sum())
+            if seq_len > 0 and path:
+                post = marginals(
+                    emissions[row_idx, :seq_len],
+                    start_transitions=self.start_transitions,
+                    end_transitions=self.end_transitions,
+                    transitions=self.transitions,
+                )
+                probs = post[np.arange(seq_len), path]
+                min_marginal: float | None = float(probs.min())
+                mean_marginal: float | None = float(probs.mean())
+            else:
+                min_marginal = None
+                mean_marginal = None
+            is_truncated = bool(count_truncated([text], [offsets], self.max_seq_len))
+            out.append(
+                (
+                    self._decode(path, offsets[: len(path)], text),
+                    {
+                        "truncated": is_truncated,
+                        "min_marginal": min_marginal,
+                        "mean_marginal": mean_marginal,
+                    },
+                )
             )
-            for path, offsets, text in zip(paths, batch.offsets, texts, strict=True)
-        ]
+        return out
 
     def _session_on_cpu(self):
         """A CPU session on the same graph, opened on first use (GPU OOM last resort).
