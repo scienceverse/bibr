@@ -116,7 +116,8 @@ _LETTERS = rf"(?:(?!{_CJK}|{_SCRIPT_DIGITS})[^\W\d_])+"
 # a name ("Smith1,2") splits into "Smith", "1", ",", "2".
 WORD_RE = re.compile(rf"{_CJK}|{_LETTERS}(?:['’\-]{_LETTERS})*|\d+|{_SCRIPT_DIGITS}+|\S")
 _CJK_RE = re.compile(_CJK)
-_MARKS = frozenset("*†‡§¶#‖⁎∗☯✝")
+_MARKS = frozenset("*†‡§¶#‖⁎∗✉☯✝")
+SYMBOL_MARKS = _MARKS
 
 
 @dataclass(frozen=True)
@@ -225,6 +226,7 @@ __all__ = [
     "FIELD_TYPES",
     "LAYOUT_LABELS",
     "MAX_PAGES",
+    "SYMBOL_MARKS",
     "WORD_RE",
     "TaggerInput",
     "TaggerWord",

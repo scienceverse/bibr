@@ -2261,3 +2261,30 @@ def test_an_author_tagged_with_one_part_takes_the_rest_of_its_line():
     )
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert _given_family(got) == [("Imamul", "Arifin"), ("Agung", "Nugraha Nursya’bana")]
+
+
+def test_envelope_mark_flags_corresponding_author_like_asterisk():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Ana Silva1✉, Rui Costa2†"),
+        ("text", "1 Univ A"),
+        ("text", "2 Univ B"),
+        ("text", "✉ Corresponding author: Univ A. † Equal contribution."),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Ana"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1✉"),
+        ("GIVEN", "Rui"),
+        ("FAMILY", "Costa"),
+        ("AUTHOR_MARK", "2†"),
+        ("AFF_MARK", "1"),
+        ("AFFILIATION", "Univ A"),
+        ("AFF_MARK", "2"),
+        ("AFFILIATION", "Univ B"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.corresponding for a in got.byline.authors] == [True, False]
+    assert [a.affiliation for a in got.byline.authors] == ["Univ A", "Univ B"]

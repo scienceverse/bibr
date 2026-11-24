@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Sequence
+from numbers import Integral
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +31,7 @@ from bibr.utils.onnx_tokenizer import encode_batch, load_tokenizer, require_adde
 
 logger = logging.getLogger(__name__)
 
-#: The token length callers classify at: ``classify_batch``'s default, which none overrides.
+#: Fallback token length when the bundle manifest omits ``max_length``.
 RUNTIME_MAX_LENGTH = 256
 
 
@@ -52,7 +53,27 @@ class OnnxSectionClassifierModel:
         self.manifest = read_onnx_manifest(self.bundle_dir)
         self.label_classes: list[str] = [str(x) for x in self.manifest["label_classes"]]
         self.template_version = int(self.manifest.get("template_version", 2))
-        self.max_length = int(self.manifest.get("max_length", 256))
+        raw_max_length = self.manifest.get("max_length", RUNTIME_MAX_LENGTH)
+        if raw_max_length is None:
+            raw_max_length = RUNTIME_MAX_LENGTH
+        try:
+            if isinstance(raw_max_length, (bool, float)):
+                raise TypeError("non-integer max_length")
+            max_length = int(raw_max_length)
+        except (TypeError, ValueError) as exc:
+            from bibr.exceptions import ConfigurationError
+
+            raise ConfigurationError(
+                f"{self.bundle_dir}: manifest max_length must be a positive integer, "
+                f"got {raw_max_length!r}"
+            ) from exc
+        if max_length <= 0:
+            from bibr.exceptions import ConfigurationError
+
+            raise ConfigurationError(
+                f"{self.bundle_dir}: manifest max_length must be > 0, got {max_length!r}"
+            )
+        self.max_length = max_length
         self.tokenizer = load_tokenizer(self.bundle_dir, self.manifest)
         require_added_token(self.tokenizer, TEMPLATE_SEPARATOR, label="section classifier")
         self._model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
@@ -70,9 +91,9 @@ class OnnxSectionClassifierModel:
 
         The load probe of an overridden classifier (:mod:`bibr.utils.onnx_probe`):
         headings with their neighbours, position and a body through the bundle's
-        template and tokenizer at :data:`RUNTIME_MAX_LENGTH` tokens, as a batch of
-        three padded to the longest, which fills the length and holds the
-        tokenizer's last id, and as one heading alone, cut short
+        template and tokenizer at the manifest's ``max_length`` (``self.max_length``)
+        tokens, as a batch of three padded to the longest, which fills the length
+        and holds the tokenizer's last id, and as one heading alone, cut short
         (:func:`~bibr.utils.onnx_probe.cut_short`): a paper's headings
         come in batches of any size, padded to their longest. On both the graph
         must give finite type logits, one per class of the manifest's
@@ -112,12 +133,12 @@ class OnnxSectionClassifierModel:
         for contexts in (full, short):
             texts = [_build_input_text(ctx, self.template_version) for ctx in contexts]
             batch = encode_batch(
-                self.tokenizer, texts, max_length=RUNTIME_MAX_LENGTH, need_offsets=False
+                self.tokenizer, texts, max_length=self.max_length, need_offsets=False
             )
             ids = with_last_token(batch.input_ids, batch.attention_mask, self.tokenizer)
             mask = batch.attention_mask
             if contexts is short:
-                ids, mask = cut_short(ids, mask, RUNTIME_MAX_LENGTH)
+                ids, mask = cut_short(ids, mask, self.max_length)
             feeds = {"input_ids": ids, "attention_mask": mask}
             feeds = {k: v for k, v in feeds.items() if k in self._input_names}
             shape = f"a {ids.shape} batch of headings in context"
@@ -148,8 +169,16 @@ class OnnxSectionClassifierModel:
     def classify_batch(
         self,
         items: list[HeaderContext] | list[tuple[str, str]],
-        max_length: int = RUNTIME_MAX_LENGTH,
+        max_length: int | None = None,
     ) -> list[SectionPrediction]:
+        if max_length is None:
+            effective_max_length = self.max_length
+        elif isinstance(max_length, bool) or not isinstance(max_length, Integral):
+            raise ValueError(f"max_length must be a positive integer, got {max_length!r}")
+        else:
+            effective_max_length = int(max_length)
+        if effective_max_length <= 0:
+            raise ValueError(f"max_length must be > 0, got {effective_max_length!r}")
         contexts = [_coerce_header_context(item) for item in items]
         n = len(contexts)
         if n <= _MAX_INFERENCE_BATCH:
@@ -174,12 +203,12 @@ class OnnxSectionClassifierModel:
             results.extend(
                 split_on_gpu_oom(
                     chunk,
-                    lambda part: self._forward_chunk(part, max_length),
+                    lambda part: self._forward_chunk(part, effective_max_length),
                     label="Section classifier",
                     run_on_cpu=(
                         (
                             lambda one: self._forward_chunk(
-                                one, max_length, session=self._session_on_cpu()
+                                one, effective_max_length, session=self._session_on_cpu()
                             )
                         )
                         if on_gpu
