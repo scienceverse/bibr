@@ -52,8 +52,8 @@ _FUZZY_MIN_SCORE = 90
 # The longest structured abstracts run to about 5,000 characters.
 MAX_ABSTRACT_CHARS = 15_000
 # Punctuation that belongs to the abstract's first or last word.
-_OPENING_MARKS = "([{\"'“‘«¿¡"
-_CLOSING_MARKS = ".,;:!?)]}\"'”’»%…"
+_OPENING_MARKS = "([{\"'“‘«¿¡（【「『《〈〔"
+_CLOSING_MARKS = ".,;:!?)]}\"'”’»%…。，、；：！？．）】」』》〉〕،؛؟।॥"
 # An "Abstract" heading the opening anchor took in. Stripped only when a line
 # break or a colon, period or dash follows it, or it is printed in capitals, so
 # an abstract that opens "Abstract reasoning ..." keeps its first word.
@@ -181,39 +181,100 @@ def locate_abstract(source: str, first_words: str, last_words: str) -> AbstractS
     """Find the abstract that opens with *first_words* and closes with
     *last_words* in *source*, or ``None`` when the anchors do not place it.
 
-    The earliest opening that has a closing after it wins. A closing phrase can
-    recur inside the abstract (a first and last sentence that both end "... for
-    people affected by rare diseases"), so among the closings after the opening
-    the one that looks most like the abstract's end wins, the earliest on a tie
-    (:func:`_closing_fit`). Exact matches are tried before fuzzy ones.
+    Candidate ``(head, end)`` spans are scored jointly by exactness, closing fit,
+    boundary quality, opening position, and span length. Exact matches are tried
+    before fuzzy ones.
     """
+    candidates = _abstract_candidates(source, first_words, last_words)
+    return candidates[0] if candidates else None
+
+
+def _abstract_candidates(source: str, first_words: str, last_words: str) -> list[AbstractSpan]:
+    """All candidate spans for *first_words* and *last_words* in *source*,
+    ordered from best to worst."""
     squashed, offsets = _squash(source)
     head = _squash(first_words)[0]
     tail = _squash(last_words)[0]
     if len(head) < _MIN_ANCHOR_CHARS or len(tail) < _MIN_ANCHOR_CHARS:
-        return None
+        return []
     closing = last_words.rstrip()[-1:]
     mark = closing if closing and not closing.isalnum() else None
 
-    heads = _exact_spans(squashed, head)
-    fuzzy = not heads
-    if fuzzy:
-        heads = _fuzzy_spans(squashed, head)
-    for head_start, head_end in heads:
-        tails = [span for span in _exact_spans(squashed, tail, head_start) if span[1] >= head_end]
-        tail_fuzzy = not tails
-        if tail_fuzzy:
-            found = (
-                _tighten(squashed, tail, span) for span in _fuzzy_spans(squashed, tail, head_start)
+    exact_heads = _exact_spans(squashed, head)
+    head_groups = [(exact_heads, False)] if exact_heads else [(_fuzzy_spans(squashed, head), True)]
+    scored = _collect_candidates(source, squashed, offsets, head_groups, tail, mark)
+    if not scored and exact_heads:
+        fuzzy_heads = _fuzzy_spans(squashed, head)
+        if fuzzy_heads:
+            scored = _collect_candidates(
+                source, squashed, offsets, [(fuzzy_heads, True)], tail, mark
             )
-            tails = [span for span in found if span[1] >= head_end]
-        ends = [offsets[tail_end - 1] + 1 for _, tail_end in tails]
-        # sorted() is stable: the earliest closing wins among equal fits.
-        for end in sorted(ends, key=lambda end: -_closing_fit(source, end, mark)):
-            span = _widen(source, offsets[head_start], end, snap=fuzzy or tail_fuzzy)
-            if span[1] - span[0] <= MAX_ABSTRACT_CHARS:
-                return AbstractSpan(*span, fuzzy=fuzzy or tail_fuzzy)
-    return None
+    scored.sort(key=lambda item: item[0])
+    seen: set[tuple[int, int, bool]] = set()
+    ordered: list[AbstractSpan] = []
+    for _, span in scored:
+        key = (span.start, span.end, span.fuzzy)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(span)
+    return ordered
+
+
+def _collect_candidates(
+    source: str,
+    squashed: str,
+    offsets: list[int],
+    head_groups: list[tuple[list[tuple[int, int]], bool]],
+    tail: str,
+    mark: str | None,
+) -> list[tuple[tuple[int, int, int, int, int, int], AbstractSpan]]:
+    scored: list[tuple[tuple[int, int, int, int, int, int], AbstractSpan]] = []
+    for heads, head_fuzzy in head_groups:
+        for head_start, head_end in heads:
+            raw_start = offsets[head_start]
+            exact_tails = [
+                span for span in _exact_spans(squashed, tail, head_start) if span[1] >= head_end
+            ]
+            tail_groups: list[tuple[list[tuple[int, int]], bool]] = (
+                [(exact_tails, False)] if exact_tails else []
+            )
+            in_range_exact = False
+            for _, tail_end in exact_tails:
+                if offsets[tail_end - 1] + 1 - raw_start <= MAX_ABSTRACT_CHARS:
+                    in_range_exact = True
+                    break
+            if not in_range_exact:
+                found = (
+                    _tighten(squashed, tail, span)
+                    for span in _fuzzy_spans(squashed, tail, head_start)
+                )
+                fuzzy_tails = [span for span in found if span[1] >= head_end]
+                if fuzzy_tails:
+                    tail_groups.append((fuzzy_tails, True))
+            for tails, tail_fuzzy in tail_groups:
+                is_fuzzy = head_fuzzy or tail_fuzzy
+                for _, tail_end in tails:
+                    raw_end = offsets[tail_end - 1] + 1
+                    span_start, span_end = _widen(source, raw_start, raw_end, snap=is_fuzzy)
+                    if span_end - span_start > MAX_ABSTRACT_CHARS:
+                        continue
+                    snapped_end = _word_edge(source, raw_end) if is_fuzzy else raw_end
+                    closing_fit = _closing_fit(source, snapped_end, mark)
+                    mark_end = _skip_combining_marks(source, raw_end)
+                    head_word_bound = raw_start == 0 or not _is_word_char(source[raw_start - 1])
+                    tail_word_bound = mark_end == len(source) or not _is_word_char(source[mark_end])
+                    word_boundaries = int(head_word_bound) + int(tail_word_bound)
+                    opening_fit = _opening_fit(source, span_start)
+                    score_key = (
+                        int(is_fuzzy),
+                        -closing_fit,
+                        -word_boundaries,
+                        -opening_fit,
+                        span_start,
+                        span_end - span_start,
+                    )
+                    scored.append((score_key, AbstractSpan(span_start, span_end, fuzzy=is_fuzzy)))
+    return scored
 
 
 def _tighten(squashed: str, tail: str, span: tuple[int, int]) -> tuple[int, int]:
@@ -225,16 +286,48 @@ def _tighten(squashed: str, tail: str, span: tuple[int, int]) -> tuple[int, int]
     return span if stop == -1 else (span[0], stop + len(probe))
 
 
+def _skip_combining_marks(source: str, position: int) -> int:
+    while position < len(source) and unicodedata.category(source[position]) in ("Mn", "Mc"):
+        position += 1
+    return position
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or unicodedata.category(ch) in ("Mn", "Mc")
+
+
+def _opening_fit(source: str, start: int) -> int:
+    """How much *start* looks like the opening of an abstract block: 2 at the
+    start of text, after a block break, or after an opening 'Abstract' label;
+    1 after an intra-block line wrap; 0 mid-line."""
+    prefix = source[:start].rstrip(" \t")
+    if not prefix:
+        return 2
+    if prefix.endswith("\n") and not prefix.endswith("\r\n"):
+        return 2
+    block = _BLOCK_BREAK_RE.split(source[:start])[-1]
+    if _LEADING_LABEL_RE.fullmatch(block):
+        return 2
+    if prefix.endswith("\r\n"):
+        return 1
+    return 0
+
+
 def _closing_fit(source: str, end: int, mark: str | None) -> int:
-    """How much ``source[:end]`` looks like the end of an abstract: a point for
-    the closing anchor's own final punctuation mark, and a point for a line
-    break (or the end of the text) right after it."""
-    stop = end
+    """How much ``source[:end]`` looks like the end of an abstract: closing
+    punctuation priority over break quality, with a block break or EOF ranked
+    above an intra-paragraph line wrap."""
+    stop = _skip_combining_marks(source, end)
+    mark_start = stop
     while stop < len(source) and source[stop] in _CLOSING_MARKS:
         stop += 1
-    fit = 1 if mark is not None and mark in source[end:stop] else 0
+    fit = 3 if mark is not None and mark in source[mark_start:stop] else 0
     rest = source[stop:].lstrip(" \t")
-    return fit + (1 if not rest or rest[0] in "\r\n" else 0)
+    if not rest or rest[0] == "\n":
+        fit += 2
+    elif rest[0] == "\r":
+        fit += 1
+    return fit
 
 
 def _widen(source: str, start: int, end: int, *, snap: bool) -> tuple[int, int]:
@@ -243,6 +336,7 @@ def _widen(source: str, start: int, end: int, *, snap: bool) -> tuple[int, int]:
     edge of that word."""
     if snap:
         start, end = _word_edge(source, start), _word_edge(source, end)
+    end = _skip_combining_marks(source, end)
     while start > 0 and source[start - 1] in _OPENING_MARKS:
         start -= 1
     while end < len(source) and source[end] in _CLOSING_MARKS:
@@ -253,9 +347,9 @@ def _widen(source: str, start: int, end: int, *, snap: bool) -> tuple[int, int]:
 def _word_edge(source: str, position: int) -> int:
     """*position*, or the nearer edge of the word it falls inside."""
     left = right = position
-    while left > 0 and source[left - 1].isalnum():
+    while left > 0 and _is_word_char(source[left - 1]):
         left -= 1
-    while right < len(source) and source[right].isalnum():
+    while right < len(source) and _is_word_char(source[right]):
         right += 1
     if position in (left, right):
         return position
@@ -345,31 +439,45 @@ def resolve_title_keywords(answer: TitleKeywordsPointerLLM, source: str) -> Reso
         if answer._abstract_explicitly_absent:
             fields["abstract"] = None
         return ResolvedTitleKeywords(TitleKeywordsLLM.model_validate(fields), "absent")
-    span = locate_abstract(source, first or "", last or "")
-    if span is not None and _runs_on(source, span.end):
-        return ResolvedTitleKeywords(None, "cut_short")
-    if span is not None and _runs_past(source, span, answer.keywords):
-        return ResolvedTitleKeywords(None, "overran")
-    abstract = abstract_text(source, span) if span is not None else ""
-    if span is None or not abstract:
+    candidates = _abstract_candidates(source, first or "", last or "")
+    if not candidates:
         return ResolvedTitleKeywords(None, "unplaced")
-    return ResolvedTitleKeywords(
-        TitleKeywordsLLM.model_validate({**fields, "abstract": abstract}),
-        "copied_fuzzy" if span.fuzzy else "copied",
-    )
+    failure_status: str | None = None
+    for span in candidates:
+        if _runs_on(source, span.end):
+            failure_status = failure_status or "cut_short"
+            continue
+        if _runs_past(source, span, answer.keywords):
+            failure_status = failure_status or "overran"
+            continue
+        abstract = abstract_text(source, span)
+        if not abstract:
+            continue
+        return ResolvedTitleKeywords(
+            TitleKeywordsLLM.model_validate({**fields, "abstract": abstract}),
+            "copied_fuzzy" if span.fuzzy else "copied",
+        )
+    return ResolvedTitleKeywords(None, failure_status or "unplaced")
 
 
 def _runs_on(source: str, end: int) -> bool:
     """Whether the paragraph that holds the abstract's end goes on after *end*
     with more of a sentence: a lowercase word (the last words stopped inside a
-    sentence, also before a parenthesis or a quote), or a capitalised word and
-    a lowercase one (another sentence). A copyright, citation or keyword line
-    can follow on the same line."""
+    sentence, also before a parenthesis or a quote), a capitalised word and a
+    lowercase one (another sentence), or a continuation in an uncased script.
+    A copyright, citation or keyword line can follow on the same line."""
     rest = _BLOCK_BREAK_RE.split(source[end:], maxsplit=1)[0].lstrip()
-    if _FURNITURE_BLOCK_RE.match(rest) or _AFTER_ABSTRACT_RE.match(rest):
+    if not rest or _FURNITURE_BLOCK_RE.match(rest) or _AFTER_ABSTRACT_RE.match(rest):
         return False
-    words = [word.strip(_OPENING_MARKS + _CLOSING_MARKS) for word in rest.split(maxsplit=2)[:2]]
-    if not words or not words[0].isalpha():
+    words = [
+        unicodedata.normalize("NFC", word.strip(_OPENING_MARKS + _CLOSING_MARKS))
+        for word in rest.split(maxsplit=2)[:2]
+    ]
+    if not words or not words[0]:
+        return False
+    if unicodedata.category(words[0][0]) == "Lo":
+        return True
+    if not words[0].isalpha():
         return False
     if words[0].islower():
         return True
@@ -400,7 +508,7 @@ def _is_stand_in(entry: str) -> bool:
 def expand_authors(answer: AuthorsPointerLLM) -> AuthorsLLM | None:
     """Write each author's affiliations back out from the numbered list.
 
-    Numbers count from 1. A list that uses 0 and never the last number was
+    Numbers count from 1. A list that uses 0 with every number in 0..N-1 was
     counted from 0, so it is shifted. A number outside the list is dropped, and
     so is one that points at a stand-in the model wrote for an affiliation the
     text does not print ("Affiliation 3", "N/A"): the verbatim answer leaves
@@ -414,7 +522,7 @@ def expand_authors(answer: AuthorsPointerLLM) -> AuthorsLLM | None:
         return None
     names = ["" if _is_stand_in(name) else name.strip() for name in answer.affiliations]
     stand_ins = sum(1 for name in answer.affiliations if name.strip() and _is_stand_in(name))
-    shift = 1 if 0 in numbers and len(names) not in numbers else 0
+    shift = 1 if 0 in numbers and all(0 <= n < len(names) for n in numbers) else 0
     authors: list[AuthorLLM] = []
     dropped = 0
     for author in answer.authors:

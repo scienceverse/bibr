@@ -11,6 +11,7 @@ import pytest
 
 from bibr.clients.pointer_outputs import (
     MAX_ABSTRACT_CHARS,
+    _closing_fit,
     abstract_text,
     expand_authors,
     locate_abstract,
@@ -91,6 +92,61 @@ class TestLocateAbstract:
             locate_abstract(source, "Start of the abstract here", "End of the abstract here")
             is None
         )
+
+    def test_closing_fit_ranks_block_break_above_line_wrap_and_preserves_mark_priority(self):
+        mark_block = _closing_fit("end.\nNext", 3, ".")
+        mark_eof = _closing_fit("end.", 3, ".")
+        mark_wrap = _closing_fit("end.\r\nnext", 3, ".")
+        mark_inline = _closing_fit("end. Next", 3, ".")
+        plain_block = _closing_fit("end\nNext", 3, ".")
+        plain_wrap = _closing_fit("end\r\nnext", 3, ".")
+        plain_inline = _closing_fit("end Next", 3, ".")
+        assert (
+            mark_block
+            == mark_eof
+            > mark_wrap
+            > mark_inline
+            > plain_block
+            > plain_wrap
+            > plain_inline
+        )
+
+    def test_repeated_closing_with_wrap_loses_to_real_block_break_end(self):
+        source = (
+            "Abstract\n"
+            "We studied the coordination of care for people affected by rare diseases.\r\n"
+            "Further follow-up across 52 clinics confirmed our findings for people\r\n"
+            "affected by rare diseases.\n"
+            "Keywords: rare diseases\n"
+        )
+        copied = _copy(
+            source,
+            "We studied the coordination of care",
+            "for people affected by rare diseases.",
+        )
+        assert copied is not None
+        assert "Further follow-up across 52 clinics" in copied
+        assert copied.endswith("affected by rare diseases.")
+
+    def test_repeated_opening_prefers_block_start_over_mid_line_mention(self):
+        source = (
+            "Running title: We examined how care works in practice.\n"
+            "Abstract\n"
+            "We examined how care works across 52 clinics and found clear gains.\n"
+            "Keywords: care\n"
+        )
+        copied = _copy(source, "We examined how care works", "and found clear gains.")
+        assert copied == "We examined how care works across 52 clinics and found clear gains."
+
+    def test_whole_word_match_beats_mid_word_match(self):
+        source = (
+            "Abstract\n"
+            "The nonrandomised trial evaluated rare diseases.\n"
+            "Randomised trial evaluated rare diseases.\n"
+            "Keywords: trial\n"
+        )
+        copied = _copy(source, "randomised trial evaluated", "evaluated rare diseases.")
+        assert copied == "Randomised trial evaluated rare diseases."
 
 
 class TestAbstractText:
@@ -311,6 +367,135 @@ class TestAnchorChecks:
         assert resolved.status == "copied_fuzzy"
         assert resolved.response.abstract.endswith("suffice to restore public trust.")
 
+    def test_early_cut_short_candidate_falls_back_to_valid_later_span(self):
+        filler = "word " * (MAX_ABSTRACT_CHARS // 5)
+        source = (
+            "Note\n"
+            "We studied how often models copy the results. Most copies end well. "
+            "Yet earlier trials disagreed.\n"
+            f"{filler}\n"
+            "Abstract\n"
+            "We studied how often models copy the full text across clinics.\r\n"
+            "Most copies end well.\n"
+            "Keywords: copying\n"
+        )
+        resolved = self._resolve(source, "Most copies end well.")
+        assert resolved.status == "copied"
+        assert resolved.response is not None
+        assert "full text across clinics" in resolved.response.abstract
+        assert "Yet earlier trials" not in resolved.response.abstract
+
+    def test_early_overrunning_candidate_falls_back_to_valid_later_span(self):
+        source = (
+            "Summary\n"
+            "We studied how often models copy the pilot results.\n"
+            "Research in context\n"
+            "Background box text.\n"
+            "Abstract\n"
+            "We studied how often models copy the main study.\r\n"
+            "Most copies end well.\n"
+            "Keywords: copying\n"
+        )
+        resolved = self._resolve(source, "Most copies end well.")
+        assert resolved.status == "copied"
+        assert resolved.response is not None
+        assert resolved.response.abstract.startswith("We studied how often models copy the main")
+        assert "Research in context" not in resolved.response.abstract
+
+    @pytest.mark.parametrize(
+        ("source", "first", "last"),
+        [
+            # Chinese mid-sentence cut-off (no space)
+            (
+                "本研究探讨了罕见病患者的护理协调问题并提出了改进措施。\n关键词：罕见病\n",
+                "本研究探讨了罕见病患者",
+                "罕见病患者的护理协调问题",
+            ),
+            # Chinese multi-sentence same-block cut-off after fullwidth period
+            (
+                "本研究分析了五十家诊所的数据。结果表明护理协调存在显著差异。\n",
+                "本研究分析了五十家诊所",
+                "五十家诊所的数据。",
+            ),
+            # Japanese Hiragana/Katakana/Kanji
+            (
+                "本研究では希少疾患患者のケア連携を検討し、改善策を提案した。\n",
+                "本研究では希少疾患患者",
+                "ケア連携を検討し",
+            ),
+            # Korean Hangul
+            (
+                "본 연구는 희귀질환 환자의 치료 연계를 분석하고 개선 방안을 제시하였다.\n",
+                "본 연구는 희귀질환 환자의",
+                "치료 연계를 분석하고",
+            ),
+            # Arabic
+            (
+                "تهدف هذه الدراسة إلى تحسين تنسيق الرعاية للمرضى المصابين بأمراض نادرة.\n",
+                "تهدف هذه الدراسة إلى تحسين",
+                "تنسيق الرعاية للمرضى",
+            ),
+            # Hebrew
+            (
+                "מחקר זה בחן את תיאום הטיפול בחולים במחלות נדירות בישראל.\n",
+                "מחקר זה בחן את תיאום",
+                "הטיפול בחולים",
+            ),
+            # Thai (with combining tone/vowel marks on the closing word)
+            (
+                "การศึกษานี้วิเคราะห์การดูแลผู้ป่วยในคลินิกนี้\r\nผลการศึกษาพบว่ามีความแตกต่างกัน\n",
+                "การศึกษานี้วิเคราะห์การดูแล",
+                "ผู้ป่วยในคลินิกนี้",
+            ),
+            # Devanagari (with combining marks)
+            (
+                "इस अध्ययन में दुर्लभ रोगों के रोगियों की देखभाल का विश्लेषण किया गया।\n",
+                "इस अध्ययन में दुर्लभ रोगों",
+                "रोगियों की देखभाल का",
+            ),
+        ],
+    )
+    def test_uncased_scripts_detect_cut_short_continuations(self, source, first, last):
+        answer = TitleKeywordsPointerLLM(
+            title="T", abstract_first_words=first, abstract_last_words=last
+        )
+        resolved = resolve_title_keywords(answer, source)
+        assert (resolved.response, resolved.status) == (None, "cut_short")
+
+    @pytest.mark.parametrize(
+        ("source", "first", "last"),
+        [
+            (
+                "本研究探讨了罕见病患者的护理协调问题。\n关键词：罕见病\n",
+                "本研究探讨了罕见病患者",
+                "患者的护理协调问题。",
+            ),
+            (
+                "การศึกษานี้วิเคราะห์การดูแลผู้ป่วยในคลินิกนี้\nKeywords: rare diseases\n",
+                "การศึกษานี้วิเคราะห์การดูแล",
+                "ผู้ป่วยในคลินิกนี้",
+            ),
+            (
+                "تهدف هذه الدراسة إلى تحسين الرعاية للمرضى.\n2024 The Authors.\n",
+                "تهدف هذه الدراسة إلى تحسين",
+                "الرعاية للمرضى.",
+            ),
+            (
+                "本研究分析了患者的临床护理情况。 © 2024 The Authors.\n",
+                "本研究分析了患者的临床",
+                "患者的临床护理情况。",
+            ),
+        ],
+    )
+    def test_uncased_scripts_accept_block_break_or_furniture_end(self, source, first, last):
+        answer = TitleKeywordsPointerLLM(
+            title="T", abstract_first_words=first, abstract_last_words=last
+        )
+        resolved = resolve_title_keywords(answer, source)
+        assert resolved.status == "copied"
+        assert resolved.response is not None
+        assert resolved.response.abstract.endswith(last)
+
 
 class TestExpandAuthors:
     @staticmethod
@@ -338,6 +523,18 @@ class TestExpandAuthors:
     def test_numbers_counted_from_zero_are_shifted(self):
         authors = expand_authors(self._answer(["U1", "U2"], [0], [1, 0])).authors
         assert [a.affiliation for a in authors] == ["U1", "U2; U1"]
+
+    def test_one_indexed_zero_sentinel_with_last_affiliation_is_not_shifted(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="bibr.clients.pointer_outputs"):
+            authors = expand_authors(self._answer(["U1", "U2"], [0], [1], [2])).authors
+        assert [a.affiliation for a in authors] == ["", "U1", "U2"]
+        assert "outside its list of 2" in caplog.text
+
+    def test_one_indexed_zero_sentinel_with_out_of_range_index_is_not_shifted(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="bibr.clients.pointer_outputs"):
+            authors = expand_authors(self._answer(["U1", "U2"], [0], [1], [3])).authors
+        assert [a.affiliation for a in authors] == ["", "U1", ""]
+        assert "outside its list of 2" in caplog.text
 
     def test_unknown_and_repeated_numbers_are_dropped(self, caplog):
         with caplog.at_level(logging.WARNING, logger="bibr.clients.pointer_outputs"):

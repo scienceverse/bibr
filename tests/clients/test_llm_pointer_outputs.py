@@ -139,6 +139,46 @@ async def test_last_words_inside_the_abstract_fall_back_to_the_verbatim_call(mon
     assert "its paragraph goes on after" in caplog.text
 
 
+async def test_repeated_closing_phrase_resolves_without_verbatim_fallback(monkeypatch):
+    text = (
+        "A Study of Things\n"
+        "Abstract\n"
+        "We examined how things are done in practice and found\r\n"
+        "that most of them are done well in all clinics.\r\n"
+        "In addition, follow-up confirmed that most of them are done well in all clinics.\n"
+        "Keywords: things\n"
+    )
+    pointer = TitleKeywordsPointerLLM(
+        title="A Study of Things",
+        abstract_first_words="We examined how things are done in practice",
+        abstract_last_words="most of them are done well in all clinics.",
+        keywords=["things"],
+    )
+    client, calls = _client(monkeypatch, {TitleKeywordsPointerLLM: pointer})
+    result = await client.extract_title_keywords(text)
+    assert calls == [TitleKeywordsPointerLLM]
+    assert "In addition, follow-up confirmed" in result.abstract
+
+
+async def test_one_indexed_sentinel_zero_does_not_shift_affiliations(monkeypatch):
+    pointer = AuthorsPointerLLM.model_validate(
+        {
+            "affiliations": ["University of Twente", "North-West University"],
+            "authors": [
+                {"given": "Jane", "family": "Doe", "affiliation_ids": [0]},
+                {"given": "John", "family": "Smith", "affiliation_ids": [1, 2]},
+            ],
+        }
+    )
+    client, calls = _client(monkeypatch, {AuthorsPointerLLM: pointer})
+    result = await client.extract_authors(_TEXT)
+    assert calls == [AuthorsPointerLLM]
+    assert [a.affiliation for a in result.authors] == [
+        "",
+        "University of Twente; North-West University",
+    ]
+
+
 async def test_explicitly_absent_abstract_needs_no_verbatim_call(monkeypatch):
     absent = TitleKeywordsPointerLLM.model_validate(
         {"title": "T", "abstract_first_words": None, "abstract_last_words": None}
