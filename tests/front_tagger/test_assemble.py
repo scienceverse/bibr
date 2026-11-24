@@ -2483,3 +2483,30 @@ def test_names_between_does_not_tag_institution_ending_with_school():
     )
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert _given_family(got) == [("Osher", "Nikapros"), ("Eva", "Gladky")]
+
+
+def test_envelope_mark_flags_corresponding_author_like_asterisk():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Ana Silva1✉, Rui Costa2†"),
+        ("text", "1 Univ A"),
+        ("text", "2 Univ B"),
+        ("text", "✉ Corresponding author: Univ A. † Equal contribution."),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Ana"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1✉"),
+        ("GIVEN", "Rui"),
+        ("FAMILY", "Costa"),
+        ("AUTHOR_MARK", "2†"),
+        ("AFF_MARK", "1"),
+        ("AFFILIATION", "Univ A"),
+        ("AFF_MARK", "2"),
+        ("AFFILIATION", "Univ B"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.corresponding for a in got.byline.authors] == [True, False]
+    assert [a.affiliation for a in got.byline.authors] == ["Univ A", "Univ B"]

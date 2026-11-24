@@ -190,7 +190,7 @@ def test_overridden_classifiers_that_run_load(tmp_path):
     ("dims", "refused_on"),
     [
         ([3, None], r"\(1, \d+\) batch"),  # one batch size: a paper sends any
-        ([None, 256], r"\(1, \d+\) batch"),  # one length: a short heading is shorter
+        ([None, 32], r"\(1, \d+\) batch"),  # one length: a short heading is shorter
     ],
 )
 def test_a_section_classifier_exported_for_one_shape_is_refused(tmp_path, dims, refused_on):

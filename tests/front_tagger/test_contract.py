@@ -3,8 +3,10 @@ from __future__ import annotations
 from bibr.extract.front_role_features import FrontRegion
 from bibr.front_tagger.contract import (
     BIO_TAGS,
+    CONTRACT_VERSION,
     FEATURE_DIM,
     FEATURE_KEYS,
+    SYMBOL_MARKS,
     WORD_RE,
     build_tagger_input,
 )
@@ -60,3 +62,23 @@ def test_tag_set_is_bio_over_fields():
     assert BIO_TAGS[0] == "O"
     assert "B-FURNITURE" in BIO_TAGS and "I-AFF_MARK" in BIO_TAGS
     assert len(BIO_TAGS) % 2 == 1
+
+
+def test_contract_version_remains_2():
+    # Bumping CONTRACT_VERSION would break compatibility with the shipped ONNX bundle.
+    assert CONTRACT_VERSION == 2
+
+
+def test_envelope_marks_have_is_mark_feature():
+    is_mark_col = FEATURE_KEYS.index("is_mark")
+    assert "✉" in SYMBOL_MARKS
+
+    plain = tagger_input(("text", "Jane Doe✉"))
+    assert [w.text for w in plain.words] == ["Jane", "Doe", "✉"]
+    assert plain.features[0][is_mark_col] == 0.0
+    assert plain.features[2][is_mark_col] == 1.0
+
+    emoji = tagger_input(("text", "Jane Doe✉️"))
+    envelope_indices = [i for i, w in enumerate(emoji.words) if w.text == "✉"]
+    assert len(envelope_indices) == 1
+    assert emoji.features[envelope_indices[0]][is_mark_col] == 1.0
