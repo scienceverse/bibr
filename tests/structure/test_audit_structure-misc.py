@@ -182,10 +182,20 @@ def _reference_hungarian(weights: list[list[float]]) -> list[int]:
 
 
 def _reference_number_offsets(captions, targets):
+    from bibr.structure.float_labels import caption_label
+
     votes = defaultdict(list)
     for caption in captions:
-        number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
-        caption_number = _roman_value(number_match.group("number")) if number_match else None
+        if caption.object_type in ("figure", "table"):
+            label = caption_label(caption.text, caption.object_type)
+        else:
+            number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
+            label = number_match.group("number") if number_match else None
+        caption_number = (
+            _roman_value(label)
+            if label is not None and caption_matcher._PURE_NUMERIC_OR_ROMAN_RE.fullmatch(label)
+            else None
+        )
         if caption_number is None:
             continue
         scored = sorted(
@@ -222,7 +232,6 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
     ordered_targets = tuple(sorted(targets, key=lambda item: (item.source_index, item.object_id)))
     offsets = _reference_number_offsets(ordered_captions, ordered_targets)
     edges = []
-    forced_ambiguous = set()
     unmatched_reasons = {}
     for caption_index, caption in enumerate(ordered_captions):
         row = {
@@ -251,10 +260,6 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
             unmatched_reasons[caption_index] = ("missing_geometry", "unmatched")
         elif not row:
             unmatched_reasons[caption_index] = ("unmatched",)
-        ranked = sorted((edge.score for edge in row.values()), reverse=True)
-        if len(ranked) >= 2 and ranked[0] - ranked[1] <= ambiguity_margin:
-            forced_ambiguous.add(caption_index)
-            row = {}
         edges.append(row)
 
     weights = [
@@ -266,15 +271,17 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
         for row in range(len(ordered_captions))
     ]
     selected = _reference_hungarian(weights)
+    assigned_targets = {
+        selected[caption_index]
+        for caption_index in range(len(ordered_captions))
+        if (edge := edges[caption_index].get(selected[caption_index])) is not None
+        and edge.score > 0
+    }
     assignments = []
     for caption_index, caption in enumerate(ordered_captions):
         column = selected[caption_index]
         edge = edges[caption_index].get(column)
-        if caption_index in forced_ambiguous:
-            assignments.append(
-                CaptionAssignment(caption.caption_id, None, 0.0, ("ambiguous",), ambiguous=True)
-            )
-        elif edge is None or edge.score <= 0:
+        if edge is None or edge.score <= 0:
             if edges[caption_index]:
                 assignments.append(
                     CaptionAssignment(
@@ -295,14 +302,24 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
                 )
             )
         else:
-            assignments.append(
-                CaptionAssignment(
-                    caption.caption_id,
-                    ordered_targets[column].object_id,
-                    edge.score,
-                    edge.reasons,
+            competing = [
+                alt_edge.score
+                for alt_col, alt_edge in edges[caption_index].items()
+                if alt_col != column and alt_col not in assigned_targets and alt_edge.score > 0
+            ]
+            if competing and edge.score - max(competing) <= ambiguity_margin:
+                assignments.append(
+                    CaptionAssignment(caption.caption_id, None, 0.0, ("ambiguous",), ambiguous=True)
                 )
-            )
+            else:
+                assignments.append(
+                    CaptionAssignment(
+                        caption.caption_id,
+                        ordered_targets[column].object_id,
+                        edge.score,
+                        edge.reasons,
+                    )
+                )
     return tuple(sorted(assignments, key=lambda item: item.caption_id))
 
 

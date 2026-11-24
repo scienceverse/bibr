@@ -257,3 +257,106 @@ def test_same_page_only_leaves_the_same_page_figure_to_its_caption():
 
     assert assignment.object_id == "figure:11"
     assert "same_page" in assignment.reasons
+
+
+def test_alphanumeric_and_supplement_labels_get_explicit_number_without_mismatch():
+    from bibr.structure.caption_matcher import _NUMBERED_CAPTION_RE
+
+    cases = [
+        ("Table S1. Sensitivity checks", "table", "table:3"),
+        ("Figure A1: Appendix traces", "figure", "figure:4"),
+        ("Table 2.1. Stratified cohort", "table", "table:7"),
+        ("Fig. 1a. Dose response", "figure", "figure:5"),
+        ("Supplementary Table 4: Extra outcomes", "table", "table:9"),
+    ]
+    for text, kind, object_id in cases:
+        assert _NUMBERED_CAPTION_RE.match(text) is not None
+        caption = _caption("c", text, kind, 1, (100, 100, 500, 130), 0)
+        unnumbered = _caption("u", "Panel summary", kind, 1, (100, 140, 500, 170), 2)
+        target = _target(object_id, kind, 1, (100, 200, 500, 400), 1)
+
+        assigned = _assigned([caption, unnumbered], [target])
+        assert assigned["c"].object_id == object_id, text
+        assert "explicit_number" in assigned["c"].reasons
+        assert "explicit_number_mismatch" not in assigned["c"].reasons
+        assert "explicit_number_match" not in assigned["c"].reasons
+
+    # eLife-style figure supplement caption must not match parent label "1".
+    sup_caption = _caption(
+        "sup", "Figure 1—figure supplement 1. Extra", "figure", 1, (100, 410, 500, 440), 1
+    )
+    fig_target = _target("figure:1", "figure", 1, (100, 100, 500, 400), 0)
+    sup_assigned = _assigned([sup_caption], [fig_target])["sup"]
+    assert sup_assigned.object_id == "figure:1"
+    assert "explicit_number" not in sup_assigned.reasons
+    assert sup_assigned.score > 0
+
+
+def test_wide_margin_horizontal_side_caption_matches_without_breaking_rotated():
+    # Wide-margin Nature/PNAS/PLOS side caption (width=220 > 80, gap=40 <= 150)
+    side_cap = _caption("side", "Figure 1. Side legend", "figure", 1, (720, 140, 940, 320), 1)
+    fig = _target("figure:1", "figure", 1, (80, 100, 680, 420), 0)
+
+    assigned = _assigned([side_cap], [fig])["side"]
+    assert assigned.object_id == "figure:1"
+    assert "side_caption" in assigned.reasons
+    assert "vertical_overlap" in assigned.reasons
+
+    # Rotated thin vertical caption still reports rotated_side_caption.
+    rot_cap = _caption("rot", "Figure 1. Rotated", "figure", 1, (20, 150, 70, 350), 1)
+    rot_assigned = _assigned([rot_cap], [fig])["rot"]
+    assert rot_assigned.object_id == "figure:1"
+    assert "rotated_side_caption" in rot_assigned.reasons
+
+    # Beyond horizontal_gap > 150 or insufficient vertical overlap does not match.
+    far_cap = _caption("far", "Figure 1. Too far", "figure", 1, (860, 140, 980, 320), 1)
+    assert _assigned([far_cap], [fig])["far"].object_id is None
+
+
+def test_directional_prior_breaks_symmetric_ties_but_remains_soft():
+    # Equidistant table caption sits symmetrically between two tables -> prefers caption_before (below table).
+    tbl_cap = _caption("tc", "Table summary", "table", 1, (100, 300, 500, 330), 1)
+    tbl_above = _target("table:above", "table", 1, (100, 100, 500, 280), 0)
+    tbl_below = _target("table:below", "table", 1, (100, 350, 500, 530), 2)
+
+    tbl_assigned = _assigned([tbl_cap], [tbl_above, tbl_below])["tc"]
+    assert tbl_assigned.object_id == "table:below"
+    assert "directional_prior" in tbl_assigned.reasons
+
+    # Equidistant figure caption sits symmetrically between two figures -> prefers caption_after (above caption).
+    fig_cap = _caption("fc", "Figure summary", "figure", 1, (100, 300, 500, 330), 1)
+    fig_above = _target("figure:above", "figure", 1, (100, 100, 500, 280), 0)
+    fig_below = _target("figure:below", "figure", 1, (100, 350, 500, 530), 2)
+
+    fig_assigned = _assigned([fig_cap], [fig_above, fig_below])["fc"]
+    assert fig_assigned.object_id == "figure:above"
+    assert "directional_prior" in fig_assigned.reasons
+
+    # Soft prior does NOT override strong proximity (gap 10 above vs gap 200 below for a table).
+    near_above = _target("table:near", "table", 1, (100, 100, 500, 290), 0)
+    far_below = _target("table:far", "table", 1, (100, 530, 500, 720), 2)
+    assert _assigned([tbl_cap], [near_above, far_below])["tc"].object_id == "table:near"
+
+
+def test_post_hungarian_ambiguity_resolves_contention_via_other_captions():
+    # Caption c1 is equidistant between figure:1 and figure:2 (local margin = 0.0),
+    # while caption c2 strongly owns figure:2. Global Hungarian resolves contention
+    # so c1 matches figure:1 instead of being discarded pre-solve as ambiguous.
+    c1 = _caption("c1", "Figure summary", "figure", 1, (100, 300, 500, 330), 1)
+    c2 = _caption("c2", "Figure 2. Specific", "figure", 1, (100, 540, 500, 570), 3)
+    t1 = _target("figure:1", "figure", 1, (100, 100, 500, 280), 0)
+    t2 = _target("figure:2", "figure", 1, (100, 350, 500, 530), 2)
+
+    assigned = _assigned([c1, c2], [t1, t2], ambiguity_margin=0.25)
+    assert assigned["c1"].object_id == "figure:1"
+    assert assigned["c1"].ambiguous is False
+    assert assigned["c2"].object_id == "figure:2"
+    assert assigned["c2"].ambiguous is False
+
+    # If an extra equidistant free target t3 remains unassigned, c1 is still ambiguous.
+    t3 = _target("figure:3", "figure", 1, (100, 100, 500, 280), 4)
+    assigned_with_free = _assigned([c1, c2], [t1, t2, t3], ambiguity_margin=0.25)
+    assert assigned_with_free["c2"].object_id == "figure:2"
+    assert assigned_with_free["c1"].object_id is None
+    assert assigned_with_free["c1"].ambiguous is True
+    assert "ambiguous" in assigned_with_free["c1"].reasons

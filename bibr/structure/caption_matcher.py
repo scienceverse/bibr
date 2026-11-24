@@ -9,13 +9,27 @@ from dataclasses import dataclass
 import numpy as np
 
 from bibr.paper_contents import CaptionAssignment, CaptionCandidate
-from bibr.structure.float_labels import OTHER_FIGURE_WORD, OTHER_TABLE_WORD
+from bibr.structure.float_labels import (
+    LABEL,
+    OTHER_FIGURE_WORD,
+    OTHER_TABLE_WORD,
+    SUPPLEMENT_WORD,
+    caption_label,
+)
 
 _NUMBERED_CAPTION_RE = re.compile(
-    rf"^(?:fig(?:ure)?\.?|table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})\s+"
-    r"(?P<number>\d+|[ivxlcdm]+)\b",
+    rf"^(?:{SUPPLEMENT_WORD})?(?:fig(?:ure)?\.?|table|tab\.?|tbl\.?|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})\s*"
+    rf"(?P<number>{LABEL})",
     re.IGNORECASE,
 )
+_PURE_NUMERIC_OR_ROMAN_RE = re.compile(r"\d+|[ivxlcdm]+", re.IGNORECASE)
+
+
+def _extract_caption_label(caption: CaptionCandidate) -> str | None:
+    if caption.object_type in ("figure", "table"):
+        return caption_label(caption.text, caption.object_type)
+    number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
+    return number_match.group("number") if number_match else None
 
 
 def _roman_value(value: str) -> int | None:
@@ -154,7 +168,14 @@ def _score_edge(
         and rotated_overlap >= 0.5
         and horizontal_gap <= 80
     )
-    if overlap < 0.2 and not rotated_side_caption:
+    horizontal_side_caption = bool(
+        page_delta == 0
+        and not rotated_side_caption
+        and overlap < 0.2
+        and rotated_overlap >= 0.4
+        and horizontal_gap <= 150
+    )
+    if overlap < 0.2 and not rotated_side_caption and not horizontal_side_caption:
         return None
     if page_delta:
         for other in targets:
@@ -187,6 +208,9 @@ def _score_edge(
     if rotated_side_caption:
         gap, direction = horizontal_gap, "rotated_side_caption"
         overlap = rotated_overlap
+    elif horizontal_side_caption:
+        gap, direction = horizontal_gap, "side_caption"
+        overlap = rotated_overlap
     else:
         gap, direction = _vertical_gap(caption.bbox, target.bbox, page_delta)
     if gap > 500:
@@ -201,27 +225,41 @@ def _score_edge(
     )
     reasons = (
         "same_page" if page_delta == 0 else "adjacent_page",
-        "vertical_overlap" if rotated_side_caption else "horizontal_overlap",
+        (
+            "vertical_overlap"
+            if (rotated_side_caption or horizontal_side_caption)
+            else "horizontal_overlap"
+        ),
         direction,
         f"intervening_object:{intervening}",
     )
-    if number_match := _NUMBERED_CAPTION_RE.match(caption.text.strip()):
-        # A numbered caption is stronger ownership evidence than a nearby
-        # unnumbered internal heading. Physical object IDs can include
+    if (caption.object_type == "table" and direction == "caption_before") or (
+        caption.object_type == "figure" and direction == "caption_after"
+    ):
+        score += 0.35
+        reasons += ("directional_prior",)
+    if (label := _extract_caption_label(caption)) is not None:
+        # A numbered/labelled caption is stronger ownership evidence than a
+        # nearby unnumbered internal heading. Physical object IDs can include
         # unrelated decorative media, so number mismatch remains a modest
         # penalty rather than cancelling that evidence entirely.
         score += 1.5
         reasons += ("explicit_number",)
-        target_suffix = target.object_id.rsplit(":", 1)[-1]
-        caption_number = _roman_value(number_match.group("number"))
-        target_number = _roman_value(target_suffix)
-        if number_offset is not None and caption_number is not None and target_number is not None:
-            if caption_number == target_number + number_offset:
-                score += 2.5
-                reasons += ("explicit_number_match",)
-            else:
-                score -= 1.0
-                reasons += ("explicit_number_mismatch",)
+        if _PURE_NUMERIC_OR_ROMAN_RE.fullmatch(label):
+            target_suffix = target.object_id.rsplit(":", 1)[-1]
+            caption_number = _roman_value(label)
+            target_number = _roman_value(target_suffix)
+            if (
+                number_offset is not None
+                and caption_number is not None
+                and target_number is not None
+            ):
+                if caption_number == target_number + number_offset:
+                    score += 2.5
+                    reasons += ("explicit_number_match",)
+                else:
+                    score -= 1.0
+                    reasons += ("explicit_number_mismatch",)
     return _ScoredEdge(round(score, 6), reasons)
 
 
@@ -377,8 +415,12 @@ def _number_offsets(
     votes: dict[tuple[int | None, str], list[tuple[int, str]]] = defaultdict(list)
     same_page = _targets_near_pages(captions, targets, adjacent=False)
     for caption in captions:
-        number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
-        caption_number = _roman_value(number_match.group("number")) if number_match else None
+        label = _extract_caption_label(caption)
+        caption_number = (
+            _roman_value(label)
+            if label is not None and _PURE_NUMERIC_OR_ROMAN_RE.fullmatch(label)
+            else None
+        )
         if caption_number is None:
             continue
         _indices, page_targets = same_page.get(caption.page_number, ((), ()))
@@ -436,7 +478,6 @@ def assign_captions(
         if target.page_number is None or target.bbox is None
     }
     edges: list[dict[int, _ScoredEdge]] = []
-    forced_ambiguous: set[int] = set()
     unmatched_reasons: dict[int, tuple[str, ...]] = {}
     for caption_index, caption in enumerate(ordered_captions):
         near_indices, near_targets = near.get(caption.page_number, ((), ()))
@@ -462,10 +503,6 @@ def assign_captions(
             unmatched_reasons[caption_index] = ("missing_geometry", "unmatched")
         elif not row:
             unmatched_reasons[caption_index] = ("unmatched",)
-        ranked = sorted((edge.score for edge in row.values()), reverse=True)
-        if len(ranked) >= 2 and ranked[0] - ranked[1] <= ambiguity_margin:
-            forced_ambiguous.add(caption_index)
-            row = {}
         edges.append(row)
 
     # Exact fast path for assign_captions: empty rows never receive a target
@@ -501,15 +538,17 @@ def assign_captions(
             [{column: edge.score for column, edge in row.items()} for row in edges],
             len(ordered_targets) + len(ordered_captions),
         )
+    assigned_targets = {
+        selected[caption_index]
+        for caption_index in range(len(ordered_captions))
+        if (edge := edges[caption_index].get(selected[caption_index])) is not None
+        and edge.score > 0
+    }
     assignments: list[CaptionAssignment] = []
     for caption_index, caption in enumerate(ordered_captions):
         column = selected[caption_index]
         edge = edges[caption_index].get(column)
-        if caption_index in forced_ambiguous:
-            assignments.append(
-                CaptionAssignment(caption.caption_id, None, 0.0, ("ambiguous",), ambiguous=True)
-            )
-        elif edge is None or edge.score <= 0:
+        if edge is None or edge.score <= 0:
             if edges[caption_index]:
                 assignments.append(
                     CaptionAssignment(
@@ -530,12 +569,22 @@ def assign_captions(
                 )
             )
         else:
-            assignments.append(
-                CaptionAssignment(
-                    caption.caption_id,
-                    ordered_targets[column].object_id,
-                    edge.score,
-                    edge.reasons,
+            competing = [
+                alt_edge.score
+                for alt_col, alt_edge in edges[caption_index].items()
+                if alt_col != column and alt_col not in assigned_targets and alt_edge.score > 0
+            ]
+            if competing and edge.score - max(competing) <= ambiguity_margin:
+                assignments.append(
+                    CaptionAssignment(caption.caption_id, None, 0.0, ("ambiguous",), ambiguous=True)
                 )
-            )
+            else:
+                assignments.append(
+                    CaptionAssignment(
+                        caption.caption_id,
+                        ordered_targets[column].object_id,
+                        edge.score,
+                        edge.reasons,
+                    )
+                )
     return tuple(sorted(assignments, key=lambda item: item.caption_id))
