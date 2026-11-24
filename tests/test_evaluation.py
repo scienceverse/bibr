@@ -156,6 +156,12 @@ class TestTitleSoftMatch:
             == 0.0
         )
 
+    def test_nfd_and_nfc_diacritics_match(self):
+        assert title_soft_match("Me\u0301thode", "Méthode") == 1.0
+        assert title_soft_match("Me\u0301thode", "Methode") == 1.0
+        assert title_soft_match("か\u3099っこう", "がっこう") == 1.0
+        assert title_soft_match("かっこう", "がっこう") == 0.0
+
 
 class TestDoiMetrics:
     def test_match_identical(self):
@@ -244,6 +250,11 @@ class TestAbstractMetrics:
 
     def test_ned_empty_extracted_penalized(self):
         assert abstract_ned("", "Some abstract text") == 0.0
+
+    def test_rouge_l_cjk_partial_overlap(self):
+        score = abstract_rouge_l("本研究の要約", "本研究の概要")
+        assert score is not None
+        assert 0 < score < 1
 
 
 class TestAuthorMetrics:
@@ -522,6 +533,19 @@ class TestRefFieldScores:
         assert scores["ref_year_acc"] == 1.0
         # All 3 GT refs have DOIs → 3/3 = 1.0
         assert scores["ref_doi_recall"] == 1.0
+
+    def test_ref_author_acc_precision_guard(self):
+        gt = [{"DOI": "10.5555/1", "authors_list": ["Smith", "Jones"]}]
+        ext_full = [{"doi": "10.5555/1", "authors": "John Smith, Alice Jones"}]
+        assert ref_field_scores(ext_full, gt)["ref_author_acc"] == 1.0
+
+        ext_garbage = [
+            {
+                "doi": "10.5555/1",
+                "authors": "Smith, J., Jones, A., Extra Author One, Extra Two, Nature 2020, pp 1-10",
+            }
+        ]
+        assert ref_field_scores(ext_garbage, gt)["ref_author_acc"] == 0.0
 
 
 class TestReferenceMetrics:

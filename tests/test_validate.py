@@ -628,3 +628,93 @@ class TestDocxLyingDeclaredSize:
             with pytest.raises(zipfile.BadZipFile):
                 zf.open("word/document.xml").read()
         assert _check_docx_corruption(lying) is True
+
+
+class TestAbstractSuspicionReasons:
+    def test_nfkd_diacritics_ligatures_quotes_and_soft_hyphens_are_grounded(self):
+        from bibr.validation import abstract_suspicion_reasons
+
+        source = (
+            "Me\u0301thode ﬁnale: “Smart quotes,” em—dashes, and multi\u00adple "
+            "measurements were analyzed."
+        )
+        abstract = (
+            'Méthode finale: "Smart quotes," em-dashes, and multiple measurements were analyzed.'
+        )
+        assert abstract_suspicion_reasons(abstract, source_text=source) == ()
+
+    def test_line_break_dehyphenation_is_grounded(self):
+        from bibr.validation import _normalize_validation_text, abstract_suspicion_reasons
+
+        source = (
+            "We evaluate multi-\nscale repre-\nsentation learning across ten diverse "
+            "biomedical document benchmarks."
+        )
+        abstract = (
+            "We evaluate multiscale representation learning across ten diverse "
+            "biomedical document benchmarks."
+        )
+        assert abstract_suspicion_reasons(abstract, source_text=source) == ()
+
+        unicode_source = (
+            "Me\u0301-\nthode evaluates multi\u00ad\nscale, bio\u2010\r\n  medical, "
+            "and cross\u2011\n\tlingual well-known patterns."
+        )
+        unicode_abstract = (
+            "Méthode evaluates multiscale, biomedical, and crosslingual well known patterns."
+        )
+        assert abstract_suspicion_reasons(unicode_abstract, source_text=unicode_source) == ()
+        assert _normalize_validation_text("well-known") == "well known"
+        assert _normalize_validation_text("pages 10-\n20") == "pages 10 20"
+
+    def test_ordered_token_containment_tolerates_minor_edits_above_90pct(self):
+        from bibr.validation import abstract_suspicion_reasons
+
+        source = "One two three four five six seven eight nine ten eleven twelve."
+        # 11 / 12 = 91.7% >= 90%
+        abstract_ok = "One two three four five six seven eight nine ten edit twelve."
+        assert abstract_suspicion_reasons(abstract_ok, source_text=source) == ()
+
+        # 8 / 10 = 80% < 90%
+        abstract_bad = "One two three four five six seven eight wrong1 wrong2."
+        assert abstract_suspicion_reasons(abstract_bad, source_text=source) == ("ungrounded",)
+
+    def test_lcs_handles_leading_extra_token_without_greedy_misalignment(self):
+        from bibr.validation import abstract_suspicion_reasons
+
+        source = "two three four five six seven eight nine ten eleven and extra"
+        abstract = "extra two three four five six seven eight nine ten eleven"
+        # LCS matches 10/11 = 90.9% >= 90%; greedy scan would match "extra" at the end -> 1/11.
+        assert abstract_suspicion_reasons(abstract, source_text=source) == ()
+
+    def test_cjk_abstract_grounding(self):
+        from bibr.validation import abstract_suspicion_reasons
+
+        source = "本研究では日本の大学生を対象に認知課題の調査を実施した。"
+        assert (
+            abstract_suspicion_reasons(
+                "本研究では日本の大学生を対象に調査を実施した", source_text=source
+            )
+            == ()
+        )
+        assert abstract_suspicion_reasons("全く異なる無関係な文章です。", source_text=source) == (
+            "ungrounded",
+        )
+
+    def test_preserves_cross_boundary_length_and_share_reasons(self):
+        from bibr.validation import abstract_suspicion_reasons
+
+        outside = "This is a body sentence from outside the abstract."
+        abstract = "Invented text. " + ("x" * 2501) + f" {outside}"
+        reasons = abstract_suspicion_reasons(
+            abstract,
+            source_text="Grounded source abstract.",
+            outside_texts=[outside],
+            non_reference_prose="Short prose.",
+        )
+        assert reasons == (
+            "ungrounded",
+            "cross_boundary",
+            "length_gt_2500",
+            "non_reference_share_gt_20pct",
+        )

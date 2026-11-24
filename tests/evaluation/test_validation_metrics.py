@@ -1,6 +1,7 @@
 """Metric-definition regressions using synthetic titles, names, and DOI examples."""
 
 from evaluation.validation_metrics import (
+    _author_list_correct,
     abstract_ned,
     abstract_rouge_l,
     authors_family_f1,
@@ -180,3 +181,54 @@ class TestAuthorsFullnameTokenGuard:
         gold = [{"given": "John", "family": "Smith"}]
         ext = [{"given": "John Andrew", "family": "Smith"}]
         assert authors_fullname_f1(ext, gold) == 1.0
+
+
+class TestQuickWin5ValidationMetrics:
+    def test_abstract_rouge_l_unicode_and_cjk_tokenization(self):
+        # Punctuation and Latin NFD/NFC diacritics should not penalize ROUGE-L
+        assert abstract_rouge_l("Méthode, finale!", "Me\u0301thode finale") == 1.0
+        # CJK character-level tokens instead of single-string split()
+        score = abstract_rouge_l("日本語の要約", "日本語のテスト")
+        assert score is not None
+        assert 0.5 < score < 1.0
+        assert abstract_rouge_l("...", "Some gold text") == 0.0
+        assert abstract_rouge_l("Some text", "...") is None
+
+    def test_title_soft_match_nfd_nfc_latin_and_non_latin_marks(self):
+        assert title_soft_match("Me\u0301thode d'e\u0301valuation", "Méthode d'évaluation") == 1.0
+        assert title_soft_match("Me\u0301thode d'e\u0301valuation", "Methode d evaluation") == 1.0
+        assert (
+            title_soft_containment("Me\u0301thode d'e\u0301valuation", "Méthode d'évaluation")
+            == 0.0
+        )
+        # Japanese dakuten (combining U+3099) must match NFC voiced kana and NOT unvoiced kana
+        assert title_soft_match("か\u3099っこうの研究", "がっこうの研究") == 1.0
+        assert title_soft_match("かっこうの研究", "がっこうの研究") == 0.0
+        # Devanagari combining vowel signs stay intact
+        assert title_soft_match("हिंदी भाषा", "हिंदी भाषा") == 1.0
+
+    def test_author_list_correct_tolerates_full_given_names_rejects_garbage(self):
+        # Full given names for GT surnames should pass
+        assert _author_list_correct(
+            {"authors": "John Smith, Alice Jones"},
+            {"authors_list": ["Smith", "Jones"]},
+        )
+        # Concatenated title/journal/abstract garbage must fail
+        assert not _author_list_correct(
+            {
+                "authors": (
+                    "Smith, J., Deep Learning Models for Natural Language Processing Nature 2020"
+                )
+            },
+            {"authors": "Smith, J."},
+        )
+        # Hallucinated extra authors must fail
+        assert not _author_list_correct(
+            {"authors": "Smith, J., Brown, B., White, C., Black, D."},
+            {"authors": "Smith, J."},
+        )
+        # Repeated duplicate spam must fail
+        assert not _author_list_correct(
+            {"authors": "Smith, J., Smith, J., Smith, J."},
+            {"authors": "Smith, J."},
+        )

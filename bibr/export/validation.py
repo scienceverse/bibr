@@ -50,12 +50,38 @@ _APPENDIX_LETTER_RE = re.compile(r"^([A-Z])[\s.:]")
 _APPENDIX_WORD_RE = re.compile(r"^Appendix", re.IGNORECASE)
 
 # Statement anchors → the metadata field that should carry the parsed statement.
+# Keep phrases multi-word and high-precision so ordinary prose / single nouns
+# do not trigger false orphans.
 _STATEMENT_ANCHORS: tuple[tuple[str, str], ...] = (
     ("conflict of interest", "coi_statement"),
+    ("conflicts of interest", "coi_statement"),
+    ("competing interests", "coi_statement"),
+    ("declaration of competing interest", "coi_statement"),
+    ("declaration of conflicting interest", "coi_statement"),
+    ("declarations of interest", "coi_statement"),
+    ("conflit d'intérêt", "coi_statement"),
+    ("conflits d'intérêts", "coi_statement"),
+    ("interessenkonflikt", "coi_statement"),
+    ("conflicto de intereses", "coi_statement"),
+    ("conflictos de intereses", "coi_statement"),
     ("ethical approval", "ethics_statement"),
+    ("ethics approval", "ethics_statement"),
     ("informed consent", "ethics_statement"),
+    ("ethics statement", "ethics_statement"),
+    ("institutional review board statement", "ethics_statement"),
+    ("comité d'éthique", "ethics_statement"),
+    ("ethikkommission", "ethics_statement"),
     ("this work was supported by", "funding_statement"),
+    ("this study was supported by", "funding_statement"),
+    ("this research was supported by", "funding_statement"),
+    ("funding statement", "funding_statement"),
+    ("sources of funding", "funding_statement"),
+    ("supported by a grant", "funding_statement"),
+    ("finanzielle unterstützung", "funding_statement"),
     ("data are available", "data_availability"),
+    ("data availability statement", "data_availability"),
+    ("availability of data and materials", "data_availability"),
+    ("data and code availability", "data_availability"),
 )
 
 
@@ -138,15 +164,6 @@ def _check_author_blank(payload: dict) -> list[ValidationIssue]:
 def _check_author_outlier(payload: dict) -> list[ValidationIssue]:
     authors = [a for a in _as_list(payload, "author") if isinstance(a, dict)]
     n = len(authors)
-    if n > 64:
-        return [
-            ValidationIssue(
-                "VAL_AUTHOR_OUTLIER",
-                IssueSeverity.ERROR,
-                f"{n} authors exceeds the plausible maximum (64)",
-                count=n,
-            )
-        ]
     pairs = Counter(
         (
             _text(a.get("given")).casefold(),
@@ -155,15 +172,31 @@ def _check_author_outlier(payload: dict) -> list[ValidationIssue]:
         )
         for a in authors
     )
-    dupes = {p: c for p, c in pairs.items() if c > 2 and any(p)}
-    if dupes:
-        worst = max(dupes.values())
+    repeated = {p: c for p, c in pairs.items() if c >= 2 and any(p)}
+    if repeated:
+        dup_fraction = sum(repeated.values()) / n if n else 0.0
+        has_multi_pair_dupes = len(repeated) >= 2 and (n <= 64 or dup_fraction >= 0.15)
+        has_triple_dupes = any(c > 2 for c in repeated.values()) and (
+            n <= 15 or dup_fraction >= 0.15
+        )
+        if has_multi_pair_dupes or has_triple_dupes:
+            worst = max(repeated.values())
+            return [
+                ValidationIssue(
+                    "VAL_AUTHOR_OUTLIER",
+                    IssueSeverity.ERROR,
+                    f"{len(repeated)} repeated author name(s) detected (max {worst}x)",
+                    count=worst,
+                )
+            ]
+    if n > 64:
         return [
             ValidationIssue(
                 "VAL_AUTHOR_OUTLIER",
-                IssueSeverity.ERROR,
-                f"{len(dupes)} author name(s) repeated more than twice (max {worst}x)",
-                count=worst,
+                IssueSeverity.WARNING,
+                f"{n} authors exceeds the typical maximum (64)",
+                count=n,
+                blocking=False,
             )
         ]
     return []
@@ -751,31 +784,65 @@ def _check_ref_count_mismatch(payload: dict) -> list[ValidationIssue]:
     # A run that did not try to parse references (refs off, or --no-llm) has an
     # empty bib table by design; the field state says so, and the gap between a
     # references section and no bib rows is then not a finding.
-    fields = _as_dict(_as_dict(payload, "extraction"), "fields")
+    extraction = _as_dict(payload, "extraction")
+    fields = _as_dict(extraction, "fields")
     if _as_dict(fields, "bib").get("state") == "not_attempted":
         return []
     ref_ids = {
         s.get("section_id")
         for s in _as_list(payload, "section")
-        if isinstance(s, dict) and s.get("section_type") == "references"
+        if isinstance(s, dict)
+        and s.get("section_id") is not None
+        and s.get("section_type") == "references"
     }
     if not ref_ids:
         return []
-    ref_text = sum(
-        1
+    ref_rows = [
+        t
         for t in _as_list(payload, "text")
         if isinstance(t, dict) and t.get("section_id") in ref_ids
+    ]
+    ref_text = len(ref_rows)
+    ref_lines = sum(
+        sum(1 for ln in _text(t.get("text")).splitlines() if ln.strip()) for t in ref_rows
+    )
+    ref_yield = _as_dict(_as_dict(extraction, "diagnostics"), "reference_yield")
+    raw_starts = ref_yield.get("credible_source_starts")
+    credible_starts = (
+        raw_starts
+        if isinstance(raw_starts, int) and not isinstance(raw_starts, bool) and raw_starts >= 0
+        else None
     )
     bib_n = len(_as_list(payload, "bib"))
     # A floor avoids noise on tiny reference lists where one stray line skews
     # the ratio; the audit targets sharp count divergence, not off-by-one.
-    if ref_text >= 5 and ref_text > bib_n * 1.3:
+    if credible_starts is not None and credible_starts >= 5:
+        under_baseline = credible_starts
+        under_label = "credible reference starts"
+        over_baseline = credible_starts
+        over_label = "credible reference starts"
+    else:
+        under_baseline = ref_text
+        under_label = "reference-section text records"
+        over_baseline = ref_lines
+        over_label = "reference-section visual lines"
+    if under_baseline >= 5 and under_baseline > bib_n * 1.3:
         return [
             ValidationIssue(
                 "VAL_REF_COUNT_MISMATCH",
                 IssueSeverity.WARNING,
-                f"{ref_text} reference-section text records vs {bib_n} parsed bib entries",
-                count=ref_text,
+                f"{under_baseline} {under_label} vs {bib_n} parsed bib entries",
+                count=under_baseline,
+            )
+        ]
+    if over_baseline >= 5 and bib_n > over_baseline * 1.5:
+        return [
+            ValidationIssue(
+                "VAL_REF_COUNT_MISMATCH",
+                IssueSeverity.WARNING,
+                f"{bib_n} parsed bib entries vs {over_baseline} {over_label} (possible over-splitting)",
+                count=bib_n,
+                blocking=False,
             )
         ]
     return []
@@ -783,18 +850,38 @@ def _check_ref_count_mismatch(payload: dict) -> list[ValidationIssue]:
 
 def _check_statement_orphan(payload: dict) -> list[ValidationIssue]:
     metadata = _as_dict(payload, "metadata")
-    corpus = " ".join(
-        t.get("text", "")
-        for t in _as_list(payload, "text")
-        if isinstance(t, dict) and isinstance(t.get("text"), str)
-    ).casefold()
+    excluded_sids = {
+        s.get("section_id")
+        for s in _as_list(payload, "section")
+        if isinstance(s, dict)
+        and s.get("section_id") is not None
+        and s.get("section_type") in {"references", "endnote"}
+    }
+    corpus = (
+        unicodedata.normalize(
+            "NFC",
+            " ".join(
+                t.get("text", "")
+                for t in _as_list(payload, "text")
+                if isinstance(t, dict)
+                and isinstance(t.get("text"), str)
+                and t.get("section_id") not in excluded_sids
+            ),
+        )
+        .replace("\u2019", "'")
+        .replace("\u02bc", "'")
+        .casefold()
+    )
     if not corpus:
         return []
-    orphans = [
-        anchor
-        for anchor, field_name in _STATEMENT_ANCHORS
-        if anchor in corpus and not _text(metadata.get(field_name))
-    ]
+    orphans: list[str] = []
+    seen_fields: set[str] = set()
+    for anchor, field_name in _STATEMENT_ANCHORS:
+        if field_name in seen_fields or _text(metadata.get(field_name)):
+            continue
+        if anchor in corpus:
+            orphans.append(anchor)
+            seen_fields.add(field_name)
     if orphans:
         return [
             ValidationIssue(
@@ -805,6 +892,41 @@ def _check_statement_orphan(payload: dict) -> list[ValidationIssue]:
             )
         ]
     return []
+
+
+def _check_self_citation_disagreement(payload: dict) -> list[ValidationIssue]:
+    diagnostics = _as_dict(_as_dict(payload, "extraction"), "diagnostics")
+    self_citation = _as_dict(diagnostics, "self_citation")
+    if not self_citation:
+        return []
+    agreement = _as_dict(self_citation, "agreement")
+    if not agreement:
+        return []
+    disagreed = sorted(k for k, v in agreement.items() if isinstance(k, str) and v == "disagree")
+    if not disagreed:
+        return []
+    accepted = self_citation.get("accepted") is True
+    strong_identity_disagree = self_citation.get("cue") == "strong" and any(
+        field in disagreed for field in ("doi", "title")
+    )
+    if not (accepted or strong_identity_disagree):
+        return []
+    raw_tids = self_citation.get("text_ids")
+    evidence_ids = tuple(
+        f"text:{tid}"
+        for tid in (raw_tids if isinstance(raw_tids, list) else ())
+        if isinstance(tid, int) and not isinstance(tid, bool)
+    )
+    return [
+        ValidationIssue(
+            "VAL_SELF_CITATION_DISAGREEMENT",
+            IssueSeverity.WARNING,
+            f"printed self-citation disagrees with extracted metadata on: {', '.join(disagreed)}",
+            evidence_ids=evidence_ids,
+            count=len(disagreed),
+            blocking=False,
+        )
+    ]
 
 
 _CHECKS = (
@@ -827,6 +949,7 @@ _CHECKS = (
     _check_xref_low_coverage,
     _check_ref_count_mismatch,
     _check_statement_orphan,
+    _check_self_citation_disagreement,
 )
 
 

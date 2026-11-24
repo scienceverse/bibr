@@ -966,3 +966,288 @@ def test_duplicate_pk_clean_tables_are_silent():
     ]
     assert "VAL_DUPLICATE_PK" not in _codes(validate_export(p))
     assert "VAL_DANGLING_REF" not in _codes(validate_export(p))
+
+
+# ── Quick Win 5: VAL_AUTHOR_OUTLIER, VAL_STATEMENT_ORPHAN,
+#    bidirectional VAL_REF_COUNT_MISMATCH, VAL_SELF_CITATION_DISAGREEMENT ──
+
+
+def test_author_outlier_over_64_without_dupes_is_nonblocking_warning():
+    p = _base()
+    p["author"] = [{"given": f"Given{i}", "family": f"Family{i}"} for i in range(65)]
+    issues = [i for i in validate_export(p) if i.code == "VAL_AUTHOR_OUTLIER"]
+    assert len(issues) == 1
+    assert issues[0].severity == IssueSeverity.WARNING
+    assert issues[0].blocking is False
+    assert issues[0].count == 65
+
+
+def test_author_outlier_2x_full_list_duplication_is_error():
+    p = _base()
+    unique = [{"given": f"Given{i}", "family": f"Family{i}"} for i in range(5)]
+    p["author"] = unique + unique
+    issues = [i for i in validate_export(p) if i.code == "VAL_AUTHOR_OUTLIER"]
+    assert len(issues) == 1
+    assert issues[0].severity == IssueSeverity.ERROR
+    assert issues[0].count == 2
+
+
+def test_author_outlier_over_64_with_2x_duplication_is_error():
+    p = _base()
+    unique = [{"given": f"Given{i}", "family": f"Family{i}"} for i in range(35)]
+    p["author"] = unique + unique
+    issues = [i for i in validate_export(p) if i.code == "VAL_AUTHOR_OUTLIER"]
+    assert len(issues) == 1
+    assert issues[0].severity == IssueSeverity.ERROR
+
+
+def test_author_outlier_common_name_in_medium_or_large_team_not_flagged_as_dupes():
+    # 30 authors with 3 sharing a common name -> 10% < 15%, no VAL_AUTHOR_OUTLIER
+    p = _base()
+    p["author"] = [{"given": "J.", "family": "Wang"} for _ in range(3)] + [
+        {"given": f"G{i}", "family": f"F{i}"} for i in range(27)
+    ]
+    assert "VAL_AUTHOR_OUTLIER" not in _codes(validate_export(p))
+
+    # 80 authors with 3 sharing a common name -> warning for >64, NOT error for dupes
+    p80 = _base()
+    p80["author"] = [{"given": "J.", "family": "Wang"} for _ in range(3)] + [
+        {"given": f"G{i}", "family": f"F{i}"} for i in range(77)
+    ]
+    issues = [i for i in validate_export(p80) if i.code == "VAL_AUTHOR_OUTLIER"]
+    assert len(issues) == 1
+    assert issues[0].severity == IssueSeverity.WARNING
+
+
+def test_statement_orphan_excludes_references_and_endnote_sections():
+    p = _base()
+    p["section"].extend(
+        [
+            {
+                "section_id": 2,
+                "header": "References",
+                "section_type": "references",
+                "parent_section_id": None,
+            },
+            {
+                "section_id": 3,
+                "header": "Notes",
+                "section_type": "endnote",
+                "parent_section_id": None,
+            },
+        ]
+    )
+    p["text"].extend(
+        [
+            {
+                "text_id": 2,
+                "section_id": 2,
+                "text": "Smith A. Conflict of interest and ethical approval in clinical trials. 2020.",
+            },
+            {
+                "text_id": 3,
+                "section_id": 3,
+                "text": "See data are available in Smith et al.",
+            },
+        ]
+    )
+    p["metadata"]["coi_statement"] = None
+    p["metadata"]["ethics_statement"] = None
+    p["metadata"]["data_availability"] = None
+    assert "VAL_STATEMENT_ORPHAN" not in _codes(validate_export(p))
+
+
+@pytest.mark.parametrize(
+    ("text", "field_name"),
+    [
+        ("Competing interests: The authors declare none.", "coi_statement"),
+        ("Conflit d'intérêt : aucun.", "coi_statement"),
+        ("Conflit d\u2019intérêt : aucun.", "coi_statement"),
+        ("Conflits d\u2019intérêts : néant.", "coi_statement"),
+        ("Interessenkonflikt: Keine.", "coi_statement"),
+        ("Funding statement: Supported by grant XYZ.", "funding_statement"),
+        ("Data availability statement: Available upon request.", "data_availability"),
+        ("Ethics approval was granted by the institutional review board.", "ethics_statement"),
+        ("Avis du comité d\u2019éthique favorable.", "ethics_statement"),
+        ("Comite\u0301 d\u02bce\u0301thique : approuvé.", "ethics_statement"),
+    ],
+)
+def test_statement_orphan_detects_variant_and_multilingual_anchors(text, field_name):
+    p = _base()
+    p["text"].append({"text_id": 2, "section_id": 1, "text": text})
+    p["metadata"][field_name] = None
+    assert "VAL_STATEMENT_ORPHAN" in _codes(validate_export(p))
+
+
+def test_statement_orphan_ignores_generic_single_words():
+    p = _base()
+    p["text"].append(
+        {
+            "text_id": 2,
+            "section_id": 1,
+            "text": "We discuss ethics, funding, and data in modern research.",
+        }
+    )
+    p["metadata"]["ethics_statement"] = None
+    p["metadata"]["funding_statement"] = None
+    p["metadata"]["data_availability"] = None
+    assert "VAL_STATEMENT_ORPHAN" not in _codes(validate_export(p))
+
+
+def test_ref_count_mismatch_detects_oversplitting_via_visual_lines():
+    p = _base()
+    p["section"] = [
+        {
+            "section_id": 1,
+            "header": "References",
+            "section_type": "references",
+            "parent_section_id": None,
+        }
+    ]
+    p["text"] = [{"text_id": i, "section_id": 1, "text": f"ref {i}"} for i in range(10)]
+    p["bib"] = [{"bib_id": i, "text_id": None} for i in range(20)]
+    issues = [i for i in validate_export(p) if i.code == "VAL_REF_COUNT_MISMATCH"]
+    assert len(issues) == 1
+    assert issues[0].severity == IssueSeverity.WARNING
+    assert issues[0].blocking is False
+
+
+def test_ref_count_mismatch_does_not_false_fire_on_multi_entry_blocks():
+    p = _base()
+    p["section"] = [
+        {
+            "section_id": 1,
+            "header": "References",
+            "section_type": "references",
+            "parent_section_id": None,
+        }
+    ]
+    # 6 multi-entry layout blocks (needs_segmentation=False style), 10 lines each = 60 visual lines
+    p["text"] = [
+        {
+            "text_id": block_id,
+            "section_id": 1,
+            "text": "\n".join(f"[{block_id * 10 + j}] Author. Title. 2020." for j in range(10)),
+        }
+        for block_id in range(6)
+    ]
+    p["bib"] = [{"bib_id": i, "text_id": None} for i in range(60)]
+    assert "VAL_REF_COUNT_MISMATCH" not in _codes(validate_export(p))
+
+
+def test_ref_count_mismatch_uses_credible_source_starts_both_directions():
+    p = _base()
+    p["section"] = [
+        {
+            "section_id": 1,
+            "header": "References",
+            "section_type": "references",
+            "parent_section_id": None,
+        }
+    ]
+    # Single block with 30 visual lines (e.g. 10 3-line refs)
+    p["text"] = [
+        {
+            "text_id": 1,
+            "section_id": 1,
+            "text": "\n".join(f"line {i}" for i in range(30)),
+        }
+    ]
+    p["extraction"] = {"diagnostics": {"reference_yield": {"credible_source_starts": 10}}}
+    # Over-splitting: 20 parsed entries > 10 * 1.5
+    p["bib"] = [{"bib_id": i, "text_id": 1} for i in range(20)]
+    assert "VAL_REF_COUNT_MISMATCH" in _codes(validate_export(p))
+
+    # Under-extraction: 5 parsed entries, 10 > 5 * 1.3
+    p["bib"] = [{"bib_id": i, "text_id": 1} for i in range(5)]
+    assert "VAL_REF_COUNT_MISMATCH" in _codes(validate_export(p))
+
+    # Balanced: 10 parsed entries vs 10 credible starts
+    p["bib"] = [{"bib_id": i, "text_id": 1} for i in range(10)]
+    assert "VAL_REF_COUNT_MISMATCH" not in _codes(validate_export(p))
+
+
+def test_ref_count_mismatch_oversplit_suppressed_when_not_attempted():
+    p = _base()
+    p["section"] = [
+        {
+            "section_id": 1,
+            "header": "References",
+            "section_type": "references",
+            "parent_section_id": None,
+        }
+    ]
+    p["text"] = [{"text_id": i, "section_id": 1, "text": f"ref {i}"} for i in range(6)]
+    p["bib"] = [{"bib_id": i, "text_id": None} for i in range(20)]
+    p["extraction"] = {"fields": {"bib": {"state": "not_attempted"}}}
+    assert "VAL_REF_COUNT_MISMATCH" not in _codes(validate_export(p))
+
+
+def test_self_citation_disagreement_accepted_emits_warning_with_evidence():
+    p = _base()
+    p["extraction"] = {
+        "diagnostics": {
+            "self_citation": {
+                "text_ids": [4, 5],
+                "cue": "strong",
+                "check": "doi_match",
+                "accepted": True,
+                "filled": [],
+                "agreement": {"doi": "agree", "year": "disagree", "volume": "disagree"},
+            }
+        }
+    }
+    issues = [i for i in validate_export(p) if i.code == "VAL_SELF_CITATION_DISAGREEMENT"]
+    assert len(issues) == 1
+    assert issues[0].severity == IssueSeverity.WARNING
+    assert issues[0].blocking is False
+    assert issues[0].count == 2
+    assert issues[0].evidence_ids == ("text:4", "text:5")
+    assert "volume" in issues[0].message
+    assert "year" in issues[0].message
+
+
+def test_self_citation_disagreement_strong_cue_doi_or_title_mismatch_emits_warning():
+    p = _base()
+    p["extraction"] = {
+        "diagnostics": {
+            "self_citation": {
+                "text_ids": [7],
+                "cue": "strong",
+                "check": "title_mismatch",
+                "accepted": False,
+                "filled": [],
+                "agreement": {"title": "disagree"},
+            }
+        }
+    }
+    issues = [i for i in validate_export(p) if i.code == "VAL_SELF_CITATION_DISAGREEMENT"]
+    assert len(issues) == 1
+    assert issues[0].evidence_ids == ("text:7",)
+
+
+def test_self_citation_disagreement_weak_unaccepted_or_all_agree_is_silent():
+    p = _base()
+    p["extraction"] = {
+        "diagnostics": {
+            "self_citation": {
+                "text_ids": [7],
+                "cue": "weak",
+                "check": "doi_mismatch",
+                "accepted": False,
+                "filled": [],
+                "agreement": {"doi": "disagree"},
+            }
+        }
+    }
+    assert "VAL_SELF_CITATION_DISAGREEMENT" not in _codes(validate_export(p))
+
+    p["extraction"]["diagnostics"]["self_citation"] = {
+        "text_ids": [7],
+        "cue": "strong",
+        "check": "doi_match",
+        "accepted": True,
+        "filled": [],
+        "agreement": {"doi": "agree", "title": "agree"},
+    }
+    assert "VAL_SELF_CITATION_DISAGREEMENT" not in _codes(validate_export(p))

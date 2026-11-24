@@ -9,6 +9,7 @@ matching) and OmniDocBench (Normalized Edit Distance) best practices.
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from collections import Counter
@@ -28,10 +29,71 @@ def _normalize_unicode(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
-def _strip_punctuation(text: str) -> str:
-    """Remove punctuation and collapse whitespace."""
-    text = re.sub(r"[^\w\s]", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+# Scripts written without inter-word spaces (Han, hiragana/katakana, Thai).
+# str.split() returns a single token for these however long the string is, so a
+# word-count gate can never fire for them.
+_SCRIPTIO_CONTINUA_RE = re.compile("[぀-ヿ㐀-䶿一-鿿豈-﫿฀-๿]")
+_CONTINUA_CLASS = _SCRIPTIO_CONTINUA_RE.pattern
+_CONTINUA_PIECE_RE = re.compile(rf"{_CONTINUA_CLASS}|(?:(?!{_CONTINUA_CLASS}).)+")
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_latin(char: str) -> bool:
+    return unicodedata.name(char, "").startswith("LATIN ")
+
+
+def _word_text(text: str) -> str:
+    r"""Casefolded NFKD text with every non-word character replaced by a space.
+
+    Word characters are those ``[\W_]`` does not match: letters and digits in
+    every script. Combining marks on Latin letters (and on anything that is not
+    a letter) are dropped, so "Méthode" reads "methode"; marks on letters of
+    other scripts stay in their word, since ``\W`` would otherwise split a
+    Devanagari word at every vowel sign. NFC then recomposes what is left.
+    """
+    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", text).casefold())
+    out: list[str] = []
+    keep_marks = False
+    for char in decomposed:
+        if char < "\x80":
+            keep_marks = False
+            out.append(char if char.isalnum() else " ")
+        elif unicodedata.category(char)[0] == "M":
+            if keep_marks:
+                out.append(char)
+        elif char.isalnum():
+            keep_marks = char.isalpha() and not _is_latin(char)
+            out.append(char)
+        else:
+            keep_marks = False
+            out.append(" ")
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def tokenize(text: str) -> list[str]:
+    r"""Casefold -> NFKD -> split on ``[\W_]+`` -> drop empties.
+
+    Letters survive in every script ("Straße" is one token, "strasse"), and
+    diacritics on Latin letters are stripped. Scripts written without spaces
+    between words (Han, kana, Thai) give one token per character, so recall on
+    them measures their text rather than the digits around it. Numbers are kept
+    (content); no stopword removal (we measure true coverage). Prediction and
+    reference go through the SAME tokenizer.
+    """
+    if not text:
+        return []
+    tokens: list[str] = []
+    for word in _word_text(text).split():
+        if _SCRIPTIO_CONTINUA_RE.search(word):
+            tokens.extend(_CONTINUA_PIECE_RE.findall(word))
+        else:
+            tokens.append(word)
+    return tokens
+
+
+def _normalize_soft_title(text: str) -> str:
+    """Normalize a title with Latin-safe diacritic folding and punctuation stripped."""
+    return " ".join(_word_text(text).split())
 
 
 # ---------------------------------------------------------------------------
@@ -166,26 +228,32 @@ def title_similarity(extracted: str, ground_truth: str) -> float | None:
 _MIN_CONTAINMENT_LENGTH_RATIO = 0.7
 
 
+def _strip_punctuation(text: str) -> str:
+    """Remove punctuation and collapse whitespace."""
+    text = re.sub(r"[^\w\s]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def title_soft_match(extracted: str, ground_truth: str) -> float | None:
     """1.0 if titles match after stripping punctuation and normalizing whitespace.
 
     Follows GROBID's "soft" matching mode: ignores punctuation, extra whitespace,
-    and case differences.  Also returns 1.0 when the shorter title is a
-    word-aligned prefix of the longer one *and* retains at least
-    ``_MIN_CONTAINMENT_LENGTH_RATIO`` of it — a tolerance for a trailing-word
-    difference, not for a dropped subtitle. The rule was originally written for
-    Crossref's SAGE-style title/subtitle split (GT truncated at the colon); gold
-    is now PDF-verbatim and Crossref-depolluted, so with the sides symmetric the
-    only thing it can still forgive is bibr truncating its own output. The
-    shorter side must also be substantial enough not to match coincidentally
-    (see ``_containment_eligible``).
+    Latin diacritic differences, and case differences.  Also returns 1.0 when
+    the shorter title is a word-aligned prefix of the longer one *and* retains
+    at least ``_MIN_CONTAINMENT_LENGTH_RATIO`` of it — a tolerance for a
+    trailing-word difference, not for a dropped subtitle. The rule was
+    originally written for Crossref's SAGE-style title/subtitle split (GT
+    truncated at the colon); gold is now PDF-verbatim and Crossref-depolluted,
+    so with the sides symmetric the only thing it can still forgive is bibr
+    truncating its own output. The shorter side must also be substantial enough
+    not to match coincidentally (see ``_containment_eligible``).
 
     None when the ground truth has no title.
     """
     if not ground_truth.strip():
         return None
-    e = _strip_punctuation(extracted.lower())
-    g = _strip_punctuation(ground_truth.lower())
+    e = _normalize_soft_title(extracted)
+    g = _normalize_soft_title(ground_truth)
     if e == g:
         return 1.0
     return 1.0 if _is_containment_match(e, g) else 0.0
@@ -200,8 +268,8 @@ def title_soft_containment(extracted: str, ground_truth: str) -> float | None:
     """
     if not ground_truth.strip():
         return None
-    e = _strip_punctuation(extracted.lower())
-    g = _strip_punctuation(ground_truth.lower())
+    e = _normalize_soft_title(extracted)
+    g = _normalize_soft_title(ground_truth)
     if e == g:
         return 0.0
     return 1.0 if _is_containment_match(e, g) else 0.0
@@ -216,11 +284,6 @@ def _is_containment_match(e: str, g: str) -> bool:
         return False
     return long.startswith(short) and (len(long) == len(short) or long[len(short)] == " ")
 
-
-# Scripts written without inter-word spaces (Han, hiragana/katakana, Thai).
-# str.split() returns a single token for these however long the string is, so a
-# word-count gate can never fire for them.
-_SCRIPTIO_CONTINUA_RE = re.compile("[぀-ヿ㐀-䶿一-鿿豈-﫿฀-๿]")
 
 # Character floor standing in for "at least two words" where words are not
 # space-delimited. Two Latin words run ~10 characters; 6 CJK characters is
@@ -272,12 +335,12 @@ def doi_match(extracted: str, ground_truth: str) -> float | None:
 
 
 def abstract_rouge_l(extracted: str, ground_truth: str) -> float | None:
-    """ROUGE-L F1 score between abstracts (0-1). Uses whitespace tokenization + LCS.
+    """ROUGE-L F1 score between abstracts (0-1). Uses Unicode-aware tokenization + LCS.
 
     None when the ground truth has no abstract.
     """
-    ext_tokens = extracted.lower().split()
-    gt_tokens = ground_truth.lower().split()
+    ext_tokens = tokenize(extracted)
+    gt_tokens = tokenize(ground_truth)
 
     if not gt_tokens:
         return None
@@ -579,10 +642,11 @@ def _ref_surname_tokens(ref: dict) -> list[str]:
 
 
 def _author_list_correct(ext_ref: dict, gt_ref: dict) -> bool:
-    """True when every gold surname is (fuzzily) present in the extraction.
+    """True when every gold surname is recalled and extraction tokens are bounded.
 
-    Recall over gold surnames: extra extraction tokens (full given names from
-    structured sources) never hurt; a dropped author fails the pair.
+    Recall over gold surnames, paired with a 1-to-1 precision floor (>= 0.5)
+    so full given names for gold surnames are tolerated while concatenated
+    garbage, duplicated names, or hallucinated extra authors fail.
     """
     gt_tokens = _ref_surname_tokens(gt_ref)
     ext_tokens = _ref_surname_tokens(ext_ref)
@@ -593,7 +657,14 @@ def _author_list_correct(ext_ref: dict, gt_ref: dict) -> bool:
     for gt_tok in gt_tokens:
         if not any(JaroWinkler.normalized_similarity(gt_tok, et) >= 0.9 for et in ext_tokens):
             return False
-    return True
+    pairs = [
+        (sim, gi, ei)
+        for gi, gt_tok in enumerate(gt_tokens)
+        for ei, et in enumerate(ext_tokens)
+        if (sim := JaroWinkler.normalized_similarity(gt_tok, et)) >= 0.9
+    ]
+    tp = _greedy_match_count(pairs)
+    return tp / len(ext_tokens) >= 0.5
 
 
 def _get_ref_container(ref: dict) -> str:
