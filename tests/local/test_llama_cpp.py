@@ -1676,7 +1676,7 @@ _PINNED_Q8_0 = "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0"
 # Where tests/conftest.py's stub puts the pinned build.
 _PINNED_Q8_0_FILE = (
     "/nonexistent-hf-cache/models--scienceverse--bibr-extract-qwen35-4b-GGUF/snapshots/"
-    "0aa228e8c908512ad5e5e13fa55e7e7d3180c7d3/bibr-extract-qwen35-4b-Q8_0.gguf"
+    "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b/bibr-extract-qwen35-4b-Q8_0.gguf"
 )
 
 
