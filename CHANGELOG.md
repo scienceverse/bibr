@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- bibr's 4B extraction student is now the revision retrained from its base model
+  on about 10,400 front-matter rows labelled from the JATS XML of 5,501 PubMed
+  Central papers, from each repository's `front-rows-v1` branch: bf16
+  `06651e93`, W4A16 `9c4d7ba2`, GGUF `7c51c0de` and MLX 8-bit `f4836df6`. With
+  bibr starting it on 1,226 papers (scorer v7, an RTX 5090), its pass rate is
+  0.920 against 0.901 for the previous revision (`9199424d`), +2.0 points [+1.0,
+  +3.0]; affiliations score 0.907 against 0.893, the corresponding author 0.807
+  against 0.505 and exact author names 0.973 against 0.961, and no scored field
+  is lower. Two more papers come back with no front matter (11 against 9), and
+  an issue number is given for 258 papers against 268. The W4A16, GGUF Q8_0 and
+  GGUF Q4_K_M builds are each within half a point of the bf16 build's pass rate
+  on the same papers (W4A16 +0.0 points on the 1,226 papers, GGUF Q8_0 +0.0 and
+  Q4_K_M +0.4 on 550 of them), inside the −4 point rule. This revision was not
+  trained on pointer answers: with `LLM_POINTER_OUTPUTS=true` bibr falls back to
+  the verbatim authors call on 296 of 300 benchmark papers, so the flag, still
+  off by default, only adds calls. `pointer-v1` keeps the previous revision's
+  builds; the configuration guide shows how to run them. See [how the current 4B
+  was scored](docs/guides/extraction-models.md#how-the-current-4b-was-scored).
+
 - On a CPU the sentence splitter now splits each text in a call of its own
   (new setting `SEGMENTER_CPU_SUB_BATCH_SIZE`, default 1). wtpsplit pads every
   text of a call to the longest text in it, and on a CPU the padding costs more

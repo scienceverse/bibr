@@ -8,21 +8,25 @@ JSON. It does not parse references (see the
 `bibr setup` picks one of three recommended models for you, based on what your
 machine can run:
 
-| Scenario | Recommended model | Needs | Passes /252 |
+| Scenario | Recommended model | Needs | How it scores |
 |---|---|---|---|
-| Linux, NVIDIA GPU (Ampere or newer) with 20 GB or more | **bibr extract 4B**, Qwen3.5-4B fine-tuned for bibr (`scienceverse/bibr-extract-qwen35-4b`) | vLLM, 12.75 GiB free to start | 218; the previous revision 217 on the same machine, +0.4 points [−0.8, +2.0] |
-| Linux, NVIDIA GPU (Ampere or newer) with 10–19 GB | **bibr extract 4B W4A16**, the same model with 4-bit weights (`scienceverse/bibr-extract-qwen35-4b-W4A16`) | vLLM, 7.75 GiB free to start | 218, level with the bf16 4B on the same machine: +0.0 points [−1.6, +1.6] |
-| Linux, NVIDIA GPU with 5–9 GB or older than Ampere, or Windows; also 10–11 GB when setup finds a CUDA build of llama.cpp ([below](#on-10-and-11-gb-cards)) | **bibr extract 4B GGUF**, the same model for llama.cpp (`scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0` from 7 GB, `:Q4_K_M` below) | llama.cpp, which you install; GLM-OCR runs on it too | Q8_0 218, +0.0 points [−1.2, +1.2] against the bf16 4B; Q4_K_M 217, −0.4 [−2.0, +0.8]; both on the same OCR as the rows above. With GLM-OCR, the previous revision was checked on 100 papers (Q8_0) and 48 (Q4_K_M) only |
-| No suitable GPU, or you prefer a hosted model | **Claude Haiku 5.5** (`claude-haiku-5-5`) | an Anthropic API key, about $0.004 a paper | 221, −0.8 points [−2.4, +0.8] against Qwen3.8-27B's 223 |
+| Linux, NVIDIA GPU (Ampere or newer) with 20 GB or more | **bibr extract 4B**, Qwen3.5-4B fine-tuned for bibr (`scienceverse/bibr-extract-qwen35-4b`) | vLLM, 12.75 GiB free to start | pass rate 0.920 on 1,226 papers, against 0.901 for the previous revision on the same machine: +2.0 points [+1.0, +3.0]; affiliations, the corresponding author and author names better, no field lower ([below](#how-the-current-4b-was-scored)) |
+| Linux, NVIDIA GPU (Ampere or newer) with 10–19 GB | **bibr extract 4B W4A16**, the same model with 4-bit weights (`scienceverse/bibr-extract-qwen35-4b-W4A16`) | vLLM, 7.75 GiB free to start | pass rate 0.920 on the same 1,226 papers, level with the bf16 4B's 0.920: +0.0 points [−0.4, +0.4] |
+| Linux, NVIDIA GPU with 5–9 GB or older than Ampere, or Windows; also 10–11 GB when setup finds a CUDA build of llama.cpp ([below](#on-10-and-11-gb-cards)) | **bibr extract 4B GGUF**, the same model for llama.cpp (`scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0` from 7 GB, `:Q4_K_M` below) | llama.cpp, which you install; GLM-OCR runs on it too | pass rate on 550 of those papers, against the bf16 4B's 0.947: Q8_0 0.947, +0.0 points [−0.5, +0.5]; Q4_K_M 0.951, +0.4 [+0.0, +0.9]; both on the same OCR as the rows above. With GLM-OCR only an earlier revision was checked, on 100 papers (Q8_0) and 48 (Q4_K_M) |
+| No suitable GPU, or you prefer a hosted model | **Claude Haiku 5.5** (`claude-haiku-5-5`) | an Anthropic API key, about $0.004 a paper | 221 of 252 in the October comparison below, −0.8 points [−2.4, +0.8] against Qwen3.8-27B's 223 (another harness and scorer than the rows above) |
 
-The 4B's scores are from bibr commit e491ed64 on an RTX 5090, with OCR replayed
-from cache and pointer answers off (see
-[below](#pointer-answers-llm_pointer_outputs)); each build is paired paper by
-paper with the bf16 build of the same revision, and the bf16 build with the
-previous revision of the 4B (`6ab47a4e`). Haiku's score is from
-[the comparison below](#how-close-small-models-get-to-a-large-one). The current
-4B has not been run against Qwen3.8-27B; its previous revision passed 216,
-−2.8 points [−5.2, −0.8], in that comparison.
+The 4B's scores are from bibr main (`439d97da`) on an RTX 5090, with bibr
+starting each build itself, OCR replayed from one cache and pointer answers off
+(see [below](#pointer-answers-llm_pointer_outputs)), scored with the benchmark
+scorer (version 7). A paper passes when it did not come back empty and its
+title, DOI, author names and references clear the scorer's floors. Each build
+is paired paper by paper with the bf16 build of the same revision, and the bf16
+build with the previous revision of the 4B (`9199424d`); see
+[how the current 4B was scored](#how-the-current-4b-was-scored). Haiku's score
+is from [the comparison below](#how-close-small-models-get-to-a-large-one),
+whose harness and scorer are older, so it does not compare with the 4B's. The
+4B's last two revisions have not been run against Qwen3.8-27B; the one before
+them (`6ab47a4e`) passed 216, −2.8 points [−5.2, −0.8], in that comparison.
 
 The memory is what must be free on the card each time bibr starts the model
 (see [local model runtime](model-runtime.md#how-the-shares-are-sized) for how
@@ -126,19 +130,21 @@ Apple Silicon runs the 4B, or the 2B on a Mac with less memory, through MLX:
 | MLX (Apple Silicon) | 4B 8-bit, 2B 8-bit (`scienceverse/bibr-extract-qwen35-4b-mlx-8bit`, `-2b-mlx-8bit`) | from 6 GB down to 3 GB of memory |
 
 The quantized builds are made from the same merged weights. Each 4B build
-was paired paper by paper with the 4B's bf16 build (218/252) on the same 252
-papers, at bibr commit e491ed64 on an RTX 5090, one run each:
+was paired paper by paper with the 4B's bf16 build, at bibr main `439d97da` on
+an RTX 5090, bibr starting each build itself, one run each. The W4A16 build ran
+on all 1,226 papers; the FP8 and llama.cpp builds (llama.cpp serves one request
+at a time or two) on 550 of them: the 300 born-digital benchmark papers and the
+250 development papers of gate192 and ci60, the sets of the earlier harness.
 
-| 4B build | Runtime | Passes /252 | vs bf16, points |
-|---|---|---|---|
-| bf16 | vLLM 0.31 | 218 | — |
-| W4A16 | vLLM 0.31 | 218 | +0.0 [−1.6, +1.6] |
-| FP8-Dynamic (not offered by setup) | vLLM 0.31 | 219 | +0.4 [−0.8, +1.6] |
-| GGUF Q8_0 | llama.cpp b11783 | 218 | +0.0 [−1.2, +1.2] |
-| GGUF Q4_K_M | llama.cpp b11783 | 217 | −0.4 [−2.0, +0.8] |
+| 4B build | Runtime | Papers | Pass rate | bf16 on the same papers | vs bf16, points |
+|---|---|---|---|---|---|
+| bf16 | vLLM 0.32 | 1,226 | 0.920 | — | — |
+| W4A16 | vLLM 0.32 | 1,226 | 0.920 | 0.920 | +0.0 [−0.4, +0.4] |
+| FP8-Dynamic (not offered by setup) | vLLM 0.32 | 550 | 0.945 | 0.947 | −0.2 [−0.9, +0.4] |
+| GGUF Q8_0 | llama.cpp b11783 | 550 | 0.947 | 0.947 | +0.0 [−0.5, +0.5] |
+| GGUF Q4_K_M | llama.cpp b11783 | 550 | 0.951 | 0.947 | +0.4 [+0.0, +0.9] |
 
-Each build stays within the −4 point rule of the bf16 build. On the same
-machine the previous revision's Q8_0 passed 217. The 2B's builds were scored
+Each build stays within the −4 point rule of the bf16 build, and none is more than half a point from it. The 2B's builds were scored
 only in the evaluation below: served by llama.cpp, its Q8_0 passes 209 and its
 Q4_K_M 204 (bf16 on vLLM: 207). These are single runs, and the differences
 from bf16 have not been tested.
@@ -153,9 +159,9 @@ llama.cpp.
 `bibr setup --advanced` offers the 4B Q8_0 build on llama.cpp on larger cards
 as well, but it may run out of memory while PaddleOCR-VL and extraction share
 the card. The 4B's 216/252 and its
-difference from Qwen3.8-27B belong to its previous revision and come from the
+difference from Qwen3.8-27B belong to an earlier revision (`6ab47a4e`) and come from the
 reference run, which served the fine-tune as an unmerged LoRA on another GPU.
-The MLX builds have only been smoke-tested, so setup marks them experimental. There
+The MLX builds have not been scored (the current one was checked structurally only: its conversion reproduces the previous build byte for byte, and its dequantized weights match the bf16 source; the earlier ones were smoke-tested on one prompt), so setup marks them experimental. There
 are no 4-bit MLX builds: in their smoke tests the 4B's duplicated a funding
 entry and the 2B's returned award IDs as numbers.
 
@@ -182,22 +188,86 @@ Run `bibr setup --advanced` to choose another model, or set `LLM_LOCAL_MODEL`
 
 bibr pins each 4B build to a commit on the Hugging Face Hub, so an update to a
 repository does not change what a bibr version runs. The current builds are on
-each repository's `pointer-v1` branch; `main` still holds the previous
-revision's builds.
+each repository's `front-rows-v1` branch; `pointer-v1` holds the previous
+revision's builds (bf16 `9199424d`) and `main` the ones before (`6ab47a4e`).
 
 | 4B build | Revision bibr uses | How bibr gets it |
 |---|---|---|
-| bf16 | [`9199424d`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/9199424d4bd200feb247e26e4a860b63da73cbaf) | vLLM downloads it (`--revision`) |
-| W4A16 | [`a32f2048`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-W4A16/tree/a32f20485181574d849cfb32f8eac1f266c4143d) | vLLM downloads it (`--revision`) |
-| GGUF Q8_0, Q4_K_M | [`0aa228e8`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-GGUF/tree/0aa228e8c908512ad5e5e13fa55e7e7d3180c7d3) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
-| MLX 8-bit | [`432b8cd8`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-mlx-8bit/tree/432b8cd80ea920919ef26c48401473c6d8c8a3e1) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
-| FP8-Dynamic | [`101d1ee1`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-FP8-Dynamic/tree/101d1ee1d449195f6882019b0fd2aa4328ed8bef) | not in bibr's registry; see [local model runtime](model-runtime.md#pinned-model-revisions) |
+| bf16 | [`06651e93`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/06651e932b939cbe57b8a84c74b42249d6cc6469) | vLLM downloads it (`--revision`) |
+| W4A16 | [`9c4d7ba2`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-W4A16/tree/9c4d7ba23cda4f3c98f226ee70778d5fc413315a) | vLLM downloads it (`--revision`) |
+| GGUF Q8_0, Q4_K_M | [`7c51c0de`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-GGUF/tree/7c51c0dea14a64a17ed0731cd673aca39e0b8d5b) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
+| MLX 8-bit | [`f4836df6`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-mlx-8bit/tree/f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
+| FP8-Dynamic | [`df315f29`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-FP8-Dynamic/tree/df315f29f04464cf3ce0a8331c285e30a1ad6e85) | not in bibr's registry; see [local model runtime](model-runtime.md#pinned-model-revisions) |
 
 llama.cpp (`-hf`) and the MLX servers always download a repository's `main`,
 which is why bibr downloads those builds itself. Once a build is in the cache,
 it starts without the Hub, so offline runs work.
 [Local model runtime](model-runtime.md#pinned-model-revisions) shows how to run
 the previous revision.
+
+### How the current 4B was scored
+
+The current revision (`front-rows-v1`, bf16 `06651e93`, 29 November 2026) was
+trained from Qwen3.5-4B again, on far more front-matter examples than the
+previous one: about 10,400 title/keywords and authors rows from 5,501 CC BY or
+CC0 papers from PubMed Central, labelled from the publishers' JATS XML and given
+the inputs bibr's pipeline sends, plus the earlier teacher answers for all nine
+of bibr's tasks. Its [model card](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/front-rows-v1)
+has the details.
+
+It was compared with the previous revision (`9199424d`) on 1,226 papers,
+everything else equal: the 300 born-digital papers of bibr's public benchmark
+and its 90 simulated scans, 536 development papers (mostly from outside PubMed
+Central), and 300 PubMed Central papers drawn for checks like this one. None of
+them is in the training rows. A difference counts when its 95% interval (paired
+bootstrap over papers) excludes zero and it is at least half a point. With
+bibr starting each model itself on an RTX 5090 (bibr main `439d97da`, MTP on,
+the OCR read from one cache):
+
+| Field (1,226 papers) | Papers scored | Previous `9199424d` | Current | Difference [95% interval] |
+|---|---|---|---|---|
+| pass rate | 1,226 | 0.901 | 0.920 | +0.020 [+0.010, +0.030] |
+| affiliations (similarity) | 676 | 0.893 | 0.907 | +0.013 [+0.004, +0.023] |
+| corresponding author | 643 | 0.505 | 0.807 | +0.302 [+0.266, +0.341] |
+| author names, exact | 1,215 | 0.961 | 0.973 | +0.012 [+0.006, +0.018] |
+| e-mail addresses | 143 | 0.477 | 0.512 | +0.035 [+0.007, +0.070] |
+| title | 1,215 | 0.969 | 0.972 | +0.003 [−0.004, +0.011] |
+| abstract (ROUGE-L) | 1,166 | 0.963 | 0.963 | +0.001 [−0.005, +0.006] |
+| keywords | 490 | 0.951 | 0.951 | +0.000 [−0.007, +0.008] |
+
+- No field counts as a loss in any of the four groups, the reference fields
+  included. On the benchmark's 300 born-digital papers the pass rate is 0.977
+  for the previous revision and 0.990 for the current one.
+- On main the corresponding author is often missing with either revision. With
+  the ORCID iD and corresponding-author fix that is not merged yet (pull request
+  292), and the models served by vLLM outside bibr with the registry's flags,
+  the current revision found the corresponding author in 0.911 of papers
+  against 0.835, affiliations scored 0.914 against 0.899 and the pass rate
+  0.918 against 0.907 [+0.002, +0.021]. On 300 further PubMed Central papers,
+  run once in that setup: affiliations 0.927 against 0.913, the corresponding
+  author 0.860 against 0.804, no field lower.
+
+What does not hold, or was not measured:
+
+- 11 of the 1,226 papers come back with no front matter, against 9 for the
+  previous revision. Two of the extra ones are a Spanish and a Ukrainian paper
+  whose section labels leave no front matter for the next call.
+- An issue number is given for 258 of the 1,226 papers against 268 (on the 300
+  PubMed Central papers, 33 against 41). The gold has no issue numbers, so
+  whether the missing ones were right is not known. Journal names and dates are
+  given more often (a journal for 588 papers against 554).
+- On the benchmark, the share of authors given an affiliation is 0.967
+  against 0.975 (12 papers with none against 9), while affiliation accuracy
+  there is not lower.
+- Affiliation correctness outside PubMed Central is not measured: every
+  training paper is from PMC, and the development sets have no affiliation gold
+  (the share of authors with an affiliation there is 0.915 against 0.912).
+  Nor is the correctness of journal, volume, issue, pages, publisher and date,
+  for which there is no gold.
+- MTP accepts slightly fewer drafted tokens with the current revision (0.960
+  against 0.975, 3.83 tokens a step against 3.89), and the current revision
+  writes about 7% fewer tokens; a batch took about as long (the first passes
+  over all sets 2,620 s against 2,723 s).
 
 ### Pointer answers (`LLM_POINTER_OUTPUTS`)
 
@@ -210,15 +280,23 @@ answer is cut off or does not parse, bibr asks for the verbatim answer
 instead. The merged call (`LLM_MERGED_CORE_METADATA`) and the
 `nuextract-native` backend do not use it.
 
-The current 4B was also trained on these pointer answers. With
-`LLM_POINTER_OUTPUTS=true` it also passes 218/252
-(+0.4 points [−0.8, +1.6] against the previous revision with the flag off), and
-the longer of those two calls writes 300 output tokens a paper instead of 455.
-The flag stays off by default, for two reasons. First-author accuracy, which
-the pass rule does not include, is lower with the flag on: −0.015 [−0.031,
-−0.003], 7 papers worse and none better. And on 3 papers bibr's pointer
-resolver took a wrong span of the paper text as the abstract without any
-warning, a resolver bug that the previous revision hits too.
+The current 4B was not trained on pointer answers; the previous revision
+(`9199424d`) was. With `LLM_POINTER_OUTPUTS=true`, on the 300 born-digital benchmark papers,
+bibr rejected its pointer authors answer on 296 papers (it numbered
+affiliations it did not list) and its pointer title/keywords answer on 22, and
+asked for the verbatim answer each time. The pass rate was the same as with the
+flag off (0.990), but abstracts (normalized edit similarity −0.007 [−0.016,
+−0.000]) and keywords (−0.014 [−0.032, −0.000], 4 papers worse) scored lower.
+With this revision the flag only adds calls.
+
+The flag stays off by default. With the previous revision, which passed 218/252
+with it on the October harness (+0.4 points [−0.8, +1.6] against the revision
+before it with the flag off) and wrote 300 output tokens a paper in the longer
+of the two calls instead of 455, two things kept it off: first-author accuracy,
+which the pass rule does not include, was lower with the flag on (−0.015
+[−0.031, −0.003], 7 papers worse and none better), and on 3 papers bibr's
+pointer resolver took a wrong span of the paper text as the abstract without
+any warning.
 
 ## How close small models get to a large one
 
@@ -234,7 +312,7 @@ lower end of that interval stays above −4 points.
 |---|---|---|
 | Qwen3.8-27B (reference) | 223 | — |
 | Claude Haiku 5.5 (hosted) | 221 | −0.8 [−2.4, +0.8] |
-| bibr extract 4B, previous revision `6ab47a4e` (Qwen3.5-4B, fine-tuned) | 216 | −2.8 [−5.2, −0.8] |
+| bibr extract 4B, an earlier revision (`6ab47a4e`; Qwen3.5-4B, fine-tuned) | 216 | −2.8 [−5.2, −0.8] |
 | Qwen3.5-4B, not fine-tuned | 208 | −6.0 [−9.1, −3.2] |
 | K2-Horizon-7B, not fine-tuned | 208 | −6.0 [−9.1, −3.2] |
 | bibr extract 2B (Qwen3.5-2B, fine-tuned) | 207 | −6.3 [−9.9, −3.2] |

@@ -137,17 +137,22 @@ class LocalLLMModel:
 
 
 # bibr's fine-tuned extraction students (2026-10-14; the 4B retrained
-# 2026-10-26). Each is a Qwen3.5 base with a LoRA trained on licence-filtered
-# Qwen3.8-27B answers to bibr's own prompts, merged into a full checkpoint so
-# the base model's MTP layers stay usable for speculative decoding (vLLM's spec
-# decoding does not combine well with unmerged LoRA). Scores are from the 9 Oct
-# harness (v5 scorer, the 252-paper development set; see
-# docs/guides/extraction-models.md): the 2B's paired against Qwen3.8-27B's
-# 223/252 at bibr's 0.7.0 prompts, the 4B's (pointer-v1) against its previous
-# revision at bibr e491ed64, 218 to 217 on the same box.
+# 2026-10-26 and again 2026-11-28). Each is a Qwen3.5 base with a LoRA,
+# merged into a full checkpoint so the base model's MTP layers stay usable for
+# speculative decoding (vLLM's spec decoding does not combine well with
+# unmerged LoRA). The 2B's LoRA was trained on licence-filtered Qwen3.8-27B
+# answers to bibr's own prompts; the 4B's current one (front-rows-v1) on those
+# answers plus about 10,400 front-matter rows labelled from the JATS XML of
+# 5,501 CC BY / CC0 PubMed Central papers. The 2B's scores are from the 9 Oct
+# harness (v5 scorer, the 252-paper development set), paired against
+# Qwen3.8-27B's 223/252 at bibr's 0.7.0 prompts. The 4B's are from bibr main
+# 439d97da with bibr starting each build itself (scorer v7, 1,226 papers; see
+# docs/guides/extraction-models.md): pass rate 0.920 against 0.901 for the
+# previous revision (pointer-v1, 9199424d) on the same box.
 #
 # bf16, W4A16 and GGUF sizes are the built files (2026-10-14 and 2026-10-26;
-# GGUF from llama.cpp 6868a52); MLX sizes are estimates until those builds
+# GGUF from llama.cpp 6868a52; the 2026-11-29 builds have the same sizes); MLX
+# sizes are estimates until those builds
 # exist. bf16: the merged checkpoint (text, vision and MTP weights). Every 4B
 # build and the 2B bf16 are pinned to a Hub commit (the revisions below); bibr
 # downloads the pinned llama.cpp and MLX files itself (bibr.local.hub_pins).
@@ -213,21 +218,22 @@ QWEN35_4B_SERVER_ARGS: tuple[str, ...] = (*_QWEN35_STUDENT_SERVER_ARGS, "--max-n
 
 #: The 4B student's W4A16 GPTQ build (int4 weights, the Gated DeltaNet A_log
 #: and norm tensors kept in F32) takes the same args as its bf16 build. The
-#: pinned build scored 218/252, level with its bf16 build's 218 on the same box.
+#: pinned build's pass rate is 0.920 against its bf16 build's 0.920 on the
+#: same 1,226 papers (+0.0 points [−0.4, +0.4]), with MTP on.
 QWEN35_4B_W4A16_SERVER_ARGS: tuple[str, ...] = QWEN35_4B_SERVER_ARGS
 
-#: Hub revisions. The 4B's are the commits on each repository's ``pointer-v1``
-#: branch (2026-10-26 and 27): the student retrained with pointer answers for
-#: the two front-matter calls (``LLM_POINTER_OUTPUTS``, still off by default)
-#: and the builds made from it. Each repository's ``main`` still holds the
-#: builds of the previous 4B, 6ab47a4e (bf16 6ab47a4e, W4A16 a2af8f6e, GGUF
-#: 8f5cb6f8, MLX 16bf58c9). The 2B's was published 2026-10-14; its GGUF and
-#: MLX builds are not pinned.
-_QWEN35_4B_REVISION = "9199424d4bd200feb247e26e4a860b63da73cbaf"
-_QWEN35_4B_GGUF_REVISION = "0aa228e8c908512ad5e5e13fa55e7e7d3180c7d3"
-_QWEN35_4B_MLX_REVISION = "432b8cd80ea920919ef26c48401473c6d8c8a3e1"
+#: Hub revisions. The 4B's are the commits on each repository's
+#: ``front-rows-v1`` branch (2026-11-29): the student retrained from the base on
+#: front-matter rows labelled from JATS (not on pointer answers) and the builds
+#: made from it. ``pointer-v1`` holds the previous 4B (bf16 9199424d, W4A16
+#: a32f2048, GGUF 0aa228e8, MLX 432b8cd8) and ``main`` the one before it,
+#: 6ab47a4e (bf16 6ab47a4e, W4A16 a2af8f6e, GGUF 8f5cb6f8, MLX 16bf58c9). The
+#: 2B's was published 2026-10-14; its GGUF and MLX builds are not pinned.
+_QWEN35_4B_REVISION = "06651e932b939cbe57b8a84c74b42249d6cc6469"
+_QWEN35_4B_GGUF_REVISION = "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b"
+_QWEN35_4B_MLX_REVISION = "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
 _QWEN35_2B_REVISION = "81d0442d0ecadc20e1b9587d54bff42242123870"
-_QWEN35_4B_W4A16_REVISION = "a32f20485181574d849cfb32f8eac1f266c4143d"
+_QWEN35_4B_W4A16_REVISION = "9c4d7ba23cda4f3c98f226ee70778d5fc413315a"
 #: What mlx-lm loads from the 4B's MLX build: every file of the revision but
 #: its README.md and .gitattributes.
 _QWEN35_4B_MLX_FILES: tuple[str, ...] = (
@@ -247,7 +253,9 @@ _QWEN35_4B_MLX_FILES: tuple[str, ...] = (
 #: lower one failed vLLM's startup check that its KV cache holds one
 #: 32,768-token request. The smallest budget that served, rounded up to a
 #: quarter GiB. The 4B's: vLLM 0.32.0 at 64 sequences (2026-10-27), on the
-#: pinned revisions above (9199424d and its W4A16 build a32f2048). The 2B's:
+#: previous revision (9199424d and its W4A16 build a32f2048); the pinned
+#: builds have the same tensor names, shapes, dtypes and file sizes, and were
+#: not measured again. The 2B's:
 #: vLLM 0.31.0 at 128 sequences. A warm start (the compile cache filled by an
 #: earlier start) needed about 1.1 GiB less on vLLM 0.31.
 QWEN35_4B_BUDGET_GB = 11.0  # served at 10.84 GiB; 10.60 had 1.09 of the 1.11 GiB KV cache
@@ -271,11 +279,15 @@ QWEN35_4B_DFLASH_BUDGET_GB = 13.5  # served at 13.43 GiB; 13.19 had 1.54 of 1.72
 #: where the LLM server restarts every chunk to take turns with PaddleOCR-VL,
 #: each start with it took 51 s instead of 37 s, and papers/h fell 5% and 9%
 #: (W4A16 on emulated 12 and 16 GB cards), so ``bibr.local.vllm_speculative``
-#: leaves it off there.
+#: leaves it off there. Those runs used the previous revision. With the pinned
+#: front-rows-v1 bf16 build (1,226 papers, RTX 5090, bibr starting it) MTP
+#: accepted 0.960 of drafted tokens against 0.975 for the previous revision on
+#: the same papers, and the pinned W4A16 build 0.963.
 _QWEN35_4B_MTP = SpeculativeConfig("mtp", 3, QWEN35_4B_MTP_BUDGET_GB)
 _QWEN35_4B_W4A16_MTP = SpeculativeConfig("mtp", 3, QWEN35_4B_W4A16_MTP_BUDGET_GB)
 #: DFlash with 7 drafted tokens from z-lab's drafter for Qwen3.5-4B
-#: (1.27 GB), pinned to the revision measured. bf16 4B on the 252 papers:
+#: (1.27 GB), pinned to the revision measured. bf16 4B (the previous
+#: revision, 9199424d; not run with the pinned one) on the 252 papers:
 #: 220/252 against 219 without it (RTX 3090) and 217 against 218 (RTX 5090),
 #: with the LLM stage 0.72x and 0.64x as long, but about half the
 #: KV cache capacity of no speculation (159,251 against 310,108 tokens at 0.85
@@ -310,15 +322,15 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
                 runtime="vllm",
                 speculative=(_QWEN35_4B_MTP, _QWEN35_4B_DFLASH),
             ),
-            # int4 weights: 218/252, level with the bf16 build on the same box, at
-            # half its budget.
+            # int4 weights: pass rate 0.920 against the bf16 build's 0.920 on
+            # 1,226 papers, at half its budget.
             LocalLLMVariant(
                 hf_id="scienceverse/bibr-extract-qwen35-4b-W4A16",
                 platform="cuda",
                 quant="w4a16",
                 min_vram_gb=VLLM_LLM_MIN_CARD_GB,
                 min_budget_gb=QWEN35_4B_W4A16_BUDGET_GB,
-                approx_download_gb=3.8,  # 4,050,886,734 bytes at that revision
+                approx_download_gb=3.8,  # 4,050,886,141 bytes at that revision
                 server_args=(
                     "--revision",
                     _QWEN35_4B_W4A16_REVISION,
@@ -361,7 +373,7 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
             # No 4-bit MLX build: it duplicated a funding entry in its smoke test.
         ),
         env=_QWEN35_STUDENT_ENV,
-        experimental_platforms=frozenset({"mlx"}),  # smoke-tested only
+        experimental_platforms=frozenset({"mlx"}),  # not scored; checked structurally
     ),
     LocalLLMModel(
         key="bibr-extract-2b",

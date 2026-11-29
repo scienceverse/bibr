@@ -574,7 +574,7 @@ def test_pinned_llama_cpp_build_cache_status_reads_its_commit(monkeypatch):
     _neutralize_local_rapid_mlx_env(monkeypatch)
     model = "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0"
     # tests/conftest.py stubs the cache read to "not cached".
-    assert _hf_cache_status(model) == "will download revision 0aa228e8 (~4.3 GB)"
+    assert _hf_cache_status(model) == "will download revision 7c51c0de (~4.3 GB)"
 
     seen = []
 
@@ -583,12 +583,12 @@ def test_pinned_llama_cpp_build_cache_status_reads_its_commit(monkeypatch):
         return f"/hf/{filename}"
 
     monkeypatch.setattr(hub_pins, "_cached_file", cached)
-    assert _hf_cache_status(model) == "cached (revision 0aa228e8)"
+    assert _hf_cache_status(model) == "cached (revision 7c51c0de)"
     assert seen == [
         (
             "scienceverse/bibr-extract-qwen35-4b-GGUF",
             "bibr-extract-qwen35-4b-Q8_0.gguf",
-            "0aa228e8c908512ad5e5e13fa55e7e7d3180c7d3",
+            "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
             None,
         )
     ]
@@ -604,7 +604,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
     model = "scienceverse/bibr-extract-qwen35-4b"
     size = get_model("bibr-extract-4b").variants[0].approx_download_gb
-    will_download = f"will download revision 9199424d (~{size:.1f} GB)"
+    will_download = f"will download revision 06651e93 (~{size:.1f} GB)"
     snapshots = tmp_path / "models--scienceverse--bibr-extract-qwen35-4b" / "snapshots"
     assert _hf_cache_status(model) == will_download
 
@@ -614,7 +614,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
     (old / "model-00001-of-00002.safetensors").write_bytes(b"x")
     assert _hf_cache_status(model) == will_download
 
-    pinned = snapshots / "9199424d4bd200feb247e26e4a860b63da73cbaf"
+    pinned = snapshots / "06651e932b939cbe57b8a84c74b42249d6cc6469"
     pinned.mkdir()
     shards = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
     (pinned / "model.safetensors.index.json").write_text(
@@ -633,7 +633,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
         (pinned / shards[1]).unlink()
 
     (pinned / shards[1]).write_bytes(b"x")
-    assert _hf_cache_status(model) == "cached (revision 9199424d)"
+    assert _hf_cache_status(model) == "cached (revision 06651e93)"
 
 
 @pytest.mark.parametrize(
@@ -675,7 +675,7 @@ def test_pinned_mlx_build_cache_status_reads_the_serving_backends_cache(
         "scienceverse/bibr-extract-qwen35-4b-mlx-8bit", llm_backend=llm_backend
     )
 
-    assert status == "cached (revision 432b8cd8)"
+    assert status == "cached (revision f4836df6)"
     assert seen == {expected}
 
 
@@ -698,7 +698,7 @@ def test_pinned_gguf_build_cache_status_never_reads_rapid_mlxs_cache(monkeypatch
         "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0", llm_backend="rapid-mlx"
     )
 
-    assert status == "cached (revision 0aa228e8)"
+    assert status == "cached (revision 7c51c0de)"
     assert seen == {None}
 
 

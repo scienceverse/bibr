@@ -202,26 +202,32 @@ the cache starts with no request to the Hub, so offline runs work once it has
 been downloaded. Offline without it, the start stops with the `hf download`
 command that fetches it. Another commit of the same repository in the cache,
 such as its `main`, does not count: `bibr chew --dry-run` says
-`will download revision 0aa228e8` until the pinned one is there.
+`will download revision 7c51c0de` until the pinned one is there.
 
-Each repository's `main` still holds the builds of the 4B's previous revision
-(`6ab47a4e`), but `main` will move on, so the commands below name each
-build's commit. To run one of them, keep `LLM_LOCAL_MODEL` as setup wrote it
-and override the revision, or point `LLM_LOCAL_MODEL` at a local copy:
+The builds of the 4B's previous revision (bf16 `9199424d`) are on each
+repository's `pointer-v1` branch, and those of the one before it (`6ab47a4e`)
+on `main`. Branches can move, so the commands below name each build's commit.
+To run the previous revision, keep `LLM_LOCAL_MODEL` as setup wrote it and
+override the revision, or point `LLM_LOCAL_MODEL` at a local copy:
 
 ```bash
 # vLLM: the last --revision wins over the registry's.
-LLM_VLLM_EXTRA_ARGS='--revision 6ab47a4e4e8b1b76c1ab234aec66f360683ff9fc'   # bf16
-LLM_VLLM_EXTRA_ARGS='--revision a2af8f6e90e6481251af9eb07d02c034c30e3446'   # W4A16
+LLM_VLLM_EXTRA_ARGS='--revision 9199424d4bd200feb247e26e4a860b63da73cbaf'   # bf16
+LLM_VLLM_EXTRA_ARGS='--revision a32f20485181574d849cfb32f8eac1f266c4143d'   # W4A16
 
 # llama.cpp: a local .gguf file is loaded with -m
-hf download scienceverse/bibr-extract-qwen35-4b-GGUF bibr-extract-qwen35-4b-Q8_0.gguf --revision 8f5cb6f80329f800f17f3b25dd40be131068f872
+hf download scienceverse/bibr-extract-qwen35-4b-GGUF bibr-extract-qwen35-4b-Q8_0.gguf --revision 0aa228e8c908512ad5e5e13fa55e7e7d3180c7d3
 LLM_LOCAL_MODEL=/path/to/bibr-extract-qwen35-4b-Q8_0.gguf
 
 # MLX: a local model directory
-hf download scienceverse/bibr-extract-qwen35-4b-mlx-8bit --revision 16bf58c9e4f453176cdabf3cfe64665c92a006c3 --local-dir ./bibr-4b-mlx-6ab47a4e
-LLM_LOCAL_MODEL=./bibr-4b-mlx-6ab47a4e
+hf download scienceverse/bibr-extract-qwen35-4b-mlx-8bit --revision 432b8cd80ea920919ef26c48401473c6d8c8a3e1 --local-dir ./bibr-4b-mlx-9199424d
+LLM_LOCAL_MODEL=./bibr-4b-mlx-9199424d
 ```
+
+The revision before it (`6ab47a4e`) is bf16 `6ab47a4e4e8b1b76c1ab234aec66f360683ff9fc`,
+W4A16 `a2af8f6e90e6481251af9eb07d02c034c30e3446`, GGUF
+`8f5cb6f80329f800f17f3b25dd40be131068f872` and MLX
+`16bf58c9e4f453176cdabf3cfe64665c92a006c3`, the same way.
 
 On vllm-mlx, bibr serves a local MLX directory as a text model, as it does the
 pinned build: vllm-mlx alone would take the `image_token_id` in its
@@ -230,11 +236,11 @@ pinned build: vllm-mlx alone would take the `image_token_id` in its
 A local path is not a registry model, so bibr applies none of the registry's
 memory floors or launch arguments to it; the vLLM `--revision` route keeps
 them. The 4B's FP8-Dynamic build
-(`scienceverse/bibr-extract-qwen35-4b-FP8-Dynamic`, 219/252 on an RTX 5090) is
+(`scienceverse/bibr-extract-qwen35-4b-FP8-Dynamic`, pass rate 0.945 on 550 papers against the bf16 build's 0.947, RTX 5090) is
 not in the registry either, so setup does not offer it and it has no measured
 memory floor. To try it on vLLM, set `LLM_LOCAL_MODEL` to that id and take
 `LLM_VLLM_EXTRA_ARGS` and `LLM_CHAT_TEMPLATE_KWARGS` from the local W4A16
-example in [Minimum budgets](#minimum-budgets), with `--revision 101d1ee1d449195f6882019b0fd2aa4328ed8bef`
+example in [Minimum budgets](#minimum-budgets), with `--revision df315f29f04464cf3ce0a8331c285e30a1ad6e85`
 added to the extra args. That example's `LLM_LOCAL_MIN_VRAM_GB=6.0` was
 measured for the W4A16 build, not this one.
 
@@ -271,10 +277,14 @@ What was measured, with vLLM 0.32.0 at 64 sequences:
   and 12.1%. With DFlash: 220 against 219 and 217 against 218, the LLM stage
   0.72x and 0.64x as long, papers an hour +8.1% and +15.8%, but about half the
   KV cache capacity (159,251 against 310,108 tokens at 0.85 of an RTX 3090).
-  These runs served the bf16 build at the registry's revision (`9199424d`).
-  The previous revision's W4A16 build (`a2af8f6e`) passed 218/252 with MTP,
-  as without it on vLLM 0.31; the pinned W4A16 build has not been scored with
-  MTP.
+  These runs served the previous revision's bf16 build (`9199424d`). The
+  revision before it had a W4A16 build (`a2af8f6e`) that passed 218/252 with
+  MTP, as without it on vLLM 0.31.
+- **The current revision, one LLM server for the run** (bibr starting it on an
+  RTX 5090 beside an OCR server, 1,226 papers, MTP on by `auto`): the bf16
+  build accepted 0.960 of the drafted tokens against 0.975 for the previous
+  revision on the same papers (3.83 and 3.89 tokens a step), and wrote about
+  7% fewer tokens. The W4A16 build, with MTP on the same way, accepted 0.963 and passed as many papers as the bf16 build (0.920). DFlash was not run with the current revision.
 - **The default plan on 12 and 16 GB cards** (the previous revision's W4A16
   build taking turns with PaddleOCR-VL, 48 papers, emulated cards beside a
   0.5 GiB desktop): MTP passed 40 and 39 of 48 against 39 and 40 without it,
