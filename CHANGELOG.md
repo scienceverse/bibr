@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-11-30
+
 ### Changed
 
 - bibr's 4B extraction student is now the revision retrained from its base model
