@@ -65,6 +65,21 @@ _WRAP_HYPHENS = frozenset("-‐‑")
 _WRAP_CONTEXT_CHARS = 200
 
 
+
+# A text-layer "formula" region that is mostly running words is prose the
+# layout model boxed as a display equation (results lines dense with
+# statistics). Real display equations carry few words: "where", "and", a
+# variable named in words.
+_PROSE_WORD_RE = re.compile(r"[^\W\d_]{3,}")
+_PROSE_MIN_WORDS = 8
+
+
+def _reads_as_prose(text: str) -> bool:
+    tokens = text.split()
+    words = [t for t in tokens if _PROSE_WORD_RE.fullmatch(t.strip(".,;:()[]\"'"))]
+    return len(words) >= _PROSE_MIN_WORDS and len(words) * 10 >= 3 * len(tokens)
+
+
 class TextHandlersMixin:
     """Content, formula, footnote, URL, and continuity handlers for ``PDFParser``."""
 
@@ -290,6 +305,13 @@ class TextHandlersMixin:
 
         if plain_text:
             inner = " ".join(text.split())
+            if _reads_as_prose(inner):
+                # The layout model boxed lines of results as a display formula:
+                # exported as "[equation]", their words and statistics were lost.
+                self._handle_content(
+                    inner, page_number, bbox, region_meta=region_meta, from_ocr=False
+                )
+                return
         else:
             # Wrap in display math temporarily for clean_formula_text, which
             # expects $$ delimiters to detect \text{} wrappers and broken blocks.

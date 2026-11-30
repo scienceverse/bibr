@@ -27,6 +27,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   LaTeX command, or inside `\(…\)`, is now kept as notation. On the 90
   simulated scans of the JATS text benchmark this cost 165 of 312 such
   statistics.
+- Lines of running text that the layout model boxed as a display equation stay
+  text. A region read from the PDF's text layer as a formula was exported as
+  "[equation]", so in one Psychological Medicine paper three lines of results
+  (68 words, 17 statistics) were lost. A text-layer formula region with at
+  least eight words, making up at least 30% of its tokens, is now read as a
+  paragraph.
 
 ## [0.9.3] - 2026-11-30
 

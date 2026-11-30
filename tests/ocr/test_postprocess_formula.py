@@ -128,3 +128,38 @@ def test_the_parser_keeps_a_text_layer_formula_as_printed():
     assert formula_text("text_layer") == "y = a + b x (1)"
     # OCR output goes through the LaTeX cleanup, which keeps its line breaks.
     assert formula_text(None) == "y = a +\n   b x (1)"
+
+
+def _parsed_entries(content: str, source: str | None = "text_layer"):
+    from bibr.structure.pdf_parser import PDFParser
+
+    region = {
+        "index": 0,
+        "label": "formula",
+        "native_label": "display_formula",
+        "content": content,
+        "bbox_2d": [100, 100, 900, 160],
+    }
+    if source is not None:
+        region["_formula_source"] = source
+    parser = PDFParser([[region]])
+    parser.parse()
+    return parser._deferred_texts
+
+
+def test_text_layer_results_lines_boxed_as_a_formula_stay_text():
+    """Lines of results the layout model boxed as a display equation were
+    exported as "[equation]", with every word and statistic in them lost."""
+    results = (
+        "Participants in the intervention group reported fewer symptoms at follow-up "
+        "than controls (t(41) = -2.31, p = .02, d = 0.41), and the effect held "
+        "after adjustment (B = -1.20, 95% CI -2.10 to -0.30)."
+    )
+    entries = _parsed_entries(results)
+    assert entries and not any(entry[4] for entry in entries)  # no is_formula entry
+    assert "t(41) = -2.31" in " ".join(entry[0] for entry in entries)
+
+
+def test_text_layer_equation_with_a_where_clause_stays_a_formula():
+    entries = _parsed_entries("y = b0 + b1 x + e, where y is the score (1)")
+    assert [entry[4] for entry in entries] == [True]
