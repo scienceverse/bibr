@@ -45,6 +45,8 @@ REC_SETTLED_RAISED = 2
 REC_COMPOSED_ACCENT = 4
 # A non-BMP char read from a UTF-16 surrogate pair (two pdfium chars).
 REC_SURROGATE_PAIR = 8
+# A minus sign read from the shape of a glyph its font leaves unmapped.
+REC_UNMAPPED_MINUS = 16
 
 
 @dataclass(slots=True)
@@ -216,6 +218,53 @@ _INNER_WHITESPACE_OVERSHOOT = 0.25
 _INNER_WHITESPACE_MAX_GAP = 0.25
 # Latin ligature presentation forms (ff, fi, fl, ffi, ffl, long st, st).
 _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
+# pdfium returns a glyph its font leaves unmapped as the raw char code, so a
+# font that draws a symbol at a low code puts a C0 control char in the text.
+# Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
+# 3: "t(41) = −2.31" reads "t(41) = \x012.31", and the sign was lost with the
+# control char (stripped, or the region set aside for OCR). A control glyph
+# whose ink is a thin bar along its baseline is read as a minus. On the
+# 299-paper JATS text benchmark (2026-11-30) that reads 676 glyphs in 22
+# papers. In 18 Cambridge papers the bars are about 14 times as long as they
+# are thick, and all 547 followed by a number are a minus in the publisher's
+# XML; the others are signs in tables ("+ − −") and text ("Mean − 1 SD"),
+# minus signs in the equations of 3 Nature Communications papers, and a
+# Frontiers figure. No other control glyph comes near: TeX extension pieces
+# are tall, a tilde or an approximately-equal sign at most about three times
+# as wide as tall. STX (a soft-hyphen marker), NUL and the whitespace
+# controls keep their meaning.
+_UNMAPPED_MINUS_CODES = frozenset({0x01, *range(0x03, 0x09), *range(0x0E, 0x20)})
+_MINUS_BAR_MIN_ASPECT = 6.0
+UNMAPPED_MINUS = "\u2212"
+
+
+def _is_unmapped_minus(
+    code_unit: int,
+    box: tuple[float, float, float, float] | None,
+    angle_at: Callable[[int], float],
+    index: int,
+) -> bool:
+    """Whether a glyph pdfium read as control char *code_unit* is a minus sign.
+
+    *box* is the glyph's tight box in page space, and ``angle_at(index)`` its
+    rotation in radians (pdfium's ``FPDFText_GetCharAngle``; negative when
+    unknown), so a bar on a page turned a quarter turn is measured along its
+    own baseline. The angle is read only for a box that is a thin bar one way
+    or the other. See ``_UNMAPPED_MINUS_CODES``.
+    """
+    if code_unit not in _UNMAPPED_MINUS_CODES or box is None:
+        return False
+    width, height = box[2] - box[0], box[3] - box[1]
+    if width < 0 or height < 0 or max(width, height) <= 0:
+        return False
+    if max(width, height) < _MINUS_BAR_MIN_ASPECT * min(width, height):
+        return False
+    angle = angle_at(index)
+    if angle >= 0 and abs(math.sin(angle)) > abs(math.cos(angle)):
+        width, height = height, width
+    return width >= _MINUS_BAR_MIN_ASPECT * height
+
+
 # A page whose generated spaces pdfium put out of place: at least this many of
 # them between two glyphs of one line ...
 _MISPLACED_SPACES_MIN = 20
@@ -837,6 +886,10 @@ def _build_page_char_records(
       generated space is put at the right edge of the glyph before it, and the
       page is read a second time that way.
 
+    A glyph its font leaves unmapped comes out of pdfium as a control char; one
+    drawn as a thin bar along the baseline is read as a minus sign (see
+    ``_UNMAPPED_MINUS_CODES``). *trace* keeps the raw code.
+
     Computing this once per page (rather than once per region) avoids
     O(regions × chars) pdfium calls in :func:`_fill_page_regions_from_textpage`,
     which queries one region at a time over the same page.
@@ -874,6 +927,15 @@ def _page_char_records(
     raw_handle = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
     is_generated_fn = pdfium_c.FPDFText_IsGenerated
+    get_angle = getattr(pdfium_c, "FPDFText_GetCharAngle", None)
+
+    def _angle(index: int) -> float:
+        if get_angle is None:
+            return -1.0
+        try:
+            return float(get_angle(raw_handle, index))
+        except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
+            return -1.0
 
     if isinstance(textpage, pdfium.PdfTextPage):
         _c_l = ctypes.c_double()
@@ -963,6 +1025,7 @@ def _page_char_records(
     while i < n_chars:
         code_unit = get_unicode(raw_handle, i)
         consumed = 1
+        unmapped_minus = False
         box0 = _charbox(i)
         box1: tuple[float, float, float, float] | None = None
         if record_raw:
@@ -988,6 +1051,9 @@ def _page_char_records(
             ch = "\ufffd"
         else:
             ch = chr(code_unit)
+            if code_unit < 0x20 and _is_unmapped_minus(code_unit, box0, _angle, i):
+                ch = UNMAPPED_MINUS
+                unmapped_minus = True
 
         if ch in ("\n", "\r"):
             if raised:
@@ -1065,7 +1131,8 @@ def _page_char_records(
             generated_spaces.add(len(records))
         records.append((ch, (cl + cr) / 2.0, center_y, False))
         if meta is not None:
-            meta.append((i, REC_SURROGATE_PAIR if consumed == 2 else 0))
+            flags = REC_SURROGATE_PAIR if consumed == 2 else 0
+            meta.append((i, flags | (REC_UNMAPPED_MINUS if unmapped_minus else 0)))
         i += consumed
     if raised:
         _settle(None)
