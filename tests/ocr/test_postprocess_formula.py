@@ -163,3 +163,22 @@ def test_text_layer_results_lines_boxed_as_a_formula_stay_text():
 def test_text_layer_equation_with_a_where_clause_stays_a_formula():
     entries = _parsed_entries("y = b0 + b1 x + e, where y is the score (1)")
     assert [entry[4] for entry in entries] == [True]
+
+
+def test_ocr_results_lines_boxed_as_a_formula_stay_text():
+    ocr = (
+        "$$ p<.001;\\text{three-item scale}:B=-1.22,SE=0.20,t=-6.04, \\text{and the effect "
+        "was not significant for the other item}, B=-0.51, SE=0.14. \\text{However, there was no "
+        "main effect of condition on anxiety}, B=-0.07 $$"
+    )
+    entries = _parsed_entries(ocr, source=None)
+    assert entries and not any(entry[4] for entry in entries)
+    assert "B=-1.22" in " ".join(entry[0] for entry in entries)
+
+
+def test_ocr_equation_with_spelled_out_variables_stays_a_formula():
+    ocr = (
+        "$$ \\mathrm{ICER}=\\frac{\\mathrm{Cost}_{new}-\\mathrm{Cost}_{reference}}"
+        "{\\mathrm{Health}\\ \\mathrm{QALY}_{new}-\\mathrm{Health}\\ \\mathrm{QALY}_{reference}} $$"
+    )
+    assert [entry[4] for entry in _parsed_entries(ocr, source=None)] == [True]

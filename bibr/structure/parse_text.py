@@ -18,6 +18,7 @@ from bibr.input.consolidate_text import (
     clean_formula_text,
     clean_text_content,
     strip_affiliation_markers,
+    strip_latex_commands,
 )
 from bibr.paper_contents import (
     CanonicalSection,
@@ -66,18 +67,27 @@ _WRAP_CONTEXT_CHARS = 200
 
 
 
-# A text-layer "formula" region that is mostly running words is prose the
-# layout model boxed as a display equation (results lines dense with
-# statistics). Real display equations carry few words: "where", "and", a
-# variable named in words.
+# A "formula" region that reads as running prose is text the layout model
+# boxed as a display equation: results lines dense with statistics ("however
+# there was no significant main effect of condition, B = -0.07, ..."). A real
+# display equation carries few words, and almost never the function words of a
+# sentence, even when its variables are spelled out (ICER = Cost_new / ...).
 _PROSE_WORD_RE = re.compile(r"[^\W\d_]{3,}")
+_PROSE_TOKEN_RE = re.compile(r"[^\W_]+")
 _PROSE_MIN_WORDS = 8
+_PROSE_FUNCTION_WORDS = frozenset(
+    "the of and was were there not in with for to is are that this than between "
+    "from was by on as at we our no however whereas while".split()
+)
 
 
 def _reads_as_prose(text: str) -> bool:
-    tokens = text.split()
-    words = [t for t in tokens if _PROSE_WORD_RE.fullmatch(t.strip(".,;:()[]\"'"))]
-    return len(words) >= _PROSE_MIN_WORDS and len(words) * 10 >= 3 * len(tokens)
+    words = _PROSE_WORD_RE.findall(text)
+    if len(words) < _PROSE_MIN_WORDS:
+        return False
+    tokens = _PROSE_TOKEN_RE.findall(text)
+    lowered = {t.lower() for t in _PROSE_TOKEN_RE.findall(text)}
+    return len(words) * 10 >= 3 * len(tokens) and len(lowered & _PROSE_FUNCTION_WORDS) >= 2
 
 
 class TextHandlersMixin:
@@ -335,6 +345,12 @@ class TextHandlersMixin:
             inner = cleaned
             if inner.startswith("$$") and inner.endswith("$$"):
                 inner = inner[2:-2].strip()
+
+            flat = " ".join(strip_latex_commands(inner.replace("~", " ")).split())
+            if _reads_as_prose(flat):
+                # OCR'd prose in a formula box (see _reads_as_prose): read as text.
+                self._handle_content(flat, page_number, bbox, region_meta=region_meta)
+                return
 
         # Flush carry-over before formula
         self._flush_carry_over()
