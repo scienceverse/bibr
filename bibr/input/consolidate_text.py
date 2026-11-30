@@ -1143,7 +1143,9 @@ _AFFILIATION_LINE_RE = re.compile(
 # Unwrap text-mode LaTeX commands: \mathrm{...}, \text{...}, \textit{...}, etc.
 # Captures the content inside the braces.
 _LATEX_TEXT_CMD_RE = re.compile(
-    r"\\(?:mathrm|textrm|text|textit|textbf|textsc|textsf|mathit|mathbf|mathsf|mathcal)\s*\{([^}]*)\}"
+    r"\\(?:mathrm|textrm|text|textit|textbf|textsc|textsf|textup|textnormal|emph|mathit|mathbf"
+    r"|mathsf|mathcal|mathbb|mathtt|texttt|boldsymbol|bm|operatorname|mbox|hbox|hat|bar|tilde"
+    r"|widehat|widetilde|overline|underline|vec|dot|ddot)\s*\{([^}]*)\}"
 )
 
 # Flatten subscripts _{...} and superscripts ^{...} to just the content.
@@ -1225,12 +1227,47 @@ _LATEX_SYMBOL_MAP: dict[str, str] = {
     r"\sum": "\u2211",
     r"\prod": "\u220f",
     r"\sqrt": "\u221a",
+    r"\le": "\u2264",
+    r"\ge": "\u2265",
+    r"\ne": "\u2260",
+    r"\lt": "<",
+    r"\gt": ">",
+    r"\prime": "\u2032",
+    r"\ldots": "\u2026",
+    r"\dots": "\u2026",
+    r"\cdots": "\u22ef",
+    r"\mid": "|",
+    r"\circ": "\u00b0",
+    r"\degree": "\u00b0",
+    r"\to": "\u2192",
+    r"\rightarrow": "\u2192",
+    r"\leftarrow": "\u2190",
+    r"\in": "\u2208",
+    r"\propto": "\u221d",
+    r"\equiv": "\u2261",
+    r"\ll": "\u226a",
+    r"\gg": "\u226b",
+    r"\div": "\u00f7",
+    r"\ast": "*",
+    r"\dagger": "\u2020",
+    r"\ddagger": "\u2021",
 }
 
 # Single compiled regex for all known LaTeX symbol commands (longest first).
 _LATEX_SYMBOL_RE = re.compile(
-    "|".join(re.escape(cmd) for cmd in sorted(_LATEX_SYMBOL_MAP, key=len, reverse=True))
+    "(?:"
+    + "|".join(re.escape(cmd) for cmd in sorted(_LATEX_SYMBOL_MAP, key=len, reverse=True))
+    + ")(?![A-Za-z])"
 )
+
+# Sizing and spacing commands print nothing of their own: ``\left(`` is "(",
+# ``t(28)=2.1,\ p`` has a space. An escaped character prints itself (``50\%``).
+# ``^{\prime}s`` is how OCR writes the apostrophe of "Cohen's d".
+_LATEX_SIZING_RE = re.compile(r"\\(?:left|right|[bB]ig{1,2}[lrm]?)(?![A-Za-z])\s*")
+_LATEX_SPACING_RE = re.compile(r"\\(?:q?quad(?![A-Za-z])|[,;:> ]|\n)")
+_LATEX_ESCAPED_CHAR_RE = re.compile(r"\\([%&_#{}])")
+_LATEX_PRIME_APOSTROPHE_RE = re.compile(r"\^\{?\\prime\}?(?=s\b)")
+_LATEX_FRAC_RE = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 
 # Regex matching any backslash command (e.g., \varDelta, \mathrm).
 # Used as a fallback to strip unrecognized commands.
@@ -1467,9 +1504,23 @@ def _flatten_latex(text: str, *, single_char: bool) -> str:
     if not has_backslash and not has_script and "{" not in result:
         return result
 
+    # 0. Sizing/spacing commands, escaped characters, fractions, the OCR apostrophe.
+    if has_backslash:
+        result = _LATEX_PRIME_APOSTROPHE_RE.sub("'", result)
+        result = _LATEX_SIZING_RE.sub("", result)
+        result = _LATEX_SPACING_RE.sub(" ", result)
+        result = result.replace("\\!", "")
+        result = _LATEX_ESCAPED_CHAR_RE.sub(r"\1", result)
+        result = _LATEX_FRAC_RE.sub(r"\1/\2", result)
+
     # 1. Unwrap text-mode commands: \mathrm{n=5} -> n=5
     if has_backslash:
         result = _sub_braced(_LATEX_TEXT_CMD_RE, result)
+
+    # Known symbol commands become Unicode before the scripts are flattened:
+    # flattened first, ``\eta_p^2`` would read as the unknown command ``\etap``.
+    if "\\" in result:
+        result = _LATEX_SYMBOL_RE.sub(lambda m: _LATEX_SYMBOL_MAP[m.group()], result)
 
     # 2. Flatten subscripts and superscripts: _{c} -> c, ^{2} -> 2
     if has_script or "_" in result or "^" in result:
@@ -1582,7 +1633,7 @@ def _flatten_ocr_prose(text: str) -> str:
     pos = 0
     for m in _PAREN_INLINE_MATH_RE.finditer(text):
         parts.append(_flatten_latex(text[pos : m.start()], single_char=False))
-        parts.append(f"\\({_flatten_latex(m.group(1), single_char=True)}\\)")
+        parts.append(_flatten_latex(m.group(1), single_char=True))
         pos = m.end()
     parts.append(_flatten_latex(text[pos:], single_char=False))
     return "".join(parts)

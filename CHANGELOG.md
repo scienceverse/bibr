@@ -27,6 +27,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   LaTeX command, or inside `\(…\)`, is now kept as notation. On the 90
   simulated scans of the JATS text benchmark this cost 165 of 312 such
   statistics.
+- OCR'd inline maths reads as printed text. The `\(…\)` delimiters the OCR
+  model writes around inline maths are no longer left in the paper text, and
+  more of its LaTeX is read: `\le`, `\ge`, `\ne`, `\lt` and `\gt` become
+  ≤, ≥, ≠, < and > (they came out as "p le .05" and "plt .001"), spacing
+  and sizing commands (`\ `, `\,`, `\left(`) print a space or nothing,
+  escaped characters print themselves (`50\%`), `\frac{a}{b}` reads "a/b",
+  accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
+  content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
+  A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
 - Lines of running text that the layout model boxed as a display equation stay
   text. Such a region was exported as "[equation]", so in one Psychological
   Medicine paper three lines of results (68 words, 17 statistics) were lost. A

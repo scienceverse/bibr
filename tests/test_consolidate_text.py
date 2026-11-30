@@ -563,10 +563,20 @@ class TestLateCleanupScope:
 
     def test_paddle_inline_math_is_flattened_in_full(self):
         """Paddle-OCR-VL writes inline math as ``\\(…\\)``; inside it ``_p``
-        and ``^2`` are LaTeX, as they are inside ``$…$``."""
+        and ``^2`` are LaTeX, as they are inside ``$…$``, and the delimiters
+        are not printed text."""
         text = r"The effect was large, \(\eta_p^2 = .12\), and \(d_z = 0.41\), see age_group."
         assert clean_text_content_late(text) == (
-            r"The effect was large, \(ηp2 = .12\), and \(dz = 0.41\), see age_group."
+            "The effect was large, ηp2 = .12, and dz = 0.41, see age_group."
+        )
+
+    def test_ocr_math_spacing_sizing_and_relations_are_read(self):
+        text = (
+            r"\(\chi^{2}(2)=27.0,\ p\lt .001\), \(p \le .05\), Cohen^{\prime}s \(d\), "
+            r"50\% of \(\left(n=40\right)\), \(\frac{a}{b}\)"
+        )
+        assert clean_text_content_late(text) == (
+            "χ2(2)=27.0, p< .001, p ≤ .05, Cohen's d, 50% of (n=40), a/b"
         )
         assert clean_text_content_late(text, from_ocr=False) == text
 
