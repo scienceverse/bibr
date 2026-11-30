@@ -2581,6 +2581,15 @@
             "null"
           ]
         },
+        "abstract_formatted": {
+          "default": null,
+          "description": "The abstract with its inline formatting, in the markup of text[].formatted. Omitted when the abstract prints none or none was read.",
+          "title": "Abstract Formatted",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "arxiv": {
           "default": null,
           "description": "arXiv identifier (e.g. 2101.12345), declared by the input, taken from an arXiv DOI, or read from the arXiv stamp on page 1.",
@@ -2860,6 +2869,15 @@
         "title": {
           "description": "Paper title; null when none was found.",
           "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title_formatted": {
+          "default": null,
+          "description": "The title with its inline formatting (italic, bold, sub- and superscript) in the markup of text[].formatted. Omitted when the title prints none or none was read.",
+          "title": "Title Formatted",
           "type": [
             "string",
             "null"
@@ -4251,7 +4269,7 @@
       "properties": {
         "formatted": {
           "default": null,
-          "description": "Source form of the span when it differs from text: a display equation's expression as the input gives it (LaTeX from OCR); null otherwise.",
+          "description": "The row with its inline formatting, when it prints any: text marked up with <i>, <b>, <sub> and <sup> only, and &amp;, &lt; and &gt; escaped, so removing the tags and undoing the escapes gives text exactly. For a display equation (text '[equation]'), the expression as the input gives it (LaTeX from OCR). Null otherwise.",
           "title": "Formatted",
           "type": [
             "string",
@@ -5079,7 +5097,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "12.5",
+      "const": "12.6",
       "description": "Export schema version. Its presence at the root is how readers distinguish v11 and later from all earlier versions.",
       "title": "Schema Version",
       "type": "string"

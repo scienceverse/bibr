@@ -68,6 +68,7 @@ from bibr.structure.float_labels import FIGURE_WORD, SUPPLEMENT_WORD, TABLE_WORD
 from bibr.structure.html_table import rendered_size as _rendered_size
 from bibr.structure.section_tree import infer_level_from_numbering
 from bibr.structure.xref_utils import detect_xrefs
+from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
 from bibr.utils.text import YEARISH_RE, find_text_links
 
 logger = logging.getLogger(__name__)
@@ -233,6 +234,8 @@ _MIN_STYLED_HEADINGS = 3
 _W_OUTLINE_LVL = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}outlineLvl"
 _W_RPR_B = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}b"
 _W_R_STYLE = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}rStyle"
+_W_RPR_I = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}i"
+_W_RPR_VERT_ALIGN = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}vertAlign"
 _W_T = f"{{{_NS['w']}}}t"
 _W_P = f"{{{_NS['w']}}}p"
 _W_FLD_CHAR = f"{{{_NS['w']}}}fldChar"
@@ -385,6 +388,7 @@ class _Styles:
                 self._default = style
         self._resolved: dict[str | None, _StyleTraits] = {}
         self._bold: dict[str | None, bool | None] = {}
+        self._italic: dict[str | None, bool | None] = {}
 
     def of(self, paragraph) -> tuple[str | None, bool]:
         """A paragraph's style name, and whether that is Word's Caption style
@@ -416,6 +420,14 @@ class _Styles:
             style = self._by_id.get(style_id) if style_id else None
             self._bold[style_id] = self._inherited(style, _bold_value)
         return self._bold[style_id]
+
+    def italic(self, style_id: str | None) -> bool | None:
+        """Whether the style with *style_id* (and the styles it is based on)
+        sets italic: ``None`` when none of them says."""
+        if style_id not in self._italic:
+            style = self._by_id.get(style_id) if style_id else None
+            self._italic[style_id] = self._inherited(style, _italic_value)
+        return self._italic[style_id]
 
     def _chain(self, style):
         """*style* and the styles it is based on, nearest first."""
@@ -463,6 +475,40 @@ def _bold_value(el) -> bool | None:
     """Whether a style or run's own properties set bold (``None`` when silent)."""
     b = el.find(_W_RPR_B)
     return None if b is None else _on(b)
+
+
+def _italic_value(el) -> bool | None:
+    """Whether a style or run's own properties set italic (``None`` when silent)."""
+    i = el.find(_W_RPR_I)
+    return None if i is None else _on(i)
+
+
+def _run_style(run, styles: _Styles) -> int:
+    """A run's inline formatting (bibr.utils.inline_markup bits): italic and
+    bold set on the run, else by its character style; super- and subscript
+    from its vertical alignment. A paragraph style's own italic or bold is
+    the paragraph's typeface, not inline formatting, and is not read."""
+    r_style = run.find(_W_R_STYLE)
+    style_id = r_style.get(_W_VAL) if r_style is not None else None
+    style = 0
+    bold = _bold_value(run)
+    if bold is None and style_id is not None:
+        bold = styles.bold(style_id)
+    if bold:
+        style |= BOLD
+    italic = _italic_value(run)
+    if italic is None and style_id is not None:
+        italic = styles.italic(style_id)
+    if italic:
+        style |= ITALIC
+    vert = run.find(_W_RPR_VERT_ALIGN)
+    if vert is not None:
+        value = (vert.get(_W_VAL) or "").lower()
+        if value == "superscript":
+            style |= SUP
+        elif value == "subscript":
+            style |= SUB
+    return style
 
 
 def _outline_level(el) -> int | None:
@@ -744,6 +790,12 @@ class DocxParser:
         self._figure_counter = 1
         self._current_section_id = 0
         self._detected_title: str | None = None
+        # Styled sources (bibr.utils.inline_markup) of the title and of
+        # captions, by caption text, when they print formatting.
+        self._title_styled: str | None = None
+        self._caption_styles: dict[str, str] = {}
+        # The w:p being handled, for the title's styled source.
+        self._current_paragraph = None
         # Whether the latest heading is a references heading, the section
         # open before it, and whether a reference manager's list is running.
         self._in_references = False
@@ -912,6 +964,8 @@ class DocxParser:
                     if caption_index is not None
                     else None
                 )
+                if caption:
+                    self._remember_paragraph_style(caption, blocks[caption_index].obj._p)
                 self._handle_table(cells, caption=caption)
             elif block.kind == "math_para":
                 self._handle_math_para(block.obj)
@@ -935,12 +989,27 @@ class DocxParser:
             figures=self.figures,
             xrefs=[],
             detected_title=self._detected_title,
+            title_styled=self._title_styled,
             detected_headers=self.detected_headers,
             detected_footers=self.detected_footers,
             layout_hints=self.layout_hints,
             processing_warnings=self.processing_warnings,
             native_ref_strings=native_refs,
         )
+
+    def _paragraph_styled(self, p) -> str | None:
+        """A ``w:p``'s text with its runs' inline formatting, as a styled source."""
+        builder = StyledText()
+        for run in _wrapped_runs(p):
+            style = _run_style(run, self._styles)
+            for child in run.iterchildren(_W_T):
+                builder.add(child.text or "", style)
+        return builder.markup()
+
+    def _remember_paragraph_style(self, text: str, p) -> None:
+        """Keep the styled source of a caption paragraph, by its text."""
+        if styled := self._paragraph_styled(p):
+            self._caption_styles[text] = styled
 
     def _record_limit_warnings(self) -> None:
         """Record what the table and figure limits left out of the parse."""
@@ -996,6 +1065,7 @@ class DocxParser:
             page_number=entry.page_number,
             from_ocr=False,
             inline_math=tuple(span for span in entry.inline_math if span in text),
+            styled_source=entry.styled,
         )
 
     def apply_segmentation(
@@ -1094,6 +1164,7 @@ class DocxParser:
                         paragraph_id=self._paragraph_counter,
                         page_number=None,
                         from_ocr=False,
+                        styled_source=self._caption_styles.get(fig.caption),
                     )
                 )
                 self._sentence_counter += 1
@@ -1123,6 +1194,7 @@ class DocxParser:
                         paragraph_id=self._paragraph_counter,
                         page_number=None,
                         from_ocr=False,
+                        styled_source=self._caption_styles.get(tbl.caption),
                     )
                 )
                 self._sentence_counter += 1
@@ -1191,6 +1263,7 @@ class DocxParser:
     # ------------------------------------------------------------------
 
     def _handle_paragraph(self, paragraph) -> None:
+        self._current_paragraph = paragraph._p
         traits = self._styles.traits(paragraph)
         style_name, caption_style = traits.name, traits.caption
 
@@ -1231,6 +1304,7 @@ class DocxParser:
         if self._unfilled_caption_figures and plain and caption_style:
             fig = self._unfilled_caption_figures.pop(0)
             fig.caption = plain
+            self._remember_paragraph_style(plain, paragraph._p)
             fig.label = caption_label(plain, "figure")
             return
 
@@ -1244,6 +1318,8 @@ class DocxParser:
         text_buf: list[str] = []
         # The ``$…$`` each inline equation became, for the late clean-up.
         math_buf: list[str] = []
+        # The same text with its inline formatting (PaperSentence.styled_source).
+        styled_buf = StyledText()
         # (kind, id) pairs — "footnote" and "endnote" ids collide otherwise.
         pending_note_refs: list[tuple[str, str]] = []
         had_image = False
@@ -1251,15 +1327,24 @@ class DocxParser:
         m = _NS["m"]
 
         def flush_body() -> None:
+            nonlocal styled_buf
             txt = "".join(text_buf).strip()
             text_buf.clear()
             inline_math = tuple(math_buf)
             math_buf.clear()
+            styled = styled_buf.markup()
+            styled_buf = StyledText()
             if not txt:
                 return
             # Footnote refs collected so far attach to this just-flushed entry.
             deferred_idx = self.assembler.append(
-                txt, None, self._current_section_id, True, False, inline_math=inline_math
+                txt,
+                None,
+                self._current_section_id,
+                True,
+                False,
+                inline_math=inline_math,
+                styled=styled,
             )
             for kind, note_id in pending_note_refs:
                 index = self._note_index.get((kind, note_id))
@@ -1279,6 +1364,7 @@ class DocxParser:
             if inline:
                 math_buf.append(f"${inline}$")
                 text_buf.append(math_buf[-1])
+                styled_buf.add(inline)
                 if extra_buf is not None:
                     extra_buf.append(math_buf[-1])
 
@@ -1295,13 +1381,16 @@ class DocxParser:
                 """Space for markup that ends a run of text, if not already spaced."""
                 if text_buf and text_buf[-1] and not text_buf[-1][-1].isspace():
                     text_buf.append(" ")
+                    styled_buf.add(" ")
                     if extra_buf is not None:
                         extra_buf.append(" ")
 
+            run_style = _run_style(run_el, self._styles)
             for run_child in _run_children(run_el):
                 rt = run_child.tag
                 if rt == f"{{{w}}}t" and run_child.text:
                     text_buf.append(run_child.text)
+                    styled_buf.add(run_child.text, run_style)
                     if extra_buf is not None:
                         extra_buf.append(run_child.text)
                 elif rt in _RUN_SEPARATORS:
@@ -1349,6 +1438,7 @@ class DocxParser:
                         ).strip()
                         if boxed:
                             text_buf.append(boxed)
+                            styled_buf.add(boxed)
                             if extra_buf is not None:
                                 extra_buf.append(boxed)
 
@@ -1520,6 +1610,8 @@ class DocxParser:
             "heading 1",
         ):
             self._detected_title = text
+            if self._current_paragraph is not None:
+                self._title_styled = self._paragraph_styled(self._current_paragraph)
 
         # Deepen via numbering pattern when present (e.g. "2.3.1 Subsection" → 3)
         inferred = infer_level_from_numbering(text)

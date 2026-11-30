@@ -24,11 +24,23 @@ from typing import Annotated, Any, ClassVar, Literal, Union, cast, get_args, get
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from pydantic.fields import FieldInfo
 
-_SCHEMA_VERSION = "12.5"
+_SCHEMA_VERSION = "12.6"
 
 
 # ---------------------------------------------------------------------------
-# Pydantic v12.5 export schema — single source of truth for validation
+# Pydantic v12.6 export schema — single source of truth for validation
+#
+# v12.6 (vs 12.5) — additive:
+#   - ``text[].formatted`` now also holds a row's inline formatting: the row's
+#     text with italic, bold, subscript and superscript marked up as
+#     ``<i>``, ``<b>``, ``<sub>`` and ``<sup>`` (no other tags, no
+#     attributes) and ``&``, ``<`` and ``>`` escaped as ``&amp;``, ``&lt;``
+#     and ``&gt;``. Removing the tags and undoing the escapes gives ``text``
+#     exactly. Null for a row that prints no formatting; a display equation
+#     keeps its expression there as before.
+#   - New ``metadata.title_formatted`` and ``metadata.abstract_formatted``:
+#     the title and abstract in the same markup. Omitted when absent, so
+#     every 12.5 export is still a valid 12.6 reader input.
 #
 # v12.5 (vs 12.4) — additive:
 #   - ``url[]`` now also lists the links printed in table cells. Such a row
@@ -503,8 +515,18 @@ class MetadataExport(BaseModel):
     model_config = _STRICT
 
     title: str | None = Field(description="Paper title; null when none was found.")
+    title_formatted: str | None = Field(
+        default=None,
+        description="The title with its inline formatting (italic, bold, sub- and superscript) "
+        "in the markup of text[].formatted. Omitted when the title prints none or none was read.",
+    )
     abstract: str | None = Field(
         default=None, description="Abstract text; null when the paper has none or it was not found."
+    )
+    abstract_formatted: str | None = Field(
+        default=None,
+        description="The abstract with its inline formatting, in the markup of "
+        "text[].formatted. Omitted when the abstract prints none or none was read.",
     )
     keywords: list[str] = Field(
         description="Author keywords in printed order; empty when none were found."
@@ -595,6 +617,18 @@ class MetadataExport(BaseModel):
     data_availability: str | None = Field(
         default=None, description="Data-availability statement text, as printed."
     )
+
+    # A reader of a 12.5 export finds no such keys. Written only when the
+    # title or abstract prints inline formatting.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("title_formatted", "abstract_formatted")
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class AuthorExport(BaseModel):
@@ -702,8 +736,10 @@ class TextExport(BaseModel):
     )
     formatted: str | None = Field(
         default=None,
-        description="Source form of the span when it differs from text: a display equation's "
-        "expression as the input gives it (LaTeX from OCR); null otherwise.",
+        description="The row with its inline formatting, when it prints any: text marked up "
+        "with <i>, <b>, <sub> and <sup> only, and &amp;, &lt; and &gt; escaped, so removing the "
+        "tags and undoing the escapes gives text exactly. For a display equation (text "
+        "'[equation]'), the expression as the input gives it (LaTeX from OCR). Null otherwise.",
     )
 
 
@@ -2574,7 +2610,7 @@ class PaperExport(BaseModel):
         "(bibr batch writes its corpus-unique id, the name of the JSON file). A converter uses "
         "the name of source.file_name without its extension.",
     )
-    schema_version: Literal["12.5"] = Field(
+    schema_version: Literal["12.6"] = Field(
         description="Export schema version. Its presence at the root is how readers "
         "distinguish v11 and later from all earlier versions.",
     )

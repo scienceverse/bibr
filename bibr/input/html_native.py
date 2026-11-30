@@ -29,6 +29,7 @@ from bibr.input.heading_cues import (
     reads_as_bold_heading,
     reads_as_reference_heading,
 )
+from bibr.input.inline_styles import styled_from_soup
 from bibr.input.mathml_whitespace import FlatText, mspace_separates
 from bibr.models import PaperAuthor, PaperMetadata
 from bibr.paper_contents import (
@@ -624,6 +625,10 @@ class HtmlParser:
         self._section_types: dict[int, CanonicalSection] = {}
         self._heading_stack: list[tuple[int, int]] = [(0, 0)]
         self._detected_title: str | None = None
+        # Styled sources (bibr.utils.inline_markup) of the title and of
+        # captions, by caption text, when they print formatting.
+        self._title_styled: str | None = None
+        self._caption_styles: dict[str, str] = {}
         self._metadata: PaperMetadata = PaperMetadata(doi="", title="")
         self._native_ref_strings: list[str] | None = None
         self._pending_url_links: list[tuple[str, str, int, int, int]] = []
@@ -677,6 +682,9 @@ class HtmlParser:
         self._remove_noise(soup)
         self._metadata = self._parse_metadata(soup)
         self._detected_title = self._metadata.title or self._first_heading_text(soup)
+        heading = soup.find("h1")
+        if heading is not None and self._detected_title and _text(heading) == self._detected_title:
+            self._title_styled = styled_from_soup(heading)
         if self._detected_title and not self._metadata.title:
             self._metadata.title = self._detected_title
 
@@ -705,6 +713,7 @@ class HtmlParser:
             figures=self.figures,
             xrefs=[],
             detected_title=self._detected_title,
+            title_styled=self._title_styled,
             preparsed_metadata=self._metadata,
             native_ref_strings=self._native_ref_strings,
             processing_warnings=self._table_budget.warnings(),
@@ -724,6 +733,7 @@ class HtmlParser:
             paragraph_id=paragraph_id,
             page_number=entry.page_number,
             from_ocr=False,
+            styled_source=entry.styled,
         )
 
     def apply_segmentation(self, contents: PaperContents, all_segments: list[list[str]]) -> None:
@@ -809,6 +819,7 @@ class HtmlParser:
                         paragraph_id=self._paragraph_counter,
                         page_number=None,
                         from_ocr=False,
+                        styled_source=self._caption_styles.get(fig.caption),
                     )
                 )
                 self._sentence_counter += 1
@@ -837,6 +848,7 @@ class HtmlParser:
                         paragraph_id=self._paragraph_counter,
                         page_number=None,
                         from_ocr=False,
+                        styled_source=self._caption_styles.get(tbl.caption),
                     )
                 )
                 self._sentence_counter += 1
@@ -1077,7 +1089,16 @@ class HtmlParser:
         if self._in_references():
             self._append_reference(text)
             return
-        deferred_index = self.assembler.append(text, None, self._current_section_id, True, False)
+        deferred_index = self.assembler.append(
+            text,
+            None,
+            self._current_section_id,
+            True,
+            False,
+            styled=styled_from_soup(
+                tag.nodes if is_run else tag, separate=lambda name: name not in _INLINE_TAGS
+            ),
+        )
         links: list[tuple[Tag, str, str]] = []
         if is_run:
             for node in _iter_block_nodes(tag):
@@ -1232,6 +1253,7 @@ class HtmlParser:
             return
         caption_tag = tag.find("caption")
         caption = _text(caption_tag) or None
+        self._remember_caption_style(caption, caption_tag)
         label = caption_label(caption, "table")
         try:
             df = html_table_frame(tag, self._table_budget)
@@ -1270,8 +1292,16 @@ class HtmlParser:
         )
         self._table_counter += 1
 
+    def _remember_caption_style(self, caption: str | None, caption_tag: Any) -> None:
+        """Keep the styled source of a caption, by its text."""
+        if caption and caption_tag is not None:
+            styled = styled_from_soup(caption_tag, separate=lambda name: name not in _INLINE_TAGS)
+            if styled:
+                self._caption_styles[caption] = styled
+
     def _handle_figure(self, tag: Tag) -> None:
         caption = _text(tag.find("figcaption"))
+        self._remember_caption_style(caption, tag.find("figcaption"))
         if not caption:
             img = tag.find("img")
             caption = str(img.get("alt") or "").strip() if img is not None else ""

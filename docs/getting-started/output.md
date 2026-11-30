@@ -136,8 +136,24 @@ or `references`, and `parent_section_id` for subsections.
 ```json
 {"text_id": 4, "section_id": 2, "paragraph_id": 2, "page_number": 1,
  "text": "CRE separates the groups with a reported effect size of d = 0.82.",
- "formatted": null}
+ "formatted": "CRE separates the groups with a reported effect size of <i>d</i> = 0.82."}
 ```
+
+`text` is always plain. When the sentence prints italics, bold, subscripts or
+superscripts, `formatted` holds the same sentence with them marked up as `<i>`,
+`<b>`, `<sub>` and `<sup>`, and with `&`, `<` and `>` written `&amp;`, `&lt;` and
+`&gt;`. There are no other tags and no attributes, so removing the tags and undoing
+those three escapes gives `text` back exactly; `start` and `end` offsets elsewhere in
+the export always count characters of `text`. `formatted` is null for a sentence
+without formatting. For a display equation, whose `text` is `[equation]`, it holds
+the expression instead. A paragraph or title set entirely in italics or bold is
+taken as its typeface and not marked. `metadata.title_formatted` and
+`metadata.abstract_formatted` mark up the title and abstract the same way and are
+left out when there is nothing to mark.
+
+Where the formatting comes from depends on the input: the fonts and baselines of a
+PDF's text layer, the LaTeX scripts (`$R^{2}$`) and emphasis an OCR model writes,
+and the markup of JATS, HTML, ePub and Word files.
 
 **`bib`**: one row per entry of the reference list, parsed into fields. `text_id` is the
 sentence row that holds the printed reference.

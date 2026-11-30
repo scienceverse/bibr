@@ -734,6 +734,7 @@ class TextHandlersMixin:
             provenance=list(entry.provenance),
             region_meta=entry.region_meta,
             from_ocr=entry.from_ocr,
+            styled_source=self._styled_source(entry),
         )
 
     def _find_nearest_text_id(

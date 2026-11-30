@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — inline formatting in the export, schema 12.6 (additive)
+
+- Italics, bold, subscripts and superscripts are kept. A `text[]` row that has
+  any of them carries its text again in `text[].formatted`, marked up with
+  `<i>`, `<b>`, `<sub>` and `<sup>` and with only `&`, `<` and `>` escaped,
+  so that stripping the tags and unescaping gives `text` back exactly. `text`
+  stays plain, so the `eq`, `url` and `xref` offsets into it are unchanged.
+  The new `metadata.title_formatted` and `metadata.abstract_formatted` do the
+  same for the title and abstract; both are omitted when there is nothing to
+  mark. Italic or bold that covers a whole paragraph or title (a bold title, an
+  italic abstract) is typeface, not emphasis, and is left out.
+
+  The formatting is read on every route: from the fonts and baselines of a
+  PDF's text layer (about 20 to 35 ms per page), from the LaTeX, Markdown and
+  HTML marks in OCR output, and from the tags of JATS, HTML, ePub and DOCX
+  (including MathML scripts). Each row's formatting is aligned onto the final,
+  cleaned sentence text; a row whose source cannot be aligned closely enough
+  gets no `formatted` value rather than a wrong one.
+
+  The export moves to schema `12.6`. A consumer that validates with the 12.5
+  strict schema needs the 12.6 schema.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed
