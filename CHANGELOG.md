@@ -20,6 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   followed by a number are a minus in the publisher's XML. Those 18 papers
   report 98 negative statistics; their page text now holds all 98 exactly,
   against 14 before, where bibr 0.9.3 kept 44 and `--fast` 10.
+- On scanned pages the square of χ², η² and ω² is kept. The OCR model writes
+  them as `\chi^{2}` inside `\(…\)` inline math, and the citation-marker
+  cleanup read the `^{2}` as a superscript citation after the word "chi" and
+  deleted it, so "χ²(8) = 33.8" came out as "χ(8) = 33.8". A superscript on a
+  LaTeX command, or inside `\(…\)`, is now kept as notation. On the 90
+  simulated scans of the JATS text benchmark this cost 165 of 312 such
+  statistics.
 
 ## [0.9.3] - 2026-11-30
 
