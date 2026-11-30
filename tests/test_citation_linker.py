@@ -1150,6 +1150,26 @@ class TestStripCitationSuperscripts:
         strip_citation_superscripts(sents, [])
         assert sents[0].text == "partial eta $^{2}$ was reported."
 
+    def test_preserves_latex_command_base(self):
+        r"""A scan's χ² and η² arrive as ``\chi^{2}`` / ``\eta^{2}``: the base is
+        a LaTeX command, not a word carrying a citation marker."""
+        text = r"differences (\chi^{2}(2) = 27.0, p < .001) and \eta^{2} = 0.081."
+        sents = [_sent(0, text)]
+        strip_citation_superscripts(sents, [])
+        assert sents[0].text == text
+
+    def test_preserves_superscript_inside_paren_inline_math(self):
+        r"""PaddleOCR-VL wraps inline math in ``\(…\)``, not ``$…$``."""
+        text = r"an effect (\(F(1, 40) = 5.31, p<0.001\), partial \(\eta^{2}=0.081\))."
+        sents = [_sent(0, text)]
+        strip_citation_superscripts(sents, [])
+        assert sents[0].text == text
+
+    def test_still_strips_a_marker_after_a_closed_paren_math_span(self):
+        sents = [_sent(0, r"with \(n=40\) participants, as reported^{3} before.")]
+        strip_citation_superscripts(sents, [])
+        assert sents[0].text == r"with \(n=40\) participants, as reported before."
+
 
 # ---------------------------------------------------------------------------
 # Tier 1c: Parenthetical-numeric citations  (3), (7, 8), (6-8)
