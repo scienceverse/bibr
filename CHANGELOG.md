@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A minus sign that a PDF's font draws with a glyph it leaves unmapped is kept.
+  Cambridge's fonts (Psychological Medicine) draw the minus that way, and pdfium
+  reports it as a control character, which bibr removed or which sent the
+  paragraph to OCR: "t(41) = −2.31" could come out as "t(41) = 2.31". A control
+  character whose glyph is a thin bar along its baseline is now read as "−",
+  measured along the baseline so that a turned table page counts too. On the
+  299 papers of the JATS text benchmark this changes 676 characters in 22
+  papers: 18 Cambridge papers, 3 Nature Communications papers (minus signs in
+  equations) and 1 Frontiers figure. In the Cambridge papers all 547 that are
+  followed by a number are a minus in the publisher's XML. Those 18 papers
+  report 98 negative statistics; their page text now holds all 98 exactly,
+  against 14 before, where bibr 0.9.3 kept 44 and `--fast` 10.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed
