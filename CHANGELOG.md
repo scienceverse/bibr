@@ -33,6 +33,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (68 words, 17 statistics) were lost. A text-layer formula region with at
   least eight words, making up at least 30% of its tokens, is now read as a
   paragraph.
+- Statements, footnotes and epigraphs that the layout model boxes as page
+  header or footer are kept. A Competing-interests or Supplementary-material
+  statement printed as the last lines of a column, a footnote at the foot or top
+  of a page and an epigraph at the top of a page were dropped as page furniture
+  (seen in Psychological Medicine, Journal of Cognition and Developmental
+  Science papers, one with a GitHub link). A header or footer region is now kept
+  as a footnote when it opens with a statement lead-in, opens with a footnote
+  mark, is a quotation (header) or a full sentence (footer), is printed on one
+  page only and carries no furniture words (licence, copyright, DOI, dates,
+  journal name).
 
 ## [0.9.3] - 2026-11-30
 

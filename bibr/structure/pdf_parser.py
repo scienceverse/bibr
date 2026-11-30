@@ -74,7 +74,7 @@ from bibr.structure.text_repair import (
     bbox_to_tuple,
     strip_markdown_emphasis,
 )
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import URL_RE, detect_xrefs
 from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, ocr_corruption_count
 
 logger = logging.getLogger(__name__)
@@ -199,6 +199,32 @@ def _bbox_containment_fraction(inner: list | tuple | None, outer: list | tuple |
         return 0.0
     overlap = max(0.0, min(ix2, ox2) - max(ix1, ox1)) * max(0.0, min(iy2, oy2) - max(iy1, oy1))
     return overlap / inner_area
+
+
+
+# Page-margin text (header/footer regions) that is paper text: statements the
+# layout model boxed at a column foot are matched by their printed lead-in.
+_MARGIN_STATEMENT_RE = re.compile(
+    r"(?i)(?:competing|conflicts?|declarations?) of interests?[.:]|competing interests?[.:]"
+    r"|supplementary (?:material|information|data)s?[.:]|funding(?: statement)?[.:]"
+    r"|financial support[.:]|data(?: and code)? availability(?: statement)?[.:]"
+    r"|acknowledge?ments?[.:]|author contributions?[.:]|ethical standards?[.:]"
+    r"|ethics statement[.:]|open practices statement[.:]|code availability[.:]"
+)
+_MARGIN_FURNITURE_RE = re.compile(
+    r"(?i)\u00a9|copyright|licen[cs]e|creative ?commons|all rights reserved|published online"
+    r"|downloaded from|terms of use|\bissn\b|\bvol(?:ume)?\.?\s*\d|\bpp?\.\s*\d"
+    r"|corresponding author|e-?mail|@|\bpage \d|\bdoi:|doi\.org/|open access"
+    r"|\b(?:received|accepted|published|revised)\b|citation:|cite this|\beditor|reviewed by"
+    r"|keywords?:|journal of|proceedings of"
+)
+_MARGIN_FOOTNOTE_MARK_RE = re.compile(r"(?:\d{1,2}|[*\u2020\u2021\u00a7\u00b6])\s*(?=[A-Z\u201c])")
+_MARGIN_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+
+
+def _margin_key(text: str) -> str:
+    """Header/footer text with digits and spacing folded, for repeat detection."""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip().lower()
 
 
 class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
@@ -984,6 +1010,46 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 len(self._running_header_regions),
             )
 
+    def _repeated_margin_texts(self) -> frozenset[str]:
+        """Normalised header/footer texts printed on two or more pages."""
+        cached = getattr(self, "_repeated_margin_text_cache", None)
+        if cached is not None:
+            return cached
+        pages_of: dict[str, set[int]] = {}
+        for page_idx, regions in enumerate(self.json_result):
+            for region in regions:
+                label = region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                if label in ("header", "footer") and region.content:
+                    pages_of.setdefault(_margin_key(region.content), set()).add(page_idx)
+        cached = frozenset(key for key, pages in pages_of.items() if len(pages) >= 2)
+        self._repeated_margin_text_cache = cached
+        return cached
+
+    def _is_rescued_page_margin_text(self, page_idx: int, label: str, content: str) -> bool:
+        """Whether a ``header``/``footer`` region is paper text, not furniture.
+
+        The layout model boxes the last lines of a column as ``footer`` and the
+        first lines of a page as ``header``: a Competing-interests or
+        Supplementary-material statement at a column foot, a footnote, an
+        epigraph. Furniture repeats from page to page (running heads, journal
+        lines, DOIs, licences) or carries furniture words; a one-off sentence
+        does not.
+        """
+        text = " ".join(content.split())
+        if not text or _margin_key(text) in self._repeated_margin_texts():
+            return False
+        if _MARGIN_STATEMENT_RE.match(text):
+            return True
+        if _MARGIN_FURNITURE_RE.search(text):
+            return False
+        words = _MARGIN_WORD_RE.findall(text)
+        marker = _MARGIN_FOOTNOTE_MARK_RE.match(text)
+        if marker and (len(words) >= 6 or URL_RE.search(text)):
+            return True
+        if label == "header":
+            return len(words) >= 8 and text[0] in "\u201c\"'"
+        return len(words) >= 8 and text[0].isupper() and text[-1] in ".?!)\u201d"
+
     def _is_later_doc_title_furniture(
         self,
         page_idx: int,
@@ -1314,6 +1380,12 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 self._handle_structural("header", content)
                 continue
 
+            if treatment == "structural" and self._is_rescued_page_margin_text(
+                page_idx, effective_label, content
+            ):
+                # A statement, footnote or epigraph the layout model boxed as
+                # page furniture: kept as a footnote so its text is not lost.
+                treatment = "footnote"
             if treatment == "structural":
                 self._handle_structural(effective_label, content)
                 continue
