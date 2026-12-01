@@ -67,3 +67,10 @@ def test_numbers_in_latex_maths_are_never_changed():
     fixed, n = correct_table_digits(table, "β00 + βµ 10\n12\nF(3, 1764)\n15")
     assert n == 1
     assert fixed == table.replace("<td>14</td>", "<td>15</td>")
+
+
+def test_digits_inside_a_word_are_never_changed():
+    table = "<table><tr><td>C4H10O3</td><td>JBPGM200000000</td><td>17</td></tr></table>"
+    fixed, n = correct_table_digits(table, "C10H10O3 JBPGMA000000000 11")
+    assert n == 1
+    assert fixed == table.replace("<td>17</td>", "<td>11</td>")

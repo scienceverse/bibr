@@ -31,7 +31,10 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 # A number as a table prints it: digits, with "." or "," between digit groups.
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+# Digits inside a word are left alone: a chemical formula ("C4H10O3") or an
+# accession ("JBPGM000000000") lines up badly with the layer, whose copy can
+# differ in length or in a letter the correction cannot write.
+_NUMBER_RE = re.compile(r"(?<![^\W\d_])\d+(?:[.,]\d+)*(?![^\W\d_])")
 # The text between two tags.
 _TEXT_NODE_RE = re.compile(r">([^<]+)<")
 # Maths the model wrote as LaTeX: an inline span, or a sub- or superscript.

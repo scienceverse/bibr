@@ -1642,6 +1642,13 @@ def _flatten_ocr_prose(text: str) -> str:
 
 # The text between two tags of a table's HTML.
 _HTML_TEXT_NODE_RE = re.compile(r">([^<]+)<")
+# A line break inside a cell, which the OCR model writes as a literal "\n"
+# ("flybase.org\nCG3929"). Left in, the command cleanup read it as an unknown
+# command and glued the lines ("flybase.orgCG3929"). LaTeX commands that start
+# with "n" (\nu, \neq, \nabla, \neg, \not, ...) are kept.
+_CELL_LINE_BREAK_RE = re.compile(
+    r"\\n(?!(?:u|e|eq|abla|eg|i|ot|ewline|leq|geq|less|gtr|mid|exists)(?![A-Za-z]))"
+)
 
 
 def flatten_table_html_latex(table_html: str) -> str:
@@ -1661,7 +1668,7 @@ def flatten_table_html_latex(table_html: str) -> str:
         raw = m.group(1)
         if "\\" not in raw:
             return m.group(0)
-        flat = _flatten_ocr_prose(_html.unescape(raw))
+        flat = _flatten_ocr_prose(_CELL_LINE_BREAK_RE.sub(" ", _html.unescape(raw)))
         return ">" + _html.escape(flat, quote=False) + "<"
 
     return _HTML_TEXT_NODE_RE.sub(_node, table_html)

@@ -63,6 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Structure, words and other numbers stay as the model read them. A number
   inside LaTeX maths (`\(R^{2}\)`, `\beta_{01}`) is never changed: the text
   layer breaks a subscript up, so it lines up with the wrong layer number.
+  Nor are digits inside a word: a chemical formula (`C4H10O3`) or an
+  accession number.
 - Links keep their own end. A citation number set against a link's closing
   bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
   "https://postgis.net/[37]") was read as part of the link. And a host that a
@@ -74,6 +76,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   OCR model wrote it, so cells said `12.3 \(\pm\) 1.2`, `ME \(\rightarrow\) SA`
   and `4.05\(^{***}\)`. They now say "12.3 ± 1.2", "ME → SA" and "4.05***", in
   both the table HTML and its cell grid. Only cells with a backslash change.
+  A line break the model writes as a literal `\n` inside a cell reads as a
+  space, instead of gluing the lines ("flybase.orgCG3929").
   A `\lt` that becomes "<" is escaped, so it can't open a tag. On the 90
   simulated scans of the JATS text benchmark, table HTML held about 6,900
   `\(` spans.

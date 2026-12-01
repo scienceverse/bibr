@@ -669,3 +669,10 @@ def test_ocr_table_cell_maths_reaches_the_table_grid() -> None:
     table = parser.tables[0]
     assert "\\(" not in table.tbl_html
     assert table.df.values.tolist() == [["ME \u2192 SA", "0.41 \u00b1 0.05"]]
+
+
+def test_a_literal_line_break_in_a_table_cell_reads_as_a_space():
+    html = r"<table><tr><td>flybase.org\nCG3929</td><td>\(\nu\), \(a \neq b\)</td></tr></table>"
+    assert flatten_table_html_latex(html) == (
+        "<table><tr><td>flybase.org CG3929</td><td>\u03bd, a \u2260 b</td></tr></table>"
+    )
