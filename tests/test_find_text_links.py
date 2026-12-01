@@ -178,3 +178,29 @@ def test_links_come_in_reading_order_with_their_span():
 def test_bare_false_keeps_only_urls_written_in_full():
     text = "Smith J. A paper. doi:10.1234/abc.5678. github.com/a/b. https://example.org/x"
     assert _found(text, bare=False) == [("https://example.org/x", None)]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see https://www.omim. org/entry/123. For", ["https://www.omim.org/entry/123"]),
+        ("at www.xenbase. org).", ["www.xenbase.org"]),
+        ("visit http://www.ncbi. nlm.nih.gov/geo/ now", ["http://www.ncbi.nlm.nih.gov/geo/"]),
+        ("see https://scikit-learn.\norg/stable/ and", ["https://scikit-learn.org/stable/"]),
+        # A full host, a path, or a next word that is not a lower-case domain stays apart.
+        ("at www.example.org. Then we", ["www.example.org"]),
+        ("at https://doi.org/10.1/x. org", ["https://doi.org/10.1/x"]),
+        ("see https://blog. Org was", ["https://blog"]),
+    ],
+)
+def test_a_host_cut_after_a_dot_at_a_line_wrap_is_joined(text, expected):
+    assert [link.url for link in find_text_links(text)] == expected
+
+
+def test_a_citation_number_glued_after_a_link_is_not_part_of_it():
+    text = "CTD (http://ctdbase.org/)40, SEA (http://sea.bkslab.org/)42 and PostGIS https://postgis.net/[37]"
+    assert [link.url for link in find_text_links(text)] == [
+        "http://ctdbase.org/",
+        "http://sea.bkslab.org/",
+        "https://postgis.net/",
+    ]

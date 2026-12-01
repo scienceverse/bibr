@@ -59,15 +59,32 @@ URL_RE = re.compile(
 # to allow line wrapping (zero-width space/joiners, word joiner, BOM, soft hyphen).
 _INVISIBLE_ID_CHARS = str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff\u00ad")
 
+# A citation number printed straight after a link's closing bracket
+# ("http://ctdbase.org/)40", "…scbdd.com/).37,38") or in an opened bracket
+# ("https://postgis.net/[37"): superscript and bracketed citations sit against
+# the link with no space between them.
+_URL_CITE_TAIL_RE = re.compile(r"(?:\)\.?|\[)\d{1,3}(?:[,\u2013-]\d{1,3})*$")
+
 
 def clean_extracted_url(url: str) -> str:
     """Trim trailing chars a regex over prose wrongly captures: sentence
-    punctuation and an UNBALANCED trailing ')'. Keeps balanced DOI parens
+    punctuation, an UNBALANCED trailing ')', and a citation number glued on
+    after an unbalanced ')' or an unclosed '['. Keeps balanced DOI parens
     (e.g. '…S0140-6736(16)00427-X') and a trailing '/'. Also strips invisible
     zero-width wrap characters typesetters insert inside long URLs."""
     # The parens are counted once and the end walked back: slicing and counting
     # again per character is quadratic in a long trailing run.
     url = url.translate(_INVISIBLE_ID_CHARS)
+    tail = _URL_CITE_TAIL_RE.search(url)
+    if tail is not None:
+        head = url[: tail.start()]
+        if (
+            tail.group(0)[0] == ")"
+            and url.count(")") > url.count("(")
+            or tail.group(0)[0] == "["
+            and "]" not in url[tail.start() :]
+        ):
+            url = head
     opens, closes = url.count("("), url.count(")")
     end = len(url)
     while end:
@@ -379,6 +396,33 @@ def _is_linkable_host(host: str, tld: str) -> bool:
     return any(ch.isalpha() for ch in host[: -len(tld) - 1])
 
 
+# The rest of a host a line wrap cut after a dot: "https://www.omim." at a line
+# end and "org/123" on the next, which the joined text spaces apart.
+_HOST_WRAP_REST_RE = re.compile(
+    r"\.[ \t\r\n]+((?:[a-z0-9-]+\.)*([a-z]{2,6}))(?![\w.-])(/[^\s<>\"'\]},;@]*)?"
+)
+
+
+def _host_wrap_rest(url: str, text: str, end: int) -> tuple[str, int] | None:
+    """*url* completed by the rest of its host on the next line, and where it ends.
+
+    Only a URL that is still a bare host (no path) whose last label is not a
+    top-level domain is completed, and only by lower-case labels ending in one
+    (``_SCHEMELESS_TLDS``): "www.xenbase. org" and "http://www.ncbi. nlm.nih.gov"
+    are one link each; "www.example.org. Then" and "https://doi.org/10.1/x. org"
+    are left as they are.
+    """
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", url, flags=re.IGNORECASE)
+    if not host or "/" in host or host.rsplit(".", 1)[-1].lower() in _SCHEMELESS_TLDS:
+        return None
+    m = _HOST_WRAP_REST_RE.match(text, end)
+    if m is None or m.group(2) not in _SCHEMELESS_TLDS:
+        return None
+    printed = f"{url}.{m.group(1)}{m.group(3) or ''}"
+    joined = clean_extracted_url(printed)
+    return joined, m.end() - (len(printed) - len(joined))
+
+
 def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
     """Links printed in *text*, in reading order.
 
@@ -414,7 +458,14 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
                     raw_span_len = len(raw_piece) - (
                         len(raw_piece.translate(_INVISIBLE_ID_CHARS)) - len(url)
                     )
-                    links.append(TextLink(start, start + raw_span_len, url, None))
+                    end = start + raw_span_len
+                    rest = _host_wrap_rest(url, text, end) if hi == len(raw) else None
+                    if rest is not None:
+                        joined, joined_end = rest
+                        raw_ends.add(joined_end)
+                        links.append(TextLink(start, joined_end, joined, None))
+                    else:
+                        links.append(TextLink(start, end, url, None))
     if not bare:
         return links
 
