@@ -57,6 +57,16 @@
             "null"
           ]
         },
+        "ror": {
+          "default": null,
+          "description": "ROR ID the input itself declares for this affiliation, as a URI (https://ror.org/...). A ROR ID bibr looked up is in affiliation_match. Omitted when the input declares none.",
+          "pattern": "^https://ror\\.org/0[a-z0-9]{6}[0-9]{2}$",
+          "title": "Ror",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "description": "The affiliation string, verbatim from the byline.",
           "title": "Text",
@@ -1018,6 +1028,78 @@
         "fields"
       ],
       "title": "ConsolidationExportReader",
+      "type": "object"
+    },
+    "ContributorExportReader": {
+      "additionalProperties": true,
+      "description": "One person or group credited on the paper who is not an author: an\neditor or a reviewer. Names follow ``author[]``.",
+      "properties": {
+        "affiliation": {
+          "default": null,
+          "description": "Affiliation, as printed.",
+          "title": "Affiliation",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contributor_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Contributor Id",
+          "type": "integer"
+        },
+        "family": {
+          "default": null,
+          "description": "Family name.",
+          "title": "Family",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "given": {
+          "default": null,
+          "description": "Given name(s) or initials.",
+          "title": "Given",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "literal": {
+          "default": null,
+          "description": "The whole name of a group, as printed; given and family are null then.",
+          "title": "Literal",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orcid": {
+          "default": null,
+          "description": "ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000).",
+          "pattern": "^https://orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
+          "title": "Orcid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "default": [],
+          "description": "Roles as printed, e.g. 'Academic Editor' or 'Reviewer'.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Role",
+          "type": "array"
+        }
+      },
+      "required": [
+        "contributor_id"
+      ],
+      "title": "ContributorExportReader",
       "type": "object"
     },
     "DiagnosticsExportReader": {
@@ -2090,6 +2172,16 @@
           "title": "Funder",
           "type": "string"
         },
+        "funder_doi": {
+          "default": null,
+          "description": "The funder's Open Funder Registry DOI the input itself declares, bare and lowercase (10.13039/...). A funder bibr looked up is in funding_match. Omitted when the input declares none.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Funder Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "funding_id": {
           "description": "Primary key; 1-based position.",
           "minimum": 1,
@@ -2464,6 +2556,15 @@
           "default": null,
           "description": "The abstract with its inline formatting, in the markup of text[].formatted. Omitted when the abstract prints none or none was read.",
           "title": "Abstract Formatted",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "article_type": {
+          "default": null,
+          "description": "The publisher's own article type, as the input declares it (JATS article-type), lowercase, e.g. 'research-article' or 'correction'. paper_type is bibr's own classification. Omitted when the input declares none.",
+          "title": "Article Type",
           "type": [
             "string",
             "null"
@@ -3663,6 +3764,133 @@
       "title": "RegionExportReader",
       "type": "object"
     },
+    "ReviewExportReader": {
+      "additionalProperties": true,
+      "description": "One peer-review document published with the paper: a decision letter,\nreferee report, author response or assessment. Its paragraphs are in\n``review_text[]``, never in ``text[]``.",
+      "properties": {
+        "contributor_ids": {
+          "default": [],
+          "description": "contributor[].contributor_id of the reviewers or editors who wrote it.",
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": "Contributor Ids",
+          "type": "array"
+        },
+        "date": {
+          "default": null,
+          "description": "The document's date as ISO 8601: YYYY, YYYY-MM or YYYY-MM-DD.",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+          "title": "Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "The document's DOI, bare and lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Review Id",
+          "type": "integer"
+        },
+        "review_type": {
+          "description": "What the document is.",
+          "examples": [
+            "decision_letter",
+            "referee_report",
+            "author_response",
+            "editor_report",
+            "assessment",
+            "acceptance_letter",
+            "other"
+          ],
+          "title": "Review Type",
+          "type": "string"
+        },
+        "round": {
+          "default": null,
+          "description": "Review round, 1-based; null when unknown.",
+          "minimum": 1,
+          "title": "Round",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "The document's title, as printed.",
+          "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "Where the document can be read.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "review_id",
+        "review_type"
+      ],
+      "title": "ReviewExportReader",
+      "type": "object"
+    },
+    "ReviewTextExportReader": {
+      "additionalProperties": true,
+      "description": "One paragraph of a peer-review document, in reading order. Kept apart\nfrom ``text[]`` so that checks on the paper's text never read a\nreviewer's words as the paper's.",
+      "properties": {
+        "paragraph_id": {
+          "description": "Paragraph within the document (1-based).",
+          "minimum": 1,
+          "title": "Paragraph Id",
+          "type": "integer"
+        },
+        "review_id": {
+          "description": "review[].review_id of the document.",
+          "minimum": 1,
+          "title": "Review Id",
+          "type": "integer"
+        },
+        "review_text_id": {
+          "description": "Primary key; 1-based reading-order position.",
+          "minimum": 1,
+          "title": "Review Text Id",
+          "type": "integer"
+        },
+        "text": {
+          "description": "The paragraph as plain text.",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "review_text_id",
+        "review_id",
+        "paragraph_id",
+        "text"
+      ],
+      "title": "ReviewTextExportReader",
+      "type": "object"
+    },
     "SectionClassificationExportReader": {
       "additionalProperties": true,
       "description": "How one section's ``section_type`` was decided.",
@@ -3973,6 +4201,135 @@
         "input_format"
       ],
       "title": "SourceExportReader",
+      "type": "object"
+    },
+    "SubjectExportReader": {
+      "additionalProperties": true,
+      "description": "One classified subject term the input declares, with the scheme it\nbelongs to. Author keywords stay in ``metadata.keywords``.",
+      "properties": {
+        "code": {
+          "default": null,
+          "description": "The term's code, when the input gives one.",
+          "title": "Code",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheme": {
+          "description": "What the term classifies, lowercase: the input's own group type (JATS subj-group-type or kwd-group-type), 'heading' for an untyped subject heading, 'open-science-badge' for a badge the journal awarded.",
+          "examples": [
+            "heading",
+            "jel",
+            "open-science-badge",
+            "research-organism",
+            "assessment"
+          ],
+          "minLength": 1,
+          "title": "Scheme",
+          "type": "string"
+        },
+        "subject_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Subject Id",
+          "type": "integer"
+        },
+        "term": {
+          "description": "The term, as printed.",
+          "minLength": 1,
+          "title": "Term",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject_id",
+        "scheme",
+        "term"
+      ],
+      "title": "SubjectExportReader",
+      "type": "object"
+    },
+    "SupplementExportReader": {
+      "additionalProperties": true,
+      "description": "One supplementary file the input lists (JATS supplementary-material, a\npublisher's list of files). Its caption, when printed, is a row of\n``text[]`` after the body, so links in it are in ``url[]``.",
+      "properties": {
+        "caption": {
+          "default": null,
+          "description": "The caption, as printed.",
+          "title": "Caption",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "The file's DOI, bare and lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_name": {
+          "default": null,
+          "description": "The file's name, as declared.",
+          "title": "File Name",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "default": null,
+          "description": "The printed label, e.g. 'Supplementary Data 1'.",
+          "title": "Label",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "media_type": {
+          "default": null,
+          "description": "The file's media type as declared, e.g. 'text/csv'.",
+          "title": "Media Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supplement_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Supplement Id",
+          "type": "integer"
+        },
+        "text_id": {
+          "default": null,
+          "description": "text[].text_id of the caption's text row; null without one.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "Where the file can be downloaded.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "supplement_id"
+      ],
+      "title": "SupplementExportReader",
       "type": "object"
     },
     "TableExportReader": {
@@ -4801,6 +5158,18 @@
       "title": "Bib Match",
       "type": "array"
     },
+    "contributor": {
+      "default": null,
+      "description": "Editors and reviewers credited on the paper, who are not authors. Omitted when the input credits none.",
+      "items": {
+        "$ref": "#/$defs/ContributorExportReader"
+      },
+      "title": "Contributor",
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "eq": {
       "description": "Statistical and mathematical expressions, split into left-hand side, degrees of freedom, comparator and right-hand side.",
       "items": {
@@ -4867,6 +5236,30 @@
       "title": "Paper Id",
       "type": "string"
     },
+    "review": {
+      "default": null,
+      "description": "Peer-review documents published with the paper. Omitted when the input has none.",
+      "items": {
+        "$ref": "#/$defs/ReviewExportReader"
+      },
+      "title": "Review",
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "review_text": {
+      "default": null,
+      "description": "Paragraphs of the peer-review documents, kept apart from text. Omitted when the input has none.",
+      "items": {
+        "$ref": "#/$defs/ReviewTextExportReader"
+      },
+      "title": "Review Text",
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "schema_version": {
       "description": "Export schema version, any 12.x minor. Its presence at the root is how readers distinguish v11 and later from all earlier versions.",
       "pattern": "^12\\.[0-9]+$",
@@ -4884,6 +5277,30 @@
     "source": {
       "$ref": "#/$defs/SourceExportReader",
       "description": "Identity of the input file: name, SHA-256 digest, and format."
+    },
+    "subject": {
+      "default": null,
+      "description": "Classified subject terms the input declares (subject headings, JEL codes, open-science badges), with their scheme. Omitted when it declares none.",
+      "items": {
+        "$ref": "#/$defs/SubjectExportReader"
+      },
+      "title": "Subject",
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "supplement": {
+      "default": null,
+      "description": "Supplementary files the input lists, with label, caption, DOI, URL and media type. Omitted when the input lists none.",
+      "items": {
+        "$ref": "#/$defs/SupplementExportReader"
+      },
+      "title": "Supplement",
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "table": {
       "description": "Tables with HTML markup, cell contents, caption and page.",

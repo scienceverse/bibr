@@ -76,6 +76,7 @@ The file is one JSON object. Its top-level keys, in order:
 | `section`, `text` | The paper's structure and its text, one row per sentence. |
 | `bib`, `xref`, `url` | The parsed reference list, in-text cross-references, and links. |
 | `table`, `figure`, `footnote`, `eq` | Tables (with their cells), figures, footnotes, and statistics such as `d = 0.82`. |
+| `supplement`, `subject`, `contributor`, `review`, `review_text` | What a publisher's XML declares beyond the text: supplementary files, classified subject terms and badges, editors and reviewers, and the published peer review with its paragraphs (kept apart from `text`). Present only when the input declares any; read a missing one as empty. |
 | `metadata_match`, `affiliation_match`, `funding_match`, `bib_match` | What external registries returned. Empty unless you turn on enrichment. |
 | `extraction` | How the result was produced: settings, timings, the OCR and LLM used, the validation result and warnings. |
 

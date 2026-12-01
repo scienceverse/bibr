@@ -28,6 +28,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The export moves to schema `12.6`. A consumer that validates with the 12.5
   strict schema needs the 12.6 schema.
 
+### Added — what a publisher's XML declares, schema 12.6 (additive)
+
+- Schema 12.6 also has room for what a publisher's XML declares beyond the
+  text, so that bibr and metacheck share one paper format. The shape follows
+  what metacheck's publisher-XML reader keeps and its modules read:
+  - new root tables `supplement` (supplementary files: label, caption row,
+    DOI, URL, file name, media type), `subject` (classified terms with their
+    scheme, such as subject headings and open-science badges), `contributor`
+    (editors and reviewers, who are not authors), `review` (peer-review
+    documents) and `review_text` (their paragraphs, kept apart from `text`);
+  - new `metadata.article_type` (the publisher's own article type, beside
+    bibr's `paper_type`), `affiliation.ror` and `funding.funder_doi` (IDs the
+    input itself declares; IDs bibr looks up stay in `affiliation_match` and
+    `funding_match`).
+
+  Each is omitted when the input declares nothing (the new tables are the
+  only root keys that may be absent), so a 12.5 export is still a valid 12.6
+  reader input and bibr's own exports are unchanged until a reader fills
+  them. Consumers treat a missing table as an empty one.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed
