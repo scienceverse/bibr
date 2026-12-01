@@ -9,6 +9,7 @@ from bibr.input.consolidate_text import (
     clean_text_content,
     clean_text_content_late,
     fix_ocr_artifacts,
+    flatten_table_html_latex,
     strip_affiliation_markers,
     strip_inline_math,
     strip_markdown_fences,
@@ -633,3 +634,38 @@ def test_late_cleanup_is_linear_on_long_inputs(text, from_ocr):
     start = time.perf_counter()
     clean_text_content_late(f"Seq: {text} end.", from_ocr=from_ocr)
     assert time.perf_counter() - start < 0.5
+
+
+class TestFlattenTableHtmlLatex:
+    def test_cell_maths_reads_as_printed(self):
+        html = (
+            r"<table><tr><td>ME \(\rightarrow\) SA</td><td>4.05\(^{***}\)</td>"
+            r"<td>12.3 \(\pm\) 1.2</td><td>\(\chi^{2}\)</td><td>50\%</td></tr></table>"
+        )
+        assert flatten_table_html_latex(html) == (
+            "<table><tr><td>ME \u2192 SA</td><td>4.05***</td>"
+            "<td>12.3 \u00b1 1.2</td><td>\u03c72</td><td>50%</td></tr></table>"
+        )
+
+    def test_a_relation_cannot_open_a_tag(self):
+        out = flatten_table_html_latex(
+            r"<table><tr><td>\(\lt\) 0.001</td><td>A &amp; B</td></tr></table>"
+        )
+        assert out == "<table><tr><td>&lt; 0.001</td><td>A &amp; B</td></tr></table>"
+
+    def test_table_without_latex_is_unchanged(self):
+        html = "<table><tr><td>$5</td><td>age_group</td><td>A &amp; B</td></tr></table>"
+        assert flatten_table_html_latex(html) is html
+
+
+def test_ocr_table_cell_maths_reaches_the_table_grid() -> None:
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser([])
+    parser._handle_table(
+        r"<table><tr><th>Path</th><th>b</th></tr><tr><td>ME \(\rightarrow\) SA</td><td>0.41 \(\pm\) 0.05</td></tr></table>",
+        page_number=1,
+    )
+    table = parser.tables[0]
+    assert "\\(" not in table.tbl_html
+    assert table.df.values.tolist() == [["ME \u2192 SA", "0.41 \u00b1 0.05"]]

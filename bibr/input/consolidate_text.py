@@ -4,6 +4,7 @@ Fixes common OCR artifacts (ligatures, soft hyphens, markdown/LaTeX wrappers)
 in text content.
 """
 
+import html as _html
 import logging
 import re
 from collections.abc import Iterable, Iterator
@@ -1637,6 +1638,33 @@ def _flatten_ocr_prose(text: str) -> str:
         pos = m.end()
     parts.append(_flatten_latex(text[pos:], single_char=False))
     return "".join(parts)
+
+
+# The text between two tags of a table's HTML.
+_HTML_TEXT_NODE_RE = re.compile(r">([^<]+)<")
+
+
+def flatten_table_html_latex(table_html: str) -> str:
+    r"""Read the LaTeX an OCR model wrote into table cells as printed text.
+
+    Paddle-OCR-VL writes a cell's math as ``\(\pm\)``, ``4.05\(^{***}\)`` or
+    ``ME \(\rightarrow\) SA``; prose gets the same repair in
+    :func:`clean_text_content_late`, table HTML is kept verbatim and needs it
+    here. Only text nodes change: each is unescaped, flattened as OCR prose
+    (:func:`_flatten_ocr_prose`) and escaped again, so a ``\lt`` that becomes
+    "<" cannot open a tag. A cell without a backslash is left byte for byte.
+    """
+    if "\\" not in table_html:
+        return table_html
+
+    def _node(m: re.Match[str]) -> str:
+        raw = m.group(1)
+        if "\\" not in raw:
+            return m.group(0)
+        flat = _flatten_ocr_prose(_html.unescape(raw))
+        return ">" + _html.escape(flat, quote=False) + "<"
+
+    return _HTML_TEXT_NODE_RE.sub(_node, table_html)
 
 
 _ASCII_DIGIT_RE = re.compile(r"[0-9]")

@@ -36,6 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
   content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
   A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- OCR'd table cells read the same way. A table's HTML was kept exactly as the
+  OCR model wrote it, so cells said `12.3 \(\pm\) 1.2`, `ME \(\rightarrow\) SA`
+  and `4.05\(^{***}\)`. They now say "12.3 ± 1.2", "ME → SA" and "4.05***", in
+  both the table HTML and its cell grid. Only cells with a backslash change.
+  A `\lt` that becomes "<" is escaped, so it can't open a tag. On the 90
+  simulated scans of the JATS text benchmark, table HTML held about 6,900
+  `\(` spans.
 - Lines of running text that the layout model boxed as a display equation stay
   text. Such a region was exported as "[equation]", so in one Psychological
   Medicine paper three lines of results (68 words, 17 statistics) were lost. A
