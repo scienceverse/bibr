@@ -66,7 +66,6 @@ _WRAP_HYPHENS = frozenset("-‐‑")
 _WRAP_CONTEXT_CHARS = 200
 
 
-
 # A "formula" region that reads as running prose is text the layout model
 # boxed as a display equation: results lines dense with statistics ("however
 # there was no significant main effect of condition, B = -0.07, ..."). A real
@@ -76,8 +75,37 @@ _PROSE_WORD_RE = re.compile(r"[^\W\d_]{3,}")
 _PROSE_TOKEN_RE = re.compile(r"[^\W_]+")
 _PROSE_MIN_WORDS = 8
 _PROSE_FUNCTION_WORDS = frozenset(
-    "the of and was were there not in with for to is are that this than between "
-    "from was by on as at we our no however whereas while".split()
+    [
+        "the",
+        "of",
+        "and",
+        "was",
+        "were",
+        "there",
+        "not",
+        "in",
+        "with",
+        "for",
+        "to",
+        "is",
+        "are",
+        "that",
+        "this",
+        "than",
+        "between",
+        "from",
+        "was",
+        "by",
+        "on",
+        "as",
+        "at",
+        "we",
+        "our",
+        "no",
+        "however",
+        "whereas",
+        "while",
+    ]
 )
 
 
@@ -88,6 +116,20 @@ def _reads_as_prose(text: str) -> bool:
     tokens = _PROSE_TOKEN_RE.findall(text)
     lowered = {t.lower() for t in _PROSE_TOKEN_RE.findall(text)}
     return len(words) * 10 >= 3 * len(tokens) and len(lowered & _PROSE_FUNCTION_WORDS) >= 2
+
+
+# A line of reported results the layout model boxed as a display equation
+# ("p<.001; three-item loneliness: B=-1.22, SE=0.20, t=-6.04,"): two or more
+# statistics set to a number, separated by commas or semicolons. An equation
+# sets a statistic to an expression, not to a number, and seldom twice.
+_RESULT_STAT_RE = re.compile(
+    r"(?<![^\W\d_])(?:p|t|F|B|b|SE|SD|M|β|r|z|d|n|N|OR|CI|χ2|χ²|η2|ηp2)"
+    r"\s*(?:\([^()]{1,12}\))?\s*[=<>≤≥]\s*[-−–]?\s*\d*\.?\d"
+)
+
+
+def _reads_as_results(text: str) -> bool:
+    return len(_RESULT_STAT_RE.findall(text)) >= 2 and ("," in text or ";" in text)
 
 
 class TextHandlersMixin:
@@ -315,7 +357,7 @@ class TextHandlersMixin:
 
         if plain_text:
             inner = " ".join(text.split())
-            if _reads_as_prose(inner):
+            if _reads_as_prose(inner) or _reads_as_results(inner):
                 # The layout model boxed lines of results as a display formula:
                 # exported as "[equation]", their words and statistics were lost.
                 self._handle_content(
@@ -347,8 +389,9 @@ class TextHandlersMixin:
                 inner = inner[2:-2].strip()
 
             flat = " ".join(strip_latex_commands(inner.replace("~", " ")).split())
-            if _reads_as_prose(flat):
-                # OCR'd prose in a formula box (see _reads_as_prose): read as text.
+            if _reads_as_prose(flat) or _reads_as_results(flat):
+                # OCR'd prose or results in a formula box (see _reads_as_prose
+                # and _reads_as_results): read as text.
                 self._handle_content(flat, page_number, bbox, region_meta=region_meta)
                 return
 

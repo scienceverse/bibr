@@ -182,3 +182,21 @@ def test_ocr_equation_with_spelled_out_variables_stays_a_formula():
         "{\\mathrm{Health}\\ \\mathrm{QALY}_{new}-\\mathrm{Health}\\ \\mathrm{QALY}_{reference}} $$"
     )
     assert [entry[4] for entry in _parsed_entries(ocr, source=None)] == [True]
+
+
+def test_ocr_results_line_with_few_words_boxed_as_a_formula_stays_text():
+    """A short line of results (too few words to read as prose) carried three
+    statistics; exported as "[equation]", all of them were lost."""
+    ocr = "$$ p<.001;three-item loneliness:B=-1.22,SE=0.20,t=-6.04, $$"
+    entries = _parsed_entries(ocr, source=None)
+    assert entries and not any(entry[4] for entry in entries)
+    text = " ".join(entry[0] for entry in entries)
+    assert "B=-1.22" in text and "t=-6.04" in text
+
+
+def test_an_equation_that_sets_a_statistic_to_an_expression_stays_a_formula():
+    for ocr in (
+        "$$ t=\\frac{\\bar{x}_{1}-\\bar{x}_{2}}{SE},\\quad SE=\\sqrt{s^{2}/n} $$",
+        "$$ \\hat{y}_{i}=b_{0}+b_{1}x_{i},\\quad i=1,\\dots,n $$",
+    ):
+        assert [entry[4] for entry in _parsed_entries(ocr, source=None)] == [True], ocr

@@ -201,7 +201,6 @@ def _bbox_containment_fraction(inner: list | tuple | None, outer: list | tuple |
     return overlap / inner_area
 
 
-
 # Page-margin text (header/footer regions) that is paper text: statements the
 # layout model boxed at a column foot are matched by their printed lead-in.
 _MARGIN_STATEMENT_RE = re.compile(
@@ -1018,14 +1017,16 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         pages_of: dict[str, set[int]] = {}
         for page_idx, regions in enumerate(self.json_result):
             for region in regions:
-                label = region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                label = (
+                    region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                )
                 if label in ("header", "footer") and region.content:
                     pages_of.setdefault(_margin_key(region.content), set()).add(page_idx)
         cached = frozenset(key for key, pages in pages_of.items() if len(pages) >= 2)
         self._repeated_margin_text_cache = cached
         return cached
 
-    def _is_rescued_page_margin_text(self, page_idx: int, label: str, content: str) -> bool:
+    def _is_rescued_page_margin_text(self, label: str, content: str) -> bool:
         """Whether a ``header``/``footer`` region is paper text, not furniture.
 
         The layout model boxes the last lines of a column as ``footer`` and the
@@ -1381,7 +1382,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 continue
 
             if treatment == "structural" and self._is_rescued_page_margin_text(
-                page_idx, effective_label, content
+                effective_label, content
             ):
                 # A statement, footnote or epigraph the layout model boxed as
                 # page furniture: kept as a footnote so its text is not lost.

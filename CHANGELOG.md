@@ -36,6 +36,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
   content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
   A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- A short line of reported results that the layout model boxed as a display
+  equation is read as text, as longer ones already were. "p<.001; three-item
+  loneliness: B=-1.22, SE=0.20, t=-6.04," has too few words to read as prose,
+  so it was exported as "[equation]" and its three statistics were lost. A
+  formula region with two or more statistics set to a number (`B=-1.22`,
+  `t(41) = 2.3`, `p < .05`), separated by commas or semicolons, is now a
+  paragraph. An equation that sets a statistic to an expression stays an
+  equation.
 - A table the OCR model cut off is read from the text layer. The model can
   loop on a repetitive table, such as a literature search strategy, until the
   generation limit cuts it off, and the rest of the table is never read. On a
