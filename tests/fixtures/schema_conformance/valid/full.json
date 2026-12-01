@@ -1,6 +1,6 @@
 {
   "paper_id": "demo",
-  "schema_version": "12.5",
+  "schema_version": "12.6",
   "source": {
     "file_name": "demo.pdf",
     "sha256": "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7",
@@ -265,6 +265,11 @@
       "rhs": "3.42"
     }
   ],
+  "supplement": [],
+  "subject": [],
+  "contributor": [],
+  "review": [],
+  "review_text": [],
   "metadata_match": [
     {
       "service": "crossref",

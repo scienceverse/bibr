@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — inline formatting in the export, schema 12.6 (additive)
+
+- Italics, bold, subscripts and superscripts are kept. A `text[]` row that has
+  any of them carries its text again in `text[].formatted`, marked up with
+  `<i>`, `<b>`, `<sub>` and `<sup>` and with only `&`, `<` and `>` escaped,
+  so that stripping the tags and unescaping gives `text` back exactly. `text`
+  stays plain, so the `eq`, `url` and `xref` offsets into it are unchanged.
+  The new `metadata.title_formatted` and `metadata.abstract_formatted` do the
+  same for the title and abstract; both are omitted when there is nothing to
+  mark. Italic or bold that covers a whole paragraph or title (a bold title, an
+  italic abstract) is typeface, not emphasis, and is left out.
+
+  The formatting is read on every route: from the fonts and baselines of a
+  PDF's text layer (about 20 to 35 ms per page), from the LaTeX, Markdown and
+  HTML marks in OCR output, and from the tags of JATS, HTML, ePub and DOCX
+  (including MathML scripts). Each row's formatting is aligned onto the final,
+  cleaned sentence text; a row whose source cannot be aligned closely enough
+  gets no `formatted` value rather than a wrong one.
+
+  The export moves to schema `12.6`. A consumer that validates with the 12.5
+  strict schema needs the 12.6 schema.
+
+### Added — what a publisher's XML declares, schema 12.6 (additive)
+
+- Schema 12.6 also has room for what a publisher's XML declares beyond the
+  text, so that bibr and metacheck share one paper format. The shape follows
+  what metacheck's publisher-XML reader keeps and its modules read:
+  - new root tables `supplement` (supplementary files: label, caption row,
+    DOI, URL, file name, media type), `subject` (classified terms with their
+    scheme, such as subject headings and open-science badges), `contributor`
+    (editors and reviewers, who are not authors), `review` (peer-review
+    documents) and `review_text` (their paragraphs, kept apart from `text`);
+  - new `metadata.article_type` (the publisher's own article type, beside
+    bibr's `paper_type`), `affiliation.ror` and `funding.funder_doi` (IDs the
+    input itself declares; IDs bibr looks up stay in `affiliation_match` and
+    `funding_match`).
+
+  Each is omitted when the input declares nothing (the new tables are the
+  only root keys that may be absent), so a 12.5 export is still a valid 12.6
+  reader input and bibr's own exports are unchanged until a reader fills
+  them. Consumers treat a missing table as an empty one.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed

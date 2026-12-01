@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from bibr.utils.link_targets import LinkTargets
 
 from bibr.input.consolidate_text import fix_ocr_artifacts
+from bibr.ocr.markup_styles import styled_from_ocr
 from bibr.ocr.ref_patterns import (
     alnum_key,
     alnum_text_covered,
@@ -75,6 +76,7 @@ from bibr.structure.text_repair import (
     strip_markdown_emphasis,
 )
 from bibr.structure.xref_utils import detect_xrefs
+from bibr.utils.inline_markup import join_styled
 from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, ocr_corruption_count
 
 logger = logging.getLogger(__name__)
@@ -324,6 +326,14 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         # converts 0..1000 layout boxes into (bibr.export.geometry).
         self.page_sizes: dict[int, tuple[float, float]] = {}
         self._clean_region_content: dict[tuple[int, int], str] = {}
+        # Each region's cleaned text and its styled source (None when it
+        # prints no inline formatting), by ``(page number, box)``: the key a
+        # sentence's provenance carries. ``_styled_source`` joins the parts of
+        # a paragraph from it (see PaperSentence.styled_source).
+        self._region_styles: dict[
+            tuple[int, tuple[float, float, float, float] | None], tuple[str, str | None]
+        ] = {}
+        self._styled_sources: dict[tuple, str | None] = {}
         # Regions whose raw text carried corrupted-OCR control chars (counted
         # pre-strip in _process_page); surfaced as one OCR_CONTROL_CHARS
         # processing warning by parse().
@@ -575,6 +585,9 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             figures=self.figures,
             xrefs=[],
             detected_title=self._detected_title,
+            title_styled=(
+                self._styled_for_text(self._detected_title, None) if self._detected_title else None
+            ),
             detected_headers=self.detected_headers,
             detected_footers=self.detected_footers,
             layout_hints=self.layout_hints,
@@ -665,6 +678,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     paragraph_id=self._paragraph_counter,
                     page_number=fig.page_number,
                     from_ocr=caption_from_ocr.get(fig.caption.strip(), True),
+                    styled_source=self._styled_for_text(fig.caption, fig.page_number),
                 )
                 contents.sentences.append(sent)
                 self._detect_urls(sent)
@@ -699,6 +713,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     paragraph_id=self._paragraph_counter,
                     page_number=tbl.page_number,
                     from_ocr=caption_from_ocr.get(tbl.caption.strip(), True),
+                    styled_source=self._styled_for_text(tbl.caption, tbl.page_number),
                 )
                 contents.sentences.append(sent)
                 self._detect_urls(sent)
@@ -737,6 +752,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 paragraph_id=self._paragraph_counter,
                 page_number=fn_page,
                 from_ocr=fn_from_ocr,
+                styled_source=self._styled_for_text(fn_text, fn_page),
             )
             contents.sentences.append(sent)
             self._detect_urls(sent)
@@ -1177,6 +1193,56 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             ]
         return joined, bbox
 
+    def _joined_caption_styled(self, key: tuple[int, int]) -> str | None:
+        """The styled source of a caption region joined with its continuations."""
+        page_idx, region_idx = key
+        regions = [self.json_result[page_idx][region_idx]]
+        regions.extend(
+            self.json_result[part_page][part_idx]
+            for part_page, part_idx in self._caption_continuation_parts.get(key) or ()
+        )
+        return join_styled(
+            [(region.content.strip(), self._region_styled(region)) for region in regions], "\n"
+        )
+
+    @staticmethod
+    def _region_styled(region: OcrRegionResult) -> str | None:
+        """The region's styled source: read from the text layer, or from the
+        markers in its OCR text (bibr.ocr.markup_styles)."""
+        if region.native_text_used:
+            return region.styled
+        return styled_from_ocr(region.content)
+
+    def _styled_for_text(self, text: str, page: int | None) -> str | None:
+        """The styled source of the region that printed *text* (a caption or a
+        note, which keep no provenance): the first styled region on *page*
+        whose text holds *text* or is held by it; None when there is none."""
+        needle = " ".join(text.split())
+        if not needle:
+            return None
+        for (region_page, _box), (content, styled) in self._region_styles.items():
+            if styled is None or (page is not None and region_page != page):
+                continue
+            hay = " ".join(content.split())
+            if needle in hay or (len(hay) > 20 and hay in needle):
+                return styled
+        return None
+
+    def _styled_source(self, entry) -> str | None:
+        """The styled source of a deferred entry, joined from its regions.
+
+        Every sentence split from the entry gets the same string, so the
+        export aligns them one after the other against it.
+        """
+        key = tuple((prov.page_no, prov.bbox) for prov in entry.provenance)
+        if key in self._styled_sources:
+            return self._styled_sources[key]
+        parts = [self._region_styles.get(part) for part in key]
+        found = [part for part in parts if part is not None]
+        styled = join_styled(found) if any(part[1] for part in found) else None
+        self._styled_sources[key] = styled
+        return styled
+
     def _process_page(
         self, regions: list[OcrRegionResult], page_number: int, page_idx: int
     ) -> None:
@@ -1248,10 +1314,20 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             self.region_summaries.append(region_summary)
             self._source_region_index = len(self.region_summaries) - 1
 
+            if bbox_tuple is not None:
+                self._region_styles[(page_number, bbox_tuple)] = (
+                    content,
+                    self._region_styled(region),
+                )
             if key in self._shadowed_reference_regions or key in self._caption_continuation_regions:
                 region_summary.section_id = self._current_section_id or None
                 continue
             content, bbox = self._joined_caption_region(key, content, bbox)
+            if self._caption_continuation_parts.get(key) and (joined_box := bbox_to_tuple(bbox)):
+                self._region_styles[(page_number, joined_box)] = (
+                    content,
+                    self._joined_caption_styled(key),
+                )
 
             # Prefer native_label for treatment dispatch — glmocr's _map_label()
             # collapses specific labels (e.g. "abstract" → "text"); native_label

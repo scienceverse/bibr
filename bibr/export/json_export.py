@@ -80,6 +80,7 @@ from bibr.models import ORGANIZATION_ROLE, BibType, canonicalize_orcid, migrate_
 from bibr.paper_contents import CanonicalSection
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.citation_linker import reanchor_citation_receipt
+from bibr.utils.inline_markup import StyleAligner, join_styled, transfer
 from bibr.utils.text import normalize_doi
 from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -127,6 +128,11 @@ _ORCID_RE = re.compile(ORCID_PATTERN)
 _ROR_RE = re.compile(ROR_PATTERN)
 _COUNTRY_CODE_RE = re.compile(COUNTRY_CODE_PATTERN)
 _ISO_DATE_RE = re.compile(ISO_DATE_PATTERN)
+
+
+def _styled_or_none(value: object) -> str | None:
+    """A styled source when *value* is one (a non-empty str), else None."""
+    return value if isinstance(value, str) and value else None
 
 
 def _export_bib_type(value: str | None) -> BibTypeLiteral | None:
@@ -808,6 +814,17 @@ def _export_paper_payload(
     # ``extraction.text_regions`` rather than the text rows. A sentence without
     # them (DOCX input, scanned PDF without a native text layer) has no row.
     text_regions: list[TextRegionExport] = []
+    # Inline formatting: each sentence's styles come from the styled source of
+    # the paragraph it was split from, aligned in reading order.
+    aligners: dict[tuple[int, int], StyleAligner] = {}
+    # The abstract section's rows, the styled source of metadata.abstract when
+    # the parser read none for it.
+    abstract_sections = {
+        section.section_id
+        for section in paper.contents.sections
+        if section.section_type == CanonicalSection.ABSTRACT
+    }
+    abstract_rows: list[tuple[str, str | None]] = []
     for sent in paper.contents.sentences:
         if sent.is_display_formula:
             text = "[equation]"
@@ -815,6 +832,14 @@ def _export_paper_payload(
         else:
             text = sent.text
             formatted = None
+            if isinstance(sent.styled_source, str) and sent.styled_source:
+                key = (sent.paragraph_id, id(sent.styled_source))
+                aligner = aligners.get(key)
+                if aligner is None:
+                    aligner = aligners[key] = StyleAligner(sent.styled_source)
+                formatted = aligner.transfer(text)
+            if sent.section_id in abstract_sections:
+                abstract_rows.append((text, formatted))
         text_data.append(
             TextExport(
                 text=text,
@@ -994,6 +1019,7 @@ def _export_paper_payload(
     # bibr/pipeline/stages/post_parse.py) — this layer serializes metadata
     # verbatim.
     abstract_text = ((paper.metadata.abstract or "").strip() or None) if paper.metadata else None
+    contents_title_styled = _styled_or_none(getattr(paper.contents, "title_styled", None))
     exported_keywords = paper.metadata.keywords if paper.metadata else []
 
     # Structured enrichment completeness — emitted only when enrichment actually
@@ -1363,7 +1389,13 @@ def _export_paper_payload(
         ),
         metadata=MetadataExport(
             title=(meta.title or None) if meta else None,
+            title_formatted=transfer((meta.title or None) if meta else None, contents_title_styled),
             abstract=abstract_text,
+            abstract_formatted=transfer(
+                abstract_text,
+                _styled_or_none(getattr(paper.contents, "abstract_styled", None))
+                or join_styled(abstract_rows),
+            ),
             keywords=exported_keywords,
             doi=exported_doi,
             pmid=(meta.pmid or None) if meta else None,

@@ -231,6 +231,11 @@ class _PageText:
     _raw_chars: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
+    # Style bits of the page's styled glyphs by glyph centre
+    # (bibr.ocr.char_styles.page_char_styles); empty when nothing is styled.
+    char_styles: dict[tuple[float, float], int] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def _materialize(self, broken_lines: list[Any] | None = None) -> None:
         raw = self._raw_chars
@@ -402,6 +407,7 @@ def _page_text(
     *records* and *chars*, when the caller already read them from *textpage*,
     are used as they are.
     """
+    from bibr.ocr.char_styles import page_char_styles
     from bibr.ocr.native_text import (
         _build_page_char_records,
         _coverage_qualifies,
@@ -462,6 +468,11 @@ def _page_text(
         )
         chars = _extract_page_chars(textpage, codes=codes, char_boxes=boxes)  # type: ignore[arg-type]
 
+    char_styles = page_char_styles(
+        textpage,
+        codes=(raw_out or page_cache or {}).get("codes"),  # type: ignore[arg-type]
+        boxes=(raw_out or page_cache or {}).get("boxes"),  # type: ignore[arg-type]
+    )
     if defer_lines:
         return _PageText(
             page_index,
@@ -474,11 +485,21 @@ def _page_text(
             [],
             ocr_layer,
             _raw_chars=chars,
+            char_styles=char_styles,
         )
 
     layout_chars, lines = _build_layout_chars_and_lines(chars, page_index, crop_box, rotation)
     return _PageText(
-        page_index, crop_box, rotation, char_count, False, records, layout_chars, lines, ocr_layer
+        page_index,
+        crop_box,
+        rotation,
+        char_count,
+        False,
+        records,
+        layout_chars,
+        lines,
+        ocr_layer,
+        char_styles=char_styles,
     )
 
 
@@ -676,7 +697,13 @@ def _fill_region(
 ) -> str:
     """Fill one region from the text layer: "filled", "rejected" or "empty"."""
     from bibr.input.consolidate_text import fix_ocr_artifacts
-    from bibr.ocr.native_text import _SHORT_NATIVE_TEXT_MIN_CHARS, _is_native_text_usable
+    from bibr.ocr.char_styles import styled_text_in_box
+    from bibr.ocr.native_text import (
+        _SHORT_NATIVE_TEXT_MIN_CHARS,
+        STYLED_LABELS,
+        _is_native_text_usable,
+        _normalized_bbox_to_pdf_points,
+    )
     from bibr.ocr.text_layer_tables import build_table_html
 
     label = str(region.get("label") or "")
@@ -741,11 +768,20 @@ def _fill_region(
         text = marked
         region["_unmapped_glyphs"] = unmapped
     _accept(region)
+    region.pop("_styled", None)
     if is_formula:
         # Plain text: the parser keeps it as printed, without LaTeX.
         text = text.strip()
         region["_formula_source"] = "text_layer"
         region["_text_layer_kind"] = "formula_plain"
+    elif label in STYLED_LABELS and getattr(page, "char_styles", None):
+        styled = styled_text_in_box(
+            page.records,
+            page.char_styles,
+            *_normalized_bbox_to_pdf_points(list(read_box), page.crop_box, page.rotation),
+        )
+        if styled is not None:
+            region["_styled"] = styled
     region["content"] = text
     return "filled"
 
@@ -811,6 +847,7 @@ def _page_ranges(numbers: Sequence[int]) -> str:
 
 def _blank(region: dict[str, Any]) -> None:
     region["content"] = ""
+    region.pop("_styled", None)
     region.pop("_native_text_used", None)
     region.pop("_formula_source", None)
     region.pop("_text_layer_table", None)
