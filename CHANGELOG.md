@@ -36,6 +36,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
   content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
   A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- A digit the OCR model misreads in a table is corrected from the text layer.
+  Tables always go to the vision model, even on a page with a good text layer,
+  and it now and then misreads a digit. In one Psychological Science table it
+  turned `t(111)` into `t(171)` four times. The native-text pass now keeps a
+  table region's layer text, and the table's numbers are lined up against it
+  in reading order. A number is corrected only when all of these hold:
+  - it sits opposite one layer number;
+  - the two differ in a single digit;
+  - the table has the OCR'd value more often than the layer does.
+  Structure, words and other numbers stay as the model read them.
 - Links keep their own end. A citation number set against a link's closing
   bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
   "https://postgis.net/[37]") was read as part of the link. And a host that a

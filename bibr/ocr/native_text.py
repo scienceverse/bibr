@@ -1849,6 +1849,16 @@ def _fill_page_regions_from_textpage(
 
     for region in regions:
         label = region.get("label")
+        if label == "table" and region.get("bbox_2d") and label not in eligible_labels:
+            # The vision model reads the table; its text layer is kept so the
+            # OCR stage can correct a digit the model misread
+            # (:mod:`bibr.ocr.table_layer_digits`).
+            layer = _text_from_bbox_on_textpage(
+                textpage, crop_box, region["bbox_2d"], rotation=rotation, records=records
+            )
+            if layer and _is_native_text_usable(layer, min_printable_ratio):
+                region["_layer_table_text"] = layer
+            continue
         if label not in eligible_labels:
             continue
         bbox = region.get("bbox_2d")

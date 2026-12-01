@@ -851,6 +851,18 @@ async def _ocr_page_regions_impl(
                         warning_sink(warning)
                 normalized = normalize_ocr_output(profile, task_type, result)
                 content = normalized.content
+                layer_table_text = region.get("_layer_table_text")
+                if task_type == "table" and layer_table_text and content:
+                    from bibr.ocr.table_layer_digits import correct_table_digits
+
+                    content, fixed = correct_table_digits(content, layer_table_text)
+                    if fixed:
+                        logger.info(
+                            "[page %d] region %d: %d table number(s) corrected from the text layer",
+                            page_idx + 1,
+                            orig_idx,
+                            fixed,
+                        )
                 raw_content = (
                     result
                     if region.get("_native_text_rejection_reason") is not None
