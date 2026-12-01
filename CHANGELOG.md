@@ -36,6 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
   content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
   A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- Links keep their own end. A citation number set against a link's closing
+  bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
+  "https://postgis.net/[37]") was read as part of the link. And a host that a
+  line wrap cut after a dot ("https://www.omim." / "org/…",
+  "www.xenbase." / "org") was cut short, to "https://www.omim". The rest of a
+  host on the next line is now joined when it ends in a common top-level
+  domain and the URL so far has no path.
 - OCR'd table cells read the same way. A table's HTML was kept exactly as the
   OCR model wrote it, so cells said `12.3 \(\pm\) 1.2`, `ME \(\rightarrow\) SA`
   and `4.05\(^{***}\)`. They now say "12.3 ± 1.2", "ME → SA" and "4.05***", in
