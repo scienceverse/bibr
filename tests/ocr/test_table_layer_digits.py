@@ -55,3 +55,15 @@ def test_the_native_pass_keeps_a_table_regions_layer_text_and_leaves_it_to_ocr()
     assert "Body text" not in table["_layer_table_text"]
     assert not table.get("_native_text_used")
     assert table["content"] == ""
+
+
+def test_numbers_in_latex_maths_are_never_changed():
+    # The layer breaks a subscript up ("βµ 10"); a script digit must not be
+    # corrected from it, nor a digit in an inline maths span.
+    table = (
+        r"<table><tr><td>\(\beta_{00} + \beta_{01}\)</td><td>12</td></tr>"
+        r"<tr><td>F(\(R^{2}\), 1764)</td><td>14</td></tr></table>"
+    )
+    fixed, n = correct_table_digits(table, "β00 + βµ 10\n12\nF(3, 1764)\n15")
+    assert n == 1
+    assert fixed == table.replace("<td>14</td>", "<td>15</td>")

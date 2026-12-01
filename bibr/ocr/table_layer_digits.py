@@ -17,7 +17,8 @@ corrects a number only when all of these hold:
   layer's value less often.
 
 Nothing else changes: structure, words and every other number stay as the
-model read them. A layer that reads the table in another order leaves runs
+model read them, and a number in LaTeX maths (``\\(R^{2}\\)``, ``\\beta_{01}``)
+is never changed. A layer that reads the table in another order leaves runs
 unpaired, and an unpaired number is never changed.
 """
 
@@ -33,6 +34,11 @@ from difflib import SequenceMatcher
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 # The text between two tags.
 _TEXT_NODE_RE = re.compile(r">([^<]+)<")
+# Maths the model wrote as LaTeX: an inline span, or a sub- or superscript.
+# Its digits are never corrected. The layer breaks a script up ("β10" reads
+# "βµ 10"), so a subscript lines up with the wrong layer number: correcting
+# ``\beta_{01}`` from it gave ``\beta_{00}``, the intercept again.
+_LATEX_SPAN_RE = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$[^$]*\$|[_^](?:\{[^{}]*\}|\w)", re.DOTALL)
 # Above this many numbers on either side the alignment is skipped: it is
 # quadratic in the worst case, and no printed table holds this many.
 _MAX_NUMBERS = 6000
@@ -58,7 +64,14 @@ def correct_table_digits(table_html: str, layer_text: str) -> tuple[str, int]:
     found: list[tuple[int, int, int, str]] = []  # (node, start, end, value)
     for node_index, node in enumerate(nodes):
         text = node.group(1)
+        maths = (
+            [(m.start(), m.end()) for m in _LATEX_SPAN_RE.finditer(text)]
+            if ("\\" in text or "$" in text or "_" in text or "^" in text)
+            else []
+        )
         for m in _NUMBER_RE.finditer(text):
+            if any(lo <= m.start() < hi for lo, hi in maths):
+                continue
             found.append((node_index, m.start(), m.end(), m.group(0)))
     if not layer or not found or len(layer) > _MAX_NUMBERS or len(found) > _MAX_NUMBERS:
         return table_html, 0

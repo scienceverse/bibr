@@ -45,7 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - it sits opposite one layer number;
   - the two differ in a single digit;
   - the table has the OCR'd value more often than the layer does.
-  Structure, words and other numbers stay as the model read them.
+  Structure, words and other numbers stay as the model read them. A number
+  inside LaTeX maths (`\(R^{2}\)`, `\beta_{01}`) is never changed: the text
+  layer breaks a subscript up, so it lines up with the wrong layer number.
 - Links keep their own end. A citation number set against a link's closing
   bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
   "https://postgis.net/[37]") was read as part of the link. And a host that a
