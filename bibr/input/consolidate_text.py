@@ -1270,6 +1270,9 @@ _LATEX_ESCAPED_CHAR_RE = re.compile(r"\\([%&_#{}])")
 _LATEX_PRIME_APOSTROPHE_RE = re.compile(r"\^\{?\\prime\}?(?=s\b)")
 _LATEX_FRAC_RE = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 
+# A script whose group is wrapped twice: ``^{{***}}``.
+_LATEX_DOUBLE_SCRIPT_RE = re.compile(r"([_^])\{\{([^{}]*)\}\}")
+
 # Regex matching any backslash command (e.g., \varDelta, \mathrm).
 # Used as a fallback to strip unrecognized commands.
 _LATEX_BACKSLASH_CMD_RE = re.compile(r"\\([a-zA-Z]+)")
@@ -1526,6 +1529,8 @@ def _flatten_latex(text: str, *, single_char: bool) -> str:
     # 2. Flatten subscripts and superscripts: _{c} -> c, ^{2} -> 2
     if has_script or "_" in result or "^" in result:
         if "{" in result:
+            # A doubled group (``0.169^{{***}}``) flattens to its content too.
+            result = _LATEX_DOUBLE_SCRIPT_RE.sub(r"\1{\2}", result)
             result = _sub_braced(_LATEX_SUB_RE, result)
             result = _sub_braced(_LATEX_SUP_RE, result)
         if single_char:

@@ -676,3 +676,8 @@ def test_a_literal_line_break_in_a_table_cell_reads_as_a_space():
     assert flatten_table_html_latex(html) == (
         "<table><tr><td>flybase.org CG3929</td><td>\u03bd, a \u2260 b</td></tr></table>"
     )
+
+
+def test_a_doubled_script_group_in_a_table_cell_flattens():
+    html = r"<table><tr><td>\(0.169^{{***}}(0.052)\)</td></tr></table>"
+    assert flatten_table_html_latex(html) == "<table><tr><td>0.169***(0.052)</td></tr></table>"

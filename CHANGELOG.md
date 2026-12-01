@@ -78,6 +78,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   both the table HTML and its cell grid. Only cells with a backslash change.
   A line break the model writes as a literal `\n` inside a cell reads as a
   space, instead of gluing the lines ("flybase.orgCG3929").
+  A doubled script group (`0.169^{{***}}`) also reads "0.169***".
   A `\lt` that becomes "<" is escaped, so it can't open a tag. On the 90
   simulated scans of the JATS text benchmark, table HTML held about 6,900
   `\(` spans.
