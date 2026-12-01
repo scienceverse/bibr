@@ -36,6 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
   content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
   A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- A table the OCR model cut off is read from the text layer. The model can
+  loop on a repetitive table, such as a literature search strategy, until the
+  generation limit cuts it off, and the rest of the table is never read. On a
+  page with a usable text layer, such a table is now rebuilt from glyph
+  positions, as the text-layer backend reads tables. The rebuild is used only
+  when it holds more words than the cut-off OCR. On 3,500 non-holdout papers,
+  20 tables in 17 papers were cut off this way, holding 8,642 words.
 - A digit the OCR model misreads in a table is corrected from the text layer.
   Tables always go to the vision model, even on a page with a good text layer,
   and it now and then misreads a digit. In one Psychological Science table it

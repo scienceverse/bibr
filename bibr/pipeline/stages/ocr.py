@@ -1354,6 +1354,33 @@ class OcrStage:
                 logger.warning("%s: %s", fs.path.name, msg)
 
     @staticmethod
+    def _rebuild_runaway_tables(fs, pages: list[list[dict]]) -> None:
+        """Read a table whose OCR hit its token limit from the text layer instead.
+
+        Best-effort: the OCR'd table stands whenever the rebuild cannot run.
+        """
+        if not any(
+            region.get("_ocr_finish_reason") == "length" and region.get("label") == "table"
+            for regions in pages
+            for region in regions
+        ):
+            return
+        from bibr.ocr.text_layer import rebuild_runaway_tables
+
+        try:
+            pdf_bytes = fs.pdf_bytes or fs.caller_bytes or fs.path.read_bytes()
+            rebuilt = rebuild_runaway_tables(pdf_bytes, pages, fs.page_indices or [])
+        except Exception:  # noqa: BLE001 - the OCR'd table stands
+            logger.debug("Runaway-table rebuild failed for %s", fs.path.name, exc_info=True)
+            return
+        if rebuilt:
+            logger.info(
+                "%s: %d table(s) the OCR model cut off at its token limit read from the text layer",
+                fs.path.name,
+                rebuilt,
+            )
+
+    @staticmethod
     def _eligible_files(ctx) -> list:
         """Files still needing OCR: no native contents and no OCR regions yet.
 
@@ -1458,6 +1485,7 @@ class OcrStage:
                 return
 
             await self._apply_consensus(fs, ctx, clean_pages)
+            await asyncio.to_thread(self._rebuild_runaway_tables, fs, clean_pages)
 
             if layer_fallback_pages:
                 logger.warning(
