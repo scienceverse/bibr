@@ -265,6 +265,11 @@
       "rhs": "3.42"
     }
   ],
+  "supplement": [],
+  "subject": [],
+  "contributor": [],
+  "review": [],
+  "review_text": [],
   "metadata_match": [
     {
       "service": "crossref",
