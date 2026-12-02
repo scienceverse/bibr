@@ -817,6 +817,11 @@ class PaperSentence:
     # mostly literal, so only a tightly delimited pair of them counts as math.
     # Like ``from_ocr`` it lives only here: no export or checkpoint reads it.
     inline_math: tuple[str, ...] = ()
+    # The paragraph (or region) this sentence was split from, with its inline
+    # formatting, as a styled source (bibr.utils.inline_markup); None when the
+    # source printed none. Sentences of one paragraph share the same string.
+    # The export carries its styles onto the final text as ``text[].formatted``.
+    styled_source: str | None = None
 
 
 @dataclass
@@ -1064,6 +1069,11 @@ class PaperContents:
     citation_receipt: CitationLinkingReceipt | None = None
     equations: list[PaperEquation] = field(default_factory=list)
     detected_title: str | None = None
+    # The title and the abstract as styled sources (bibr.utils.inline_markup),
+    # when the parser read them with their inline formatting; None otherwise.
+    # The export carries their styles onto metadata.title / metadata.abstract.
+    title_styled: str | None = None
+    abstract_styled: str | None = None
     detected_headers: list[str] = field(default_factory=list)
     detected_footers: list[str] = field(default_factory=list)
     layout_hints: list[tuple[str, int]] = field(default_factory=list)

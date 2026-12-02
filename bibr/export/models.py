@@ -24,11 +24,30 @@ from typing import Annotated, Any, ClassVar, Literal, Union, cast, get_args, get
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from pydantic.fields import FieldInfo
 
-_SCHEMA_VERSION = "12.5"
+_SCHEMA_VERSION = "12.6"
 
 
 # ---------------------------------------------------------------------------
-# Pydantic v12.5 export schema — single source of truth for validation
+# Pydantic v12.6 export schema — single source of truth for validation
+#
+# v12.6 (vs 12.5) — additive:
+#   - ``text[].formatted`` now also holds a row's inline formatting: the row's
+#     text with italic, bold, subscript and superscript marked up as
+#     ``<i>``, ``<b>``, ``<sub>`` and ``<sup>`` (no other tags, no
+#     attributes) and ``&``, ``<`` and ``>`` escaped as ``&amp;``, ``&lt;``
+#     and ``&gt;``. Removing the tags and undoing the escapes gives ``text``
+#     exactly. Null for a row that prints no formatting; a display equation
+#     keeps its expression there as before.
+#   - New ``metadata.title_formatted`` and ``metadata.abstract_formatted``:
+#     the title and abstract in the same markup. Omitted when absent, so
+#     every 12.5 export is still a valid 12.6 reader input.
+#   - New root tables ``supplement``, ``subject``, ``contributor``,
+#     ``review`` and ``review_text``, and new ``metadata.article_type``,
+#     ``affiliation.ror`` and ``funding.funder_doi``: what a publisher's XML
+#     declares beyond the text (the shape metacheck's XML reader keeps). Each
+#     is omitted when the input declares nothing (the tables are the only
+#     omittable root keys), so a 12.5 export is still a valid 12.6 reader
+#     input and bibr's PDF exports are unchanged.
 #
 # v12.5 (vs 12.4) — additive:
 #   - ``url[]`` now also lists the links printed in table cells. Such a row
@@ -420,6 +439,18 @@ EqCompLiteral = Literal["=", "<", ">", "≤", "≥", "≈", "≠", "≪", "≫",
 
 SeverityLiteral = Literal["error", "warning"]
 
+# What a peer-review document is, as the input declares it (JATS sub-article
+# article-type, a publisher's review history).
+ReviewTypeLiteral = Literal[
+    "decision_letter",
+    "referee_report",
+    "author_response",
+    "editor_report",
+    "assessment",
+    "acceptance_letter",
+    "other",
+]
+
 # ``bibr.field_states.FieldState``.
 FieldStateLiteral = Literal["extracted", "absent", "abstained", "failed", "not_attempted"]
 
@@ -503,8 +534,18 @@ class MetadataExport(BaseModel):
     model_config = _STRICT
 
     title: str | None = Field(description="Paper title; null when none was found.")
+    title_formatted: str | None = Field(
+        default=None,
+        description="The title with its inline formatting (italic, bold, sub- and superscript) "
+        "in the markup of text[].formatted. Omitted when the title prints none or none was read.",
+    )
     abstract: str | None = Field(
         default=None, description="Abstract text; null when the paper has none or it was not found."
+    )
+    abstract_formatted: str | None = Field(
+        default=None,
+        description="The abstract with its inline formatting, in the markup of "
+        "text[].formatted. Omitted when the abstract prints none or none was read.",
     )
     keywords: list[str] = Field(
         description="Author keywords in printed order; empty when none were found."
@@ -531,6 +572,12 @@ class MetadataExport(BaseModel):
         default=None,
         description="Paper type from bibr's classifier; null when not classified. Its "
         "confidence is extraction.diagnostics.paper_classification.paper_type_confidence.",
+    )
+    article_type: str | None = Field(
+        default=None,
+        description="The publisher's own article type, as the input declares it (JATS "
+        "article-type), lowercase, e.g. 'research-article' or 'correction'. paper_type is "
+        "bibr's own classification. Omitted when the input declares none.",
     )
     oecd_l1: OecdL1Literal | None = Field(
         default=None, description="OECD Fields of Science domain; null when not classified."
@@ -596,6 +643,23 @@ class MetadataExport(BaseModel):
         default=None, description="Data-availability statement text, as printed."
     )
 
+    # A reader of a 12.5 export finds no such keys. Written only when the
+    # title or abstract prints inline formatting, or the input declares an
+    # article type.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = (
+        "title_formatted",
+        "abstract_formatted",
+        "article_type",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
 
 class AuthorExport(BaseModel):
     """One author of the paper, in byline order.
@@ -659,6 +723,24 @@ class AffiliationExport(BaseModel):
         default=[],
         description="author[].author_id of every author with this affiliation, in byline order.",
     )
+    ror: str | None = Field(
+        default=None,
+        pattern=ROR_PATTERN,
+        description="ROR ID the input itself declares for this affiliation, as a URI "
+        "(https://ror.org/...). A ROR ID bibr looked up is in affiliation_match. Omitted when "
+        "the input declares none.",
+    )
+
+    # New in 12.6: a reader of a 12.5 export finds no such key.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("ror",)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class FundingExport(BaseModel):
@@ -671,6 +753,24 @@ class FundingExport(BaseModel):
     award_ids: list[str] = Field(
         default=[], description="Grant or award numbers attributed to this funder, as printed."
     )
+    funder_doi: str | None = Field(
+        default=None,
+        pattern=DOI_PATTERN,
+        description="The funder's Open Funder Registry DOI the input itself declares, bare and "
+        "lowercase (10.13039/...). A funder bibr looked up is in funding_match. Omitted when "
+        "the input declares none.",
+    )
+
+    # New in 12.6: a reader of a 12.5 export finds no such key.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("funder_doi",)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class TextExport(BaseModel):
@@ -702,8 +802,10 @@ class TextExport(BaseModel):
     )
     formatted: str | None = Field(
         default=None,
-        description="Source form of the span when it differs from text: a display equation's "
-        "expression as the input gives it (LaTeX from OCR); null otherwise.",
+        description="The row with its inline formatting, when it prints any: text marked up "
+        "with <i>, <b>, <sub> and <sup> only, and &amp;, &lt; and &gt; escaped, so removing the "
+        "tags and undoing the escapes gives text exactly. For a display equation (text "
+        "'[equation]'), the expression as the input gives it (LaTeX from OCR). Null otherwise.",
     )
 
 
@@ -999,6 +1101,112 @@ class FootnoteExport(BaseModel):
         "is printed or detected."
     )
     text_id: Id = Field(description="text[].text_id of the note's text row.")
+
+
+class SupplementExport(BaseModel):
+    """One supplementary file the input lists (JATS supplementary-material, a
+    publisher's list of files). Its caption, when printed, is a row of
+    ``text[]`` after the body, so links in it are in ``url[]``."""
+
+    model_config = _STRICT
+
+    supplement_id: Id = Field(description="Primary key; 1-based position in document order.")
+    label: str | None = Field(
+        default=None, description="The printed label, e.g. 'Supplementary Data 1'."
+    )
+    text_id: Id | None = Field(
+        default=None, description="text[].text_id of the caption's text row; null without one."
+    )
+    caption: str | None = Field(default=None, description="The caption, as printed.")
+    doi: str | None = Field(
+        default=None, pattern=DOI_PATTERN, description="The file's DOI, bare and lowercase."
+    )
+    url: str | None = Field(default=None, description="Where the file can be downloaded.")
+    file_name: str | None = Field(default=None, description="The file's name, as declared.")
+    media_type: str | None = Field(
+        default=None, description="The file's media type as declared, e.g. 'text/csv'."
+    )
+
+
+class SubjectExport(BaseModel):
+    """One classified subject term the input declares, with the scheme it
+    belongs to. Author keywords stay in ``metadata.keywords``."""
+
+    model_config = _STRICT
+
+    subject_id: Id = Field(description="Primary key; 1-based position in document order.")
+    scheme: str = Field(
+        min_length=1,
+        description="What the term classifies, lowercase: the input's own group type (JATS "
+        "subj-group-type or kwd-group-type), 'heading' for an untyped subject heading, "
+        "'open-science-badge' for a badge the journal awarded.",
+        examples=["heading", "jel", "open-science-badge", "research-organism", "assessment"],
+    )
+    term: str = Field(min_length=1, description="The term, as printed.")
+    code: str | None = Field(default=None, description="The term's code, when the input gives one.")
+
+
+class ContributorExport(BaseModel):
+    """One person or group credited on the paper who is not an author: an
+    editor or a reviewer. Names follow ``author[]``."""
+
+    model_config = _STRICT
+
+    contributor_id: Id = Field(description="Primary key; 1-based position in document order.")
+    given: str | None = Field(default=None, description="Given name(s) or initials.")
+    family: str | None = Field(default=None, description="Family name.")
+    literal: str | None = Field(
+        default=None,
+        description="The whole name of a group, as printed; given and family are null then.",
+    )
+    orcid: str | None = Field(
+        default=None,
+        pattern=ORCID_PATTERN,
+        description="ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000).",
+    )
+    role: list[str] = Field(
+        default=[], description="Roles as printed, e.g. 'Academic Editor' or 'Reviewer'."
+    )
+    affiliation: str | None = Field(default=None, description="Affiliation, as printed.")
+
+
+class ReviewExport(BaseModel):
+    """One peer-review document published with the paper: a decision letter,
+    referee report, author response or assessment. Its paragraphs are in
+    ``review_text[]``, never in ``text[]``."""
+
+    model_config = _STRICT
+
+    review_id: Id = Field(description="Primary key; 1-based position in document order.")
+    review_type: ReviewTypeLiteral = Field(description="What the document is.")
+    title: str | None = Field(default=None, description="The document's title, as printed.")
+    round: Id | None = Field(default=None, description="Review round, 1-based; null when unknown.")
+    date: str | None = Field(
+        default=None,
+        pattern=ISO_DATE_PATTERN,
+        description="The document's date as ISO 8601: YYYY, YYYY-MM or YYYY-MM-DD.",
+    )
+    doi: str | None = Field(
+        default=None, pattern=DOI_PATTERN, description="The document's DOI, bare and lowercase."
+    )
+    url: str | None = Field(default=None, description="Where the document can be read.")
+    contributor_ids: list[Id] = Field(
+        default=[],
+        description="contributor[].contributor_id of the reviewers or editors who wrote it.",
+    )
+
+
+class ReviewTextExport(BaseModel):
+    """One paragraph of a peer-review document, in reading order. Kept apart
+    from ``text[]`` so that checks on the paper's text never read a
+    reviewer's words as the paper's."""
+
+    model_config = _STRICT
+
+    review_text_id: Id = Field(description="Primary key; 1-based reading-order position.")
+    review_id: Id = Field(description="review[].review_id of the document.")
+    paragraph_id: Id = Field(description="Paragraph within the document (1-based).")
+    text: str = Field(description="The paragraph as plain text.")
 
 
 class EqExport(BaseModel):
@@ -2533,7 +2741,16 @@ class ExtractionExport(BaseModel):
 # ``bibr.export.schema_artifact`` makes every other key ``required`` in the
 # published schema, so the artifact can never claim a key is optional that the
 # exporter in fact always emits.
-OMITTABLE_ROOT_KEYS: tuple[str, ...] = ()
+OMITTABLE_ROOT_KEYS: tuple[str, ...] = (
+    # New in 12.6: what a publisher's XML declares beyond the text, written
+    # only when the input declares any, so a reader of a 12.5 export finds
+    # none of them and bibr's PDF exports do not change.
+    "supplement",
+    "subject",
+    "contributor",
+    "review",
+    "review_text",
+)
 
 
 class PaperExport(BaseModel):
@@ -2574,7 +2791,7 @@ class PaperExport(BaseModel):
         "(bibr batch writes its corpus-unique id, the name of the JSON file). A converter uses "
         "the name of source.file_name without its extension.",
     )
-    schema_version: Literal["12.5"] = Field(
+    schema_version: Literal["12.6"] = Field(
         description="Export schema version. Its presence at the root is how readers "
         "distinguish v11 and later from all earlier versions.",
     )
@@ -2629,6 +2846,31 @@ class PaperExport(BaseModel):
     eq: list[EqExport] = Field(
         description="Statistical and mathematical expressions, split into left-hand side, "
         "degrees of freedom, comparator and right-hand side.",
+    )
+    supplement: list[SupplementExport] | None = Field(
+        None,
+        description="Supplementary files the input lists, with label, caption, DOI, URL and "
+        "media type. Omitted when the input lists none.",
+    )
+    subject: list[SubjectExport] | None = Field(
+        None,
+        description="Classified subject terms the input declares (subject headings, JEL codes, "
+        "open-science badges), with their scheme. Omitted when it declares none.",
+    )
+    contributor: list[ContributorExport] | None = Field(
+        None,
+        description="Editors and reviewers credited on the paper, who are not authors. Omitted "
+        "when the input credits none.",
+    )
+    review: list[ReviewExport] | None = Field(
+        None,
+        description="Peer-review documents published with the paper. Omitted when the input "
+        "has none.",
+    )
+    review_text: list[ReviewTextExport] | None = Field(
+        None,
+        description="Paragraphs of the peer-review documents, kept apart from text. Omitted "
+        "when the input has none.",
     )
     metadata_match: list[MetadataMatchExport] = Field(
         [],

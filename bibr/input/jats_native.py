@@ -29,6 +29,7 @@ import re
 
 import pandas as pd
 
+from bibr.input.inline_styles import styled_from_xml
 from bibr.input.mathml_whitespace import FlatText, mspace_separates
 from bibr.input.xml_entities import parse_xml, resolve_entity_refs
 from bibr.models import (
@@ -60,6 +61,7 @@ from bibr.structure.html_table import (
     max_table_width,
 )
 from bibr.structure.xref_utils import detect_xrefs
+from bibr.utils.inline_markup import join_styled
 from bibr.utils.text import CollapsedLength, clean_extracted_url, collapse_ws, find_text_links
 
 logger = logging.getLogger(__name__)
@@ -793,6 +795,12 @@ class JatsParser:
         self._native_ref_strings: list[str] | None = None
         # (text, printed <label>) of each back-matter <fn>.
         self._footnotes: list[tuple[str, str | None]] = []
+        # Styled sources (bibr.utils.inline_markup) of footnote and caption
+        # texts, and of the title and abstract, when they print formatting.
+        self._footnote_styles: dict[str, str] = {}
+        self._caption_styles: dict[str, str] = {}
+        self._title_styled: str | None = None
+        self._abstract_styled: str | None = None
         self._aff_map: dict[str, str] = {}
         self._body_ref_lists: list[tuple[object, int]] = []
         # Anchor targets seen while walking paragraphs: (url, display text,
@@ -878,6 +886,8 @@ class JatsParser:
             figures=self.figures,
             xrefs=[],
             detected_title=self._detected_title,
+            title_styled=self._title_styled,
+            abstract_styled=self._abstract_styled,
             preparsed_metadata=self._metadata,
             native_references=self._native_references,
             native_ref_strings=self._native_ref_strings,
@@ -895,6 +905,7 @@ class JatsParser:
             paragraph_id=paragraph_id,
             page_number=entry.page_number,
             from_ocr=False,
+            styled_source=entry.styled,
         )
 
     def apply_segmentation(self, contents: PaperContents, all_segments: list[list[str]]) -> None:
@@ -980,6 +991,7 @@ class JatsParser:
                     paragraph_id=self._paragraph_counter,
                     page_number=None,
                     from_ocr=False,
+                    styled_source=self._caption_styles.get(fig.caption),
                 )
                 contents.sentences.append(caption_sent)
                 if fig._in_paragraph:
@@ -1011,6 +1023,7 @@ class JatsParser:
                     paragraph_id=self._paragraph_counter,
                     page_number=None,
                     from_ocr=False,
+                    styled_source=self._caption_styles.get(tbl.caption),
                 )
                 contents.sentences.append(caption_sent)
                 if tbl._in_paragraph:
@@ -1041,6 +1054,7 @@ class JatsParser:
                     paragraph_id=self._paragraph_counter,
                     page_number=None,
                     from_ocr=False,
+                    styled_source=self._footnote_styles.get(fn_text),
                 )
             )
             self._sentence_counter += 1
@@ -1091,11 +1105,15 @@ class JatsParser:
             if title:
                 meta.title = title
                 self._detected_title = title
+                self._title_styled = styled_from_xml(title_el)
 
         # Abstract (first <abstract>, excluding its heading title)
         abstract_el = _first_child_or_desc(article_meta, "abstract")
         if abstract_el is not None:
             meta.abstract = collapse_ws(_flatten_excluding(abstract_el, {"title"})).strip()
+            self._abstract_styled = styled_from_xml(
+                abstract_el, skip={"title"}, separate={"p", "sec"}
+            )
 
         # Keywords
         keywords: list[str] = []
@@ -1396,7 +1414,9 @@ class JatsParser:
             if ln in ("label", "title"):
                 txt = _text(child)
                 if txt:
-                    self.assembler.append(txt, None, section_id, True, False)
+                    self.assembler.append(
+                        txt, None, section_id, True, False, styled=styled_from_xml(child)
+                    )
 
     def _handle_block(self, child, section_id: int, depth: int, in_paragraph: bool = False) -> None:
         """Dispatch one block-level child (shared by containers and <p> interiors).
@@ -1444,7 +1464,9 @@ class JatsParser:
         elif ln in ("attrib", "term", "def", "preformat"):
             txt = _text(child)
             if txt:
-                self.assembler.append(txt, None, section_id, True, False)
+                self.assembler.append(
+                    txt, None, section_id, True, False, styled=styled_from_xml(child)
+                )
         elif ln == "fn-group":
             # Notes printed under a heading of their own ("Footnotes")
             # are footnotes, like a back-matter <fn-group>.
@@ -1468,6 +1490,8 @@ class JatsParser:
                 label_el = next(_iter_children(fn, "label"), None)
                 label = _text(label_el) if label_el is not None else ""
                 self._footnotes.append((fn_text, label or None))
+                if styled := styled_from_xml(fn):
+                    self._footnote_styles[fn_text] = styled
 
     def _handle_sec(self, sec, depth: int, parent_id: int) -> int:
         title_el = _first_child(sec, "title")
@@ -1526,7 +1550,7 @@ class JatsParser:
             links.clear()
             if not txt:
                 return
-            entry_idx = self.assembler.append(txt, None, section_id, True, False)
+            entry_idx = self.assembler.append(txt, None, section_id, True, False, styled=styled)
             for url, link_text, offset in segment_links:
                 self._pending_url_links.append((url, link_text, section_id, entry_idx, offset))
 
@@ -1540,6 +1564,7 @@ class JatsParser:
         def on_link(url: str, link_text: str, offset: int) -> None:
             links.append((url, link_text, offset))
 
+        styled = styled_from_xml(p, skip=_P_BLOCKS)
         walker = _Walker(None, on_block=on_block, on_link=on_link)
         walker.run(p)
         flush()
@@ -1552,6 +1577,7 @@ class JatsParser:
 
     def _handle_table_wrap(self, table_wrap, section_id: int, in_paragraph: bool = False) -> None:
         caption = self._caption_text(table_wrap)
+        self._remember_caption_style(table_wrap, caption)
         table_els = [el for el in table_wrap.iter() if _ln(el) == "table"]
         df = self._tables_to_df(table_els, self._table_budget)
         if df is not None:
@@ -1738,6 +1764,7 @@ class JatsParser:
 
     def _handle_fig(self, fig, section_id: int, in_paragraph: bool = False) -> None:
         caption = self._caption_text(fig)
+        self._remember_caption_style(fig, caption)
         # <graphic> hrefs are unresolvable in a bare XML file — image stays None.
         record = PaperFigure(
             figure_id=self._figure_counter,
@@ -1765,6 +1792,20 @@ class JatsParser:
         caption_el = _first_child(el, "caption")
         caption = _text(caption_el) if caption_el is not None else ""
         return " ".join(x for x in (label, caption) if x)
+
+    def _remember_caption_style(self, el, caption: str) -> None:
+        """Keep the styled source of a fig/table-wrap's caption, by its text."""
+        if not caption:
+            return
+        label_el = _first_child(el, "label")
+        caption_el = _first_child(el, "caption")
+        parts = [
+            (_text(part), styled_from_xml(part, separate={"p", "title"}))
+            for part in (label_el, caption_el)
+            if part is not None and _text(part)
+        ]
+        if styled := join_styled(parts):
+            self._caption_styles[caption] = styled
 
     @staticmethod
     def _float_label(el, caption: str, kind: FloatKind) -> str | None:

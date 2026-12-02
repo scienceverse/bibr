@@ -77,6 +77,10 @@ class OcrRegionResult:
     # ``regions[].read_as``: "text", "table_rebuilt", "formula_plain" or
     # "unread". None on every other route.
     text_layer_kind: str | None = None
+    # The region's inline formatting as a styled source (bibr.utils.inline_markup),
+    # read from the PDF text layer by bibr.ocr.char_styles; None when the region
+    # has none or its text came from OCR.
+    styled: str | None = None
 
     @classmethod
     def from_layout_region(
@@ -118,6 +122,7 @@ class OcrRegionResult:
             native_text_edge_cut=layout.get("_native_text_edge_cut"),
             formula_source=layout.get("_formula_source"),
             text_layer_kind=layout.get("_text_layer_kind"),
+            styled=layout.get("_styled") if layout.get("_native_text_used") else None,
         )
 
     @classmethod
@@ -152,6 +157,7 @@ class OcrRegionResult:
             native_text_edge_cut=d.get("_native_text_edge_cut"),
             formula_source=d.get("_formula_source"),
             text_layer_kind=d.get("_text_layer_kind"),
+            styled=d.get("_styled"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -197,4 +203,6 @@ class OcrRegionResult:
             out["_formula_source"] = self.formula_source
         if self.text_layer_kind is not None:
             out["_text_layer_kind"] = self.text_layer_kind
+        if self.styled is not None:
+            out["_styled"] = self.styled
         return out

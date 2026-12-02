@@ -69,6 +69,10 @@ class DeferredText:
     # The ``$…$`` spans the parser wrote into :attr:`text` itself; each
     # sentence keeps those it holds (``PaperSentence.inline_math``).
     inline_math: tuple[str, ...] = ()
+    # :attr:`text` with its inline formatting, as a styled source
+    # (bibr.utils.inline_markup); None when it has none. Native parsers set
+    # it; the PDF parser finds it from the provenance instead.
+    styled: str | None = None
 
     def page_for_offset(self, offset: int) -> int | None:
         """Page on which the text at ``offset`` was printed.
@@ -118,6 +122,7 @@ class DocumentAssembler:
         page_spans: list[tuple[int, int]] | None = None,
         from_ocr: bool = True,
         inline_math: tuple[str, ...] = (),
+        styled: str | None = None,
     ) -> int:
         """Append a deferred entry and return its index in the buffer."""
         normalized = normalize_unicode(text)
@@ -140,6 +145,7 @@ class DocumentAssembler:
                 page_spans=list(page_spans) if page_spans else [],
                 from_ocr=from_ocr,
                 inline_math=tuple(normalize_unicode(span) for span in inline_math),
+                styled=normalize_unicode(styled) if styled else None,
             )
         )
         return len(self.entries) - 1
@@ -158,6 +164,7 @@ class DocumentAssembler:
         page_spans: list[tuple[int, int]] | None = None,
         from_ocr: bool = True,
         inline_math: tuple[str, ...] = (),
+        styled: str | None = None,
     ) -> int:
         """Insert a deferred entry at *position* and return its index.
 
@@ -185,6 +192,7 @@ class DocumentAssembler:
                 page_spans=list(page_spans) if page_spans else [],
                 from_ocr=from_ocr,
                 inline_math=tuple(normalize_unicode(span) for span in inline_math),
+                styled=normalize_unicode(styled) if styled else None,
             ),
         )
         return position

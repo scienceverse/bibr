@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
+from bibr.ocr.char_styles import page_char_styles, styled_text_in_box
 from bibr.ocr.utils import pdfium_lock
 
 logger = logging.getLogger(__name__)
@@ -1354,6 +1355,26 @@ DEFAULT_ELIGIBLE_LABELS: frozenset[str] = frozenset(
     }
 )
 
+# Labels whose text-layer reading also records its inline formatting (italic,
+# bold, sub- and superscripts) as the region's ``_styled`` source; see
+# :mod:`bibr.ocr.char_styles`.
+STYLED_LABELS: frozenset[str] = frozenset(
+    {
+        "text",
+        "content",
+        "vertical_text",
+        "abstract",
+        "doc_title",
+        "footnote",
+        "vision_footnote",
+        "reference",
+        "reference_content",
+        "figure_title",
+        "table_title",
+        "chart_title",
+    }
+)
+
 # Header/footer labels, eligible when the header/footer native-text setting
 # is on (the default; see furniture_to_ocr for the regions that stay on OCR).
 HEADER_FOOTER_LABELS: frozenset[str] = frozenset({"header", "footer"})
@@ -1927,6 +1948,21 @@ def _fill_page_regions_from_textpage(
         region.pop("_native_gate", None)
         region["content"] = native_text
         region["_native_text_used"] = True
+        region.pop("_styled", None)
+        if label in STYLED_LABELS:
+            if "styles" not in furniture_state:
+                furniture_state["styles"] = page_char_styles(
+                    textpage,
+                    codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
+                    boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
+                )
+            styled = styled_text_in_box(
+                records,
+                furniture_state["styles"],
+                *_normalized_bbox_to_pdf_points(bbox, crop_box, rotation),
+            )
+            if styled is not None:
+                region["_styled"] = styled
         if edge_cut:
             region["_native_text_edge_cut"] = True
 
