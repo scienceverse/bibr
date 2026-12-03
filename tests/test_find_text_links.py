@@ -155,9 +155,10 @@ def test_glued_urls(text, expected):
 
 
 def test_tail_of_a_wrapped_url_is_not_a_second_link():
-    # The line wrap left a space inside the URL; what follows is its remainder.
+    # The line wrap left a space inside the URL; what follows is its remainder,
+    # joined back on, and not a second link.
     text = "https://www.example.com/long- part.org/rest was cut"
-    assert [link.url for link in find_text_links(text)] == ["https://www.example.com/long-"]
+    assert [link.url for link in find_text_links(text)] == ["https://www.example.com/long-part.org/rest"]
 
 
 def test_links_come_in_reading_order_with_their_span():
@@ -204,3 +205,58 @@ def test_a_citation_number_glued_after_a_link_is_not_part_of_it():
         "http://sea.bkslab.org/",
         "https://postgis.net/",
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Broken at a character no URL ends on.
+        (
+            "(GHE): https://whoequity- heat-1.share.connect.posit.cloud/ and",
+            ["https://whoequity-heat-1.share.connect.posit.cloud/"],
+        ),
+        (
+            "website: https://www.drv.de/BayernSued/DE/Ueber- Uns/FER/FER_node.html and",
+            ["https://www.drv.de/BayernSued/DE/Ueber-Uns/FER/FER_node.html"],
+        ),
+        (
+            "https://github.com/xulinfan/w2v_ lb_long_transformer.",
+            ["https://github.com/xulinfan/w2v_lb_long_transformer"],
+        ),
+        (
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc= GSE274147 was",
+            ["https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE274147"],
+        ),
+        # Broken after "/", with an id on the next line.
+        (
+            "Created in BioRender. Pringle, K. (2026) https://BioRender.com/ m3o0ecx.",
+            ["https://BioRender.com/m3o0ecx"],
+        ),
+        ("https://osf.io/ x7k2p/ and", ["https://osf.io/x7k2p/"]),
+        # A doi.org link broken after a dot.
+        (
+            "Cell. https://doi.org/10.1016/j.cell. 2024.01.001",
+            ["https://doi.org/10.1016/j.cell.2024.01.001"],
+        ),
+        (
+            "https://doi.org/10. 1016/j.cell.2024.01.001 next",
+            ["https://doi.org/10.1016/j.cell.2024.01.001"],
+        ),
+        ("Hepatology. https://doi.org/10.1002/hep. 31234.", ["https://doi.org/10.1002/hep.31234"]),
+        # The next word of prose stays apart.
+        ("see https://doi.org/10.1016/j.cell. 2024 was a year", ["https://doi.org/10.1016/j.cell"]),
+        ("(2026) https://BioRender.com/ for details.", ["https://BioRender.com/"]),
+        ("https://example.org/ 2024 survey", ["https://example.org/"]),
+        ("https://example.org/ COVID-19 data", ["https://example.org/"]),
+        ("A link https://example.org/page. Then text.", ["https://example.org/page"]),
+        ("data at https://osf.io/abc12/. 2 studies", ["https://osf.io/abc12/"]),
+    ],
+)
+def test_a_url_a_line_wrap_cut_is_joined_with_its_rest(text, expected):
+    assert [link.url for link in find_text_links(text)] == expected
+
+
+def test_a_joined_url_spans_both_lines():
+    text = "see https://BioRender.com/ m3o0ecx. Next"
+    (link,) = find_text_links(text)
+    assert text[link.start : link.end] == "https://BioRender.com/ m3o0ecx"
