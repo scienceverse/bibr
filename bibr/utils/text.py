@@ -288,6 +288,7 @@ _SCHEMELESS_KNOWN_HOSTS = (
     "arxiv.org",
     "aspredicted.org",
     "bit.ly",
+    "biorender.com",
     "bitbucket.org",
     "doi.org",
     "figshare.com",
@@ -352,6 +353,31 @@ _BARE_DOI_IN_TEXT_RE = re.compile(
 # more. Funders print it inside a longer string cut up by slashes
 # ("AEI/10.13039/501100011033/FEDER, UE"), so it ends where the digits do.
 _FUNDER_DOI_RE = re.compile(r"10\.13039/\d+")
+
+
+# A DOI a line wrap cut straight after its prefix ("MICIU/AEI/10.13039/" at a
+# line end, "501100011033" on the next), which the joined text spaces apart.
+_BARE_DOI_WRAPPED_RE = re.compile(
+    r"(?<![\w.\-])(?:doi\s?:\s?)?(" + DOI_BODY + r")[ \t\r\n]+([A-Za-z0-9][-._;()/:A-Za-z0-9]*)",
+    re.IGNORECASE,
+)
+# The suffix that token must be: the rest of a DOI (``_WRAP_DOI_TOKEN_RE``) or an
+# id of lower-case letters and digits ("xge0000123").
+_WRAPPED_DOI_SUFFIX_RE = re.compile(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}")
+
+# Known hosts read as a link with no path, where a paper names the place it
+# deposited or registered something ("preregistered at aspredicted.org"). The
+# DOI, handle and short-link resolvers are left out: on its own their name points
+# to nothing.
+_BARE_KNOWN_HOSTS = tuple(
+    host for host in _SCHEMELESS_KNOWN_HOSTS if host not in {"bit.ly", "doi.org", "hdl.handle.net"}
+)
+_BARE_KNOWN_HOST_RE = re.compile(
+    r"(?<![\w@/.:=~%+#&?\-])((?:www\.)?(?:"
+    + "|".join(re.escape(host) for host in _BARE_KNOWN_HOSTS)
+    + r"))(?![\w/@-])(?!\.\w)",
+    re.IGNORECASE,
+)
 
 
 def _is_linkable_host(host: str, tld: str) -> bool:
@@ -421,9 +447,10 @@ def _host_wrap_rest(url: str, text: str, end: int) -> tuple[str, int] | None:
 # characters, up to the next space.
 _WRAP_TOKEN_RE = re.compile(r"[ \t\r\n]+([A-Za-z0-9][^\s<>\"'\]},;@]*)")
 # A URL broken at a character it cannot end on: a hyphen, an underscore, or the
-# "=", "?", "&" and "#" of a query or fragment ("https://whoequity-" /
-# "heat-1.share.connect.posit.cloud/", "…/Ueber-" / "Uns/FER/FER_node.html").
-_WRAP_OPEN_ENDS = frozenset("-_=?&#~")
+# "=", "?", "&" and "#" of a query or fragment, and the "+" that stands for a
+# space in one ("https://whoequity-" / "heat-1.share.connect.posit.cloud/",
+# "…/Ueber-" / "Uns/FER/FER_node.html", "…/Comprehensive+" / "File+And+Panel").
+_WRAP_OPEN_ENDS = frozenset("-_=?&#~+")
 # The next token carries the rest of a path, not a word of prose, when it holds
 # a character prose words do not ("FER_node.html", "Uns/FER"), is a lower-case
 # mix of letters and digits ("m3o0ecx", a short-link or repository id; "COVID-19"
@@ -453,6 +480,17 @@ _WRAP_DOI_TOKEN_RE = re.compile(
 )
 
 
+# A URL's host so far, before any dot or path: one name ("https://whoe").
+_HOST_SO_FAR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+# The rest of such a host: more of the name, a dot and a domain ending in a
+# top-level domain, then the end or a path ("quity-heat-1.share.connect.posit.cloud/").
+_HOST_REST_TOKEN_RE = re.compile(
+    r"[A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}(?:[/:?#]\S*)?$"
+)
+# An OSF view-only link's key at the end of the URL.
+_VIEW_ONLY_KEY_RE = re.compile(r"[?&]view_only=([0-9a-f]+)$")
+
+
 def _doi_of_url(url: str) -> str | None:
     """The DOI a doi.org URL points to, or None for any other URL."""
     lower = url.lower()
@@ -480,6 +518,17 @@ def _wrap_joins(raw: str, token: str) -> bool:
         return normalize_doi(clean_extracted_url(doi + token)) is not None
     if last in _WRAP_OPEN_ENDS:
         return True
+    if "://" in raw and _HOST_SO_FAR_RE.fullmatch(raw[raw.index("://") + 3 :]):
+        # A host cut before its first dot ("https://whoe" / "quity-heat-1.share.
+        # connect.posit.cloud/", "https://o" / "sf.io/s28n7"): no host is a
+        # single name, so the next token goes on with it if it holds the domain.
+        return _HOST_REST_TOKEN_RE.match(piece) is not None
+    key = _VIEW_ONLY_KEY_RE.search(raw)
+    if key is not None and len(key.group(1)) < 32:
+        # An OSF view-only key is 32 hex digits: a shorter one goes on in the
+        # next token ("…?view_only=6a1f0c2b" / "9d…").
+        rest = re.match(r"[0-9a-f]+", piece)
+        return rest is not None and len(key.group(1)) + len(rest.group(0)) == 32
     host_end = raw.find("/", raw.find("://") + 3 if "://" in raw else 0)
     has_path = host_end != -1
     if last == "/":
@@ -520,6 +569,8 @@ def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
       ("…/by/4." / "0/"), is an id ("683911v1") or a file extension ("html");
       after a doi.org URL, it starts with a digit and makes the DOI longer and
       still well formed ("…/j.cell." / "2024.01.001");
+    - an OSF view-only key shorter than its 32 hex digits takes the hex digits
+      that make it whole;
     - a doi.org URL whose DOI is still incomplete ("https://doi.org/10." /
       "1016/j.cell.2024.01.001") takes the token that completes it.
     """
@@ -527,6 +578,51 @@ def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
     if m is None or not _wrap_joins(raw, m.group(1)):
         return None
     return raw + m.group(1), m.end()
+
+
+# Characters a typesetter puts inside a long URL to let it wrap, which print as
+# nothing: zero-width space and joiners, word joiner, BOM and soft hyphen.
+# Some publishers put them in the text layer and the link target alike
+# ("https://b\u200bet\u200ba.u\u200bkdataservice.ac.uk/…").
+_INVISIBLE_IN_URL = frozenset("\u200b\u200c\u200d\u2060\ufeff\u00ad")
+_INVISIBLE_IN_URL_RE = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
+# A scheme the PDF text layer spaced apart ("h tt ps://", "htt ps:/ /"), read as
+# the scheme it is. It needs a space inside it: an unbroken one is no repair.
+_GAP = "[ \u200b\u200c\u200d\u2060\ufeff\u00ad]{0,3}"
+_SPACED_SCHEME_RE = re.compile(
+    rf"(?<![A-Za-z])h{_GAP}t{_GAP}t{_GAP}p(?:{_GAP}s)?{_GAP}:{_GAP}/{_GAP}/", re.IGNORECASE
+)
+
+
+def join_link_across_sentences(
+    sentence: str, link: TextLink, next_sentence: str
+) -> tuple[str, int] | None:
+    """The URL of *link* joined with its rest at the start of the next sentence,
+    and where that rest ends in *next_sentence*; None when it has none.
+
+    A sentence splitter can end a sentence inside a URL a line wrap cut on a
+    "." ("…https://doi.org/10.6084/m9.figshare." / "32196165 …"). The rest is
+    taken by the rules of :func:`_wrap_rest`, and only for a URL printed with a
+    scheme (``link.link_text`` is None) that ends *sentence*.
+    """
+    if link.link_text is not None:
+        return None
+    tail = _INVISIBLE_IN_URL_RE.sub("", sentence[link.start :].rstrip())
+    if URL_RE.fullmatch(tail) is None or _GLUED_URL_RE.search(tail, 1) is not None:
+        return None
+    kept = [i for i, ch in enumerate(next_sentence) if ch not in _INVISIBLE_IN_URL]
+    rest = " " + "".join(next_sentence[i] for i in kept)
+    piece, end = tail, 0
+    for _ in range(3):
+        wrapped = _wrap_rest(piece, rest, end)
+        if wrapped is None:
+            break
+        piece, end = wrapped
+    if not end:
+        return None
+    url = clean_extracted_url(piece)
+    rest_end = end - 1 - (len(piece) - len(url))
+    return url, kept[rest_end - 1] + 1
 
 
 def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
@@ -540,13 +636,39 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
 
     - a URL printed without a scheme ("osf.io/s6bjp", "github.com/org/repo"), on a
       host papers are known to print that way or under a common top-level domain,
-      and only with a path;
+      and only with a path, or a host papers name as the place they deposited
+      something with no path ("aspredicted.org");
     - a DOI printed without one ("doi:10.6084/m9.figshare.1", "(DOI: 10.15154/z563)").
 
     Their ``url`` is the full target and ``link_text`` the printed form. Pass
     ``bare=False`` for text where a DOI is not a link the author put in the prose
     — a reference list, whose entries carry their DOI as a field of their own.
+
+    Invisible characters (``_INVISIBLE_IN_URL``), and the spaces a PDF text layer
+    put inside a scheme ("htt ps://"), are read past: a URL runs across them and
+    its ``url`` leaves them out, while ``start`` and ``end`` are offsets in *text*
+    as given.
     """
+    dropped = {m.start() for m in _INVISIBLE_IN_URL_RE.finditer(text)}
+    for scheme in _SPACED_SCHEME_RE.finditer(text):
+        dropped.update(
+            i for i in range(scheme.start(), scheme.end()) if text[i] not in "httpsHTTPS:/"
+        )
+    if not dropped:
+        return _find_links(text, bare)
+    kept = [i for i in range(len(text)) if i not in dropped]
+    visible = "".join(text[i] for i in kept)
+    kept.append(len(text))
+    return [
+        TextLink(
+            kept[link.start], kept[link.end - 1] + 1 if link.end else 0, link.url, link.link_text
+        )
+        for link in _find_links(visible, bare)
+    ]
+
+
+def _find_links(text: str, bare: bool) -> list[TextLink]:
+    """:func:`find_text_links` on *text* with no invisible characters in it."""
     links: list[TextLink] = []
     raw_ends: set[int] = set()
     for match in URL_RE.finditer(text):
@@ -600,6 +722,29 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
         if not any(ch.isalnum() for ch in path) or overlaps(start, start + len(printed)):
             continue
         links.append(TextLink(start, start + len(printed), "https://" + printed, printed))
+
+    for match in _BARE_KNOWN_HOST_RE.finditer(text):
+        start, printed = match.start(), match.group(1)
+        if overlaps(start, start + len(printed)):
+            continue
+        links.append(TextLink(start, start + len(printed), "https://" + printed.lower(), printed))
+
+    for match in _BARE_DOI_WRAPPED_RE.finditer(text):
+        start = match.start(1)
+        suffix = clean_extracted_url(match.group(2))
+        if not (_WRAP_DOI_TOKEN_RE.fullmatch(suffix) or _WRAPPED_DOI_SUFFIX_RE.fullmatch(suffix)):
+            continue
+        if match.group(1) == "10.13039/":
+            # A funder's DOI is its prefix and a number (see _FUNDER_DOI_RE).
+            digits = re.match(r"\d+", suffix)
+            if digits is None:
+                continue
+            suffix = digits.group(0)
+        doi = normalize_doi((match.group(1) + suffix).translate(DOI_HYPHENS))
+        end = match.start(2) + len(suffix)
+        if doi is None or overlaps(start, end):
+            continue
+        links.append(TextLink(start, end, "https://doi.org/" + doi, text[start:end]))
 
     for match in _BARE_DOI_IN_TEXT_RE.finditer(text):
         start = match.start(1)

@@ -31,7 +31,7 @@ from bibr.structure.assembler import DeferredText
 from bibr.structure.reference_boundaries import is_publisher_note_boundary
 from bibr.structure.text_repair import bbox_to_tuple
 from bibr.structure.xref_utils import URL_RE
-from bibr.utils.text import find_text_links, normalize_text
+from bibr.utils.text import find_text_links, join_link_across_sentences, normalize_text
 
 if TYPE_CHECKING:
     from bibr.utils.link_targets import LinkTargets
@@ -464,7 +464,24 @@ class TextHandlersMixin:
         DOI is a field of the reference, not a link the authors put in the text.
         """
         bare = not self._is_reference_list_section(sent.section_id)
-        for link in find_text_links(sent.text, bare=bare):
+        found = find_text_links(sent.text, bare=bare)
+        joined_to = 0
+        last = getattr(self, "_last_sentence_link", None)
+        if last is not None:
+            prev, prev_link, prev_url = last
+            if (
+                prev.section_id == sent.section_id
+                and prev.paragraph_id == sent.paragraph_id
+                and prev.text_id + 1 == sent.text_id
+            ):
+                # A URL the sentence splitter cut where a line wrap broke it.
+                joined = join_link_across_sentences(prev.text, prev_link, sent.text)
+                if joined is not None:
+                    prev_url.url, joined_to = joined
+        self._last_sentence_link = None
+        for link in found:
+            if link.start < joined_to:
+                continue  # part of the URL the previous sentence ends in
             self.links.append(
                 PaperURLLink(
                     url=link.url,
@@ -477,6 +494,7 @@ class TextHandlersMixin:
                     completed=link.link_text is not None,
                 )
             )
+            self._last_sentence_link = (sent, link, self.links[-1])
 
     def _is_reference_list_section(self, section_id: int) -> bool:
         """Whether *section_id* is a section headed as the reference list."""

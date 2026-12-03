@@ -77,7 +77,7 @@ from bibr.structure.text_repair import (
 )
 from bibr.structure.xref_utils import URL_RE, detect_xrefs
 from bibr.utils.inline_markup import join_styled
-from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, ocr_corruption_count
+from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, TextLink, ocr_corruption_count
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +336,9 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         self.links: list[PaperURLLink] = []
         # section_id -> headed as the reference list (see _detect_urls).
         self._reference_list_sections: dict[int, bool] = {}
+        # The last sentence with a link, its last link, and that PaperURLLink
+        # (see TextHandlersMixin._detect_urls); None after a sentence with no link.
+        self._last_sentence_link: tuple[PaperSentence, TextLink, PaperURLLink] | None = None
         self.tables: list[PaperTable] = []
         # Pending footnotes: each record is (text, page_number,
         # body_section_id, deferred_text_index). Converted to sections +

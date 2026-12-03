@@ -132,6 +132,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changes. With one line break put inside each of their 2,986 links, 2,645 are
   found whole, against 847 before; most of the rest are answer-key links glued
   to the next word.
+- More links are found whole:
+  - A URL is read past the invisible characters some publishers put inside it
+    to let it wrap (zero-width space and joiners, word joiner, BOM, soft
+    hyphen), and its target leaves them out: "https://b​et​a.ukdataservice…" was
+    a link with zero-width spaces in it, and "www​.example​.de/Path" no link.
+  - A scheme the text layer spaced apart ("htt ps://", "h tt ps:/ /") is read
+    as the scheme, and a host cut before its first dot takes the next token
+    when that holds the domain ("https://o" / "sf.io/s28n7", "https://whoe" /
+    "quity-heat-1.share.connect.posit.cloud/").
+  - A URL the sentence splitter cut where a line wrap broke it on a "."
+    ("…https://doi.org/10.6084/m9.figshare." / "32196165 …") is joined with
+    the rest at the start of the next sentence of its paragraph.
+  - A wrap after a "+" (a space in a query) is joined, and an OSF view-only
+    key shorter than its 32 hex digits takes the hex digits that complete it.
+  - A bare DOI cut after its prefix ("MICIU/AEI/10.13039/" / "501100011033")
+    is joined when the next token is a DOI suffix.
+  - A host papers name as where they deposited or registered something is a
+    link with no path ("preregistered at aspredicted.org", "osf.io",
+    "BioRender.com"); not the DOI, handle and short-link resolvers.
+  On the paragraphs of the JATS text benchmark's answer key this adds 4 links
+  (2 in the key, 2 bare-host mentions it leaves out) and joins 1 cut one.
+  With a space put at every position inside each key link, 26,802 of 88,805
+  breaks are read whole, against 12,641 before.
 - Links keep their own end. A citation number set against a link's closing
   bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
   "https://postgis.net/[37]") was read as part of the link. And a host that a
