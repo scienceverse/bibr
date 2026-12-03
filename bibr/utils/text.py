@@ -368,25 +368,50 @@ def _is_linkable_host(host: str, tld: str) -> bool:
 # The rest of a host a line wrap cut after a dot: "https://www.omim." at a line
 # end and "org/123" on the next, which the joined text spaces apart.
 _HOST_WRAP_REST_RE = re.compile(
-    r"\.[ \t\r\n]+((?:[a-z0-9-]+\.)*([a-z]{2,6}))(?![\w.-])(/[^\s<>\"'\]},;@]*)?"
+    r"\.[ \t\r\n]+((?:[a-z0-9-]+\.)*([a-z]{2,6}))(?![\w-])(?!\.\w)(/[^\s<>\"'\]},;@]*)?"
+)
+# After a bare "www." the host may start with a capital ("www." / "R-project.org/").
+_WWW_WRAP_REST_RE = re.compile(
+    r"\.[ \t\r\n]+((?:[A-Za-z0-9-]+\.)+([a-z]{2,6}))(?![\w-])(?!\.\w)(/[^\s<>\"'\]},;@]*)?"
 )
 
 
 def _host_wrap_rest(url: str, text: str, end: int) -> tuple[str, int] | None:
     """*url* completed by the rest of its host on the next line, and where it ends.
 
-    Only a URL that is still a bare host (no path) whose last label is not a
-    top-level domain is completed, and only by lower-case labels ending in one
-    (``_SCHEMELESS_TLDS``): "www.xenbase. org" and "http://www.ncbi. nlm.nih.gov"
-    are one link each; "www.example.org. Then" and "https://doi.org/10.1/x. org"
-    are left as they are.
+    Only a URL that is still a bare host (no path) is completed, by lower-case
+    labels ending in a top-level domain:
+
+    - when the host so far does not end in a top-level domain, the rest must end
+      in a common one (``_SCHEMELESS_TLDS``), or in any if a path follows:
+      "www.xenbase. org", "http://www.ncbi. nlm.nih.gov", "https://ustat." /
+      "mur.gov.it/";
+    - when it does, only a two-letter country code followed by a path completes
+      it: "https://nc3rs.org." / "uk/", "https://nhm.gov." / "in/index4.php";
+    - a bare "www." takes the next host whatever its case ("www." / "R-project.org/").
+
+    "www.example.org. Then", "https://doi.org/10.1/x. org" and "see
+    https://blog. Org was" are left as they are.
     """
     host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", url, flags=re.IGNORECASE)
-    if not host or "/" in host or host.rsplit(".", 1)[-1].lower() in _SCHEMELESS_TLDS:
+    if not host or "/" in host:
         return None
-    m = _HOST_WRAP_REST_RE.match(text, end)
-    if m is None or m.group(2) not in _SCHEMELESS_TLDS:
-        return None
+    if host.lower() == "www":
+        # "www." alone is never a whole host: the next host-shaped token is its rest.
+        m = _WWW_WRAP_REST_RE.match(text, end)
+        if m is None:
+            return None
+    else:
+        m = _HOST_WRAP_REST_RE.match(text, end)
+        if m is None:
+            return None
+        ends_in_tld = host.rsplit(".", 1)[-1].lower() in _SCHEMELESS_TLDS
+        has_path = bool(m.group(3))
+        if ends_in_tld:
+            if not (has_path and "." not in m.group(1) and len(m.group(1)) == 2):
+                return None
+        elif m.group(2) not in _SCHEMELESS_TLDS and not has_path:
+            return None
     printed = f"{url}.{m.group(1)}{m.group(3) or ''}"
     joined = clean_extracted_url(printed)
     return joined, m.end() - (len(printed) - len(joined))
@@ -406,10 +431,26 @@ _WRAP_OPEN_ENDS = frozenset("-_=?&#~")
 _WRAP_PATH_TOKEN_RE = re.compile(
     r"[_/=?&#%~]|^(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}$|^\d{5,}$"
 )
+# A file name, or the extension cut from one: "ProbeGHQs1.Rnw", "FR382.pdf", "html".
+_WRAP_FILE_TOKEN_RE = re.compile(
+    r"(?:[\w.-]*\.)?(?:pdf|html?|php|aspx?|jsp|cgi|csv|tsv|txt|zip|gz|xlsx?|docx?|pptx?|json|xml|"
+    r"rnw|rmd|r|py|ipynb|sav|dta|rds|rdata|mat)",
+    re.IGNORECASE,
+)
+# An ORCID iD: "0000-0002-9311-0297".
+_WRAP_ORCID_TOKEN_RE = re.compile(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]")
+# The rest of a path cut after a dot: it starts with a digit and goes on with a
+# "/" ("4." / "0/", the CC licence version), or is an id ("683911v1").
+_WRAP_DOT_PATH_TOKEN_RE = re.compile(
+    r"\d[^\s/]*/[^\s]*|(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}"
+)
 # The token is the rest of a DOI: it starts with a digit and holds a "." or "/"
 # ("2024.01.001", "1016/j.cell.2024.01.001") or is a long number ("31234"). A
 # year after a DOI that ends a sentence ("…/j.cell. 2024 was") is not.
-_WRAP_DOI_TOKEN_RE = re.compile(r"\d[-._;()/:A-Za-z0-9]*[./][-._;()/:A-Za-z0-9]*[A-Za-z0-9]|\d{5,}")
+_WRAP_DOI_TOKEN_RE = re.compile(
+    r"\d[-._;()/:A-Za-z0-9]*[./][-._;()/:A-Za-z0-9]*[A-Za-z0-9]|\d{5,}"
+    r"|[a-z][a-z0-9]*\.[-._;()/:A-Za-z0-9]*\d"
+)
 
 
 def _doi_of_url(url: str) -> str | None:
@@ -426,6 +467,41 @@ def _doi_of_url(url: str) -> str | None:
     return None
 
 
+def _wrap_joins(raw: str, token: str) -> bool:
+    """Whether *token*, the next printed token, is the rest of the URL *raw*."""
+    piece = clean_extracted_url(token)
+    if not piece:
+        return False
+    last = raw[-1]
+    doi = _doi_of_url(raw)
+    if doi is not None and normalize_doi(clean_extracted_url(doi)) is None:
+        # A DOI with no suffix yet ("https://doi.org/10.23668/"): the next token
+        # is its suffix, if the two make a well-formed DOI.
+        return normalize_doi(clean_extracted_url(doi + token)) is not None
+    if last in _WRAP_OPEN_ENDS:
+        return True
+    host_end = raw.find("/", raw.find("://") + 3 if "://" in raw else 0)
+    has_path = host_end != -1
+    if last == "/":
+        if raw.lower().endswith("orcid.org/"):
+            return _WRAP_ORCID_TOKEN_RE.fullmatch(piece) is not None
+        if "/licenses/" in raw.lower() and re.fullmatch(r"\d+(?:\.\d+)+/?", piece):
+            return True  # a licence version: ".../licenses/by/" / "4.0/"
+        return bool(_WRAP_PATH_TOKEN_RE.search(piece) or _WRAP_FILE_TOKEN_RE.fullmatch(piece))
+    if last == "." and has_path and raw[-2:-1].isalnum():
+        if doi is None and re.match(DOI_BODY, piece):
+            # A DOI printed after a URL that ends a sentence is a link of its own.
+            return False
+        if doi is not None:
+            return _WRAP_DOI_TOKEN_RE.fullmatch(piece) is not None and (
+                normalize_doi(clean_extracted_url(doi + token)) is not None
+            )
+        return bool(
+            _WRAP_DOT_PATH_TOKEN_RE.fullmatch(piece) or _WRAP_FILE_TOKEN_RE.fullmatch(piece)
+        )
+    return False
+
+
 def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
     """The printed URL *raw* (ending at *end* in *text*) joined with the rest of
     it on the next line, and where that rest ends; None when nothing follows.
@@ -435,35 +511,22 @@ def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
     is taken as the rest of the URL only when the break is plain from either side:
 
     - the URL ends on a character no URL ends on ("-", "_", "=", "?", "&", "#",
-      "~") and the next token is a run of URL characters;
-    - the URL ends on "/" and the next token holds a digit or a URL-only character,
-      so it is a path piece and not the next word ("https://BioRender.com/" /
-      "m3o0ecx");
-    - a doi.org URL ends on "." (or its DOI is still incomplete) and the next token
-      starts with a digit: "https://doi.org/10." / "1016/j.cell.2024.01.001",
-      "…/j.cell." / "2024.01.001". The joined DOI must be well formed.
+      "~");
+    - the URL ends on "/" and the next token is a path piece, not the next word:
+      it holds a URL-only character, is a lower-case id of letters and digits
+      ("https://BioRender.com/" / "m3o0ecx"), a long number, a file name
+      ("FR382.pdf"), or after orcid.org an ORCID iD;
+    - the URL has a path, ends on "." and the next token goes on with the path
+      ("…/by/4." / "0/"), is an id ("683911v1") or a file extension ("html");
+      after a doi.org URL, it starts with a digit and makes the DOI longer and
+      still well formed ("…/j.cell." / "2024.01.001");
+    - a doi.org URL whose DOI is still incomplete ("https://doi.org/10." /
+      "1016/j.cell.2024.01.001") takes the token that completes it.
     """
     m = _WRAP_TOKEN_RE.match(text, end)
-    if m is None:
+    if m is None or not _wrap_joins(raw, m.group(1)):
         return None
-    token = m.group(1)
-    last = raw[-1]
-    if last in _WRAP_OPEN_ENDS:
-        joined = raw + token
-    elif last == "/":
-        if not _WRAP_PATH_TOKEN_RE.search(clean_extracted_url(token)):
-            return None
-        joined = raw + token
-    else:
-        doi = _doi_of_url(raw)
-        if doi is None or last != "." and normalize_doi(doi) is not None:
-            return None
-        if _WRAP_DOI_TOKEN_RE.fullmatch(clean_extracted_url(token)) is None:
-            return None
-        joined = raw + token
-        if normalize_doi(_doi_of_url(clean_extracted_url(joined)) or "") is None:
-            return None
-    return joined, m.end()
+    return raw + m.group(1), m.end()
 
 
 def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:

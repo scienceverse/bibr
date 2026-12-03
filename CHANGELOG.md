@@ -116,15 +116,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the break is plain from either side:
   - the link ends on a character no link ends on ("-", "_", "=", "?", "&",
     "#", "~");
-  - the link ends on "/" and the next token holds a URL-only character, is a
-    lower-case mix of letters and digits, or is a long number;
-  - a doi.org link ends on "." or holds an incomplete DOI, and the next token
-    starts with a digit and holds a "." or "/" (or is a long number), and the
-    joined DOI is well formed.
+  - the link ends on "/" and the next token is a path piece: it holds a
+    URL-only character, is a lower-case id of letters and digits, a long
+    number, a file name, an ORCID iD after orcid.org, or a licence version;
+  - the link has a path and ends on "." and the next token goes on with the
+    path ("…/by/4." / "0/"), is an id or a file extension; after a doi.org link
+    it must make the DOI longer and still well formed ("…/j." / "visres.2006.11.002");
+  - a doi.org link whose DOI is incomplete takes the token that completes it;
+  - a host cut after a dot takes the rest of the host when a path follows it,
+    in any top-level domain ("https://ustat." / "mur.gov.it/", "https://nc3rs.org."
+    / "uk/"), and a bare "www." takes the next host ("www." / "R-project.org/").
   A word of prose after a link stays apart ("https://example.org/ 2024 survey",
-  "…/j.cell. 2024 was"). On the 2,611 paragraphs with a link in the JATS text
-  benchmark's answer key nothing changes. With one line break put inside each
-  of their 2,986 links, 2,369 are found whole, against 847 before.
+  "…/j.cell. 2024 was", a DOI after a link that ends a sentence). On the 2,611
+  paragraphs with a link in the JATS text benchmark's answer key nothing
+  changes. With one line break put inside each of their 2,986 links, 2,645 are
+  found whole, against 847 before; most of the rest are answer-key links glued
+  to the next word.
 - Links keep their own end. A citation number set against a link's closing
   bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
   "https://postgis.net/[37]") was read as part of the link. And a host that a
