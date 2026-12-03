@@ -1,5 +1,6 @@
-"""PDFParser._detect_urls: a URL the sentence splitter cut where a line wrap
-broke it on a "." is joined with its rest at the start of the next sentence."""
+"""PDFParser._detect_urls: a URL the sentence splitter (or a page break that
+split its paragraph) cut where a line wrap broke it on a "." is joined with its
+rest at the start of the next sentence."""
 
 from bibr.paper_contents import PaperSentence
 from bibr.structure.pdf_parser import PDFParser
@@ -37,11 +38,18 @@ def test_a_url_that_ends_a_sentence_keeps_its_end():
     ) == ["https://github.com/org/repo"]
 
 
-def test_no_join_across_paragraphs_or_past_a_sentence():
+def test_a_page_break_that_split_the_paragraph_at_the_url_is_joined_over():
     assert _links(
         _sent(0, "At https://doi.org/10.6084/m9.figshare."),
         _sent(1, "32196165 more.", paragraph_id=1),
+    ) == ["https://doi.org/10.6084/m9.figshare.32196165"]
+    assert _links(
+        _sent(0, "At https://doi.org/10.6084/m9.figshare."),
+        PaperSentence(text_id=1, text="32196165 more.", section_id=1, paragraph_id=1),
     ) == ["https://doi.org/10.6084/m9.figshare"]
+
+
+def test_no_join_past_a_sentence():
     assert _links(
         _sent(0, "At https://doi.org/10.6084/m9.figshare."),
         _sent(2, "32196165 more."),

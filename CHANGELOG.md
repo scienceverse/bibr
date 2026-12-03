@@ -143,7 +143,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     "quity-heat-1.share.connect.posit.cloud/").
   - A URL the sentence splitter cut where a line wrap broke it on a "."
     ("…https://doi.org/10.6084/m9.figshare." / "32196165 …") is joined with
-    the rest at the start of the next sentence of its paragraph.
+    the rest at the start of the next sentence of its section, also where a
+    page break split the paragraph there.
   - A wrap after a "+" (a space in a query) is joined, and an OSF view-only
     key shorter than its 32 hex digits takes the hex digits that complete it.
   - A bare DOI cut after its prefix ("MICIU/AEI/10.13039/" / "501100011033")
