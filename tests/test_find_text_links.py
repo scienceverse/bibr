@@ -158,7 +158,9 @@ def test_tail_of_a_wrapped_url_is_not_a_second_link():
     # The line wrap left a space inside the URL; what follows is its remainder,
     # joined back on, and not a second link.
     text = "https://www.example.com/long- part.org/rest was cut"
-    assert [link.url for link in find_text_links(text)] == ["https://www.example.com/long-part.org/rest"]
+    assert [link.url for link in find_text_links(text)] == [
+        "https://www.example.com/long-part.org/rest"
+    ]
 
 
 def test_links_come_in_reading_order_with_their_span():
@@ -243,6 +245,41 @@ def test_a_citation_number_glued_after_a_link_is_not_part_of_it():
             ["https://doi.org/10.1016/j.cell.2024.01.001"],
         ),
         ("Hepatology. https://doi.org/10.1002/hep. 31234.", ["https://doi.org/10.1002/hep.31234"]),
+        (
+            "Vision Res. https://doi.org/10.1016/j. visres.2006.11.002",
+            ["https://doi.org/10.1016/j.visres.2006.11.002"],
+        ),
+        (
+            "data: https://doi.org/10.23668/ psycharchives.13063.",
+            ["https://doi.org/10.23668/psycharchives.13063"],
+        ),
+        # A path cut after a dot, a file name, an ORCID iD, a licence version.
+        (
+            "under https://creativecommons.org/licenses/by/4. 0/ licence",
+            ["https://creativecommons.org/licenses/by/4.0/"],
+        ),
+        (
+            "http://creativecommons.org/licenses/by/ 4.0/ applies",
+            ["http://creativecommons.org/licenses/by/4.0/"],
+        ),
+        (
+            "https://www.biorxiv.org/content/10.1101/2025.10.22. 683911v1 posted",
+            ["https://www.biorxiv.org/content/10.1101/2025.10.22.683911v1"],
+        ),
+        ("https://example.org/FER_node. html and", ["https://example.org/FER_node.html"]),
+        (
+            "https://dhsprogram.com/pubs/pdf/FR382/ FR382.pdf.",
+            ["https://dhsprogram.com/pubs/pdf/FR382/FR382.pdf"],
+        ),
+        (
+            "ORCID https://orcid.org/ 0000-0002-8307-6224 and",
+            ["https://orcid.org/0000-0002-8307-6224"],
+        ),
+        # A host cut after a dot.
+        ("https://ustat. mur.gov.it/ data", ["https://ustat.mur.gov.it/"]),
+        ("https://nc3rs.org. uk/ guidelines", ["https://nc3rs.org.uk/"]),
+        ("https://www. R-project.org/ was", ["https://www.R-project.org/"]),
+        ("using Praat (https://praat. org).", ["https://praat.org"]),
         # The next word of prose stays apart.
         ("see https://doi.org/10.1016/j.cell. 2024 was a year", ["https://doi.org/10.1016/j.cell"]),
         ("(2026) https://BioRender.com/ for details.", ["https://BioRender.com/"]),
@@ -250,6 +287,15 @@ def test_a_citation_number_glued_after_a_link_is_not_part_of_it():
         ("https://example.org/ COVID-19 data", ["https://example.org/"]),
         ("A link https://example.org/page. Then text.", ["https://example.org/page"]),
         ("data at https://osf.io/abc12/. 2 studies", ["https://osf.io/abc12/"]),
+        (
+            "licence https://creativecommons.org/licenses/by/4.0/. 10.1371/journal.pone.0346835.g001",
+            [
+                "https://creativecommons.org/licenses/by/4.0/",
+                "https://doi.org/10.1371/journal.pone.0346835.g001",
+            ],
+        ),
+        ("https://orcid.org/ 2024 cohort", ["https://orcid.org/"]),
+        ("see https://www.example.org. In 2020 we", ["https://www.example.org"]),
     ],
 )
 def test_a_url_a_line_wrap_cut_is_joined_with_its_rest(text, expected):
