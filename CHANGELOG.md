@@ -48,6 +48,153 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reader input and bibr's own exports are unchanged until a reader fills
   them. Consumers treat a missing table as an empty one.
 
+### Fixed
+
+- A minus sign that a PDF's font draws with a glyph it leaves unmapped is kept.
+  Cambridge's fonts (Psychological Medicine) draw the minus that way, and pdfium
+  reports it as a control character, which bibr removed or which sent the
+  paragraph to OCR: "t(41) = −2.31" could come out as "t(41) = 2.31". A control
+  character whose glyph is a thin bar along its baseline is now read as "−",
+  measured along the baseline so that a turned table page counts too. On the
+  299 papers of the JATS text benchmark this changes 676 characters in 22
+  papers: 18 Cambridge papers, 3 Nature Communications papers (minus signs in
+  equations) and 1 Frontiers figure. In the Cambridge papers all 547 that are
+  followed by a number are a minus in the publisher's XML. Those 18 papers
+  report 98 negative statistics; their page text now holds all 98 exactly,
+  against 14 before, where bibr 0.9.3 kept 44 and `--fast` 10.
+- On scanned pages the square of χ², η² and ω² is kept. The OCR model writes
+  them as `\chi^{2}` inside `\(…\)` inline math, and the citation-marker
+  cleanup read the `^{2}` as a superscript citation after the word "chi" and
+  deleted it, so "χ²(8) = 33.8" came out as "χ(8) = 33.8". A superscript on a
+  LaTeX command, or inside `\(…\)`, is now kept as notation. On the 90
+  simulated scans of the JATS text benchmark this cost 165 of 312 such
+  statistics.
+- OCR'd inline maths reads as printed text. The `\(…\)` delimiters the OCR
+  model writes around inline maths are no longer left in the paper text, and
+  more of its LaTeX is read: `\le`, `\ge`, `\ne`, `\lt` and `\gt` become
+  ≤, ≥, ≠, < and > (they came out as "p le .05" and "plt .001"), spacing
+  and sizing commands (`\ `, `\,`, `\left(`) print a space or nothing,
+  escaped characters print themselves (`50\%`), `\frac{a}{b}` reads "a/b",
+  accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
+  content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
+  A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- A short line of reported results that the layout model boxed as a display
+  equation is read as text, as longer ones already were. "p<.001; three-item
+  loneliness: B=-1.22, SE=0.20, t=-6.04," has too few words to read as prose,
+  so it was exported as "[equation]" and its three statistics were lost. A
+  formula region with two or more statistics set to a number (`B=-1.22`,
+  `t(41) = 2.3`, `p < .05`), separated by commas or semicolons, is now a
+  paragraph. An equation that sets a statistic to an expression stays an
+  equation.
+- A table the OCR model cut off is read from the text layer. The model can
+  loop on a repetitive table, such as a literature search strategy, until the
+  generation limit cuts it off, and the rest of the table is never read. On a
+  page with a usable text layer, such a table is now rebuilt from glyph
+  positions, as the text-layer backend reads tables. The rebuild is used only
+  when it holds more words than the cut-off OCR. On 3,500 non-holdout papers,
+  20 tables in 17 papers were cut off this way, holding 8,642 words.
+- A digit the OCR model misreads in a table is corrected from the text layer.
+  Tables always go to the vision model, even on a page with a good text layer,
+  and it now and then misreads a digit. In one Psychological Science table it
+  turned `t(111)` into `t(171)` four times. The native-text pass now keeps a
+  table region's layer text, and the table's numbers are lined up against it
+  in reading order. A number is corrected only when all of these hold:
+  - it sits opposite one layer number;
+  - the two differ in a single digit;
+  - the table has the OCR'd value more often than the layer does.
+  Structure, words and other numbers stay as the model read them. A number
+  inside LaTeX maths (`\(R^{2}\)`, `\beta_{01}`) is never changed: the text
+  layer breaks a subscript up, so it lines up with the wrong layer number.
+  Nor are digits inside a word: a chemical formula (`C4H10O3`) or an
+  accession number.
+- A link that a line wrap cut is joined with its rest. The text layer and OCR
+  join a paragraph's lines with a space, so a URL broken over two lines read as
+  a link that stops at the break: "https://whoequity-" for
+  "https://whoequity-heat-1.share.connect.posit.cloud/", "https://BioRender.com/"
+  for "https://BioRender.com/m3o0ecx", "https://doi.org/10.1016/j.cell" for a
+  DOI that goes on with ".2024.01.001". The next token is now joined on when
+  the break is plain from either side:
+  - the link ends on a character no link ends on ("-", "_", "=", "?", "&",
+    "#", "~");
+  - the link ends on "/" and the next token is a path piece: it holds a
+    URL-only character, is a lower-case id of letters and digits, a long
+    number, a file name, an ORCID iD after orcid.org, or a licence version;
+  - the link has a path and ends on "." and the next token goes on with the
+    path ("…/by/4." / "0/"), is an id or a file extension; after a doi.org link
+    it must make the DOI longer and still well formed ("…/j." / "visres.2006.11.002");
+  - a doi.org link whose DOI is incomplete takes the token that completes it;
+  - a host cut after a dot takes the rest of the host when a path follows it,
+    in any top-level domain ("https://ustat." / "mur.gov.it/", "https://nc3rs.org."
+    / "uk/"), and a bare "www." takes the next host ("www." / "R-project.org/").
+  A word of prose after a link stays apart ("https://example.org/ 2024 survey",
+  "…/j.cell. 2024 was", a DOI after a link that ends a sentence). On the 2,611
+  paragraphs with a link in the JATS text benchmark's answer key nothing
+  changes. With one line break put inside each of their 2,986 links, 2,645 are
+  found whole, against 847 before; most of the rest are answer-key links glued
+  to the next word.
+- More links are found whole:
+  - A URL is read past the invisible characters some publishers put inside it
+    to let it wrap (zero-width space and joiners, word joiner, BOM, soft
+    hyphen), and its target leaves them out: "https://b​et​a.ukdataservice…" was
+    a link with zero-width spaces in it, and "www​.example​.de/Path" no link.
+  - A scheme the text layer spaced apart ("htt ps://", "h tt ps:/ /") is read
+    as the scheme, and a host cut before its first dot takes the next token
+    when that holds the domain ("https://o" / "sf.io/s28n7", "https://whoe" /
+    "quity-heat-1.share.connect.posit.cloud/").
+  - A URL the sentence splitter cut where a line wrap broke it on a "."
+    ("…https://doi.org/10.6084/m9.figshare." / "32196165 …") is joined with
+    the rest at the start of the next sentence of its section, also where a
+    page break split the paragraph there.
+  - A wrap after a "+" (a space in a query) is joined, and an OSF view-only
+    key shorter than its 32 hex digits takes the hex digits that complete it.
+  - A bare DOI cut after its prefix ("MICIU/AEI/10.13039/" / "501100011033")
+    is joined when the next token is a DOI suffix.
+  - A link ends at a ")" that closes no "(" of its own: it closes the bracket
+    the link was printed in ("(https://…/datasets/v2/)(17)." gave
+    "https://…/datasets/v2/)(17"). A tilde printed as a look-alike ("∼", "˜",
+    "～") is read as "~".
+  - A host papers name as where they deposited or registered something is a
+    link with no path ("preregistered at aspredicted.org", "osf.io",
+    "BioRender.com"); not the DOI, handle and short-link resolvers.
+  On the paragraphs of the JATS text benchmark's answer key this adds 4 links
+  (2 in the key, 2 bare-host mentions it leaves out) and joins 1 cut one.
+  With a space put at every position inside each key link, 26,802 of 88,805
+  breaks are read whole, against 12,641 before.
+- Links keep their own end. A citation number set against a link's closing
+  bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
+  "https://postgis.net/[37]") was read as part of the link. And a host that a
+  line wrap cut after a dot ("https://www.omim." / "org/…",
+  "www.xenbase." / "org") was cut short, to "https://www.omim". The rest of a
+  host on the next line is now joined when it ends in a common top-level
+  domain and the URL so far has no path.
+- OCR'd table cells read the same way. A table's HTML was kept exactly as the
+  OCR model wrote it, so cells said `12.3 \(\pm\) 1.2`, `ME \(\rightarrow\) SA`
+  and `4.05\(^{***}\)`. They now say "12.3 ± 1.2", "ME → SA" and "4.05***", in
+  both the table HTML and its cell grid. Only cells with a backslash change.
+  A line break the model writes as a literal `\n` inside a cell reads as a
+  space, instead of gluing the lines ("flybase.orgCG3929").
+  A doubled script group (`0.169^{{***}}`) also reads "0.169***".
+  A `\lt` that becomes "<" is escaped, so it can't open a tag. On the 90
+  simulated scans of the JATS text benchmark, table HTML held about 6,900
+  `\(` spans.
+- Lines of running text that the layout model boxed as a display equation stay
+  text. Such a region was exported as "[equation]", so in one Psychological
+  Medicine paper three lines of results (68 words, 17 statistics) were lost. A
+  formula region, from the text layer or from OCR, with at least eight words
+  that make up at least 30% of its tokens and include two or more function
+  words ("the", "was", "however", ...) is now read as a paragraph. Equations
+  whose variables are spelled out stay equations.
+- Statements, footnotes and epigraphs that the layout model boxes as page
+  header or footer are kept. A Competing-interests or Supplementary-material
+  statement printed as the last lines of a column, a footnote at the foot or top
+  of a page and an epigraph at the top of a page were dropped as page furniture
+  (seen in Psychological Medicine, Journal of Cognition and Developmental
+  Science papers, one with a GitHub link). A header or footer region is now kept
+  as a footnote when it opens with a statement lead-in, opens with a footnote
+  mark, is a quotation (header) or a full sentence (footer), is printed on one
+  page only and carries no furniture words (licence, copyright, DOI, dates,
+  journal name).
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed

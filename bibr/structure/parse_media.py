@@ -14,6 +14,7 @@ from typing import Literal
 
 import pandas as pd
 
+from bibr.input.consolidate_text import flatten_table_html_latex
 from bibr.paper_contents import (
     CaptionAssignment,
     CaptionAssignmentReceipt,
@@ -222,6 +223,7 @@ class MediaHandlersMixin:
         # still used for the flattened ``contents`` grid.
         source_html: str | None = None
         if text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
+            text = flatten_table_html_latex(text)
             html_parser = resolved_html_parser(getattr(self, "_settings", None))
             parse_kwargs = {"parser": html_parser} if html_parser != "html5lib" else {}
             df = self._parse_html_table(text, **parse_kwargs)

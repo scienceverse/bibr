@@ -3,7 +3,7 @@ URLs printed without one, and bare DOIs."""
 
 import pytest
 
-from bibr.utils.text import find_text_links
+from bibr.utils.text import find_text_links, join_link_across_sentences
 
 
 def _found(text, **kwargs):
@@ -72,11 +72,11 @@ def test_url_printed_without_a_scheme(text, expected):
         "contact a.b@osf.io/x or jane@uni.edu/staff",
         # a top-level domain that is also a word or a statistic
         "with beta.se/sd ratios",
-        # a host with no path
-        "registered at aspredicted.org before the data were collected",
+        # a host with no path, unless papers name it as where they deposit things
         "test.org/",
-        # the middle of a URL the typesetter broke with a zero-width space
-        "www​.example​.de/Path",
+        "visit example.org before",
+        "email info@aspredicted.org or",
+        "resolved through doi.org and hdl.handle.net then",
     ],
 )
 def test_not_a_link(text):
@@ -155,9 +155,12 @@ def test_glued_urls(text, expected):
 
 
 def test_tail_of_a_wrapped_url_is_not_a_second_link():
-    # The line wrap left a space inside the URL; what follows is its remainder.
+    # The line wrap left a space inside the URL; what follows is its remainder,
+    # joined back on, and not a second link.
     text = "https://www.example.com/long- part.org/rest was cut"
-    assert [link.url for link in find_text_links(text)] == ["https://www.example.com/long-"]
+    assert [link.url for link in find_text_links(text)] == [
+        "https://www.example.com/long-part.org/rest"
+    ]
 
 
 def test_links_come_in_reading_order_with_their_span():
@@ -178,3 +181,295 @@ def test_links_come_in_reading_order_with_their_span():
 def test_bare_false_keeps_only_urls_written_in_full():
     text = "Smith J. A paper. doi:10.1234/abc.5678. github.com/a/b. https://example.org/x"
     assert _found(text, bare=False) == [("https://example.org/x", None)]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see https://www.omim. org/entry/123. For", ["https://www.omim.org/entry/123"]),
+        ("at www.xenbase. org).", ["www.xenbase.org"]),
+        ("visit http://www.ncbi. nlm.nih.gov/geo/ now", ["http://www.ncbi.nlm.nih.gov/geo/"]),
+        ("see https://scikit-learn.\norg/stable/ and", ["https://scikit-learn.org/stable/"]),
+        # A full host, a path, or a next word that is not a lower-case domain stays apart.
+        ("at www.example.org. Then we", ["www.example.org"]),
+        ("at https://doi.org/10.1/x. org", ["https://doi.org/10.1/x"]),
+        ("see https://blog. Org was", ["https://blog"]),
+    ],
+)
+def test_a_host_cut_after_a_dot_at_a_line_wrap_is_joined(text, expected):
+    assert [link.url for link in find_text_links(text)] == expected
+
+
+def test_a_citation_number_glued_after_a_link_is_not_part_of_it():
+    text = "CTD (http://ctdbase.org/)40, SEA (http://sea.bkslab.org/)42 and PostGIS https://postgis.net/[37]"
+    assert [link.url for link in find_text_links(text)] == [
+        "http://ctdbase.org/",
+        "http://sea.bkslab.org/",
+        "https://postgis.net/",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Broken at a character no URL ends on.
+        (
+            "(GHE): https://whoequity- heat-1.share.connect.posit.cloud/ and",
+            ["https://whoequity-heat-1.share.connect.posit.cloud/"],
+        ),
+        (
+            "website: https://www.drv.de/BayernSued/DE/Ueber- Uns/FER/FER_node.html and",
+            ["https://www.drv.de/BayernSued/DE/Ueber-Uns/FER/FER_node.html"],
+        ),
+        (
+            "https://github.com/xulinfan/w2v_ lb_long_transformer.",
+            ["https://github.com/xulinfan/w2v_lb_long_transformer"],
+        ),
+        (
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc= GSE274147 was",
+            ["https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE274147"],
+        ),
+        # Broken after "/", with an id on the next line.
+        (
+            "Created in BioRender. Pringle, K. (2026) https://BioRender.com/ m3o0ecx.",
+            ["https://BioRender.com/m3o0ecx"],
+        ),
+        ("https://osf.io/ x7k2p/ and", ["https://osf.io/x7k2p/"]),
+        # A doi.org link broken after a dot.
+        (
+            "Cell. https://doi.org/10.1016/j.cell. 2024.01.001",
+            ["https://doi.org/10.1016/j.cell.2024.01.001"],
+        ),
+        (
+            "https://doi.org/10. 1016/j.cell.2024.01.001 next",
+            ["https://doi.org/10.1016/j.cell.2024.01.001"],
+        ),
+        ("Hepatology. https://doi.org/10.1002/hep. 31234.", ["https://doi.org/10.1002/hep.31234"]),
+        (
+            "Vision Res. https://doi.org/10.1016/j. visres.2006.11.002",
+            ["https://doi.org/10.1016/j.visres.2006.11.002"],
+        ),
+        (
+            "data: https://doi.org/10.23668/ psycharchives.13063.",
+            ["https://doi.org/10.23668/psycharchives.13063"],
+        ),
+        # A path cut after a dot, a file name, an ORCID iD, a licence version.
+        (
+            "under https://creativecommons.org/licenses/by/4. 0/ licence",
+            ["https://creativecommons.org/licenses/by/4.0/"],
+        ),
+        (
+            "http://creativecommons.org/licenses/by/ 4.0/ applies",
+            ["http://creativecommons.org/licenses/by/4.0/"],
+        ),
+        (
+            "https://www.biorxiv.org/content/10.1101/2025.10.22. 683911v1 posted",
+            ["https://www.biorxiv.org/content/10.1101/2025.10.22.683911v1"],
+        ),
+        ("https://example.org/FER_node. html and", ["https://example.org/FER_node.html"]),
+        (
+            "https://dhsprogram.com/pubs/pdf/FR382/ FR382.pdf.",
+            ["https://dhsprogram.com/pubs/pdf/FR382/FR382.pdf"],
+        ),
+        (
+            "ORCID https://orcid.org/ 0000-0002-8307-6224 and",
+            ["https://orcid.org/0000-0002-8307-6224"],
+        ),
+        # A host cut after a dot.
+        ("https://ustat. mur.gov.it/ data", ["https://ustat.mur.gov.it/"]),
+        ("https://nc3rs.org. uk/ guidelines", ["https://nc3rs.org.uk/"]),
+        ("https://www. R-project.org/ was", ["https://www.R-project.org/"]),
+        ("using Praat (https://praat. org).", ["https://praat.org"]),
+        # The next word of prose stays apart.
+        ("see https://doi.org/10.1016/j.cell. 2024 was a year", ["https://doi.org/10.1016/j.cell"]),
+        ("(2026) https://BioRender.com/ for details.", ["https://BioRender.com/"]),
+        ("https://example.org/ 2024 survey", ["https://example.org/"]),
+        ("https://example.org/ COVID-19 data", ["https://example.org/"]),
+        ("A link https://example.org/page. Then text.", ["https://example.org/page"]),
+        ("data at https://osf.io/abc12/. 2 studies", ["https://osf.io/abc12/"]),
+        (
+            "licence https://creativecommons.org/licenses/by/4.0/. 10.1371/journal.pone.0346835.g001",
+            [
+                "https://creativecommons.org/licenses/by/4.0/",
+                "https://doi.org/10.1371/journal.pone.0346835.g001",
+            ],
+        ),
+        ("https://orcid.org/ 2024 cohort", ["https://orcid.org/"]),
+        ("see https://www.example.org. In 2020 we", ["https://www.example.org"]),
+    ],
+)
+def test_a_url_a_line_wrap_cut_is_joined_with_its_rest(text, expected):
+    assert [link.url for link in find_text_links(text)] == expected
+
+
+def test_a_joined_url_spans_both_lines():
+    text = "see https://BioRender.com/ m3o0ecx. Next"
+    (link,) = find_text_links(text)
+    assert text[link.start : link.end] == "https://BioRender.com/ m3o0ecx"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Data at https://b\u200bet\u200ba.u\u200bkdataservice.ac.uk/x?id=9 here.",
+            [("https://beta.ukdataservice.ac.uk/x?id=9", None)],
+        ),
+        ("www\u200b.example\u200b.de/Path", [("www.example.de/Path", None)]),
+        ("at osf\u200b.io/ab\u00adcd1.", [("https://osf.io/abcd1", "osf.io/abcd1")]),
+    ],
+)
+def test_a_url_is_read_past_its_invisible_characters(text, expected):
+    assert _found(text) == expected
+
+
+def test_a_link_read_past_invisible_characters_keeps_its_span_in_the_text():
+    text = "See https://ex\u200bample.org/a\u200b and"
+    (link,) = find_text_links(text)
+    assert text[link.start : link.end] == "https://ex\u200bample.org/a"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "funded by MICIU/AEI/10.13039/ 501100011033/FEDER, UE",
+            [("https://doi.org/10.13039/501100011033", "10.13039/ 501100011033")],
+        ),
+        (
+            "doi: 10.1037/ xge0000123 here",
+            [("https://doi.org/10.1037/xge0000123", "10.1037/ xge0000123")],
+        ),
+        (
+            "see 10.1016/ j.cell.2024.01.001.",
+            [("https://doi.org/10.1016/j.cell.2024.01.001", "10.1016/ j.cell.2024.01.001")],
+        ),
+        ("in 10.1037/ the end", []),
+        ("prefix 10.13039/ funded by", []),
+    ],
+)
+def test_a_bare_doi_a_line_wrap_cut_after_its_prefix_is_joined(text, expected):
+    assert _found(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Preregistered at aspredicted.org (#1234).",
+            [("https://aspredicted.org", "aspredicted.org")],
+        ),
+        ("Registered at AsPredicted.org. Then", [("https://aspredicted.org", "AsPredicted.org")]),
+        ("on the OSF (osf.io).", [("https://osf.io", "osf.io")]),
+        (
+            "at aspredicted.org/abc.pdf",
+            [("https://aspredicted.org/abc.pdf", "aspredicted.org/abc.pdf")],
+        ),
+    ],
+)
+def test_a_known_deposit_host_is_a_link_without_a_path(text, expected):
+    assert _found(text) == expected
+    assert _found(text, bare=False) == []
+
+
+def test_a_wrapped_query_value_with_a_plus_is_joined():
+    assert _found("see https://example.org/page/Comprehensive+ File+And+Panel now") == [
+        ("https://example.org/page/Comprehensive+File+And+Panel", None)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "next_sentence", "expected"),
+    [
+        (
+            "Data are at https://doi.org/10.6084/m9.figshare.",
+            "32196165 and more.",
+            ("https://doi.org/10.6084/m9.figshare.32196165", 8),
+        ),
+        (
+            "Data are at https://doi.org/10.6084/m9.figshare.",
+            "\u200b3219\u200b6165 and more.",
+            ("https://doi.org/10.6084/m9.figshare.32196165", 10),
+        ),
+        ("Code: https://github.com/org/repo.", "The results show.", None),
+        ("Code: https://github.com/org/repo.", "2024 was a year.", None),
+        ("See https://example.org/data and then.", "m3o0ecx x", None),
+        ("See osf.io/abc.", "m3o0ecx x", None),
+    ],
+)
+def test_a_url_the_sentence_splitter_cut_is_joined_with_its_rest(sentence, next_sentence, expected):
+    link = find_text_links(sentence)[-1]
+    assert join_link_across_sentences(sentence, link, next_sentence) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see htt ps://o sf.io/s28n7 now", [("https://osf.io/s28n7", None)]),
+        (
+            "See h tt​​ps:/​​/www.example.org/abc here",
+            [("https://www.example.org/abc", None)],
+        ),
+        ("at https ://x.org/a now", [("https://x.org/a", None)]),
+        # a host cut before its first dot goes on in the next token
+        (
+            "at https://whoe quity-heat-1.share.connect.posit.cloud/ app",
+            [("https://whoequity-heat-1.share.connect.posit.cloud/", None)],
+        ),
+        ("on http://localhost and then", [("http://localhost", None)]),
+        ("go to https://foo bar.", [("https://foo", None)]),
+        ("the http protocol: / / x", []),
+    ],
+)
+def test_a_scheme_or_host_the_text_layer_spaced_apart_is_read_whole(text, expected):
+    assert _found(text) == expected
+
+
+def test_a_spaced_scheme_link_spans_its_printed_form():
+    text = "see htt ps://o sf.io/s28n7 now"
+    (link,) = find_text_links(text)
+    assert text[link.start : link.end] == "htt ps://o sf.io/s28n7"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "https://osf.io/ab12c/?view_only=0123456789abcdef0123 456789abcdef and",
+            "https://osf.io/ab12c/?view_only=0123456789abcdef0123456789abcdef",
+        ),
+        (
+            "https://osf.io/ab12c/?view_only=0123456789abcdef0123 cafe and",
+            "https://osf.io/ab12c/?view_only=0123456789abcdef0123",
+        ),
+        (
+            "https://osf.io/ab12c/?view_only=0123456789abcdef0123456789abcdef cafe0 and",
+            "https://osf.io/ab12c/?view_only=0123456789abcdef0123456789abcdef",
+        ),
+    ],
+)
+def test_an_osf_view_only_key_a_line_wrap_cut_is_joined(text, expected):
+    assert [url for url, _ in _found(text)] == [expected]
+
+
+def test_biorender_is_a_known_host():
+    assert _found("Created with BioRender.com.") == [("https://biorender.com", "BioRender.com")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "data (https://cseweb.ucsd.edu/∼jmcauley/datasets/amazon_ v2/)(17). Next",
+            "https://cseweb.ucsd.edu/~jmcauley/datasets/amazon_v2/",
+        ),
+        ("data (https://example.org/x/v2/)(17). Next", "https://example.org/x/v2/"),
+        (
+            "see https://en.wikipedia.org/wiki/Foo_(bar) now",
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+        ),
+        ("at https://example.org/～user/ now", "https://example.org/~user/"),
+    ],
+)
+def test_a_link_ends_at_the_bracket_it_was_printed_in(text, expected):
+    assert [url for url, _ in _found(text)] == [expected]

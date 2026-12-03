@@ -18,6 +18,7 @@ from bibr.input.consolidate_text import (
     clean_formula_text,
     clean_text_content,
     strip_affiliation_markers,
+    strip_latex_commands,
 )
 from bibr.paper_contents import (
     CanonicalSection,
@@ -30,7 +31,7 @@ from bibr.structure.assembler import DeferredText
 from bibr.structure.reference_boundaries import is_publisher_note_boundary
 from bibr.structure.text_repair import bbox_to_tuple
 from bibr.structure.xref_utils import URL_RE
-from bibr.utils.text import find_text_links, normalize_text
+from bibr.utils.text import find_text_links, join_link_across_sentences, normalize_text
 
 if TYPE_CHECKING:
     from bibr.utils.link_targets import LinkTargets
@@ -63,6 +64,72 @@ _BYLINE_SHAPED_MAX_CHARS = 200
 # text either side the keep-or-join rule reads (its language, the token).
 _WRAP_HYPHENS = frozenset("-‐‑")
 _WRAP_CONTEXT_CHARS = 200
+
+
+# A "formula" region that reads as running prose is text the layout model
+# boxed as a display equation: results lines dense with statistics ("however
+# there was no significant main effect of condition, B = -0.07, ..."). A real
+# display equation carries few words, and almost never the function words of a
+# sentence, even when its variables are spelled out (ICER = Cost_new / ...).
+_PROSE_WORD_RE = re.compile(r"[^\W\d_]{3,}")
+_PROSE_TOKEN_RE = re.compile(r"[^\W_]+")
+_PROSE_MIN_WORDS = 8
+_PROSE_FUNCTION_WORDS = frozenset(
+    [
+        "the",
+        "of",
+        "and",
+        "was",
+        "were",
+        "there",
+        "not",
+        "in",
+        "with",
+        "for",
+        "to",
+        "is",
+        "are",
+        "that",
+        "this",
+        "than",
+        "between",
+        "from",
+        "was",
+        "by",
+        "on",
+        "as",
+        "at",
+        "we",
+        "our",
+        "no",
+        "however",
+        "whereas",
+        "while",
+    ]
+)
+
+
+def _reads_as_prose(text: str) -> bool:
+    words = _PROSE_WORD_RE.findall(text)
+    if len(words) < _PROSE_MIN_WORDS:
+        return False
+    tokens = _PROSE_TOKEN_RE.findall(text)
+    lowered = {t.lower() for t in _PROSE_TOKEN_RE.findall(text)}
+    return len(words) * 10 >= 3 * len(tokens) and len(lowered & _PROSE_FUNCTION_WORDS) >= 2
+
+
+# A line of reported results the layout model boxed as a display equation
+# ("p<.001; three-item loneliness: B=-1.22, SE=0.20, t=-6.04,"): two or more
+# statistics set to a number, separated by commas or semicolons. An equation
+# sets a statistic to an expression, not to a number, and seldom twice.
+_RESULT_STAT_RE = re.compile(
+    r"(?<![^\W\d_])(?:p|t|F|B|b|SE|SD|M|β|r|z|d|n|N|OR|CI|χ2|χ²|η2|ηp2)"
+    r"\s*(?:\([^()]{1,12}\))?\s*[=<>≤≥]\s*[-−–]?\s*\d*\.?\d"
+)
+
+
+def _reads_as_results(text: str) -> bool:
+    return len(_RESULT_STAT_RE.findall(text)) >= 2 and ("," in text or ";" in text)
 
 
 class TextHandlersMixin:
@@ -290,6 +357,13 @@ class TextHandlersMixin:
 
         if plain_text:
             inner = " ".join(text.split())
+            if _reads_as_prose(inner) or _reads_as_results(inner):
+                # The layout model boxed lines of results as a display formula:
+                # exported as "[equation]", their words and statistics were lost.
+                self._handle_content(
+                    inner, page_number, bbox, region_meta=region_meta, from_ocr=False
+                )
+                return
         else:
             # Wrap in display math temporarily for clean_formula_text, which
             # expects $$ delimiters to detect \text{} wrappers and broken blocks.
@@ -313,6 +387,13 @@ class TextHandlersMixin:
             inner = cleaned
             if inner.startswith("$$") and inner.endswith("$$"):
                 inner = inner[2:-2].strip()
+
+            flat = " ".join(strip_latex_commands(inner.replace("~", " ")).split())
+            if _reads_as_prose(flat) or _reads_as_results(flat):
+                # OCR'd prose or results in a formula box (see _reads_as_prose
+                # and _reads_as_results): read as text.
+                self._handle_content(flat, page_number, bbox, region_meta=region_meta)
+                return
 
         # Flush carry-over before formula
         self._flush_carry_over()
@@ -383,7 +464,21 @@ class TextHandlersMixin:
         DOI is a field of the reference, not a link the authors put in the text.
         """
         bare = not self._is_reference_list_section(sent.section_id)
-        for link in find_text_links(sent.text, bare=bare):
+        found = find_text_links(sent.text, bare=bare)
+        joined_to = 0
+        last = getattr(self, "_last_sentence_link", None)
+        if last is not None:
+            prev, prev_link, prev_url = last
+            if prev.section_id == sent.section_id and prev.text_id + 1 == sent.text_id:
+                # A URL the sentence splitter cut where a line wrap broke it, or
+                # a page break split the paragraph at it.
+                joined = join_link_across_sentences(prev.text, prev_link, sent.text)
+                if joined is not None:
+                    prev_url.url, joined_to = joined
+        self._last_sentence_link = None
+        for link in found:
+            if link.start < joined_to:
+                continue  # part of the URL the previous sentence ends in
             self.links.append(
                 PaperURLLink(
                     url=link.url,
@@ -396,6 +491,7 @@ class TextHandlersMixin:
                     completed=link.link_text is not None,
                 )
             )
+            self._last_sentence_link = (sent, link, self.links[-1])
 
     def _is_reference_list_section(self, section_id: int) -> bool:
         """Whether *section_id* is a section headed as the reference list."""
