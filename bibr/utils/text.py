@@ -62,11 +62,30 @@ URL_RE = re.compile(
 _URL_CITE_TAIL_RE = re.compile(r"(?:\)\.?|\[)\d{1,3}(?:[,\u2013-]\d{1,3})*$")
 
 
+# Look-alikes of "~" that PDFs print in URLs ("…ucsd.edu/∼jmcauley/").
+_URL_TILDES = str.maketrans({"\u223c": "~", "\u02dc": "~", "\uff5e": "~"})
+
+
 def clean_extracted_url(url: str) -> str:
     """Trim trailing chars a regex over prose wrongly captures: sentence
     punctuation, an UNBALANCED trailing ')', and a citation number glued on
     after an unbalanced ')' or an unclosed '['. Keeps balanced DOI parens
-    (e.g. '…S0140-6736(16)00427-X') and a trailing '/'."""
+    (e.g. '…S0140-6736(16)00427-X') and a trailing '/'.
+
+    A ')' that closes no '(' of the URL ends it wherever it stands: it closes
+    the bracket the URL was printed in, and what follows is prose or a citation
+    ("(https://…/datasets/v2/)(17)."). A tilde printed as a look-alike ("∼", the
+    tilde operator; "˜"; the full-width "～") is read as "~"."""
+    url = url.translate(_URL_TILDES)
+    depth = 0
+    for i, ch in enumerate(url):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if not depth:
+                url = url[: i + 1]  # the trailing ')' itself goes below
+                break
+            depth -= 1
     tail = _URL_CITE_TAIL_RE.search(url)
     if tail is not None:
         head = url[: tail.start()]

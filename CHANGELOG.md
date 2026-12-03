@@ -148,6 +148,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     key shorter than its 32 hex digits takes the hex digits that complete it.
   - A bare DOI cut after its prefix ("MICIU/AEI/10.13039/" / "501100011033")
     is joined when the next token is a DOI suffix.
+  - A link ends at a ")" that closes no "(" of its own: it closes the bracket
+    the link was printed in ("(https://…/datasets/v2/)(17)." gave
+    "https://…/datasets/v2/)(17"). A tilde printed as a look-alike ("∼", "˜",
+    "～") is read as "~".
   - A host papers name as where they deposited or registered something is a
     link with no path ("preregistered at aspredicted.org", "osf.io",
     "BioRender.com"); not the DOI, handle and short-link resolvers.
