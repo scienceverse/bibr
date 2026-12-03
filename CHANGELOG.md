@@ -107,6 +107,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   layer breaks a subscript up, so it lines up with the wrong layer number.
   Nor are digits inside a word: a chemical formula (`C4H10O3`) or an
   accession number.
+- A link that a line wrap cut is joined with its rest. The text layer and OCR
+  join a paragraph's lines with a space, so a URL broken over two lines read as
+  a link that stops at the break: "https://whoequity-" for
+  "https://whoequity-heat-1.share.connect.posit.cloud/", "https://BioRender.com/"
+  for "https://BioRender.com/m3o0ecx", "https://doi.org/10.1016/j.cell" for a
+  DOI that goes on with ".2024.01.001". The next token is now joined on when
+  the break is plain from either side:
+  - the link ends on a character no link ends on ("-", "_", "=", "?", "&",
+    "#", "~");
+  - the link ends on "/" and the next token holds a URL-only character, is a
+    lower-case mix of letters and digits, or is a long number;
+  - a doi.org link ends on "." or holds an incomplete DOI, and the next token
+    starts with a digit and holds a "." or "/" (or is a long number), and the
+    joined DOI is well formed.
+  A word of prose after a link stays apart ("https://example.org/ 2024 survey",
+  "…/j.cell. 2024 was"). On the 2,611 paragraphs with a link in the JATS text
+  benchmark's answer key nothing changes. With one line break put inside each
+  of their 2,986 links, 2,369 are found whole, against 847 before.
 - Links keep their own end. A citation number set against a link's closing
   bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
   "https://postgis.net/[37]") was read as part of the link. And a host that a

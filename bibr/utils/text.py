@@ -392,6 +392,80 @@ def _host_wrap_rest(url: str, text: str, end: int) -> tuple[str, int] | None:
     return joined, m.end() - (len(printed) - len(joined))
 
 
+# The next printed token after a URL that a line wrap may have cut: a run of URL
+# characters, up to the next space.
+_WRAP_TOKEN_RE = re.compile(r"[ \t\r\n]+([A-Za-z0-9][^\s<>\"'\]},;@]*)")
+# A URL broken at a character it cannot end on: a hyphen, an underscore, or the
+# "=", "?", "&" and "#" of a query or fragment ("https://whoequity-" /
+# "heat-1.share.connect.posit.cloud/", "…/Ueber-" / "Uns/FER/FER_node.html").
+_WRAP_OPEN_ENDS = frozenset("-_=?&#~")
+# The next token carries the rest of a path, not a word of prose, when it holds
+# a character prose words do not ("FER_node.html", "Uns/FER"), is a lower-case
+# mix of letters and digits ("m3o0ecx", a short-link or repository id; "COVID-19"
+# is a word), or is a number too long for a year or a count ("31234567").
+_WRAP_PATH_TOKEN_RE = re.compile(
+    r"[_/=?&#%~]|^(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}$|^\d{5,}$"
+)
+# The token is the rest of a DOI: it starts with a digit and holds a "." or "/"
+# ("2024.01.001", "1016/j.cell.2024.01.001") or is a long number ("31234"). A
+# year after a DOI that ends a sentence ("…/j.cell. 2024 was") is not.
+_WRAP_DOI_TOKEN_RE = re.compile(r"\d[-._;()/:A-Za-z0-9]*[./][-._;()/:A-Za-z0-9]*[A-Za-z0-9]|\d{5,}")
+
+
+def _doi_of_url(url: str) -> str | None:
+    """The DOI a doi.org URL points to, or None for any other URL."""
+    lower = url.lower()
+    for prefix in (
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+    ):
+        if lower.startswith(prefix):
+            return url[len(prefix) :]
+    return None
+
+
+def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
+    """The printed URL *raw* (ending at *end* in *text*) joined with the rest of
+    it on the next line, and where that rest ends; None when nothing follows.
+
+    The PDF text layer and OCR join the lines of a paragraph with a space, so a
+    URL the typesetter broke over two lines reads as two tokens. The next token
+    is taken as the rest of the URL only when the break is plain from either side:
+
+    - the URL ends on a character no URL ends on ("-", "_", "=", "?", "&", "#",
+      "~") and the next token is a run of URL characters;
+    - the URL ends on "/" and the next token holds a digit or a URL-only character,
+      so it is a path piece and not the next word ("https://BioRender.com/" /
+      "m3o0ecx");
+    - a doi.org URL ends on "." (or its DOI is still incomplete) and the next token
+      starts with a digit: "https://doi.org/10." / "1016/j.cell.2024.01.001",
+      "…/j.cell." / "2024.01.001". The joined DOI must be well formed.
+    """
+    m = _WRAP_TOKEN_RE.match(text, end)
+    if m is None:
+        return None
+    token = m.group(1)
+    last = raw[-1]
+    if last in _WRAP_OPEN_ENDS:
+        joined = raw + token
+    elif last == "/":
+        if not _WRAP_PATH_TOKEN_RE.search(clean_extracted_url(token)):
+            return None
+        joined = raw + token
+    else:
+        doi = _doi_of_url(raw)
+        if doi is None or last != "." and normalize_doi(doi) is not None:
+            return None
+        if _WRAP_DOI_TOKEN_RE.fullmatch(clean_extracted_url(token)) is None:
+            return None
+        joined = raw + token
+        if normalize_doi(_doi_of_url(clean_extracted_url(joined)) or "") is None:
+            return None
+    return joined, m.end()
+
+
 def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
     """Links printed in *text*, in reading order.
 
@@ -419,16 +493,30 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
         for lo, hi in zip([0, *cuts], [*cuts, len(raw)], strict=True):
             # Trim trailing prose delimiters the regex over-captures (sentence
             # punctuation, an unbalanced ')'); keeps balanced DOI parens.
-            url = clean_extracted_url(raw[lo:hi])
+            piece, piece_end = raw[lo:hi], match.start() + hi
+            wrapped_any = False
+            if hi == len(raw):
+                # A URL a line wrap cut: join the rest from the next line(s).
+                for _ in range(3):
+                    wrapped = _wrap_rest(piece, text, piece_end)
+                    if wrapped is None:
+                        break
+                    piece, piece_end = wrapped
+                    raw_ends.add(piece_end)
+                    wrapped_any = True
+            url = clean_extracted_url(piece)
             if url:
                 start = match.start() + lo
-                rest = _host_wrap_rest(url, text, start + len(url)) if hi == len(raw) else None
+                end = piece_end - (len(piece) - len(url))
+                rest = (
+                    _host_wrap_rest(url, text, end) if hi == len(raw) and not wrapped_any else None
+                )
                 if rest is not None:
                     joined, end = rest
                     raw_ends.add(end)
                     links.append(TextLink(start, end, joined, None))
                 else:
-                    links.append(TextLink(start, start + len(url), url, None))
+                    links.append(TextLink(start, end, url, None))
     if not bare:
         return links
 
