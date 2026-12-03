@@ -489,7 +489,8 @@ def test_a_url_with_a_long_run_of_closing_parens_is_cleaned_in_linear_time():
         ),
         ("https://x.org/a_(b)),.)", "https://x.org/a_(b)"),
         ("https://x.org/((a)).", "https://x.org/((a))"),
-        ("https://x.org/a)(", "https://x.org/a)("),
+        # a ")" that closes no "(" of the URL ends it
+        ("https://x.org/a)(", "https://x.org/a"),
         ("https://x.org/a/", "https://x.org/a/"),
         (".,;:!?)", ""),
         ("http://ctdbase.org/)40", "http://ctdbase.org/"),

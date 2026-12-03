@@ -454,3 +454,22 @@ def test_an_osf_view_only_key_a_line_wrap_cut_is_joined(text, expected):
 
 def test_biorender_is_a_known_host():
     assert _found("Created with BioRender.com.") == [("https://biorender.com", "BioRender.com")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "data (https://cseweb.ucsd.edu/∼jmcauley/datasets/amazon_ v2/)(17). Next",
+            "https://cseweb.ucsd.edu/~jmcauley/datasets/amazon_v2/",
+        ),
+        ("data (https://example.org/x/v2/)(17). Next", "https://example.org/x/v2/"),
+        (
+            "see https://en.wikipedia.org/wiki/Foo_(bar) now",
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+        ),
+        ("at https://example.org/～user/ now", "https://example.org/~user/"),
+    ],
+)
+def test_a_link_ends_at_the_bracket_it_was_printed_in(text, expected):
+    assert [url for url, _ in _found(text)] == [expected]
