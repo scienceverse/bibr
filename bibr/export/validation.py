@@ -259,13 +259,29 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
             dangling += 1
     # Rows that point at their printed text: reference entries, captions,
     # footnotes, links and expressions.
-    for key in ("bib", "figure", "table", "footnote", "url", "eq"):
+    for key in ("bib", "figure", "table", "footnote", "url", "eq", "supplement"):
         for row in _as_list(payload, key):
             if not isinstance(row, dict):
                 continue
             tid = row.get("text_id")
             if tid is not None and tid not in text_ids:
                 dangling += 1
+    # A review's paragraphs point at their review, a review at its reviewers
+    # (12.6).
+    review_ids = {r.get("review_id") for r in _as_list(payload, "review") if isinstance(r, dict)}
+    contributor_ids = {
+        c.get("contributor_id") for c in _as_list(payload, "contributor") if isinstance(c, dict)
+    }
+    for row in _as_list(payload, "review_text"):
+        if isinstance(row, dict):
+            rid = row.get("review_id")
+            if rid is not None and rid not in review_ids:
+                dangling += 1
+    for row in _as_list(payload, "review"):
+        if isinstance(row, dict):
+            cids = row.get("contributor_ids")
+            if isinstance(cids, list):
+                dangling += sum(1 for cid in cids if cid not in contributor_ids)
     # A link printed in a table cell points at its table.
     for row in _as_list(payload, "url"):
         if isinstance(row, dict):
@@ -360,6 +376,12 @@ def _check_duplicate_pk(payload: dict) -> list[ValidationIssue]:
         ("url", "url_id"),
         ("xref", "xref_id"),
         ("eq", "eq_id"),
+        ("subject", "subject_id"),
+        ("related", "related_id"),
+        ("contributor", "contributor_id"),
+        ("supplement", "supplement_id"),
+        ("review", "review_id"),
+        ("review_text", "review_text_id"),
     ):
         seen: set[object] = set()
         dups = 0

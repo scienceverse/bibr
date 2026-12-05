@@ -738,6 +738,14 @@ def _flatten_excluding(el, exclude: set[str]) -> str:
     return _flatten(el, exclude)
 
 
+def aff_text(aff) -> str:
+    """Flattened ``<aff>`` text, without its label and the institution's
+    identifiers (a ROR ID or Ringgold number printed inside
+    ``<institution-wrap>`` is no part of the name; 12.6 exports a ROR ID as
+    ``affiliation[].ror``)."""
+    return collapse_ws(_flatten_excluding(aff, {"label", "institution-id"})).strip()
+
+
 def _unwrap_article_root(root):
     """Return the ``<article>`` element for a parsed JATS document.
 
@@ -877,6 +885,11 @@ class JatsParser:
         self._recover_body_ref_list()
         self._finalize_references()
 
+        # what the article declares beyond its text (export schema 12.6)
+        from bibr.input.jats_declared import read_declared
+
+        declared = read_declared(root)
+
         return PaperContents(
             sentences=[],
             sections=self.sections,
@@ -893,6 +906,7 @@ class JatsParser:
             native_ref_strings=self._native_ref_strings,
             native_ref_strings_authoritative=True,
             processing_warnings=self._table_budget.warnings(),
+            declared=declared,
         )
 
     def _make_sentence(self, entry, text: str, text_id: int, paragraph_id: int) -> PaperSentence:
@@ -1213,7 +1227,7 @@ class JatsParser:
 
     def _aff_text(self, aff) -> str:
         """Flattened ``<aff>`` text (label excluded), including id-less ones."""
-        return collapse_ws(_flatten_excluding(aff, {"label"})).strip()
+        return aff_text(aff)
 
     def _parse_authors(self, article_meta) -> list[PaperAuthor]:
         authors: list[PaperAuthor] = []
@@ -1284,6 +1298,9 @@ class JatsParser:
                 else:
                     given = _text(_first_child(name, "given-names"))
                     family = _text(_first_child(name, "surname"))
+                # contribution roles as printed (<role>); the export matches
+                # them to CRediT terms
+                roles = [r for r in (_text(el) for el in _iter_children(contrib, "role")) if r]
             else:
                 # A consortium/working-group byline carries <collab> instead of
                 # a personal name: one unsplit name, marked as an organization
@@ -1613,6 +1630,9 @@ class JatsParser:
             ],
             label=self._float_label(table_wrap, caption, "table"),
             _in_paragraph=in_paragraph,
+            # the first table's <thead> rows lead contents (the first is the
+            # header, the others the first rows; see _tables_to_df)
+            header_rows=self._thead_rows(table_els),
         )
         self.tables.append(record)
         self._table_counter += 1
@@ -1621,6 +1641,17 @@ class JatsParser:
         foot = _first_child(table_wrap, "table-wrap-foot")
         if foot is not None:
             self._process_container(foot, section_id, 0)
+
+    @staticmethod
+    def _thead_rows(table_els: list) -> int | None:
+        """How many rows the first table's ``<thead>`` holds; None without one."""
+        if not table_els:
+            return None
+        thead = _first_desc(table_els[0], "thead")
+        if thead is None:
+            return None
+        rows = sum(1 for tr in thead.iter() if _ln(tr) == "tr")
+        return rows or None
 
     @staticmethod
     def _table_to_df(table_el) -> pd.DataFrame | None:
@@ -1781,9 +1812,23 @@ class JatsParser:
             ],
             label=self._float_label(fig, caption, "figure"),
             _in_paragraph=in_paragraph,
+            alt_text=(_text(_first_desc(fig, "alt-text")) or None),
+            image_file=self._image_file(fig),
         )
         self.figures.append(record)
         self._figure_counter += 1
+
+    @staticmethod
+    def _image_file(fig) -> str | None:
+        """The name of the figure's image file: the first ``<graphic>`` or
+        ``<inline-graphic>`` href, without its folder, query or fragment; None
+        without one. The file is not in the XML: the publisher hosts it."""
+        for desc in fig.iter():
+            if desc is not fig and _ln(desc) in ("graphic", "inline-graphic"):
+                href = (_attr(desc, "href") or "").split("?", 1)[0].split("#", 1)[0]
+                name = href.replace("\\", "/").rsplit("/", 1)[-1].strip()
+                return name or None
+        return None
 
     @staticmethod
     def _caption_text(el) -> str:

@@ -48,6 +48,16 @@ _SCHEMA_VERSION = "12.6"
 #     is omitted when the input declares nothing (the tables are the only
 #     omittable root keys), so a 12.5 export is still a valid 12.6 reader
 #     input and bibr's PDF exports are unchanged.
+#   - Also from a publisher's XML: ``metadata.received_date``,
+#     ``revised_date`` and ``accepted_date``, ``copyright_statement``,
+#     ``copyright_holder`` and ``copyright_year``, the statements
+#     ``significance_statement``, ``ai_statement`` and
+#     ``open_practices_statement``, and the declared counts ``word_count``,
+#     ``figure_count``, ``table_count``, ``ref_count`` and ``page_count``;
+#     ``funding[].recipients``; ``bib[].relation``; ``figure[].alt_text`` and
+#     ``figure[].image_file``; ``table[].header_rows``; and the record table
+#     ``related`` (corrected, retracted and companion articles, the preprint,
+#     peer-review reports). Each is omitted when absent.
 #
 # v12.5 (vs 12.4) — additive:
 #   - ``url[]`` now also lists the links printed in table cells. Such a row
@@ -451,6 +461,25 @@ ReviewTypeLiteral = Literal[
     "other",
 ]
 
+# v12.6: what a cited work is to the paper (bib[].relation), and what a
+# related work is to it (related[].relation). JATS spells them as
+# specific-use and related-article-type values; the reader maps those to
+# these.
+BibRelationLiteral = Literal["supplements", "preprint", "other"]
+
+RelationLiteral = Literal[
+    "corrects",
+    "retracts",
+    "expression_of_concern_for",
+    "comments_on",
+    "replies_to",
+    "companion",
+    "preprint",
+    "peer_review",
+    "supplement",
+    "other",
+]
+
 # ``bibr.field_states.FieldState``.
 FieldStateLiteral = Literal["extracted", "absent", "abstained", "failed", "not_attempted"]
 
@@ -642,6 +671,63 @@ class MetadataExport(BaseModel):
     data_availability: str | None = Field(
         default=None, description="Data-availability statement text, as printed."
     )
+    received_date: str | None = Field(
+        default=None,
+        pattern=ISO_DATE_PATTERN,
+        description="When the journal received the manuscript, as ISO 8601 (YYYY, YYYY-MM or "
+        "YYYY-MM-DD), as precise as the input gives it. Omitted when absent.",
+    )
+    revised_date: str | None = Field(
+        default=None,
+        pattern=ISO_DATE_PATTERN,
+        description="When the last revision was received, in the same form. Omitted when absent.",
+    )
+    accepted_date: str | None = Field(
+        default=None,
+        pattern=ISO_DATE_PATTERN,
+        description="When the paper was accepted, in the same form. Omitted when absent.",
+    )
+    copyright_statement: str | None = Field(
+        default=None, description="Copyright statement, as printed. Omitted when absent."
+    )
+    copyright_holder: str | None = Field(
+        default=None, description="Copyright holder, as declared. Omitted when absent."
+    )
+    copyright_year: int | None = Field(
+        default=None, description="Copyright year, as declared. Omitted when absent."
+    )
+    significance_statement: str | None = Field(
+        default=None,
+        description="A statement of the paper's relevance or public significance, as printed "
+        "('Statement of Relevance', 'Public Significance Statement'). Omitted when absent.",
+    )
+    ai_statement: str | None = Field(
+        default=None,
+        description="Statement on the use of generative AI in the research or the writing, as "
+        "printed. Omitted when absent.",
+    )
+    open_practices_statement: str | None = Field(
+        default=None,
+        description="Open-practices statement, as printed: which data, materials and "
+        "preregistrations are shared and where (Psychological Science's 'Open Practices'). "
+        "data_availability holds a data-availability statement of its own. Omitted when "
+        "absent.",
+    )
+    word_count: int | None = Field(
+        default=None, ge=0, description="Word count the input declares. Omitted when absent."
+    )
+    figure_count: int | None = Field(
+        default=None, ge=0, description="Figure count the input declares. Omitted when absent."
+    )
+    table_count: int | None = Field(
+        default=None, ge=0, description="Table count the input declares. Omitted when absent."
+    )
+    ref_count: int | None = Field(
+        default=None, ge=0, description="Reference count the input declares. Omitted when absent."
+    )
+    page_count: int | None = Field(
+        default=None, ge=0, description="Page count the input declares. Omitted when absent."
+    )
 
     # A reader of a 12.5 export finds no such keys. Written only when the
     # title or abstract prints inline formatting, or the input declares an
@@ -650,6 +736,20 @@ class MetadataExport(BaseModel):
         "title_formatted",
         "abstract_formatted",
         "article_type",
+        "received_date",
+        "revised_date",
+        "accepted_date",
+        "copyright_statement",
+        "copyright_holder",
+        "copyright_year",
+        "significance_statement",
+        "ai_statement",
+        "open_practices_statement",
+        "word_count",
+        "figure_count",
+        "table_count",
+        "ref_count",
+        "page_count",
     )
 
     @model_serializer(mode="wrap")
@@ -761,14 +861,21 @@ class FundingExport(BaseModel):
         "the input declares none.",
     )
 
-    # New in 12.6: a reader of a 12.5 export finds no such key.
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("funder_doi",)
+    recipients: list[str] = Field(
+        default=[],
+        description="Names of the award's recipients as the input declares them (JATS "
+        "principal-award-recipient). Omitted when empty.",
+    )
+
+    # New in 12.6: a reader of a 12.5 export finds no such key; recipients is
+    # omitted when empty.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("funder_doi", "recipients")
 
     @model_serializer(mode="wrap")
     def _omit_absent(self, handler):
         data = handler(self)
         for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
+            if data.get(key) is None or data.get(key) == []:
                 data.pop(key, None)
         return data
 
@@ -957,6 +1064,24 @@ class BibExport(BaseModel):
         default=None, description="Accessed/retrieved date of an online source, as printed."
     )
     note: str | None = Field(default=None, description="Trailing free-text note.")
+    relation: BibRelationLiteral | None = Field(
+        default=None,
+        description="What the cited work is to the paper, when the input declares it: "
+        "'supplements' for the paper's own data, code or materials cited in the reference list "
+        "(JATS specific-use 'isSupplementedBy', a data citation), 'preprint' for the paper's own "
+        "preprint, 'other'. Omitted when the input declares nothing.",
+    )
+
+    # New in 12.6: a reader of a 12.5 export finds no such key.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("relation",)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class XrefExport(BaseModel):
@@ -1040,6 +1165,28 @@ class FigureExport(BaseModel):
         "('Figure 2. Mean ratings…').",
     )
     page_number: Id | None = Field(description="1-based page the figure starts on.")
+    alt_text: str | None = Field(
+        default=None,
+        description="The figure's text alternative (a description for screen readers) as the "
+        "input gives it (JATS alt-text). Omitted when absent.",
+    )
+    image_file: str | None = Field(
+        default=None,
+        description="The name of the figure's image file as the input gives it (JATS graphic "
+        "xlink:href, e.g. 'pone.0123456.g001.tif'), with which it can be found among the "
+        "article's files. Omitted when absent.",
+    )
+
+    # New in 12.6: a reader of a 12.5 export finds no such key.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("alt_text", "image_file")
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class TableExport(BaseModel):
@@ -1087,6 +1234,23 @@ class TableExport(BaseModel):
         "('Figure 2. Mean ratings…').",
     )
     page_number: Id | None = Field(description="1-based page the table starts on.")
+    header_rows: Id | None = Field(
+        default=None,
+        description="How many of the first rows of contents are header rows, as the input marks "
+        "them (a JATS or HTML thead). Omitted when the input does not mark them; contents' "
+        "first row is the header then.",
+    )
+
+    # New in 12.6: a reader of a 12.5 export finds no such key.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("header_rows",)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class FootnoteExport(BaseModel):
@@ -1144,6 +1308,27 @@ class SubjectExport(BaseModel):
     )
     term: str = Field(min_length=1, description="The term, as printed.")
     code: str | None = Field(default=None, description="The term's code, when the input gives one.")
+
+
+class RelatedExport(BaseModel):
+    """One work the input declares related to the paper: the article a
+    correction corrects or a retraction retracts, a commentary's target, the
+    paper's preprint, a companion article, a peer-review report."""
+
+    model_config = _STRICT
+
+    related_id: Id = Field(description="Primary key; 1-based position in document order.")
+    relation: RelationLiteral = Field(
+        description="What the related work is to the paper: 'corrects' (the paper is a "
+        "correction of it), 'retracts', 'expression_of_concern_for', 'comments_on', "
+        "'replies_to', 'companion', 'preprint' (the paper's preprint), 'peer_review' (a review "
+        "of the paper), 'supplement', 'other'."
+    )
+    doi: str | None = Field(
+        default=None, pattern=DOI_PATTERN, description="The related work's DOI, bare and lowercase."
+    )
+    url: str | None = Field(default=None, description="The related work's URL.")
+    title: str | None = Field(default=None, description="The related work's title, as printed.")
 
 
 class ContributorExport(BaseModel):
@@ -2747,6 +2932,7 @@ OMITTABLE_ROOT_KEYS: tuple[str, ...] = (
     # none of them and bibr's PDF exports do not change.
     "supplement",
     "subject",
+    "related",
     "contributor",
     "review",
     "review_text",
@@ -2856,6 +3042,11 @@ class PaperExport(BaseModel):
         None,
         description="Classified subject terms the input declares (subject headings, JEL codes, "
         "open-science badges), with their scheme. Omitted when it declares none.",
+    )
+    related: list[RelatedExport] | None = Field(
+        None,
+        description="Works the input declares related: corrected or retracted articles, the "
+        "preprint, companions, peer-review reports. Omitted when it declares none.",
     )
     contributor: list[ContributorExport] | None = Field(
         None,

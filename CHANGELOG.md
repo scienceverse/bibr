@@ -48,6 +48,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reader input and bibr's own exports are unchanged until a reader fills
   them. Consumers treat a missing table as an empty one.
 
+- Schema 12.6 also keeps the rest of what metacheck reads from a publisher's
+  XML, so that a paper written in this format and read back loses nothing:
+  - `metadata` gains `received_date`, `revised_date` and `accepted_date`,
+    `copyright_statement`, `copyright_holder` and `copyright_year`, the
+    statements `significance_statement` (Psychological Science's "Statement
+    of Relevance", APA's "Public Significance Statement"), `ai_statement` and
+    `open_practices_statement`, and the counts the input declares:
+    `word_count`, `figure_count`, `table_count`, `ref_count` and
+    `page_count`;
+  - `funding[].recipients` names an award's recipients;
+    `figure[].alt_text` holds a figure's text alternative and
+    `figure[].image_file` the name of its image file; `table[].header_rows`
+    says how many rows of `contents` the input marks as header rows;
+    `bib[].relation` marks a cited work as the paper's own data or materials
+    (`supplements`) or its preprint;
+  - new root table `related`: the article a correction corrects or a
+    retraction retracts, commentaries, companions, the preprint, peer-review
+    reports.
+
+  Each is omitted when absent, as above.
+
+- The JATS reader fills these keys and tables (`bibr/input/jats_declared.py`):
+  from the article's front matter, statements whose whole heading names them
+  (a box, section, note or named field), `<sub-article>` peer reviews (which
+  stay out of `text[]`), `<supplementary-material>`, `<funding-group>` award
+  groups, `<role>`, `<alt-text>`, `<graphic>`, `<thead>` and
+  `specific-use="isSupplementedBy"`.
+
+### Fixed
+
+- A JATS affiliation's text no longer includes the institution's identifiers:
+  a ROR ID or Ringgold number printed inside `<institution-wrap>` read as part
+  of the name ("https://ror.org/00b30xv10University of Pennsylvania"). The
+  ROR ID is in `affiliation[].ror`.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed

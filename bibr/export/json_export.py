@@ -34,6 +34,7 @@ from bibr.export.models import (
     CaptionCandidateExport,
     CitationCandidateExport,
     CitationLinkingExport,
+    ContributorExport,
     EnrichmentExport,
     EqCompLiteral,
     EqExport,
@@ -56,12 +57,17 @@ from bibr.export.models import (
     ReferenceSegmentationAttemptExport,
     ReferenceYieldExport,
     RegionExport,
+    RelatedExport,
+    ReviewExport,
+    ReviewTextExport,
     SectionClassificationExport,
     SectionExport,
     SectionTypeLiteral,
     SelfCitationExport,
     SeverityLiteral,
     SourceExport,
+    SubjectExport,
+    SupplementExport,
     TableExport,
     TextExport,
     TextRegionExport,
@@ -293,6 +299,44 @@ def _export_author(author) -> AuthorExport:
         role=roles,
         credit_roles=credit_roles(roles),
     )
+
+
+def _declared_tables(declared) -> dict[str, list | None]:
+    """The 12.6 record tables from a publisher's declared data; None (the key
+    is omitted) for an input that declares none, so its export is unchanged."""
+    if declared is None:
+        return {}
+
+    def rows(model, key: str, items: list[dict]) -> list:
+        return [model(**{key: position}, **item) for position, item in enumerate(items, start=1)]
+
+    paragraphs = [
+        (review_id, k, text)
+        for review_id, texts in enumerate(declared.review_paragraphs, start=1)
+        for k, text in enumerate(texts, start=1)
+    ]
+    review_text = [
+        ReviewTextExport(review_text_id=position, review_id=review_id, paragraph_id=k, text=text)
+        for position, (review_id, k, text) in enumerate(paragraphs, start=1)
+    ]
+    related = [{**r, "doi": _export_doi(r["doi"], "related.doi")} for r in declared.related]
+    supplements = [
+        {**s, "text_id": None, "doi": _export_doi(s["doi"], "supplement.doi")}
+        for s in declared.supplements
+    ]
+    reviews = [{**r, "doi": _export_doi(r["doi"], "review.doi")} for r in declared.reviews]
+    contributors = [
+        {**c, "orcid": _conformed(canonicalize_orcid(c["orcid"]), _ORCID_RE, "orcid")}
+        for c in declared.contributors
+    ]
+    return {
+        "subject": rows(SubjectExport, "subject_id", declared.subjects),
+        "related": rows(RelatedExport, "related_id", related),
+        "contributor": rows(ContributorExport, "contributor_id", contributors),
+        "supplement": rows(SupplementExport, "supplement_id", supplements),
+        "review": rows(ReviewExport, "review_id", reviews),
+        "review_text": review_text,
+    }
 
 
 def _organization_fields(org) -> dict[str, Any]:
@@ -1374,6 +1418,34 @@ def _export_paper_payload(
             continue
         equations.append((eq, comp))
 
+    # what a publisher's XML declares beyond the text (export schema 12.6);
+    # None for every other input, whose export keeps none of these keys
+    declared = getattr(paper.contents, "declared", None)
+    declared_tables = _declared_tables(declared)
+    if declared is not None:
+        if declared.awards:
+            funding_data = [
+                FundingExport(
+                    funding_id=award_id,
+                    funder=award["funder"],
+                    award_ids=award["award_ids"],
+                    funder_doi=_export_doi(award["funder_doi"], "funding.funder_doi"),
+                    recipients=award["recipients"],
+                )
+                for award_id, award in enumerate(declared.awards, start=1)
+            ]
+        if declared.affiliation_ror:
+            ror = {affiliation_key(k): v for k, v in declared.affiliation_ror.items()}
+            affiliation_data = [
+                a.model_copy(update={"ror": ror.get(affiliation_key(a.text))})
+                for a in affiliation_data
+            ]
+        if len(declared.bib_relation) == len(bib_data):
+            bib_data = [
+                b.model_copy(update={"relation": rel}) if rel else b
+                for b, rel in zip(bib_data, declared.bib_relation, strict=True)
+            ]
+
     sha256 = paper.input_file.sha256
     export = PaperExport(
         paper_id=(
@@ -1424,6 +1496,7 @@ def _export_paper_payload(
             coi_statement=(meta.coi_statement or None) if meta else None,
             ethics_statement=(meta.ethics_statement or None) if meta else None,
             data_availability=(meta.data_availability or None) if meta else None,
+            **(declared.metadata if declared is not None else {}),
         ),
         author=[_export_author(a) for a in (meta.authors if meta else [])],
         affiliation=affiliation_data,
@@ -1481,6 +1554,8 @@ def _export_paper_payload(
                 image=_data_uri(f.image_b64),
                 caption=f.caption,
                 page_number=f.page_number,
+                alt_text=getattr(f, "alt_text", None),
+                image_file=getattr(f, "image_file", None),
             )
             for position, f in enumerate(ids.figures, start=1)
         ],
@@ -1494,10 +1569,12 @@ def _export_paper_payload(
                 contents=t.contents,
                 caption=t.caption,
                 page_number=t.page_number,
+                header_rows=getattr(t, "header_rows", None),
             )
             for position, t in enumerate(ids.tables, start=1)
         ],
         footnote=ids.footnotes,
+        **declared_tables,
         eq=[
             EqExport(
                 eq_id=position,

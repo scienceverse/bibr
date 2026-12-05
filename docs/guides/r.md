@@ -103,7 +103,8 @@ uv run bibr batch papers/ --out corpus/
 Running the same command again resumes: papers that already finished are
 skipped. The tables are in `corpus/tables/`, one file per table: `paper`,
 `author`, `affiliation`, `funding`, `text`, `section`, `url`, `bib`, `xref`,
-`figure`, `table`, `footnote`, `eq`, the `*_match` tables, and `extraction_*`
+`figure`, `table`, `footnote`, `eq`, `subject`, `related`, `contributor`,
+`supplement`, `review`, `review_text`, the `*_match` tables, and `extraction_*`
 tables of processing details. Every row carries the `paper_id` of its paper,
 and every file has the same columns however many papers it holds.
 
