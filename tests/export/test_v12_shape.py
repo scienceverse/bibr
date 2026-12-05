@@ -850,7 +850,10 @@ def test_strict_schema_requires_every_emitted_key():
     from bibr.export.schema_artifact import build_export_schema
 
     defs = build_export_schema()["$defs"]
-    assert defs["BibExport"]["required"] == list(models.BibExport.model_fields)
+    bib_kept = [
+        k for k in models.BibExport.model_fields if k not in models.BibExport.OMITTED_WHEN_ABSENT
+    ]
+    assert defs["BibExport"]["required"] == bib_kept
     extraction = defs["ExtractionExport"]
     assert set(extraction["required"]) == set(models.ExtractionExport.model_fields) - set(
         models.ExtractionExport.OMITTED_WHEN_ABSENT

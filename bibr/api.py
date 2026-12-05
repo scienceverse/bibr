@@ -77,6 +77,12 @@ _TABLE_KEYS = (
     "table",
     "footnote",
     "eq",
+    "subject",
+    "related",
+    "contributor",
+    "supplement",
+    "review",
+    "review_text",
     "metadata_match",
     "affiliation_match",
     "funding_match",
@@ -97,6 +103,10 @@ _ALIASES = {
     "tables": "table",
     "urls": "url",
     "equations": "eq",
+    "subjects": "subject",
+    "contributors": "contributor",
+    "supplements": "supplement",
+    "reviews": "review",
 }
 
 # chew()/achew() option → LocalPipeline constructor argument. Identity

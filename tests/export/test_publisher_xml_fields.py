@@ -24,7 +24,26 @@ ROOT = Path(__file__).resolve().parents[1] / "fixtures" / "schema_conformance"
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "docs" / "schema"
 EXAMPLE = ROOT / "valid" / "from_publisher_xml.json"
 
-NEW_TABLES = ("supplement", "subject", "contributor", "review", "review_text")
+NEW_TABLES = ("supplement", "subject", "related", "contributor", "review", "review_text")
+# the draft's example, with every 12.6 key a publisher's XML can fill
+FULL_EXAMPLE = ROOT / "valid" / "publisher_xml.json"
+NEW_METADATA = (
+    "article_type",
+    "received_date",
+    "revised_date",
+    "accepted_date",
+    "copyright_statement",
+    "copyright_holder",
+    "copyright_year",
+    "significance_statement",
+    "ai_statement",
+    "open_practices_statement",
+    "word_count",
+    "figure_count",
+    "table_count",
+    "ref_count",
+    "page_count",
+)
 
 
 def _validator(*, reader: bool):
@@ -49,6 +68,53 @@ def test_bibrs_own_export_writes_none_of_them(export_payload):
         assert "ror" not in row
     for row in export_payload["funding"]:
         assert "funder_doi" not in row
+        assert "recipients" not in row
+    for key in NEW_METADATA:
+        assert key not in export_payload["metadata"], key
+    for row in export_payload["bib"]:
+        assert "relation" not in row
+    for row in export_payload["figure"]:
+        assert "alt_text" not in row and "image_file" not in row
+    for row in export_payload["table"]:
+        assert "header_rows" not in row
+
+
+def test_every_key_a_publisher_xml_fills_round_trips():
+    example = json.loads(FULL_EXAMPLE.read_text(encoding="utf-8"))
+    assert not list(_validator(reader=False).iter_errors(example))
+    dumped = PaperExport.model_validate(example).model_dump(mode="json", by_alias=True)
+    for key in NEW_METADATA:
+        assert dumped["metadata"][key] == example["metadata"][key], key
+    for table in NEW_TABLES:
+        assert dumped[table] == example[table], table
+    assert dumped["funding"][0]["recipients"] == ["Anna Smith"]
+    assert dumped["bib"][0]["relation"] == "supplements"
+    assert dumped["figure"][0]["alt_text"] == example["figure"][0]["alt_text"]
+    assert dumped["figure"][0]["image_file"] == "pone.0000001.g001.tif"
+    assert dumped["table"][0]["header_rows"] == 2
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("metadata", "received_date"), "March 2026"),
+        (("metadata", "word_count"), -1),
+        (("bib", 0, "relation"), "data"),
+        (("related", 0, "relation"), "cites"),
+        (("related", 0, "doi"), "https://doi.org/10.1234/x"),
+        (("table", 0, "header_rows"), 0),
+    ],
+    ids=lambda v: ".".join(map(str, v)) if isinstance(v, tuple) else None,
+)
+def test_strict_schema_rejects_the_other_keys_off_their_format(path, value):
+    example = json.loads(FULL_EXAMPLE.read_text(encoding="utf-8"))
+    node = example
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+    assert list(_validator(reader=False).iter_errors(example))
+    with pytest.raises(ValidationError):
+        PaperExport.model_validate(example)
 
 
 def test_the_example_round_trips_through_the_models():

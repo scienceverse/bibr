@@ -8,7 +8,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -915,6 +915,10 @@ class PaperTable:
     # True when the float was met inside a <p>: its caption used to merge into
     # the paragraph sentence, so the caption sentence keeps the URL regex pass.
     _in_paragraph: bool = field(default=False)
+    # v12.6: how many of contents' first rows are header rows, as the input
+    # marks them (a JATS <thead>); None when it does not mark them. Keyword
+    # only, so parts and label stay the trailing positional fields.
+    header_rows: int | None = field(default=None, kw_only=True)
     parts: list[PaperTablePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
@@ -958,6 +962,12 @@ class PaperFigure:
     _body_section_id: int | None = field(default=None)
     # True when the float was met inside a <p> (see PaperTable._in_paragraph).
     _in_paragraph: bool = field(default=False)
+    # v12.6: the figure's text alternative (JATS <alt-text>), as given.
+    # Keyword only, so parts and label stay the trailing positional fields.
+    alt_text: str | None = field(default=None, kw_only=True)
+    # v12.6: the name of the figure's image file as the input gives it (JATS
+    # <graphic> xlink:href, without its folder).
+    image_file: str | None = field(default=None, kw_only=True)
     parts: list[PaperFigurePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "A1"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
@@ -1150,6 +1160,9 @@ class PaperContents:
     # receipt, exported as ``extraction.diagnostics.self_citation``.
     printed_citation: "PrintedCitation | None" = field(default=None, kw_only=True)
     printed_citation_receipt: dict | None = field(default=None, kw_only=True)
+    # What a publisher's XML declares beyond the text (export schema 12.6):
+    # bibr.input.jats_declared.DeclaredData, None for every other input.
+    declared: "Any | None" = field(default=None, kw_only=True)
     caption_assignment_receipt: CaptionAssignmentReceipt | None = None
 
     def invalidate_text_caches(self) -> None:
