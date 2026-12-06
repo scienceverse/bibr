@@ -153,6 +153,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     the link was printed in ("(https://…/datasets/v2/)(17)." gave
     "https://…/datasets/v2/)(17"). A tilde printed as a look-alike ("∼", "˜",
     "～") is read as "~".
+  - A line wrap joined by a no-break or thin space is joined like one joined
+    by a plain space ("https://doi.org/10.\u00a01002/adfm.202402356" gave
+    "https://doi.org/10").
+  - A repository DOI that a wrap cut inside a word takes the rest that gives it
+    its repository's shape ("10.5281/zeno" / "do.18464089" for Zenodo, and
+    figshare, Dryad and OSF DOIs), and a URL ending in "doi:" takes the DOI on
+    the next line ("…/stash/dataset/doi:" / "10.5061/dryad.jp5382v").
+  - The cross-sentence join also completes a host cut after a dot
+    ("https://www." / "who.int/news-room/…").
   - A host papers name as where they deposited or registered something is a
     link with no path ("preregistered at aspredicted.org", "osf.io",
     "BioRender.com"); not the DOI, handle and short-link resolvers.

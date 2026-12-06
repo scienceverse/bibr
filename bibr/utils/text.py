@@ -377,7 +377,7 @@ _FUNDER_DOI_RE = re.compile(r"10\.13039/\d+")
 # A DOI a line wrap cut straight after its prefix ("MICIU/AEI/10.13039/" at a
 # line end, "501100011033" on the next), which the joined text spaces apart.
 _BARE_DOI_WRAPPED_RE = re.compile(
-    r"(?<![\w.\-])(?:doi\s?:\s?)?(" + DOI_BODY + r")[ \t\r\n]+([A-Za-z0-9][-._;()/:A-Za-z0-9]*)",
+    r"(?<![\w.\-])(?:doi\s?:\s?)?(" + DOI_BODY + r")\s+([A-Za-z0-9][-._;()/:A-Za-z0-9]*)",
     re.IGNORECASE,
 )
 # The suffix that token must be: the rest of a DOI (``_WRAP_DOI_TOKEN_RE``) or an
@@ -413,11 +413,11 @@ def _is_linkable_host(host: str, tld: str) -> bool:
 # The rest of a host a line wrap cut after a dot: "https://www.omim." at a line
 # end and "org/123" on the next, which the joined text spaces apart.
 _HOST_WRAP_REST_RE = re.compile(
-    r"\.[ \t\r\n]+((?:[a-z0-9-]+\.)*([a-z]{2,6}))(?![\w-])(?!\.\w)(/[^\s<>\"'\]},;@]*)?"
+    r"\.\s+((?:[a-z0-9-]+\.)*([a-z]{2,6}))(?![\w-])(?!\.\w)(/[^\s<>\"'\]},;@]*)?"
 )
 # After a bare "www." the host may start with a capital ("www." / "R-project.org/").
 _WWW_WRAP_REST_RE = re.compile(
-    r"\.[ \t\r\n]+((?:[A-Za-z0-9-]+\.)+([a-z]{2,6}))(?![\w-])(?!\.\w)(/[^\s<>\"'\]},;@]*)?"
+    r"\.\s+((?:[A-Za-z0-9-]+\.)+([a-z]{2,6}))(?![\w-])(?!\.\w)(/[^\s<>\"'\]},;@]*)?"
 )
 
 
@@ -464,7 +464,7 @@ def _host_wrap_rest(url: str, text: str, end: int) -> tuple[str, int] | None:
 
 # The next printed token after a URL that a line wrap may have cut: a run of URL
 # characters, up to the next space.
-_WRAP_TOKEN_RE = re.compile(r"[ \t\r\n]+([A-Za-z0-9][^\s<>\"'\]},;@]*)")
+_WRAP_TOKEN_RE = re.compile(r"\s+([A-Za-z0-9][^\s<>\"'\]},;@]*)")
 # A URL broken at a character it cannot end on: a hyphen, an underscore, or the
 # "=", "?", "&" and "#" of a query or fragment, and the "+" that stands for a
 # space in one ("https://whoequity-" / "heat-1.share.connect.posit.cloud/",
@@ -510,6 +510,28 @@ _HOST_REST_TOKEN_RE = re.compile(
 _VIEW_ONLY_KEY_RE = re.compile(r"[?&]view_only=([0-9a-f]+)$")
 
 
+# The shape every DOI of some repositories has, by prefix. A DOI that a line
+# wrap cut inside a word ("10.5281/zeno" / "do.18464089") is well formed but not
+# of its repository's shape; joined with the next token it is.
+_KNOWN_DOI_SHAPES = {
+    "10.5281": re.compile(r"zenodo\.\d+", re.IGNORECASE),
+    "10.6084": re.compile(r"m9\.figshare\.\d+(?:\.v\d+)?", re.IGNORECASE),
+    "10.5061": re.compile(r"dryad\.[a-z0-9]+", re.IGNORECASE),
+    "10.17605": re.compile(r"osf\.io/[a-z0-9]{5}", re.IGNORECASE),
+}
+
+
+def _wraps_known_doi(doi: str, token: str) -> bool:
+    """Whether *token* completes *doi* to the shape its repository's DOIs have."""
+    prefix, _, suffix = doi.partition("/")
+    shape = _KNOWN_DOI_SHAPES.get(prefix)
+    return (
+        shape is not None
+        and shape.fullmatch(suffix) is None
+        and shape.fullmatch(suffix + token) is not None
+    )
+
+
 def _doi_of_url(url: str) -> str | None:
     """The DOI a doi.org URL points to, or None for any other URL."""
     lower = url.lower()
@@ -535,8 +557,14 @@ def _wrap_joins(raw: str, token: str) -> bool:
         # A DOI with no suffix yet ("https://doi.org/10.23668/"): the next token
         # is its suffix, if the two make a well-formed DOI.
         return normalize_doi(clean_extracted_url(doi + token)) is not None
+    if doi is not None and _wraps_known_doi(clean_extracted_url(doi), clean_extracted_url(token)):
+        return True
     if last in _WRAP_OPEN_ENDS:
         return True
+    if raw.lower().endswith("doi:"):
+        # A DOI printed after a "doi:" inside a URL ("…/stash/dataset/doi:" /
+        # "10.5061/dryad.jp5382v").
+        return re.match(DOI_BODY, piece) is not None
     if "://" in raw and _HOST_SO_FAR_RE.fullmatch(raw[raw.index("://") + 3 :]):
         # A host cut before its first dot ("https://whoe" / "quity-heat-1.share.
         # connect.posit.cloud/", "https://o" / "sf.io/s28n7"): no host is a
@@ -637,11 +665,19 @@ def join_link_across_sentences(
         if wrapped is None:
             break
         piece, end = wrapped
-    if not end:
-        return None
-    url = clean_extracted_url(piece)
-    rest_end = end - 1 - (len(piece) - len(url))
-    return url, kept[rest_end - 1] + 1
+    if end:
+        url = clean_extracted_url(piece)
+        end -= len(piece) - len(url)
+    else:
+        # A host cut after a dot ("https://www." / "who.int/news-room/…").
+        url = clean_extracted_url(tail)
+        if not tail.endswith(".") or tail[: len(url) + 1] != url + ".":
+            return None
+        host = _host_wrap_rest(url, "." + rest, 0)
+        if host is None:
+            return None
+        url, end = host[0], host[1] - 1  # offsets in *rest*, without the "."
+    return url, kept[end - 2] + 1
 
 
 def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
