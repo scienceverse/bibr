@@ -162,6 +162,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     the next line ("…/stash/dataset/doi:" / "10.5061/dryad.jp5382v").
   - The cross-sentence join also completes a host cut after a dot
     ("https://www." / "who.int/news-room/…").
+  - The next sentence or words are not joined on: a capitalised word or a
+    section number after a link that ends a sentence ("…/abc12. R was used",
+    "…/xge0001234. 2.2 Participants"), "and/or" or "n=200" after a "/", a
+    number shorter than 7 digits after a "/", and anything after a repository
+    DOI that is already whole. Across sentences, a link is only joined within
+    its paragraph or over a page break, and never in the reference list.
   - A host papers name as where they deposited or registered something is a
     link with no path ("preregistered at aspredicted.org", "osf.io",
     "BioRender.com"); not the DOI, handle and short-link resolvers.

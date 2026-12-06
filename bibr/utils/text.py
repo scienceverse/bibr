@@ -475,8 +475,14 @@ _WRAP_OPEN_ENDS = frozenset("-_=?&#~+")
 # mix of letters and digits ("m3o0ecx", a short-link or repository id; "COVID-19"
 # is a word), or is a number too long for a year or a count ("31234567").
 _WRAP_PATH_TOKEN_RE = re.compile(
-    r"[_/=?&#%~]|^(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}$|^\d{5,}$"
+    r"[_/=?&#%~]|^(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{4,}$|^\d{7,}$"
 )
+# Prose that holds a path character: "and/or", "he/she", "n=200", "p=.03".
+_WRAP_PROSE_AFTER_SLASH_RE = re.compile(
+    r"[A-Za-z]{1,4}/[A-Za-z]{1,4}|[A-Za-z]{1,2}\s?=\s?[-.\d]+", re.IGNORECASE
+)
+# A section or item number that opens the next sentence: "2", "2.2", "3.1.4".
+_WRAP_SECTION_NUMBER_RE = re.compile(r"\d{1,2}(?:\.\d{1,2}){0,2}\.?")
 # A file name, or the extension cut from one: "ProbeGHQs1.Rnw", "FR382.pdf", "html".
 _WRAP_FILE_TOKEN_RE = re.compile(
     r"(?:[\w.-]*\.)?(?:pdf|html?|php|aspx?|jsp|cgi|csv|tsv|txt|zip|gz|xlsx?|docx?|pptx?|json|xml|"
@@ -583,17 +589,27 @@ def _wrap_joins(raw: str, token: str) -> bool:
             return _WRAP_ORCID_TOKEN_RE.fullmatch(piece) is not None
         if "/licenses/" in raw.lower() and re.fullmatch(r"\d+(?:\.\d+)+/?", piece):
             return True  # a licence version: ".../licenses/by/" / "4.0/"
+        if _WRAP_PROSE_AFTER_SLASH_RE.fullmatch(piece):
+            return False  # "and/or", "n=200": the next words, not a path
         return bool(_WRAP_PATH_TOKEN_RE.search(piece) or _WRAP_FILE_TOKEN_RE.fullmatch(piece))
     if last == "." and has_path and raw[-2:-1].isalnum():
+        if piece[0].isupper() or _WRAP_SECTION_NUMBER_RE.fullmatch(piece):
+            # The next sentence: "…/abc12. R was used", "…/xge0001234. 2.2 Participants".
+            return False
         if doi is None and re.match(DOI_BODY, piece):
             # A DOI printed after a URL that ends a sentence is a link of its own.
             return False
         if doi is not None:
+            prefix, _, suffix = clean_extracted_url(doi).partition("/")
+            shape = _KNOWN_DOI_SHAPES.get(prefix)
+            if shape is not None and shape.fullmatch(suffix):
+                return False  # already a whole repository DOI
             return _WRAP_DOI_TOKEN_RE.fullmatch(piece) is not None and (
                 normalize_doi(clean_extracted_url(doi + token)) is not None
             )
         return bool(
-            _WRAP_DOT_PATH_TOKEN_RE.fullmatch(piece) or _WRAP_FILE_TOKEN_RE.fullmatch(piece)
+            _WRAP_DOT_PATH_TOKEN_RE.fullmatch(piece)
+            or (_WRAP_FILE_TOKEN_RE.fullmatch(piece) and len(piece) >= 3)
         )
     return False
 

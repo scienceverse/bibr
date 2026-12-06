@@ -13,8 +13,14 @@ def _links(*sentences):
     return [link.url for link in parser.links]
 
 
-def _sent(text_id, text, paragraph_id=0):
-    return PaperSentence(text_id=text_id, text=text, section_id=0, paragraph_id=paragraph_id)
+def _sent(text_id, text, paragraph_id=0, page_number=1, section_id=0):
+    return PaperSentence(
+        text_id=text_id,
+        text=text,
+        section_id=section_id,
+        paragraph_id=paragraph_id,
+        page_number=page_number,
+    )
 
 
 def test_the_rest_of_a_url_in_the_next_sentence_is_joined():
@@ -41,11 +47,18 @@ def test_a_url_that_ends_a_sentence_keeps_its_end():
 def test_a_page_break_that_split_the_paragraph_at_the_url_is_joined_over():
     assert _links(
         _sent(0, "At https://doi.org/10.6084/m9.figshare."),
-        _sent(1, "32196165 more.", paragraph_id=1),
+        _sent(1, "32196165 more.", paragraph_id=1, page_number=2),
     ) == ["https://doi.org/10.6084/m9.figshare.32196165"]
+
+
+def test_no_join_into_another_paragraph_on_the_same_page_or_section():
     assert _links(
         _sent(0, "At https://doi.org/10.6084/m9.figshare."),
-        PaperSentence(text_id=1, text="32196165 more.", section_id=1, paragraph_id=1),
+        _sent(1, "32196165 more.", paragraph_id=1),
+    ) == ["https://doi.org/10.6084/m9.figshare"]
+    assert _links(
+        _sent(0, "At https://doi.org/10.6084/m9.figshare."),
+        _sent(1, "32196165 more.", paragraph_id=1, page_number=2, section_id=1),
     ) == ["https://doi.org/10.6084/m9.figshare"]
 
 

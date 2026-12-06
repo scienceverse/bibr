@@ -469,7 +469,12 @@ class TextHandlersMixin:
         last = getattr(self, "_last_sentence_link", None)
         if last is not None:
             prev, prev_link, prev_url = last
-            if prev.section_id == sent.section_id and prev.text_id + 1 == sent.text_id:
+            if (
+                bare  # never in a reference list, where entries end in a link
+                and prev.section_id == sent.section_id
+                and prev.text_id + 1 == sent.text_id
+                and (prev.paragraph_id == sent.paragraph_id or prev.page_number != sent.page_number)
+            ):
                 # A URL the sentence splitter cut where a line wrap broke it, or
                 # a page break split the paragraph at it.
                 joined = join_link_across_sentences(prev.text, prev_link, sent.text)

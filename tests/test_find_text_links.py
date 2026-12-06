@@ -535,3 +535,23 @@ def test_a_host_the_sentence_splitter_cut_is_joined_with_its_rest(
 ):
     link = find_text_links(sentence)[-1]
     assert join_link_across_sentences(sentence, link, next_sentence) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("data at https://osf.io/abc12. R was used", "https://osf.io/abc12"),
+        ("data at https://osf.io/abc12. PDF files", "https://osf.io/abc12"),
+        (
+            "see https://doi.org/10.1037/xge0001234. 2.2 Participants",
+            "https://doi.org/10.1037/xge0001234",
+        ),
+        ("at https://x.org/data/ and/or more", "https://x.org/data/"),
+        ("https://x.org/data/ n=200 people", "https://x.org/data/"),
+        ("https://x.org/data/ 500000 rows", "https://x.org/data/"),
+        ("https://doi.org/10.5281/zenodo.123. 4567 more", "https://doi.org/10.5281/zenodo.123"),
+        ("https://x.org/a/ 31234567 x", "https://x.org/a/31234567"),
+    ],
+)
+def test_the_next_sentence_or_words_are_not_joined_to_a_link(text, expected):
+    assert [url for url, _ in _found(text)] == [expected]
