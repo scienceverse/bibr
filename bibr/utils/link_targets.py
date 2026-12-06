@@ -91,16 +91,18 @@ def printed_forms(uri: str) -> set[str]:
 class LinkTargets:
     """The printed forms of a document's link targets, indexed by where a break may fall."""
 
-    __slots__ = ("_forms", "_index")
+    __slots__ = ("_forms", "_index", "uris")
 
     def __init__(self, uris: Iterable[str]) -> None:
         forms: set[str] = set()
-        seen_uris: set[str] = set()
+        seen_uris: dict[str, None] = {}
         for uri in uris:
             if isinstance(uri, str) and uri not in seen_uris:
-                seen_uris.add(uri)
+                seen_uris[uri] = None
                 forms |= printed_forms(uri)
         self._forms = frozenset(forms)
+        # The targets themselves, in the order first seen.
+        self.uris: tuple[str, ...] = tuple(seen_uris)
         self._index: dict[tuple[str, str], list[tuple[str, int]]] | None = None
 
     def _get_index(self) -> dict[tuple[str, str], list[tuple[str, int]]]:

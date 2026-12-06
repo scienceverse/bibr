@@ -1696,6 +1696,36 @@ async def test_stopped_complete_paddle_table_retains_finish_reason_without_warni
 
 
 @pytest.mark.asyncio
+async def test_a_table_digit_the_model_misread_is_corrected_from_the_text_layer():
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    img = Image.new("RGB", (100, 100), "white")
+    regions = [
+        {
+            "label": "table",
+            "bbox_2d": [0, 0, 500, 500],
+            "task_type": "table",
+            "_layer_table_text": "Test df\nRecall t(111)\nRecognition t(111)",
+        }
+    ]
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return OcrText(
+            "<fcel>Test<fcel>df<nl><fcel>Recall<fcel>t(171)<nl><fcel>Recognition<fcel>t(171)<nl>",
+            finish_reason="stop",
+        )
+
+    out = await ocr_page_regions(img, regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE)
+
+    assert "t(111)" in out[0]["content"]
+    assert "t(171)" not in out[0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_stage_propagates_normalization_warnings_to_file_state():
     from PIL import Image
 
