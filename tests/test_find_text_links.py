@@ -473,3 +473,65 @@ def test_biorender_is_a_known_host():
 )
 def test_a_link_ends_at_the_bracket_it_was_printed_in(text, expected):
     assert [url for url, _ in _found(text)] == [expected]
+
+
+@pytest.mark.parametrize("space", [" ", " ", " "])
+def test_a_wrap_joined_by_another_space_is_joined_too(space):
+    assert [
+        url for url, _ in _found(f"at https://doi.org/10.{space}1002/adfm.202402356. 7. Li")
+    ] == ["https://doi.org/10.1002/adfm.202402356"]
+    assert [url for url, _ in _found(f"at https://doi.{space}org/10.1002/advs.202402582. 4.")] == [
+        "https://doi.org/10.1002/advs.202402582"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "the https://doi.org/10.5281/zeno do.18464089. The authors",
+            "https://doi.org/10.5281/zenodo.18464089",
+        ),
+        (
+            "see https://doi.org/10.6084/m9.fig share.32196165 now",
+            "https://doi.org/10.6084/m9.figshare.32196165",
+        ),
+        ("at https://doi.org/10.5281/zenodo.123 do.18 x", "https://doi.org/10.5281/zenodo.123"),
+        (
+            "values; https://datadryad.org/stash/dataset/doi: 10.5061/dryad.jp5382v; described",
+            "https://datadryad.org/stash/dataset/doi:10.5061/dryad.jp5382v",
+        ),
+        ("see https://x.org/a doi: the", "https://x.org/a"),
+    ],
+)
+def test_a_repository_doi_or_a_doi_after_doi_colon_a_wrap_cut_is_joined(text, expected):
+    assert [url for url, _ in _found(text)] == [expected]
+
+
+def test_clinicaltrials_gov_alone_is_not_a_link():
+    # Its name points to the registry, not the trial: the NCT number does.
+    assert _found("registered at ClinicalTrials.gov (NCT01234567).") == []
+
+
+@pytest.mark.parametrize(
+    ("sentence", "next_sentence", "expected"),
+    [
+        (
+            "Leishmaniasis 2023. https://www.",
+            "who.int/news-room/x/ accessed on",
+            ("https://www.who.int/news-room/x/", 20),
+        ),
+        (
+            "Leishmaniasis 2023. https://www.who.",
+            "int/news-room/x/ accessed",
+            ("https://www.who.int/news-room/x/", 16),
+        ),
+        ("See https://www.example.org.", "In 2020 we", None),
+        ("See https://www.", "The end", None),
+    ],
+)
+def test_a_host_the_sentence_splitter_cut_is_joined_with_its_rest(
+    sentence, next_sentence, expected
+):
+    link = find_text_links(sentence)[-1]
+    assert join_link_across_sentences(sentence, link, next_sentence) == expected
