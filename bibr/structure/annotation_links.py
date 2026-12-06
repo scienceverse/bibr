@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable, Sequence
 
 from bibr.paper_contents import PaperSentence, PaperURLLink
 from bibr.utils.link_targets import printed_forms
+from bibr.utils.text import clean_extracted_url
 
 # Edits a misread link may be from its target, and the shortest target (after
 # its scheme) a repair or an addition trusts.
@@ -32,6 +33,40 @@ _MAX_EDITS = 2
 _MIN_TARGET = 12
 _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
 _INVISIBLE_OR_SPACE_RE = re.compile(r"[\s​‌‍⁠﻿­]+")
+
+
+# Characters no link target holds: controls (a NUL some PDFs end a URI with),
+# white space and the replacement character.
+_UNPRINTABLE_RE = re.compile(r"[\x00-\x20\x7f\ufffd]")
+# A percent-encoded character that needs no encoding ("%2D" for "-").
+_NEEDLESS_ESCAPE_RE = re.compile(r"%(2[dD]|2[eE]|5[fF]|7[eE]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA])")
+_DOI_AS_HOST_RE = re.compile(r"^(?:https?://)(10\.\d{4,9}/.+)$", re.IGNORECASE)
+_DOUBLED_SCHEME_RE = re.compile(r"^https?://[^/]+/(?=https?://)", re.IGNORECASE)
+
+
+def clean_target(uri: str) -> str | None:
+    """An annotation's target as a link, or None when it is no usable link.
+
+    Publishers' annotations carry what a printed link does not: a NUL at the
+    end, a ")" or ";" of the sentence, a DOI given as the host
+    ("http://10.17605/OSF.IO/…"), a resolver in front of a full URL
+    ("http://doi.org/https://doi.org/…"), and "-" or "." percent-encoded.
+    """
+    uri = uri.strip().rstrip("\x00")
+    if not uri or _UNPRINTABLE_RE.search(uri) or not _SCHEME_RE.match(uri):
+        return None
+    uri = _DOUBLED_SCHEME_RE.sub("", uri)
+    doi = _DOI_AS_HOST_RE.match(uri)
+    if doi:
+        uri = "https://doi.org/" + doi.group(1)
+    uri = _NEEDLESS_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), uri)
+    uri = clean_extracted_url(uri).rstrip(";")
+    return uri if _SCHEME_RE.match(uri) and len(_rest(uri)) >= _MIN_TARGET else None
+
+
+def _clean_targets(targets: Iterable[str]) -> list[str]:
+    cleaned = (clean_target(uri) for uri in targets if isinstance(uri, str))
+    return list(dict.fromkeys(uri for uri in cleaned if uri))
 
 
 def _rest(url: str) -> str:
@@ -83,9 +118,9 @@ def repair_links(
     """Respell each link one or two edits from a single target; returns how many."""
     by_host: dict[str, list[str]] = {}
     keys: set[str] = set()
-    for uri in targets:
-        if len(_rest(uri)) < _MIN_TARGET or not _SCHEME_RE.match(uri):
-            continue
+    for uri in _clean_targets(targets):
+        if "%" in uri:
+            continue  # an encoded target is printed otherwise: no near match proves a misread
         by_host.setdefault(_host(uri), []).append(uri)
         keys.add(_key(uri))
     repaired = 0
@@ -98,7 +133,8 @@ def repair_links(
         near = [
             uri
             for uri in by_host.get(_host(link.url), ())
-            if _edits(printed, _rest(uri), _MAX_EDITS) <= _MAX_EDITS
+            if abs(len(printed) - len(_rest(uri))) <= 1
+            and _edits(printed, _rest(uri), _MAX_EDITS) <= _MAX_EDITS
             and not _digits_only_change(printed, _rest(uri))
         ]
         if len({_key(uri) for uri in near}) == 1:
@@ -125,7 +161,7 @@ def add_annotated_links(
     ]
     added = 0
     seen: set[str] = set()
-    for uri in targets:
+    for uri in _clean_targets(targets):
         key = _key(uri)
         if len(key) < _MIN_TARGET or "/" not in key or key in seen:
             continue

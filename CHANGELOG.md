@@ -141,7 +141,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   left out) that no link covers is added, and a link cut short of a target
   its sentence prints whole is completed. Neither runs in the reference
   list or in tables. On the papers checked, 9 of 10 missed links and most
-  wrong ones had an annotation that named the right link.
+  wrong ones had an annotation that named the right link. An annotation's
+  target is cleaned first: a NUL, ")" or ";" at its end is dropped, a DOI
+  given as the host or behind a second resolver becomes its doi.org link,
+  and "-", "." and letters are percent-decoded. A repair never lengthens a
+  link by more than one character, nor takes a percent-encoded target.
 - More links are found whole:
   - A URL is read past the invisible characters some publishers put inside it
     to let it wrap (zero-width space and joiners, word joiner, BOM, soft
