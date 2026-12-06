@@ -132,6 +132,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changes. With one line break put inside each of their 2,986 links, 2,645 are
   found whole, against 847 before; most of the rest are answer-key links glued
   to the next word.
+- Links are checked against the PDF's own link annotations. A link one or
+  two edits from exactly one annotated target on the same host takes that
+  target: the text layer or OCR misread it ("BioRender.com/raOoidx" for
+  ".../ra0oidx", "peerl.21463" for "peerj.21463", "watch?v=HlgQ…" for
+  "HIgQ…"). Two targets that differ only in digits are two links, not a
+  misreading. A target a sentence prints (spaces and invisible characters
+  left out) that no link covers is added, and a link cut short of a target
+  its sentence prints whole is completed. Neither runs in the reference
+  list or in tables. On the papers checked, 9 of 10 missed links and most
+  wrong ones had an annotation that named the right link.
 - More links are found whole:
   - A URL is read past the invisible characters some publishers put inside it
     to let it wrap (zero-width space and joiners, word joiner, BOM, soft

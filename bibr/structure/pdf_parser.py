@@ -652,6 +652,15 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             on_sentence=self._detect_urls,
         )
         self.sentences.extend(emitted)
+        if self._link_targets:
+            # Check the links against the PDF's own link annotations.
+            from bibr.structure.annotation_links import add_annotated_links, repair_links
+
+            targets = self._link_targets.uris
+            repair_links(self.links, targets, self._is_reference_list_section)
+            add_annotated_links(
+                self.links, self.sentences, targets, self._is_reference_list_section
+            )
 
         contents.sentences = self.sentences
         contents.links = self.links
