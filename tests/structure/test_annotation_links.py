@@ -3,7 +3,7 @@
 import pytest
 
 from bibr.paper_contents import PaperSentence, PaperURLLink
-from bibr.structure.annotation_links import add_annotated_links, repair_links
+from bibr.structure.annotation_links import add_annotated_links, clean_target, repair_links
 
 
 def _not_refs(section_id):
@@ -110,3 +110,43 @@ def test_nothing_is_added_for_a_target_not_printed_or_covered(sentences, links):
         == 0
     )
     assert links == before
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("http://www.reaxys.com/x/y)", "http://www.reaxys.com/x/y"),
+        ("https://cohesindb.iam.u-tokyo.ac.jp/;", "https://cohesindb.iam.u-tokyo.ac.jp/"),
+        ("https://doi.org/10.1234/abc.def\x00", "https://doi.org/10.1234/abc.def"),
+        ("http://10.17605/OSF.IO/ABCDE", "https://doi.org/10.17605/OSF.IO/ABCDE"),
+        ("http://doi.org/https://doi.org/10.1234/xyz.12", "https://doi.org/10.1234/xyz.12"),
+        ("https://example.org/a%2Db%2Ec%26d", "https://example.org/a-b.c%26d"),
+        ("mailto:someone@example.org", None),
+        ("https://a.co", None),
+    ],
+)
+def test_an_annotation_target_is_cleaned_before_use(uri, expected):
+    assert clean_target(uri) == expected
+
+
+def test_a_repair_takes_the_cleaned_target():
+    links = [_link("https://doi.org/10.1234/abc.dcf")]
+    assert repair_links(links, ["https://doi.org/10.1234/abc.def\x00"], _not_refs) == 1
+    assert links[0].url == "https://doi.org/10.1234/abc.def"
+
+
+@pytest.mark.parametrize(
+    ("printed", "target"),
+    [
+        # two characters more is no misreading
+        ("https://doi.org/10.1234/jx.2025-0125", "https://doi.org/10.1234/jx.2025-0125pt"),
+        # an encoded target is printed otherwise
+        (
+            "https://doi.org/10.1002/(SICI)1098-240X(199908)22:4<334::AID-NUR9>3.0.CO;2-G",
+            "https://doi.org/10.1002/(SICI)1098-240X(199908)22:4%3C334::AID-NUR9%3E3.0.CO;2-G",
+        ),
+    ],
+)
+def test_no_repair_to_a_longer_or_encoded_target(printed, target):
+    links = [_link(printed)]
+    assert repair_links(links, [target], _not_refs) == 0
