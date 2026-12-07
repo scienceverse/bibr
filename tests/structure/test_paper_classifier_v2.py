@@ -308,8 +308,11 @@ class TestV2ArchAndOnnxParity:
         dummy_ids = torch.tensor([[2, 4, 5, 0], [2, 6, 0, 0]], dtype=torch.long)
         dummy_mask = torch.tensor([[1, 1, 1, 0], [1, 1, 0, 0]], dtype=torch.long)
         onnx_path = bundle_dir / "model.onnx"
+        # The exporter restores the wrapper's training flag afterwards, which
+        # recursively puts ``model`` back into train mode (dropout on) unless
+        # the wrapper is in eval mode too.
         torch.onnx.export(
-            _ExportWrapper(model),
+            _ExportWrapper(model).eval(),
             (dummy_ids, dummy_mask),
             str(onnx_path),
             input_names=["input_ids", "attention_mask"],
