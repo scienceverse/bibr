@@ -694,9 +694,23 @@ class HeadingHandlersMixin:
         # otherwise restore _current_section_id so subsequent regions stay in
         # the correct section (e.g. references spanning multiple pages).
         if hint_name and hint_name in self._created_hint_sections:
+            last_page = self._hint_section_last_page.get(hint_name.lower())
+            if hint_name == "Abstract" and last_page is not None and page_number > last_page + 1:
+                # An abstract continues onto the next page at most. A region
+                # labelled abstract further on is body text the layout model
+                # mislabelled (PP-DocLayoutV4 did so on page 3 of a paper with
+                # its abstract on page 1), and filing it under the abstract
+                # appended a body paragraph to it.
+                text = content.strip()
+                if text:
+                    self._handle_content(
+                        text, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
+                    )
+                return
             stored_id = self._hint_section_lookup.get(hint_name.lower())
             if stored_id is not None:
                 self._current_section_id = stored_id
+                self._hint_section_last_page[hint_name.lower()] = page_number
         elif hint_name:
             # Check if a heading-created section with the same name already
             # exists (heading came before the hint region).  If so, reuse it
@@ -754,6 +768,7 @@ class HeadingHandlersMixin:
 
             self._created_hint_sections.add(hint_name)
             self._hint_section_lookup[hint_name.lower()] = self._current_section_id
+            self._hint_section_last_page[hint_name.lower()] = page_number
 
         # Process the text content itself
         text = content.strip()

@@ -435,3 +435,67 @@ def test_empty_reference_region_after_a_singular_reference_heading_opens_referen
     entries = _entry_headers(parser)
     assert ("References", "Evans, J. R., & Fisher, R. P. (2011). Eyewitness memory.") in entries
     assert not any(h == "Reference" and t.startswith("Evans") for h, t in entries)
+
+
+def _abstract_page(extra=()):
+    return [
+        {"label": "paragraph_title", "content": "Abstract", "bbox_2d": [100, 300, 900, 330]},
+        {
+            "label": "abstract",
+            "content": "Young children struggle in situations involving mere possibility.",
+            "bbox_2d": [100, 340, 900, 500],
+        },
+        *extra,
+    ]
+
+
+def _section_of(parser, needle):
+    (entry,) = [e for e in parser.assembler.entries if needle in e.text]
+    return next(s for s in parser.sections if s.section_id == entry.section_id)
+
+
+def test_an_abstract_continued_on_the_next_page_stays_in_the_abstract():
+    parser, _ = _parse(
+        [
+            _abstract_page(),
+            [
+                {
+                    "label": "abstract",
+                    "content": "Conclusion. The effect held in every age group.",
+                    "bbox_2d": [100, 80, 900, 200],
+                }
+            ],
+        ]
+    )
+
+    assert _section_of(parser, "every age group").header == "Abstract"
+
+
+def test_a_region_labelled_abstract_pages_later_is_body_text():
+    parser, _ = _parse(
+        [
+            _abstract_page(),
+            [
+                {
+                    "label": "paragraph_title",
+                    "content": "Introduction",
+                    "bbox_2d": [100, 80, 900, 110],
+                },
+                {
+                    "label": "text",
+                    "content": "Reasoning about possibility develops slowly in childhood.",
+                    "bbox_2d": [100, 120, 900, 300],
+                },
+            ],
+            [
+                {
+                    "label": "abstract",
+                    "content": "This leads to the novel prediction that representing identity matters.",
+                    "bbox_2d": [100, 80, 900, 200],
+                }
+            ],
+        ]
+    )
+
+    assert _section_of(parser, "mere possibility").header == "Abstract"
+    assert _section_of(parser, "novel prediction").header == "Introduction"
