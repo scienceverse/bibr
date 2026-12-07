@@ -333,7 +333,7 @@ def test_layout_forward_shapes_match_the_v3_contract():
         rescale_factor=backend.rescale_factor,
         image_mean=backend.image_mean,
         image_std=backend.image_std,
-        rescale_before_resize=backend.rescale_before_resize,
+        float_resize=backend.float_resize,
     )
     assert pixel_values.shape == (2, 3, 64, 64)
     logits, boxes, order = backend.forward(pixel_values)

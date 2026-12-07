@@ -282,6 +282,19 @@ class BaseLayoutDetector:
             # V3's hub config collapses five labels (see _CORRECT_ID2LABEL), so
             # only V4, whose converter writes the real list, can be checked.
             _check_label_map(config.id2label, f"{model_id}@{revision}")
+            if not hasattr(self._image_processor, "_find_cycle"):
+                # Before 5.25 the processor resized the rescaled image without
+                # rounding, which is not what the released weights were trained
+                # behind, and the model code had no page-geometry head.
+                import transformers
+
+                from bibr.exceptions import ConfigurationError
+
+                raise ConfigurationError(
+                    f"PP-DocLayoutV4 on the PyTorch runtime needs transformers 5.25 or later "
+                    f"(installed: {transformers.__version__}). Upgrade transformers, or use "
+                    "the ONNX runtime, which does not depend on it."
+                )
         if self._device.type != "cpu":
             model = model.to(self._device)
         if self._device.type == "cuda":

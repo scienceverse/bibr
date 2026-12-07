@@ -48,6 +48,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reader input and bibr's own exports are unchanged until a reader fills
   them. Consumers treat a missing table as an empty one.
 
+### Changed — PP-DocLayoutV4 support follows the released model
+
+- PaddlePaddle released PP-DocLayoutV4 on 3 December 2026 (Apache-2.0,
+  `PaddlePaddle/PP-DocLayoutV4_safetensors`). bibr's support for it was written
+  against a draft of the transformers code and now follows the released one
+  (transformers 5.25 and later). PP-DocLayoutV3 is still the default; the
+  switch is still a settings change behind an evaluation gate (Model runtime
+  guide, "Layout model generation").
+  - Preprocessing: the ONNX runtime resizes the page in float32 and rounds it
+    once to the 0–255 grid before rescaling, as the released processor does.
+    The draft resized the rescaled image without rounding.
+  - Reading order: a cycle among the predicted successors loses the weakest
+    edge of the first cycle a depth-first search meets, which is PaddleX's
+    rule. The draft dropped the weakest edge of the whole strongly connected
+    component, which could order overlapping cycles differently. The new rule
+    also decodes a page of 300 densely linked boxes in under a second.
+  - The released checkpoint predicts page geometry (roll, shear, perspective).
+    `scripts/export_onnx_layout.py` exports it as a fifth output,
+    `warp_params`, and the ONNX backend carries it on each page's result. bibr
+    does not rotate or rectify pages with it.
+  - A V4 bundle exported before the release is refused; export it again. On
+    the PyTorch runtime a V4 checkpoint needs transformers 5.25 or later, and
+    bibr says so instead of running the older preprocessing.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed

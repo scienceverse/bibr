@@ -1,11 +1,12 @@
 """PP-DocLayoutV4 postprocessing in numpy: quads, reading-order decode, reference parity.
 
 The reference is ``PPDocLayoutV4ImageProcessor.post_process_object_detection``
-from huggingface/transformers#48387. Until a transformers release ships it, the
-recorded fixture below is what pins bibr's port to it; the live comparison
-runs whenever the installed transformers has the class.
+as released in transformers 5.26.0. The recorded fixture below pins bibr's port
+to it on installs without the torch extra (the locked transformers predates
+PP-DocLayoutV4); the live comparison runs whenever the installed transformers
+has the released processor.
 
-Regenerate the fixture with a transformers that has PP-DocLayoutV4::
+Regenerate the fixture with transformers 5.26 or later::
 
     python tests/test_layout_v4_decode.py
 """
@@ -89,6 +90,28 @@ def test_a_cycle_loses_its_weakest_edge():
     assert ranks.tolist() == [0, 1, 2]
     successor[1, 2] = 0.1  # now 1 -> 2 is the weakest: 2, 0, 1
     assert decode_reading_order(np.zeros((3, 3), np.float32), successor).tolist() == [1, 2, 0]
+
+
+def test_overlapping_cycles_lose_the_weakest_edge_of_the_first_cycle_only():
+    """PaddleX's rule, not the weakest edge of the whole strongly connected component.
+
+    0 -> 1 -> 0 is the first cycle the search meets, and it loses 1 -> 0 (2.0).
+    That also opens 0 -> 2 -> 1 -> 0, so 2 -> 1 (1.0) survives and 2 is read
+    before 1. Dropping the weakest edge of the component {0, 1, 2} would take
+    2 -> 1 as well and leave 1 and 2 to the index tie-break.
+    """
+    successor = _no_edges(3)
+    successor[0, 1], successor[0, 2], successor[1, 0], successor[2, 1] = 3.0, 4.0, 2.0, 1.0
+    ranks = decode_reading_order(np.zeros((3, 3), np.float32), successor)
+    assert ranks.tolist() == [0, 2, 1]
+
+
+def test_a_long_successor_chain_does_not_hit_the_recursion_limit():
+    n = 2000
+    successor = _no_edges(n)
+    successor[np.arange(n - 1), np.arange(1, n)] = 2.0
+    successor[n - 1, 0] = 0.5  # closes the chain into one cycle; the weakest edge goes
+    assert decode_reading_order(np.zeros((n, n), np.float32), successor).tolist() == list(range(n))
 
 
 def test_components_follow_their_mean_relative_vote():
@@ -195,8 +218,9 @@ def test_decode_matches_the_live_reference():
     pytest.importorskip("torch")
     pytest.importorskip("scipy")
     proc_cls = getattr(transformers, "PPDocLayoutV4ImageProcessor", None)
-    if proc_cls is None:
-        pytest.skip("transformers without PPDocLayoutV4")
+    if proc_cls is None or not hasattr(proc_cls, "_find_cycle"):
+        # Before 5.26 the processor broke cycles by strongly connected component.
+        pytest.skip("transformers without the released PPDocLayoutV4 processor")
     from tests import onnx_fixtures as fx
 
     proc = proc_cls()
@@ -253,7 +277,7 @@ def _record() -> None:
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "reference": "PPDocLayoutV4ImageProcessor.post_process_object_detection from "
-        f"transformers {transformers.__version__} (huggingface/transformers#48387)",
+        f"transformers {transformers.__version__}",
         "inputs": "tests/test_layout_v4_decode.py::v4_case(seed)",
         "cases": cases,
     }

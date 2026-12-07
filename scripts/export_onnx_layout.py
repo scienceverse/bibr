@@ -12,8 +12,9 @@ on CPU and exports the graph bibr's ONNX backend reads:
 - PP-DocLayoutV3: ``logits``, ``pred_boxes`` and ``order_logits`` (no mask
   head — bibr never reads the polygons);
 - PP-DocLayoutV4: ``logits``, ``pred_boxes`` (quads), ``relative_order_logits``
-  and ``successor_order_logits``. Needs a transformers with PP-DocLayoutV4 and,
-  for the parity check's reference post-processing, scipy.
+  and ``successor_order_logits``, plus ``warp_params`` when the checkpoint has
+  the page-geometry head. Needs transformers 5.26 or later and, for the parity
+  check's reference post-processing, scipy.
 
 It writes ``<out>/onnx/{model.onnx,bibr_onnx.json}`` (the manifest names the
 architecture, which is what selects bibr's pre/post-processing) and then
@@ -52,7 +53,6 @@ ARCHITECTURES = {
         "box_dims": 4,
         "box_format": "cxcywh_normalized",
         "resample": "bicubic_no_antialias",
-        "rescale_before_resize": False,
     },
     "pp_doclayout_v4": {
         "architecture": "PPDocLayoutV4ForObjectDetection",
@@ -60,8 +60,7 @@ ARCHITECTURES = {
         "outputs": ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits"),
         "box_dims": 10,
         "box_format": "quad_center_offsets_normalized",
-        "resample": "bicubic_no_antialias_float",
-        "rescale_before_resize": True,
+        "resample": "bicubic_no_antialias_float_rounded",
     },
 }
 
@@ -228,9 +227,13 @@ def _parity_v4(args, settings, processor, model, bundle, model_path, size, timer
         rescale_factor=float(processor.rescale_factor),
         image_mean=[float(v) for v in processor.image_mean],
         image_std=[float(v) for v in processor.image_std],
-        rescale_before_resize=True,
+        float_resize=True,
     )
-    pre_diff = float(np.abs(hf_inputs["pixel_values"].numpy() - ours).max())
+    # bibr's float kernel is within a few 1e-4 grey levels of ATen's, which
+    # flips the rounding of a pixel that lands on a half: count those.
+    pre_delta = np.abs(hf_inputs["pixel_values"].numpy() - ours)
+    pre_diff = float(pre_delta.max())
+    pre_pixels = int((pre_delta > 0).sum())
 
     with torch.inference_mode():
         out = model(**hf_inputs)
@@ -240,7 +243,7 @@ def _parity_v4(args, settings, processor, model, bundle, model_path, size, timer
     onnx_raw = backend.forward(hf_inputs["pixel_values"].numpy())
     kept = (1.0 / (1.0 + np.exp(-torch_raw[0]))).max(axis=-1) >= threshold
     graph = {"n_kept": int(kept.sum())}
-    for name, t, o in zip(names, torch_raw, onnx_raw, strict=True):
+    for name, t, o in zip(names, torch_raw, onnx_raw[: len(names)], strict=True):
         if name.endswith("order_logits"):  # pairwise (queries x queries)
             deltas = []
             for b in range(len(images)):
@@ -252,6 +255,16 @@ def _parity_v4(args, settings, processor, model, bundle, model_path, size, timer
             graph[name] = max(deltas, default=0.0)
         else:
             graph[name] = float(np.abs(t[kept] - o[kept]).max()) if kept.any() else 0.0
+
+    geometry_rows = []
+    if len(onnx_raw) > len(names):
+        warp_t = out.warp_params.float().numpy()
+        geometry_rows.append(
+            (
+                "graph max|Δ| warp_params (roll, confidence, shear, kx, ky)",
+                f"{float(np.abs(warp_t - onnx_raw[-1]).max()):.3e}",
+            )
+        )
 
     orig_sizes = [(img.height, img.width) for img in images]
     hf_results = processor.post_process_object_detection(
@@ -271,7 +284,10 @@ def _parity_v4(args, settings, processor, model, bundle, model_path, size, timer
         "layout parity (PP-DocLayoutV4)",
         [
             ("sample pages", str(len(images))),
-            ("preprocess max|Δ| (pixel_values)", f"{pre_diff:.3e}"),
+            (
+                "preprocess max|Δ| (pixel_values)",
+                f"{pre_diff:.3e} on {pre_pixels} of {pre_delta.size} values",
+            ),
             ("queries >= threshold", str(graph["n_kept"])),
             ("graph max|Δ| logits (kept)", f"{graph['logits']:.3e}"),
             ("graph max|Δ| pred_boxes quads (kept)", f"{graph['pred_boxes']:.3e}"),
@@ -279,6 +295,7 @@ def _parity_v4(args, settings, processor, model, bundle, model_path, size, timer
                 "graph max|Δ| relative / successor order (kept, off-diagonal)",
                 f"{graph['relative_order_logits']:.3e} / {graph['successor_order_logits']:.3e}",
             ),
+            *geometry_rows,
             ("bibr decode == HF post-process (order, labels)", str(order_equal)),
             (
                 "regions (HF pre/post vs bibr numpy pre/post)",
@@ -328,6 +345,9 @@ def main() -> int:
     print(f"loaded {where} ({arch['architecture']}) in {timer.lap():.1f}s")
     _freeze_position_embedding(model_type)
     output_names = arch["outputs"]
+    if getattr(model.config, "deform_pred", False):
+        # The page-geometry head: roll, quadrant confidence, shear, kx, ky per page.
+        output_names = (*output_names, "warp_params")
 
     size = (int(processor.size["height"]), int(processor.size["width"]))
     bundle = bundle_dir(args.out)
@@ -354,7 +374,9 @@ def main() -> int:
             "shape": ["batch", queries, arch["box_dims"]],
             "format": arch["box_format"],
         },
-    ] + [{"name": name, "shape": ["batch", queries, queries]} for name in output_names[2:]]
+    ] + [{"name": name, "shape": ["batch", queries, queries]} for name in arch["outputs"][2:]]
+    if "warp_params" in output_names:
+        outputs.append({"name": "warp_params", "shape": ["batch", 5]})
     preprocessing = {
         "size": {"height": size[0], "width": size[1]},
         "resample": arch["resample"],
@@ -376,8 +398,7 @@ def main() -> int:
         "num_labels": labels,
         "source": {"repo_id": model_id, "revision": revision},
     }
-    if arch["rescale_before_resize"]:
-        preprocessing["rescale_before_resize"] = True
+    if model_type == "pp_doclayout_v4":
         # V3's hub config collapses five labels, so only V4 records its list
         # (bibr refuses a bundle whose list differs from the one it maps).
         manifest["id2label"] = {str(k): v for k, v in model.config.id2label.items()}

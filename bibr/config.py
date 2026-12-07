@@ -1384,9 +1384,10 @@ class LayoutOptions(_BibrSettings):
 
     model_config = _section("LAYOUT_")
 
-    # The torch checkpoint. PP-DocLayoutV4 (PaddlePaddle/PP-DocLayoutV4_safetensors)
-    # loads through the same Auto classes once transformers ships it; switch
-    # this, the revision and the ONNX pair below together, behind an eval gate.
+    # The torch checkpoint. PP-DocLayoutV4 (PaddlePaddle/PP-DocLayoutV4_safetensors,
+    # released 2026-12-03) loads through the same Auto classes on transformers
+    # 5.25 or later; switch this, the revision and the ONNX pair below together,
+    # behind an eval gate.
     model_id: str = Field(
         "PaddlePaddle/PP-DocLayoutV3_safetensors",
         description="HF Hub repo id (or local directory) of the PP-DocLayout torch checkpoint "
