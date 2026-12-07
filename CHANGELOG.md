@@ -72,6 +72,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     the PyTorch runtime a V4 checkpoint needs transformers 5.25 or later, and
     bibr says so instead of running the older preprocessing.
 
+### Fixed — an OCR answer that looped until the generation limit
+
+- An OCR model sometimes stops reading and repeats a fragment until the
+  request's token limit ends the answer: a digit inside a DOI
+  (`10.1038/s0000100000…`), an initial (`M. A. A. A. …`), a few words.
+  PaddleOCR-VL-1.8 does this on reference entries of scanned pages far more
+  often than 1.6 (28 text regions in two runs over 90 scanned papers, against
+  none). The existing repeat cleanup only looks at answers of 2,048 characters
+  or more and keeps one copy of the repeated unit, so a looped DOI or URL was
+  exported as a link. For a text region that the provider cut at the limit,
+  the OCR stage now drops the loop, together with the token it grew out of
+  when the loop sits inside one token, and keeps what was read before it. The
+  region's `OCR_OUTPUT_TRUNCATED` warning says how many repeated characters
+  were removed, and `raw_ocr_content` still holds the answer as returned.
+  Answers that end normally, tables and formulas are not touched. The OCR
+  normalizer versions move to `paddle-canonical-v2` and `glm-canonical-v3`,
+  so cached OCR results written before this change are not reused.
+
 ### Security
 
 - Added a transitive floor in `pyproject.toml` and refreshed `uv.lock` for

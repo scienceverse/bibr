@@ -25,6 +25,7 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
+from bibr.ocr.runaway import RunawayTrim, trim_runaway_tail
 from bibr.ocr.types import OcrRegionResult
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error, redact_urls
@@ -790,6 +791,7 @@ async def _ocr_page_regions_impl(
             content: str = ""
             raw_content: str | None = None
             finish_reason: str | None = None
+            runaway: RunawayTrim | None = None
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException) and (
@@ -841,16 +843,23 @@ async def _ocr_page_regions_impl(
                         if warning_sink is not None:
                             warning_sink(warning)
                 elif provider_finish_reason == "length":
+                    # A text answer that looped until the limit: keep what
+                    # was read before the loop. The loop is not on the page,
+                    # and a looped DOI or URL would be exported as a link.
+                    runaway = trim_runaway_tail(result) if task_type == "text" else None
+                    where = f"page {page_idx + 1}, region {orig_idx}, task {task_type}"
                     warning = ProcessingWarning(
                         WarningCode.OCR_OUTPUT_TRUNCATED,
-                        "OCR output truncated at the generation limit "
-                        f"(page {page_idx + 1}, region {orig_idx}, task {task_type})",
+                        "OCR output repeated itself up to the generation limit; "
+                        f"{runaway.removed_chars} repeated characters were removed ({where})"
+                        if runaway is not None
+                        else f"OCR output truncated at the generation limit ({where})",
                     )
                     logger.warning(warning.message)
                     if warning_sink is not None:
                         warning_sink(warning)
                 normalized = normalize_ocr_output(profile, task_type, result)
-                content = normalized.content
+                content = normalized.content if runaway is None else runaway.content
                 raw_content = (
                     result
                     if region.get("_native_text_rejection_reason") is not None

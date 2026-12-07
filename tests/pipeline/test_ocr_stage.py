@@ -1628,6 +1628,77 @@ async def test_length_finish_reason_is_retained_and_warned_with_region_context()
 
 
 @pytest.mark.asyncio
+async def test_text_that_looped_to_the_limit_is_cut_at_the_loop():
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    warnings: list[ProcessingWarning] = []
+    img = Image.new("RGB", (100, 100), "white")
+    regions = [
+        {"label": "reference_content", "bbox_2d": [0, 0, 500, 500], "task_type": "text"},
+        {"label": "text", "bbox_2d": [0, 500, 500, 900], "task_type": "text"},
+    ]
+    read = "Smith, J. (2020). A study of things. Nature, 4(2), 123-130."
+    looped = read + " https://doi.org/10.1038/s00001" + "0" * 900
+    cut_short = "A long paragraph that the limit cut in the middle of a sent"
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        answer = looped if cropped.size[1] > 45 else cut_short
+        return OcrText(answer, finish_reason="length")
+
+    out = await ocr_page_regions(
+        img,
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert out[0]["content"] == read
+    assert out[0]["_raw_ocr_content"] == looped
+    assert out[0]["_ocr_finish_reason"] == "length"
+    assert out[1]["content"] == cut_short
+    assert warnings == [
+        ProcessingWarning(
+            WarningCode.OCR_OUTPUT_TRUNCATED,
+            "OCR output repeated itself up to the generation limit; "
+            f"{len(looped) - len(read)} repeated characters were removed "
+            "(page 1, region 0, task text)",
+        ),
+        ProcessingWarning(
+            WarningCode.OCR_OUTPUT_TRUNCATED,
+            "OCR output truncated at the generation limit (page 1, region 1, task text)",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_text_that_looped_but_stopped_by_itself_is_not_cut_here():
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    img = Image.new("RGB", (100, 100), "white")
+    regions = [{"label": "text", "bbox_2d": [0, 0, 500, 500], "task_type": "text"}]
+    answer = "Scores were 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return OcrText(answer, finish_reason="stop")
+
+    out = await ocr_page_regions(img, regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE)
+
+    assert out[0]["content"] == answer
+
+
+@pytest.mark.asyncio
 async def test_stopped_incomplete_paddle_table_warns_before_tolerant_normalization():
     from PIL import Image
 
