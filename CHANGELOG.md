@@ -90,7 +90,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the paragraph was appended to the abstract. An abstract region now joins
   the Abstract section only on the page of its last region or the page after
   it (an abstract continued over a page break); further on it is read as
-  body text.
+  body text. PP-DocLayoutV3 does this too: on some papers a figure legend or
+  Results paragraph labelled abstract switched the section back to Abstract,
+  and the rest of that page (up to 120 sentences) was filed under it.
 
 ### Fixed — an OCR answer that looped until the generation limit
 
