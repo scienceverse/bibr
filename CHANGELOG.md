@@ -72,6 +72,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     the PyTorch runtime a V4 checkpoint needs transformers 5.25 or later, and
     bibr says so instead of running the older preprocessing.
 
+### Security
+
+- Added a transitive floor in `pyproject.toml` and refreshed `uv.lock` for
+  `filelock>=4.3.0` (thirty advisories against 4.2.10, `CVE-2026-144334`
+  through `CVE-2026-144405`: locks in a shared directory that another local
+  account can delay, break or redirect). The lock moves to filelock 4.3.3.
+
 ## [0.9.3] - 2026-11-30
 
 ### Changed
