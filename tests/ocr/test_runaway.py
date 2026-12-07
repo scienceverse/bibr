@@ -15,7 +15,9 @@ import pytest
 from bibr.ocr.runaway import (
     KEEP_FIRST_COPY_MIN_CHARS,
     MIN_LOOP_CHARS,
+    MIN_SPLIT_HEIGHT,
     find_tail_loop,
+    split_for_reread,
     trim_runaway_tail,
 )
 
@@ -206,3 +208,27 @@ def test_a_text_that_is_one_long_run_is_handled_quickly():
     assert time.perf_counter() - started < 1.0
     assert trim is not None
     assert trim.content == ""
+
+
+def test_a_crop_is_split_in_the_gap_nearest_the_middle():
+    from PIL import Image, ImageDraw
+
+    img = Image.new("L", (200, 300), 255)
+    draw = ImageDraw.Draw(img)
+    for top in range(10, 300, 30):  # lines 20 px high, gaps of 10 px
+        draw.rectangle((10, top, 190, top + 19), fill=0)
+
+    halves = split_for_reread(img)
+
+    assert halves is not None
+    top, bottom = halves
+    assert top.size[1] + bottom.size[1] == 300
+    cut = top.size[1]
+    assert 105 <= cut <= 195
+    assert (cut - 10) % 30 >= 20  # the cut row is in a gap, not on a line
+
+
+def test_a_low_crop_is_not_split():
+    from PIL import Image
+
+    assert split_for_reread(Image.new("RGB", (400, MIN_SPLIT_HEIGHT - 1), "white")) is None

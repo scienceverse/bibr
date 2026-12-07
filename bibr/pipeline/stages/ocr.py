@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
+from bibr.ocr.backend import OcrText
 from bibr.ocr.image_utils import pil_to_bytes
 from bibr.ocr.normalization import normalize_ocr_output
 from bibr.ocr.otsl import check_otsl_completeness
@@ -25,7 +26,7 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
-from bibr.ocr.runaway import RunawayTrim, trim_runaway_tail
+from bibr.ocr.runaway import RunawayTrim, split_for_reread, trim_runaway_tail
 from bibr.ocr.types import OcrRegionResult
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error, redact_urls
@@ -774,13 +775,43 @@ async def _ocr_page_regions_impl(
                 return result
             return retried if ocr_corruption_count(retried) < corruption else result
 
-        async def _run_ocr(bbox, prompt):
+        def _looped(result) -> bool:
+            return (
+                getattr(result, "finish_reason", None) == "length"
+                and trim_runaway_tail(result) is not None
+            )
+
+        async def _read_region(cropped, prompt, task):
+            # A text answer that looped until the generation limit is read
+            # again in two halves; the halves replace it only when neither
+            # loops or hits the limit. Otherwise the loop is cut off below.
+            result = await _ocr_with_corruption_retry(cropped, prompt)
+            if task != "text" or not _looped(result):
+                return result
+            halves = split_for_reread(cropped)
+            if halves is None:
+                return result
+            parts = []
+            for half in halves:
+                try:
+                    part = await ocr_fn(half, prompt)
+                except Exception as e:
+                    logger.warning("[page %d] re-reading a looping region failed: %s", page_idx, e)
+                    return result
+                if getattr(part, "finish_reason", None) == "length" or trim_runaway_tail(part):
+                    return result
+                parts.append(str(part).strip())
+            reread = OcrText("\n".join(p for p in parts if p), finish_reason="stop")
+            reread.reread_in_halves = True  # type: ignore[attr-defined]
+            return reread
+
+        async def _run_ocr(bbox, prompt, task):
             if ocr_sem is not None:
                 async with ocr_sem:
-                    return await _ocr_with_corruption_retry(_crop(bbox), prompt)
-            return await _ocr_with_corruption_retry(_crop(bbox), prompt)
+                    return await _read_region(_crop(bbox), prompt, task)
+            return await _read_region(_crop(bbox), prompt, task)
 
-        ocr_coros = [_run_ocr(bbox, prompt) for _, _, bbox, _, prompt in ocr_tasks]
+        ocr_coros = [_run_ocr(bbox, prompt, task) for _, _, bbox, task, prompt in ocr_tasks]
         ocr_results = await asyncio.gather(*ocr_coros, return_exceptions=True)
 
         # Fill pre-allocated slots in their original positions
@@ -842,6 +873,16 @@ async def _ocr_page_regions_impl(
                         logger.warning(warning.message)
                         if warning_sink is not None:
                             warning_sink(warning)
+                elif getattr(result, "reread_in_halves", False):
+                    warning = ProcessingWarning(
+                        WarningCode.OCR_OUTPUT_TRUNCATED,
+                        "OCR output repeated itself up to the generation limit; the region "
+                        "was read again in two halves "
+                        f"(page {page_idx + 1}, region {orig_idx}, task {task_type})",
+                    )
+                    logger.warning(warning.message)
+                    if warning_sink is not None:
+                        warning_sink(warning)
                 elif provider_finish_reason == "length":
                     # A text answer that looped until the limit: keep what
                     # was read before the loop. The loop is not on the page,

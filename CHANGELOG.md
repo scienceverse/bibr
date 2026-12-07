@@ -80,8 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     its abstract label when that scores 0.15 or more. On 1,971 pages of 120
     JATS v1 papers (in-sample) this keeps 4 extra regions, 3 of them the lost
     abstract paragraphs (an offline check of the rule). V3 is unchanged. The
-    OCR cache key includes the
-    setting.
+    OCR cache key includes the setting.
 
 ### Fixed — an OCR answer that looped until the generation limit
 
@@ -97,7 +96,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   when the loop sits inside one token, and keeps what was read before it. The
   region's `OCR_OUTPUT_TRUNCATED` warning says how many repeated characters
   were removed, and `raw_ocr_content` still holds the answer as returned.
-  Answers that end normally, tables and formulas are not touched. The OCR
+  Before that, the region is read once more in two halves, cut along the
+  emptiest row near its middle; the halves replace the answer when neither
+  loops or hits the limit. In reference lists the loop can start a few dozen
+  characters in and take the rest of the list with it: on the PaddleOCR-VL-1.8
+  regions that looped early, the halves recovered 0.86 to 0.88 of the gold
+  text, where a retry with a repetition or frequency penalty got 0.08 to 0.18
+  (JATS v1, in-sample). Answers that end normally, tables and formulas are not
+  touched. The OCR
   normalizer versions move to `paddle-canonical-v2` and `glm-canonical-v3`,
   so cached OCR results written before this change are not reused.
 

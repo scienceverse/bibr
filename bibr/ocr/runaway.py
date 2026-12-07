@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 #: Longest repeating unit searched for, in characters.
 MAX_LOOP_UNIT_CHARS = 400
@@ -202,3 +203,38 @@ def trim_runaway_tail(text: str) -> RunawayTrim | None:
         unit=unit,
         removed_chars=len(text) - len(content),
     )
+
+
+#: Band of the crop's height, around the middle, where a split row is sought.
+SPLIT_BAND = (0.35, 0.65)
+
+#: Crops lower than this (in pixels) are not split: a half would hold a line
+#: or two at most.
+MIN_SPLIT_HEIGHT = 64
+
+
+def split_for_reread(image: Any) -> tuple[Any, Any] | None:
+    """Cut a region crop into a top and a bottom half for a second reading.
+
+    A looping answer often leaves out most of the region: in reference lists
+    the loop can start a few dozen characters in, and everything after it is
+    lost. Read again in two halves, the region was recovered far better than
+    by a retry with a repetition or frequency penalty (on PaddleOCR-VL-1.8
+    reference lists that looped early, 0.86 to 0.88 of the gold text against
+    0.08 to 0.18). The cut goes along the row with the least ink in the
+    middle third of the crop, the one nearest the middle among equals, so it
+    falls between two lines where there is a gap. ``None`` for a crop too low
+    to split.
+    """
+    import numpy as np
+
+    width, height = image.size
+    if height < MIN_SPLIT_HEIGHT or width < 1:
+        return None
+    grey = np.asarray(image.convert("L"), dtype=np.float64)
+    ink = (255.0 - grey).sum(axis=1)
+    low, high = int(height * SPLIT_BAND[0]), int(height * SPLIT_BAND[1])
+    rows = np.arange(low, max(high, low + 1))
+    middle = height / 2
+    best = min(rows.tolist(), key=lambda row: (ink[row], abs(row - middle)))
+    return image.crop((0, 0, width, best)), image.crop((0, best, width, height))

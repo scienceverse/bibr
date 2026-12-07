@@ -1678,6 +1678,80 @@ async def test_text_that_looped_to_the_limit_is_cut_at_the_loop():
     ]
 
 
+def _two_paragraph_page():
+    """A white page with two dark text blocks and a white gap between them."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((20, 20, 380, 170), fill="black")
+    draw.rectangle((20, 230, 380, 380), fill="black")
+    return img
+
+
+@pytest.mark.asyncio
+async def test_a_looping_text_region_is_read_again_in_two_halves():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    warnings: list[ProcessingWarning] = []
+    regions = [{"label": "reference_content", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    sizes: list[tuple[int, int]] = []
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        sizes.append(cropped.size)
+        if len(sizes) == 1:
+            return OcrText("1. Doe A. Title" + ". A" * 400, finish_reason="length")
+        if len(sizes) == 2:
+            return OcrText("1. Doe A, Roe B. Title. Journal. 2020.", finish_reason="stop")
+        return OcrText("2. Poe C. Another title. Journal. 2021.", finish_reason="stop")
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(),
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert out[0]["content"] == (
+        "1. Doe A, Roe B. Title. Journal. 2020.\n2. Poe C. Another title. Journal. 2021."
+    )
+    # The cut falls in the white gap between the two blocks.
+    assert [height for _, height in sizes[1:]] == [sizes[1][1], 400 - sizes[1][1]]
+    assert 170 < sizes[1][1] < 230
+    assert [w.message for w in warnings] == [
+        "OCR output repeated itself up to the generation limit; the region was read again "
+        "in two halves (page 1, region 0, task text)"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_halves_that_loop_again_leave_the_first_answer_cut_at_its_loop():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    regions = [{"label": "reference_content", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    calls = 0
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        nonlocal calls
+        calls += 1
+        return OcrText("1. Doe A. Title" + ". A" * 400, finish_reason="length")
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(), regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE
+    )
+
+    assert calls == 2  # the first answer and the top half, which looped too
+    assert out[0]["content"] == "1. Doe A. Title."
+
+
 @pytest.mark.asyncio
 async def test_text_that_looped_but_stopped_by_itself_is_not_cut_here():
     from PIL import Image
