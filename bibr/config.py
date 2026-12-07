@@ -2105,22 +2105,23 @@ class MlOptions(_BibrSettings):
         description="Device the section classifier runs on. Null = auto (CUDA -> CPU); "
         "MPS is opt-in (benchmarked slower than CPU on this model).",
     )
-    # Trained OECD L1/L2 + paper_type multitask classifier (title+abstract
-    # input). Mirrors the section_classifier_* fields above. Null falls back
-    # to CoreMetadataExtractor._validate_classification's per-paper LLM
-    # classification call.
+    # Trained OECD L1/L2 + paper_type multitask classifier (doc_context_v2
+    # document-aware input; legacy title_abstract_v1 bundles also supported).
+    # Mirrors the section_classifier_* fields above. Null falls back to
+    # CoreMetadataExtractor._validate_classification's per-paper LLM call.
     # Env: ``ML_PAPER_CLASSIFIER_MODEL_ID``, ``ML_PAPER_CLASSIFIER_REVISION``.
     paper_classifier_model_id: str | None = Field(
         "scienceverse/bibr-paper-classifier",
         description="HF Hub repo id for the trained OECD/paper_type multitask classifier. "
         "Set to null to fall back to the existing LLM classification path. Defaults to the "
-        "published multitask classifier (all-MiniLM-L6-v2 encoder; OECD L1/L2 + paper_type).",
+        "published v2 multilingual hierarchical classifier (jhu-clsp/mmBERT-small encoder; "
+        "all 6 OECD L1, all 36 OECD L2, and all 8 paper types).",
     )
     paper_classifier_revision: str = Field(
-        "600ef07f7e03a6d20e15da9bb28c6ed5b3eb45d3",
+        "a1d0b7f239953f9ad8dc1971b750e56c00b6267f",
         description="HF Hub revision (commit SHA or branch) for the paper classifier. Pinned to "
-        "the 0.9.0 paper-type model (torch weights and ONNX bundle) so a hub push cannot "
-        "change output; 'main' tracks the repo head.",
+        "the v2 multilingual hierarchical mmBERT-small release (torch weights and INT8-embedding "
+        "ONNX bundle) so a hub push cannot change output; 'main' tracks the repo head.",
     )
     # paper_type-head softmax probability below which a trained-model
     # prediction is escalated to the LLM fallback (see
@@ -2140,6 +2141,17 @@ class MlOptions(_BibrSettings):
         True,
         description="Escalate low-confidence paper_type predictions to the LLM "
         "paper_type labeler instead of keeping them as-is.",
+    )
+    # OECD L1 (top-level domain) minimum softmax confidence gate. 0.0 disables
+    # gating (default, preserving legacy behavior). When > 0 and below the
+    # threshold, both L1 and L2 are emitted as null rather than a low-confidence
+    # domain guess.
+    paper_classifier_l1_min_confidence: float = Field(
+        0.0,
+        ge=0.0,
+        le=1.0,
+        description="OECD L1 (domain) head softmax probability below which both domain and "
+        "subdomain are emitted as null instead of a low-confidence label. 0.0 = always emit.",
     )
     # OECD L2 (subdomain) is the hardest, most ambiguous head; below this
     # softmax probability the subdomain is emitted as null rather than a

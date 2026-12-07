@@ -19,7 +19,12 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from bibr.config import GlobalSettings, snapshot_settings
-from bibr.structure.paper_classifier_common import _build_input_text
+from bibr.structure.paper_classifier_common import (
+    PaperClassificationInput,
+    PaperClassifierItem,
+    _build_input_text,
+    build_doc_context_v2,
+)
 from bibr.utils.locks import LOCAL_INFERENCE_LOCK, inference_lock_for
 
 if TYPE_CHECKING:
@@ -475,36 +480,51 @@ def _paper_prediction_tuple(prediction) -> tuple[str, float, str, float, str, fl
     )
 
 
-def _classify_paper_locked(model, title: str, abstract: str):
+def _classify_paper_locked(
+    model,
+    title_or_item: str | PaperClassifierItem,
+    abstract: str | None = None,
+):
+    item: PaperClassifierItem = (
+        title_or_item
+        if isinstance(title_or_item, (PaperClassificationInput, tuple))
+        else (title_or_item, abstract or "")
+    )
     with inference_lock_for(getattr(model, "session", None)):
-        return model.classify_batch([(title, abstract)])
+        return model.classify_batch([item])
 
 
 async def classify_paper_async(
     title: str,
     abstract: str,
     *,
+    paper_input: PaperClassificationInput | None = None,
     classifier_resources: ClassifierResources | None = None,
     settings: GlobalSettings | None = None,
 ) -> tuple[str, float, str, float, str, float] | None:
-    """Classify a paper's OECD L1/L2 + paper_type from title + abstract.
+    """Classify a paper's OECD L1/L2 + paper_type from title+abstract or rich document context.
 
     Returns ``(oecd_l1, l1_score, oecd_l2, l2_score, paper_type, pt_score)``
     when the trained classifier is configured, else ``None`` — signalling the
     caller to fall back to the existing LLM classification path. The forward
-    pass is a synchronous PyTorch call, offloaded to a thread (under the shared
-    inference lock) so the async caller stays non-blocking.
+    pass is synchronous (ONNX Runtime or PyTorch), offloaded to a thread (under
+    the shared inference lock) so the async caller stays non-blocking.
 
-    An empty title+abstract carries no signal — the model would return a
-    training-prior artifact — so return ``None`` without running it and let
-    the caller take the LLM path with the full classification text.
+    An empty input carries no signal — the model would return a training-prior
+    artifact — so return ``None`` without running it and let the caller take
+    the LLM path with the full classification text.
     """
-    if not _build_input_text(title, abstract):
+    has_signal = bool(_build_input_text(title, abstract)) or (
+        paper_input is not None and bool(build_doc_context_v2(paper_input))
+    )
+    if not has_signal:
         logger.info("Skipping trained paper classifier on empty title+abstract; using LLM fallback")
         return None
 
+    item: PaperClassifierItem = paper_input if paper_input is not None else (title, abstract)
+
     if classifier_resources is not None:
-        prediction = await classifier_resources.classify_paper((title, abstract))
+        prediction = await classifier_resources.classify_paper(item)
         if prediction is None:
             return None
         return _paper_prediction_tuple(prediction)
@@ -517,7 +537,7 @@ async def classify_paper_async(
     if model is None:
         return None
 
-    predictions = await asyncio.to_thread(_classify_paper_locked, model, title, abstract)
+    predictions = await asyncio.to_thread(_classify_paper_locked, model, item)
     if not predictions:
         return None
     return _paper_prediction_tuple(predictions[0])

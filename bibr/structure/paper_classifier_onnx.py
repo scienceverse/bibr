@@ -14,9 +14,14 @@ import numpy as np
 
 from bibr.structure.paper_classifier_common import (
     _MAX_INFERENCE_BATCH,
+    INPUT_TEMPLATE_V1,
+    INPUT_TEMPLATE_V2,
     TEMPLATE_SEPARATOR,
+    PaperClassificationInput,
     PaperClassificationPrediction,
-    _build_input_text,
+    PaperClassifierItem,
+    decode_paper_logits,
+    format_classifier_item,
 )
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
 from bibr.utils.onnx_tokenizer import encode_batch, load_tokenizer, require_added_token
@@ -30,10 +35,30 @@ def _softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
     return e / e.sum(axis=axis, keepdims=True)
 
 
+def _item_sort_len(item: PaperClassifierItem) -> int:
+    if isinstance(item, PaperClassificationInput):
+        return (
+            len(item.title)
+            + len(item.banner)
+            + len(item.journal)
+            + len(item.keywords)
+            + len(item.headings)
+            + len(item.abstract)
+            + len(item.excerpt)
+        )
+    return len(item[0] or "") + len(item[1] or "")
+
+
 class OnnxPaperClassifierModel:
     """Wraps the exported OECD L1/L2 + paper_type classifier for ONNX Runtime."""
 
     runtime = "onnx"
+    # Class-level defaults keep __new__-constructed test stubs working for v1 bundles.
+    input_template: str = INPUT_TEMPLATE_V1
+    constrain_l2: bool = False
+    oecd_l1_temperature: float = 1.0
+    oecd_l2_temperature: float = 1.0
+    paper_type_temperature: float = 1.0
 
     def __init__(self, bundle_dir: str | Path, device: str | None = None) -> None:
         from bibr.utils.onnx_providers import create_session
@@ -46,10 +71,15 @@ class OnnxPaperClassifierModel:
             str(x) for x in self.manifest.get("paper_type_classes", [])
         ]
         self.max_length = int(self.manifest.get("max_length", 256))
-        # Temperature scaling for the paper_type head (Guo et al. 2017); 1.0 is a no-op.
+        self.input_template = str(self.manifest.get("input_template", INPUT_TEMPLATE_V1))
+        self.constrain_l2 = bool(self.manifest.get("constrain_l2", False))
+        # Per-head temperature scaling (Guo et al. 2017); 1.0 is a no-op.
+        self.oecd_l1_temperature = float(self.manifest.get("oecd_l1_temperature", 1.0))
+        self.oecd_l2_temperature = float(self.manifest.get("oecd_l2_temperature", 1.0))
         self.paper_type_temperature = float(self.manifest.get("paper_type_temperature", 1.0))
         self.tokenizer = load_tokenizer(self.bundle_dir, self.manifest)
-        require_added_token(self.tokenizer, TEMPLATE_SEPARATOR, label="paper classifier")
+        if self.input_template == INPUT_TEMPLATE_V1:
+            require_added_token(self.tokenizer, TEMPLATE_SEPARATOR, label="paper classifier")
         self.session, self.device = create_session(
             self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL),
             device=device,
@@ -81,19 +111,44 @@ class OnnxPaperClassifierModel:
             with_last_token,
         )
 
-        if not (math.isfinite(self.paper_type_temperature) and self.paper_type_temperature > 0):
-            raise ConfigurationError(
-                f"{self.bundle_dir}: the manifest's paper_type_temperature "
-                f"{self.paper_type_temperature!r} is not a positive number"
-            )
-        full = [
-            ("Memory consolidation during sleep: a preregistered replication", PROBE_BODY * 8),
-            ("A short note", "We comment on a recent meta-analysis."),
-        ]
-        short = [("Erratum", "")]
+        for field_name, temp_value in (
+            ("oecd_l1_temperature", self.oecd_l1_temperature),
+            ("oecd_l2_temperature", self.oecd_l2_temperature),
+            ("paper_type_temperature", self.paper_type_temperature),
+        ):
+            if not (math.isfinite(temp_value) and temp_value > 0):
+                raise ConfigurationError(
+                    f"{self.bundle_dir}: the manifest's {field_name} "
+                    f"{temp_value!r} is not a positive number"
+                )
+        if self.input_template == INPUT_TEMPLATE_V2:
+            full: list[PaperClassifierItem] = [
+                PaperClassificationInput(
+                    title="Memory consolidation during sleep: a preregistered replication",
+                    banner="Original Research Article",
+                    journal="Journal of Experimental Psychology",
+                    keywords="memory; sleep; replication",
+                    stats="pages=8-15; words=4000-8000; refs=41+; visuals=3-6; abstract=yes",
+                    headings="1. Introduction | 2. Methods | 3. Results | 4. Discussion",
+                    abstract=PROBE_BODY * 8,
+                ),
+                PaperClassificationInput(
+                    title="A short note",
+                    abstract="We comment on a recent meta-analysis.",
+                ),
+            ]
+            short: list[PaperClassifierItem] = [
+                PaperClassificationInput(title="Erratum", abstract="")
+            ]
+        else:
+            full = [
+                ("Memory consolidation during sleep: a preregistered replication", PROBE_BODY * 8),
+                ("A short note", "We comment on a recent meta-analysis."),
+            ]
+            short = [("Erratum", "")]
         model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
         for items in (full, short):
-            texts = [_build_input_text(title, abstract) for title, abstract in items]
+            texts = [format_classifier_item(item, self.input_template) for item in items]
             batch = encode_batch(
                 self.tokenizer, texts, max_length=self.max_length, need_offsets=False
             )
@@ -128,13 +183,15 @@ class OnnxPaperClassifierModel:
                     f"one per class of the manifest's {len(classes)} {key}",
                 )
 
-    def classify_batch(self, items: list[tuple[str, str]]) -> list[PaperClassificationPrediction]:
+    def classify_batch(
+        self, items: list[PaperClassifierItem]
+    ) -> list[PaperClassificationPrediction]:
         n = len(items)
         if n <= _MAX_INFERENCE_BATCH:
             order: list[int] | None = None
             ordered = items
         else:
-            order = sorted(range(n), key=lambda i: len(items[i][0] or "") + len(items[i][1] or ""))
+            order = sorted(range(n), key=lambda i: _item_sort_len(items[i]))
             ordered = [items[i] for i in order]
         results: list[PaperClassificationPrediction] = []
         for start in range(0, n, _MAX_INFERENCE_BATCH):
@@ -147,33 +204,30 @@ class OnnxPaperClassifierModel:
             restored[pos] = pred
         return restored
 
-    def _forward_chunk(self, items: list[tuple[str, str]]) -> list[PaperClassificationPrediction]:
+    def _forward_chunk(
+        self, items: list[PaperClassifierItem]
+    ) -> list[PaperClassificationPrediction]:
         if not items:
             return []
-        texts = [_build_input_text(title, abstract) for title, abstract in items]
+        texts = [format_classifier_item(item, self.input_template) for item in items]
         batch = encode_batch(self.tokenizer, texts, max_length=self.max_length, need_offsets=False)
         feeds = {"input_ids": batch.input_ids, "attention_mask": batch.attention_mask}
         feeds = {k: v for k, v in feeds.items() if k in self._input_names}
         l1_logits, l2_logits, pt_logits = self.session.run(
             ["l1_logits", "l2_logits", "paper_type_logits"], feeds
         )
-        l1_probs = _softmax(np.asarray(l1_logits, dtype=np.float32))
-        l2_probs = _softmax(np.asarray(l2_logits, dtype=np.float32))
-        pt_probs = _softmax(np.asarray(pt_logits, dtype=np.float32) / self.paper_type_temperature)
-
-        results: list[PaperClassificationPrediction] = []
-        for i in range(len(items)):
-            results.append(
-                PaperClassificationPrediction(
-                    oecd_l1=self._label(self.l1_classes, l1_probs[i]),
-                    oecd_l1_score=float(l1_probs[i].max()),
-                    oecd_l2=self._label(self.l2_classes, l2_probs[i]),
-                    oecd_l2_score=float(l2_probs[i].max()),
-                    paper_type=self._label(self.paper_type_classes, pt_probs[i]),
-                    paper_type_score=float(pt_probs[i].max()),
-                )
-            )
-        return results
+        return decode_paper_logits(
+            l1_logits,
+            l2_logits,
+            pt_logits,
+            l1_classes=self.l1_classes,
+            l2_classes=self.l2_classes,
+            paper_type_classes=self.paper_type_classes,
+            constrain_l2=self.constrain_l2,
+            oecd_l1_temperature=self.oecd_l1_temperature,
+            oecd_l2_temperature=self.oecd_l2_temperature,
+            paper_type_temperature=self.paper_type_temperature,
+        )
 
     @staticmethod
     def _label(classes: list[str], probs: np.ndarray) -> str:

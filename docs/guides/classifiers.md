@@ -187,18 +187,18 @@ scored.
 
 **Module:** `bibr/structure/paper_classifier.py` (taxonomy constants), `bibr/extract/core_metadata.py` (LLM classification, via `CoreMetadataExtractor`; `bibr/extract/extractor.py` delegates to it)
 
-The default `scienceverse/bibr-paper-classifier` model is a multitask
-classifier with a `sentence-transformers/all-MiniLM-L6-v2` encoder. It reads
-the resolved title and abstract and predicts paper type together with OECD
-L1/L2. `ML_PAPER_CLASSIFIER_MODEL_ID` selects the model, and
-`ML_PAPER_CLASSIFIER_REVISION` pins its revision. According to the
-[model card](https://huggingface.co/scienceverse/bibr-paper-classifier/blob/600ef07f7e03a6d20e15da9bb28c6ed5b3eb45d3/README.md)
-for the pinned revision (bibr 0.9), it starts from the previous model
-(`6046171b`, whose OECD labels came from a DeepSeek-v4-Flash teacher) and
-learns paper types from PubMed Central papers, labelled from their JATS article
-type, MEDLINE publication types and title rules; its OECD heads get no new
-labels and follow the previous model's answers. Its paper types are weaker
-outside PubMed Central.
+The default `scienceverse/bibr-paper-classifier` model is a multilingual,
+hierarchical multitask classifier with a `jhu-clsp/mmBERT-small` encoder
+(512-token context, task-specific multi-layer attention pooling, row-wise INT8
+token-embedding ONNX bundle). For v2 bundles (`doc_context_v2`), it reads the
+resolved title, page-1 article-type banner, journal, keywords, bucketed
+document structure stats, section headings, abstract, and (when an abstract is
+absent or short) opening body excerpt; legacy `title_abstract_v1` bundles
+remain supported. `ML_PAPER_CLASSIFIER_MODEL_ID` selects the model, and
+`ML_PAPER_CLASSIFIER_REVISION` pins its revision. See the
+[model card](https://huggingface.co/scienceverse/bibr-paper-classifier/blob/a1d0b7f239953f9ad8dc1971b750e56c00b6267f/README.md)
+for training data, calibration temperatures, and multi-domain/multilingual
+evaluation details.
 
 When the paper-type confidence falls below
 `ML_PAPER_CLASSIFIER_MIN_CONFIDENCE` (default `0.5`), the pipeline can ask the
@@ -222,10 +222,11 @@ guards during core metadata extraction:
 | `erratum` | Notice amending a previously published article |
 | `retraction` | Notice withdrawing a previously published article |
 
-The default model's paper-type head has no `corrigendum` class. That label
-comes from the title guard, which maps titles such as `Corrigendum: ...` and
-`Correction to ...` to `corrigendum`, or from the LLM paper-type escalation and
-fallback.
+The default v2 model's paper-type head natively predicts all 8 canonical types,
+including `corrigendum`, `erratum`, and `retraction`. The title guard remains
+active during core metadata extraction as a precision safeguard for explicit
+correction and retraction notices (mapping titles such as `Corrigendum: ...`
+and `Correction to ...` to `corrigendum` and suppressing fabricated fields).
 
 Unrecognized or uncertain values are coerced to `null` when the type cannot be determined, rather than an `unknown` sentinel.
 
@@ -236,10 +237,14 @@ Unrecognized or uncertain values are coerced to `null` when the type cannot be d
 The same multitask classifier predicts the broad domain and subdomain in
 bibr's [OECD Frascati Manual](https://www.oecd.org/en/publications/frascati-manual-2015_9789264239012-en.html)
 taxonomy. On the trained-model path, OECD labels are not sent to an LLM for
-confidence escalation. A subdomain below
-`ML_PAPER_CLASSIFIER_L2_MIN_CONFIDENCE` (default `0.5`) is exported as `null`;
-setting the threshold to `0.0` disables that gate. `oecd_confidence` is the
-L1 confidence.
+confidence escalation. For v2 bundles (`constrain_l2=true`), L2 decoding is
+strictly constrained to children of the predicted L1 parent using calibrated
+joint probability `P(L1, L2) = P(L1) * P(L2 | L1)`, preventing cross-domain
+taxonomy violations. Optional `ML_PAPER_CLASSIFIER_L1_MIN_CONFIDENCE` (default
+`0.0`, disabled) abstains on both L1 and L2 when L1 confidence falls below the
+gate; a subdomain below `ML_PAPER_CLASSIFIER_L2_MIN_CONFIDENCE` (default `0.5`)
+is exported as `null` (`0.0` disables the gate). `oecd_confidence` records the
+calibrated L1 confidence.
 
 ### Level 1: Broad domain (6 categories)
 
@@ -256,9 +261,9 @@ L1 confidence.
 
 Each L1 domain has 4-10 subcategories. For example, "Social Sciences" includes: Psychology and Cognitive Sciences, Economics and Business, Education, Sociology, Law, Political Science, Social and Economic Geography, Media and Communications.
 
-The default model's L2 head covers 32 of the 36 subdomains. It never predicts
-Environmental Biotechnology, Industrial Biotechnology, Nano-technology, or
-Agricultural Biotechnology; only the LLM fallback can return those.
+The default v2 model covers all 36 of the 36 OECD Frascati subdomains,
+including Environmental Biotechnology, Industrial Biotechnology,
+Nano-technology, and Agricultural Biotechnology.
 
 When the trained classifier is disabled or unavailable, the LLM fallback
 returns both L1 and L2. Its labels are canonicalized against the taxonomy;

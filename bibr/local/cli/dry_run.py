@@ -55,9 +55,10 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "segment-any-text/sat-6l-sm": "0.45 GB",
     # ONNX layout detector (onnx/model.onnx).
     "scienceverse/bibr-layout-onnx": "0.13 GB",
-    # MiniLM two-head classifiers, ~22M params (bibr/config.py comment).
+    # MiniLM two-head section classifier, ~22M params (bibr/config.py comment).
     "scienceverse/bibr-section-classifier": "90 MB",
-    "scienceverse/bibr-paper-classifier": "90 MB",
+    # jhu-clsp/mmBERT-small hierarchical multitask paper classifier (onnx/model.onnx, ~272 MB).
+    "scienceverse/bibr-paper-classifier": "0.3 GB",
     # Frozen GBM bundle (bibr-gbm/1: JSON manifest + .npz trees), a few MB.
     "scienceverse/bibr-front-role-v1": "6 MB",
     # Front-matter tagger: encoder + CRF as one ONNX file (fast mode's title,

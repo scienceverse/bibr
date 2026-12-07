@@ -1,29 +1,38 @@
 """Torch-free pieces shared by the paper classifier's runtimes.
 
-The ``title_abstract_v1`` input template, the prediction dataclass and the
-runtime loader are identical for the torch class
-(:mod:`bibr.structure.paper_classifier_model`) and the ONNX class
-(:mod:`bibr.structure.paper_classifier_onnx`).
+Supports both input templates:
+- ``title_abstract_v1`` (legacy bundles): cleaned title and abstract joined by
+  ``" [SEP] "``, dropping either part when empty.
+- ``doc_context_v2`` (v2 multilingual hierarchical bundles): structured priority-ordered
+  document context (title, page-1 article-type banner, journal, keywords, bucketed
+  structural stats, section headings, abstract, and opening body excerpt when abstract
+  is absent/short). Empty fields are omitted cleanly so bare ``(title, abstract)``
+  callers still work.
 
-The input text is built byte-identically to bibr-training's
-``title_abstract_v1`` template (``build_input_text`` in
-``bibr-training/src/bibr_training/paper_classifier/dataset.py``): the cleaned,
-whitespace-collapsed title and abstract joined by ``" [SEP] "``, dropping
-either part when empty.
+Also provides the shared hierarchical L1->L2 decoding helper and the deterministic
+``PaperContents`` -> :class:`PaperClassificationInput` extractor.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from bibr.extract.front_matter import FrontMatterResolution
+    from bibr.paper_contents import PaperContents
 
 logger = logging.getLogger(__name__)
 
 # Byte-identical to bibr-training's dataset.TEXT_SEPARATOR (line 18).
 _TEXT_SEPARATOR = " [SEP] "
 # The marker inside _TEXT_SEPARATOR: the tokenizer has to give it back as a
-# single id (see utils.onnx_tokenizer.require_added_token).
+# single id for title_abstract_v1 bundles (see utils.onnx_tokenizer.require_added_token).
 TEMPLATE_SEPARATOR = _TEXT_SEPARATOR.strip()
 # Byte-identical to bibr-training's dataset._clean_str whitespace normalization.
 _WS_RE = re.compile(r"\s+")
@@ -31,10 +40,56 @@ _WS_RE = re.compile(r"\s+")
 # Cap per forward pass — same MPS-correctness rationale as the section model.
 _MAX_INFERENCE_BATCH = 64
 
+INPUT_TEMPLATE_V1 = "title_abstract_v1"
+INPUT_TEMPLATE_V2 = "doc_context_v2"
+
+# High-precision multilingual article-type rubric pattern (page-1 publisher banners).
+_ARTICLE_BANNER_RE = re.compile(
+    r"^(?:"
+    r"(?:original\s+(?:research(?:\s+article)?|article|paper|investigation|study|contribution))"
+    r"|(?:research\s+(?:article|paper|note|letter|report|brief|communication))"
+    r"|(?:full[- ]length\s+article|regular\s+(?:article|paper)|feature\s+article)"
+    r"|(?:brief\s+(?:report|communication|research\s+report)|short\s+(?:communication|report|paper|note)|rapid\s+communication|preliminary\s+report|technical\s+(?:note|report))"
+    r"|(?:data\s+(?:paper|descriptor|article|note)|methods?(?:\s+article)?|methodology(?:\s+article)?|protocol|study\s+protocol|registered\s+report|clinical\s+trial)"
+    r"|(?:(?:systematic|scoping|narrative|literature|critical|integrative|mini[- ]?|umbrella|rapid|state[- ]of[- ]the[- ]art|invited|topical)?\s*review(?:\s+article|\s+paper)?(?:\s+and\s+meta[- ]?analysis)?)"
+    r"|(?:survey(?:\s+paper|\s+article)?|overview|tutorial)"
+    r"|(?:(?:network\s+)?meta[- ]?analysis)"
+    r"|(?:case\s+(?:report|study|studies|series|presentation|note|conference|in\s+point)|clinical\s+case(?:\s+report)?)"
+    r"|(?:commentary|comment|invited\s+commentary|editorial|guest\s+editorial|letter(?:\s+to\s+the\s+editors?)?|letters?\s+to\s+the\s+editors?|correspondence|perspective|perspectives|viewpoint|opinion|debate|forum|essay|reply|response|rejoinder|author['’]?s?\s+reply|book\s+review|news\s+and\s+views|spotlight|focus|highlight|research\s+highlight|point\s+of\s+view|special\s+report|policy\s+forum|discussion(?:\s+paper)?)"
+    r"|(?:corrigendum|correction|author\s+correction|publisher\s+correction|erratum|errata|retraction(?:\s+note|\s+notice)?|withdrawal|expression\s+of\s+concern)"
+    r"|(?:art[ií]culo\s+original|art[ií]culo\s+de\s+revisi[oó]n|revisi[oó]n(?:\s+sistem[aá]tica)?|estudio\s+de\s+caso|caso\s+cl[ií]nico|carta\s+al\s+editor|fe\s+de\s+erratas|correcci[oó]n|retractaci[oó]n)"
+    r"|(?:artigo\s+original|artigo\s+de\s+revis[aã]o|revis[aã]o(?:\s+sistem[aá]tica)?|relato\s+de\s+caso|estudo\s+de\s+caso|carta\s+aos?\s+editor(?:es)?|retrata[cç][aã]o)"
+    r"|(?:originalarbeit|originalbeitrag|übersichtsarbeit|übersicht|fallbericht|kasuistik|kommentar|leserbrief|kurzmitteilung|korrektur|berichtigung)"
+    r"|(?:article\s+original|revue(?:\s+de\s+la\s+litt[eé]rature|\s+g[eé]n[eé]rale)?|mise\s+au\s+point|cas\s+clinique|[eé]tude\s+de\s+cas|lettre\s+[aà]\s+l['’][eé]diteur|[eé]ditorial|rectificatif)"
+    r"|(?:articolo\s+originale|rassegna|caso\s+clinico|lettera\s+all['’]editore)"
+    r"|(?:оригинальная\s+статья|оригинальное\s+исследование|обзор(?:\s+литературы)?|клинический\s+случай|письмо\s+в\s+редакцию|редакционная\s+статья|комментарий|исправление|отзыв\s+статьи)"
+    r"|(?:论著|原创研究|综述|系统评价|病例报告|述评|专家述评|评论|读者来信|勘误|更正|撤稿)"
+    r"|(?:原著|原著論文|総説|症例報告|短報|訂正|撤回)"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class PaperClassificationInput:
+    """Rich document-aware input for the paper classifier (``doc_context_v2``)."""
+
+    title: str = ""
+    abstract: str = ""
+    banner: str = ""
+    journal: str = ""
+    keywords: str = ""
+    stats: str = ""
+    headings: str = ""
+    excerpt: str = ""
+
+
+PaperClassifierItem = tuple[str, str] | PaperClassificationInput
+
 
 @dataclass
 class PaperClassificationPrediction:
-    """One paper's multitask prediction with per-head softmax confidences."""
+    """One paper's multitask prediction with per-head calibrated softmax confidences."""
 
     oecd_l1: str
     oecd_l1_score: float
@@ -55,15 +110,391 @@ def _build_input_text(title: str | None, abstract: str | None) -> str:
     """Build the title_abstract_v1 input text, byte-identical to training.
 
     ``" [SEP] ".join(non-empty cleaned parts)`` — dropping the separator when
-    either title or abstract is empty (see build_input_text in
-    bibr-training/src/bibr_training/paper_classifier/dataset.py).
+    either title or abstract is empty.
     """
     parts = [p for p in (_clean_str(title), _clean_str(abstract)) if p]
     return _TEXT_SEPARATOR.join(parts)
 
 
+def normalize_article_banner(text: str | None) -> str:
+    """Return a clean rubric string if *text* matches an article-type banner, else ''."""
+    cleaned = _clean_str(text)
+    if not cleaned or len(cleaned) > 80:
+        return ""
+    stripped = re.sub(r"^[\s•▪■●◆▶►|:/\-–—]+|[\s•▪■●◆▶►|:/\-–—]+$", "", cleaned)
+    stripped = unicodedata.normalize("NFKC", stripped)
+    if not stripped or len(stripped) > 65:
+        return ""
+    for part in re.split(r"\s*[|•·]\s*", stripped):
+        part = re.sub(r"^(?:article\s+)?type\s*:\s*", "", part, flags=re.IGNORECASE).strip()
+        if _ARTICLE_BANNER_RE.match(part):
+            return part
+    return ""
+
+
+def _bucket_pages(n_pages: int | None) -> str:
+    if not n_pages or n_pages <= 0:
+        return ""
+    if n_pages == 1:
+        return "1"
+    if n_pages <= 3:
+        return "2-3"
+    if n_pages <= 7:
+        return "4-7"
+    if n_pages <= 15:
+        return "8-15"
+    return "16+"
+
+
+def _bucket_words(n_words: int | None) -> str:
+    if n_words is None or n_words < 0:
+        return ""
+    if n_words < 500:
+        return "<500"
+    if n_words < 1500:
+        return "500-1500"
+    if n_words < 4000:
+        return "1500-4000"
+    if n_words < 8000:
+        return "4000-8000"
+    return "8000+"
+
+
+def _bucket_refs(n_refs: int | None) -> str:
+    if n_refs is None or n_refs < 0:
+        return ""
+    if n_refs == 0:
+        return "0"
+    if n_refs <= 5:
+        return "1-5"
+    if n_refs <= 15:
+        return "6-15"
+    if n_refs <= 40:
+        return "16-40"
+    return "41+"
+
+
+def _bucket_visuals(n_visuals: int | None) -> str:
+    if n_visuals is None or n_visuals < 0:
+        return ""
+    if n_visuals == 0:
+        return "0"
+    if n_visuals <= 2:
+        return "1-2"
+    if n_visuals <= 6:
+        return "3-6"
+    return "7+"
+
+
+def format_doc_stats(
+    *,
+    n_pages: int | None = None,
+    n_words: int | None = None,
+    n_refs: int | None = None,
+    n_visuals: int | None = None,
+    has_abstract: bool | None = None,
+) -> str:
+    """Format compact, parser-noise-invariant bucketed document stats."""
+    parts: list[str] = []
+    if p := _bucket_pages(n_pages):
+        parts.append(f"pages={p}")
+    if w := _bucket_words(n_words):
+        parts.append(f"words={w}")
+    if r := _bucket_refs(n_refs):
+        parts.append(f"refs={r}")
+    if v := _bucket_visuals(n_visuals):
+        parts.append(f"visuals={v}")
+    if has_abstract is not None:
+        parts.append(f"abstract={'yes' if has_abstract else 'no'}")
+    return "; ".join(parts)
+
+
+def build_doc_context_v2(inp: PaperClassificationInput) -> str:
+    """Build the ``doc_context_v2`` input text, byte-identical to training.
+
+    Priority-orders short, high-signal fields first so truncation at ``max_length``
+    only trims the tail of a long abstract or body excerpt.
+    """
+    title = _clean_str(inp.title)[:500]
+    banner = _clean_str(inp.banner)[:100]
+    journal = _clean_str(inp.journal)[:160]
+    keywords = _clean_str(inp.keywords)[:240]
+    stats = _clean_str(inp.stats)[:160]
+    headings = _clean_str(inp.headings)[:350]
+    abstract = _clean_str(inp.abstract)[:3000]
+    excerpt = _clean_str(inp.excerpt)[:1000] if len(abstract) < 120 else ""
+
+    lines: list[str] = []
+    if title:
+        lines.append(f"Title: {title}")
+    if banner:
+        lines.append(f"Banner: {banner}")
+    if journal:
+        lines.append(f"Journal: {journal}")
+    if keywords:
+        lines.append(f"Keywords: {keywords}")
+    if stats:
+        lines.append(f"Structure: {stats}")
+    if headings:
+        lines.append(f"Headings: {headings}")
+    if abstract:
+        lines.append(f"Abstract: {abstract}")
+    if excerpt:
+        lines.append(f"Excerpt: {excerpt}")
+    return "\n".join(lines)
+
+
+def format_classifier_item(
+    item: PaperClassifierItem,
+    input_template: str = INPUT_TEMPLATE_V1,
+) -> str:
+    """Render either a legacy ``(title, abstract)`` tuple or ``PaperClassificationInput``."""
+    if input_template == INPUT_TEMPLATE_V2:
+        if isinstance(item, PaperClassificationInput):
+            return build_doc_context_v2(item)
+        title, abstract = item
+        return build_doc_context_v2(
+            PaperClassificationInput(title=title or "", abstract=abstract or "")
+        )
+    if isinstance(item, PaperClassificationInput):
+        return _build_input_text(item.title, item.abstract)
+    title, abstract = item
+    return _build_input_text(title, abstract)
+
+
+def _seq_or_empty(obj: Any, attr: str) -> tuple[Any, ...] | list[Any]:
+    val = getattr(obj, attr, None)
+    return val if isinstance(val, (list, tuple)) else ()
+
+
+def extract_paper_classification_input(
+    contents: PaperContents | None,
+    *,
+    title: str,
+    abstract: str,
+    keywords: list[str] | None = None,
+    journal: str | None = None,
+    front_matter_resolution: FrontMatterResolution | None = None,
+) -> PaperClassificationInput:
+    """Build a rich :class:`PaperClassificationInput` from already-parsed ``PaperContents``."""
+    clean_title = _clean_str(title)
+    clean_abstract = _clean_str(abstract)
+    kw_list = keywords if isinstance(keywords, (list, tuple)) else ()
+    kw_str = "; ".join(_clean_str(k) for k in kw_list[:12] if isinstance(k, str) and _clean_str(k))[
+        :240
+    ]
+    journal_str = _clean_str(journal)[:160] if isinstance(journal, str) else ""
+
+    if contents is None:
+        return PaperClassificationInput(
+            title=clean_title,
+            abstract=clean_abstract,
+            journal=journal_str,
+            keywords=kw_str,
+        )
+
+    from bibr.paper_contents import CanonicalSection
+
+    # 1. Page-1 article-type banner (from front-matter resolution, region summaries, or headers).
+    banner = ""
+    if front_matter_resolution is not None:
+        for cand in _seq_or_empty(front_matter_resolution, "candidates"):
+            if getattr(cand, "page", None) in (None, 1):
+                raw = getattr(cand, "raw_text", None)
+                if isinstance(raw, str) and (b := normalize_article_banner(raw)):
+                    banner = b
+                    break
+    if not banner:
+        for summary in _seq_or_empty(contents, "region_summaries"):
+            if getattr(summary, "page", None) in (None, 1):
+                preview = getattr(summary, "text_preview", None)
+                if isinstance(preview, str) and (b := normalize_article_banner(preview)):
+                    banner = b
+                    break
+    if not banner:
+        for hdr in _seq_or_empty(contents, "detected_headers"):
+            if isinstance(hdr, str) and (b := normalize_article_banner(hdr)):
+                banner = b
+                break
+
+    # 2. Ordered body section headings (up to 16 distinct non-empty headings).
+    headings: list[str] = []
+    seen_headings: set[str] = set()
+    skip_types = {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
+    sections = _seq_or_empty(contents, "sections")
+    for sec in sections:
+        if getattr(sec, "section_type", None) in skip_types:
+            continue
+        raw_hdr = getattr(sec, "header", None)
+        if not isinstance(raw_hdr, str):
+            continue
+        hdr = _clean_str(raw_hdr)
+        if not hdr or len(hdr) > 100:
+            continue
+        low = hdr.casefold()
+        if low in ("abstract", "summary", "keywords", "key words"):
+            continue
+        if low not in seen_headings:
+            seen_headings.add(low)
+            headings.append(hdr)
+            if len(headings) >= 16:
+                break
+    headings_str = " | ".join(headings)[:350]
+
+    # 3. Bucketed structural stats (only when the document actually has body sentences/pages).
+    sentences = _seq_or_empty(contents, "sentences")
+    raw_page_sizes = getattr(contents, "page_sizes", None)
+    n_pages = len(raw_page_sizes) if isinstance(raw_page_sizes, dict) else 0
+    if not n_pages and sentences:
+        pages = [
+            int(p)
+            for s in sentences
+            if isinstance((p := getattr(s, "page_number", None)), int) and p > 0
+        ]
+        n_pages = max(pages) if pages else 0
+
+    stats_str = ""
+    if sentences or n_pages:
+        ref_sec_ids = {
+            getattr(sec, "section_id", None)
+            for sec in sections
+            if getattr(sec, "section_type", None) == CanonicalSection.REFERENCES
+        }
+        total_chars = sum(
+            len(t) for s in sentences if isinstance((t := getattr(s, "text", None)), str)
+        )
+        n_words = total_chars // 6
+        n_refs = sum(1 for s in sentences if getattr(s, "section_id", None) in ref_sec_ids)
+        n_tables = len(_seq_or_empty(contents, "tables"))
+        n_figs = len(_seq_or_empty(contents, "figures"))
+        stats_str = format_doc_stats(
+            n_pages=n_pages or None,
+            n_words=n_words,
+            n_refs=n_refs,
+            n_visuals=n_tables + n_figs,
+            has_abstract=len(clean_abstract) >= 80,
+        )
+
+    # 4. Opening body excerpt (only needed when abstract is absent or <120 chars).
+    excerpt = ""
+    if len(clean_abstract) < 120 and sentences:
+        skip_excerpt_sec_ids = {
+            getattr(sec, "section_id", None)
+            for sec in sections
+            if getattr(sec, "section_type", None)
+            in {
+                CanonicalSection.TITLE,
+                CanonicalSection.KEYWORDS,
+                CanonicalSection.REFERENCES,
+                CanonicalSection.FOOTNOTE,
+            }
+        }
+        chunks: list[str] = []
+        acc = 0
+        for sent in sentences:
+            if getattr(sent, "section_id", None) in skip_excerpt_sec_ids:
+                continue
+            raw_txt = getattr(sent, "text", None)
+            if not isinstance(raw_txt, str):
+                continue
+            txt = _clean_str(raw_txt)
+            if len(txt) < 30:
+                continue
+            if "@" in txt and len(txt) < 200:
+                continue
+            chunks.append(txt)
+            acc += len(txt)
+            if acc >= 1000:
+                break
+        excerpt = " ".join(chunks)[:1000]
+
+    return PaperClassificationInput(
+        title=clean_title,
+        abstract=clean_abstract,
+        banner=banner[:100],
+        journal=journal_str,
+        keywords=kw_str,
+        stats=stats_str[:160],
+        headings=headings_str,
+        excerpt=excerpt,
+    )
+
+
+def _softmax_np(x: np.ndarray, axis: int = -1) -> np.ndarray:
+    shifted = x - x.max(axis=axis, keepdims=True)
+    e = np.exp(shifted)
+    return e / np.maximum(e.sum(axis=axis, keepdims=True), 1e-12)
+
+
+def decode_paper_logits(
+    l1_logits: np.ndarray,
+    l2_logits: np.ndarray,
+    pt_logits: np.ndarray,
+    *,
+    l1_classes: list[str],
+    l2_classes: list[str],
+    paper_type_classes: list[str],
+    constrain_l2: bool = False,
+    oecd_l1_temperature: float = 1.0,
+    oecd_l2_temperature: float = 1.0,
+    paper_type_temperature: float = 1.0,
+) -> list[PaperClassificationPrediction]:
+    """Decode raw 3-head logits with temperature scaling and optional strict L1->L2 hierarchy."""
+    from bibr.structure.paper_classifier import OECD_L2_TO_L1
+
+    l1_arr = np.asarray(l1_logits, dtype=np.float32) / float(oecd_l1_temperature)
+    l2_arr = np.asarray(l2_logits, dtype=np.float32) / float(oecd_l2_temperature)
+    pt_arr = np.asarray(pt_logits, dtype=np.float32) / float(paper_type_temperature)
+
+    l1_probs = _softmax_np(l1_arr, axis=-1)
+    pt_probs = _softmax_np(pt_arr, axis=-1)
+
+    n = l1_probs.shape[0]
+    l1_pred_idx = np.argmax(l1_probs, axis=-1)
+
+    if constrain_l2 and l1_classes and l2_classes:
+        l1_to_idx = {name: i for i, name in enumerate(l1_classes)}
+        parents = np.array(
+            [l1_to_idx.get(OECD_L2_TO_L1.get(name, ""), -1) for name in l2_classes],
+            dtype=np.int64,
+        )
+        # allowed[b, j] = (parent[j] == l1_pred[b]) or (parent[j] == -1)
+        allowed = (parents[None, :] == l1_pred_idx[:, None]) | (parents[None, :] == -1)
+        # Never mask out an entire row if predicted L1 has no L2 children in this class space.
+        has_any = allowed.any(axis=1, keepdims=True)
+        allowed = allowed | ~has_any
+        masked_l2 = np.where(allowed, l2_arr, -1e9)
+        l2_cond_probs = _softmax_np(masked_l2, axis=-1)
+        # Exact joint probability P(L1, L2) = P(L1) * P(L2 | L1), so L2 confidence is
+        # bounded by L1 confidence and never overstates certainty on an uncertain L1.
+        l1_top = l1_probs.max(axis=-1, keepdims=True)
+        l2_probs = l2_cond_probs * l1_top
+    else:
+        l2_probs = _softmax_np(l2_arr, axis=-1)
+
+    results: list[PaperClassificationPrediction] = []
+    for i in range(n):
+        l1_lbl = l1_classes[int(l1_pred_idx[i])] if l1_classes else ""
+        l1_sc = float(l1_probs[i].max())
+        l2_lbl = l2_classes[int(np.argmax(l2_probs[i]))] if l2_classes else ""
+        l2_sc = float(l2_probs[i].max())
+        pt_lbl = paper_type_classes[int(np.argmax(pt_probs[i]))] if paper_type_classes else ""
+        pt_sc = float(pt_probs[i].max())
+        results.append(
+            PaperClassificationPrediction(
+                oecd_l1=l1_lbl,
+                oecd_l1_score=l1_sc,
+                oecd_l2=l2_lbl,
+                oecd_l2_score=l2_sc,
+                paper_type=pt_lbl,
+                paper_type_score=pt_sc,
+            )
+        )
+    return results
+
+
 def load_paper_classifier(
-    model_id: str, revision: str = "main", device: str | None = None, settings=None
+    model_id: str, revision: str = "main", device: str | None = None, settings: Any = None
 ):
     """Load the paper classifier on the runtime ``ML_RUNTIME`` selects.
 
