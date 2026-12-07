@@ -30,6 +30,7 @@ constraints = [
     { name = "click", specifier = ">=8.3.3" },
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "dnspython", specifier = ">=2.9.2" },
+    { name = "filelock", specifier = ">=4.3.0" },
     { name = "h2", specifier = ">=4.4.1" },
     { name = "idna", specifier = ">=3.15" },
     { name = "mcp", specifier = ">=2.2.0,<3" },
