@@ -2655,7 +2655,11 @@ class CoreMetadataExtractor:
                     paper_type_confidence,
                     oecd_confidence,
                 ) = await self._classify_paper(
-                    title, abstract, llm_metadata, classification_context
+                    title,
+                    abstract,
+                    llm_metadata,
+                    classification_context,
+                    front_matter_resolution=resolution,
                 )
                 classifications.append(
                     FieldCandidate(
@@ -3940,19 +3944,23 @@ class CoreMetadataExtractor:
         return found
 
     async def _classify_paper(
-        self, title: str, abstract: str, llm_metadata, classification_text: str
+        self,
+        title: str,
+        abstract: str,
+        llm_metadata,
+        classification_text: str,
+        *,
+        front_matter_resolution=None,
     ) -> tuple[str, str, str, float | None, float | None]:
         """Resolve ``(paper_type, oecd_l1, oecd_l2, paper_type_conf, oecd_conf)``.
 
         When the trained multitask classifier is configured
         (``ML_PAPER_CLASSIFIER_MODEL_ID``, set by default), it predicts OECD
-        L1/L2 + paper_type from title+abstract, with a confidence-gated LLM
-        escalation for paper_type ONLY; OECD predictions are never escalated.
-        Per its published model card, the default checkpoint's training
-        supervision is DeepSeek-v4-Flash teacher labels, which changed 16,220
-        OECD L1 labels relative to a matched OpenAlex baseline. With the model
-        id set to null, the LLM validation path runs verbatim and confidences
-        stay ``None``.
+        L1/L2 + paper_type from document context (rich ``doc_context_v2`` for
+        v2 bundles, title+abstract for legacy v1 bundles), with a
+        confidence-gated LLM escalation for paper_type ONLY; OECD predictions
+        are never escalated. With the model id set to null, the LLM validation
+        path runs verbatim and confidences stay ``None``.
         """
         self._paper_type_source = "llm"
         self._classifier_prediction = None
@@ -3964,8 +3972,13 @@ class CoreMetadataExtractor:
             )
             return pt, l1, l2, None, None
 
+        import inspect
+
         from bibr.structure import paper_classifier
-        from bibr.structure.paper_classifier_common import _build_input_text
+        from bibr.structure.paper_classifier_common import (
+            _build_input_text,
+            extract_paper_classification_input,
+        )
 
         degraded_reason: str | None = None
         result = None
@@ -3979,16 +3992,36 @@ class CoreMetadataExtractor:
                 "Skipping trained paper classifier on empty title+abstract; using LLM fallback"
             )
         else:
+            paper_input = extract_paper_classification_input(
+                self.contents,
+                title=title,
+                abstract=abstract,
+                keywords=getattr(llm_metadata, "keywords", None),
+                journal=getattr(llm_metadata, "journal", None),
+                front_matter_resolution=front_matter_resolution,
+            )
+            fn = paper_classifier.classify_paper_async
+            try:
+                params = inspect.signature(fn).parameters
+                accepts_paper_input = "paper_input" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                accepts_paper_input = False
+
             try:
                 if self._explicit_classifier_runtime:
-                    result = await paper_classifier.classify_paper_async(
-                        title,
-                        abstract,
-                        classifier_resources=self._classifier_resources,
-                        settings=self._settings,
-                    )
+                    kwargs: dict[str, object] = {
+                        "classifier_resources": self._classifier_resources,
+                        "settings": self._settings,
+                    }
+                    if accepts_paper_input:
+                        kwargs["paper_input"] = paper_input
+                    result = await fn(title, abstract, **kwargs)
+                elif accepts_paper_input:
+                    result = await fn(title, abstract, paper_input=paper_input)
                 else:
-                    result = await paper_classifier.classify_paper_async(title, abstract)
+                    result = await fn(title, abstract)
             except (ProcessingError, ModelOverrideError):
                 raise
             except Exception as exc:
@@ -4075,6 +4108,13 @@ class CoreMetadataExtractor:
         self._paper_type_source = "classifier"
         paper_type_confidence: float | None = pt_score
         oecd_confidence: float | None = l1_score
+
+        # Optional OECD L1 confidence gate (default 0.0 = disabled); below the
+        # gate, abstain on both domain and subdomain.
+        l1_gate = float(self._settings.ml.paper_classifier_l1_min_confidence)
+        if oecd_l1 and l1_score < l1_gate:
+            oecd_l1 = ""
+            oecd_l2 = ""
 
         # OECD L2 is the most ambiguous head; below the gate, emit null rather
         # than a low-confidence subdomain (no LLM fallback for OECD labels).

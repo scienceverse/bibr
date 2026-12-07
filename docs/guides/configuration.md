@@ -518,7 +518,7 @@ These bundles are published, so a core install needs no configuration (the front
 |---|---|---|
 | Layout | `scienceverse/bibr-layout-onnx` | `2bcb16a6` |
 | Section classifier | `scienceverse/bibr-section-classifier` | `cf7c2d85` |
-| Paper classifier | `scienceverse/bibr-paper-classifier` | `600ef07f` |
+| Paper classifier | `scienceverse/bibr-paper-classifier` | `a1d0b7f2` |
 | Reference parser | `scienceverse/bibr-parser-v7-mmbert-small` | `1045dc08` |
 | Geometry line tagger | `scienceverse/bibr-ref-line-tagger-v1` | `b0effede` |
 | Text reference segmenter | `scienceverse/bibr-ref-text-segmenter-v1` | `3c36a8c8` |
