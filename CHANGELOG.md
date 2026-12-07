@@ -50,6 +50,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reader input and bibr's own exports are unchanged until a reader fills
   them. Consumers treat a missing table as an empty one.
 
+### Changed — text recognition defaults to PaddleOCR-VL-1.8
+
+- The managed vLLM OCR server and the PaddleOCR-VL HTTP default move from
+  PaddleOCR-VL-1.6 to 1.8 (`PaddlePaddle/PaddleOCR-VL-1.8`, pinned; same
+  architecture, prompts and image size). On 90 simulated scans it reads at the
+  same speed as 1.6 and gets 3.5 points more table rows right (JATS v1,
+  in-sample). It sometimes repeats a fragment of a reference entry until the
+  token limit; the fixes below cut or re-read those answers. An HTTP server
+  must now serve the alias `paddle-ocr-vl-1.8`, or set
+  `OCR_PADDLE_SERVED_MODEL=paddle-ocr-vl-1.6` to keep 1.6. Apple Silicon keeps
+  `olragon/PaddleOCR-VL-1.6-8bit`: 1.8 has no MLX build yet.
+
 ### Changed — PP-DocLayoutV4 support follows the released model
 
 - PaddlePaddle released PP-DocLayoutV4 on 3 December 2026 (Apache-2.0,
