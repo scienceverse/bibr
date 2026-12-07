@@ -405,6 +405,8 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         self._created_hint_sections: set[str] = set()
         # Lowercase header → section_id for fast hint section lookup
         self._hint_section_lookup: dict[str, int] = {}
+        # Lowercase hint name → last page a region was filed under that hint.
+        self._hint_section_last_page: dict[str, int] = {}
 
         # Section IDs created by section hints (Abstract, References, etc.)
         # These should not act as parents for heading-created sections.

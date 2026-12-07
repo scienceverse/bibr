@@ -82,6 +82,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     abstract paragraphs (an offline check of the rule). V3 is unchanged. The
     OCR cache key includes the setting.
 
+### Fixed — a body paragraph labelled abstract pages after the abstract
+
+- Every region the layout model labelled abstract was filed under the
+  paper's Abstract section, on any page. PP-DocLayoutV4 labelled a body
+  paragraph on page 3 of a paper whose abstract is on page 1 that way, and
+  the paragraph was appended to the abstract. An abstract region now joins
+  the Abstract section only on the page of its last region or the page after
+  it (an abstract continued over a page break); further on it is read as
+  body text.
+
 ### Fixed — an OCR answer that looped until the generation limit
 
 - An OCR model sometimes stops reading and repeats a fragment until the
