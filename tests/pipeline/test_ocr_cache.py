@@ -1028,11 +1028,11 @@ def test_key_changes_with_the_layout_model_revision():
 
 
 def test_key_changes_with_the_layout_model_id():
-    """PP-DocLayoutV3 → V4 is a checkpoint swap, not only a re-pin."""
+    """PP-DocLayoutV4 → V3 is a checkpoint swap, not only a re-pin."""
     fs = _fs()
     cfg = RunConfig(ocr_backend="glm-llama")
     baseline, other = _settings_pair()
-    other.layout.model_id = "PaddlePaddle/PP-DocLayoutV4_safetensors"
+    other.layout.model_id = "PaddlePaddle/PP-DocLayoutV3_safetensors"
 
     assert ocr_cache._key(fs, cfg, _identity(), baseline) != ocr_cache._key(
         fs, cfg, _identity(), other
