@@ -186,6 +186,7 @@ def _key(
         f"max_render_pixels={layout.max_render_pixels}",
         f"max_render_dimension={layout.max_render_dimension}",
         f"detection_threshold={layout.detection_threshold}",
+        f"v4_text_rescue_threshold={layout.v4_text_rescue_threshold}",
         f"nms_iou_same={layout.nms_iou_same}",
         f"nms_iou_diff={layout.nms_iou_diff}",
         f"large_image_area_landscape={layout.large_image_area_landscape}",
