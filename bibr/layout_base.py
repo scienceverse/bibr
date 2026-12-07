@@ -227,7 +227,12 @@ class BaseLayoutDetector:
         """Open the ONNX bundle; ``self._model`` is the ORT backend."""
         from bibr.layout_onnx import PP_DOCLAYOUT_V4, OnnxLayoutBackend
 
-        backend = OnnxLayoutBackend(bundle_dir, device=device, threshold=self.threshold)
+        backend = OnnxLayoutBackend(
+            bundle_dir,
+            device=device,
+            threshold=self.threshold,
+            rescue_threshold=self._settings.layout.v4_text_rescue_threshold,
+        )
         id2label = backend.manifest.get("id2label")
         if id2label is None and backend.architecture == PP_DOCLAYOUT_V4:
             from bibr.exceptions import ConfigurationError
@@ -430,7 +435,17 @@ class BaseLayoutDetector:
                 )
             ]
             del outputs
-            results = decode_detections_v4(*arrays, orig_sizes[:real_count], self.threshold)
+            logits, pred_boxes, relative_order, successor_order = arrays
+            results = decode_detections_v4(
+                logits,
+                pred_boxes,
+                relative_order,
+                successor_order,
+                orig_sizes[:real_count],
+                self.threshold,
+                rescue_threshold=self._settings.layout.v4_text_rescue_threshold,
+                id2label=self._id2label,
+            )
         else:
             # Post-process only real images — slice model outputs to real_count
             # before HF post-processing to avoid decoding boxes for dummy padding.
@@ -480,6 +495,11 @@ class BaseLayoutDetector:
         raw_boxes = result["boxes"]
         boxes_px = raw_boxes.cpu().numpy() if hasattr(raw_boxes, "cpu") else np.asarray(raw_boxes)
 
+        # PP-DocLayoutV4 rows kept below the threshold (see
+        # bibr.layout_onnx.rescue_uncovered_text).
+        raw_rescued = result.get("rescued")
+        rescued = np.asarray(raw_rescued, dtype=bool) if raw_rescued is not None else None
+
         raw_order = result.get("order_seq")
         if raw_order is not None:
             order_seq = (
@@ -493,7 +513,7 @@ class BaseLayoutDetector:
         valid_order = []  # parallel: model order for each valid row
         for i in range(len(scores)):
             score = float(scores[i])
-            if score < self.threshold:
+            if score < self.threshold and not (rescued is not None and rescued[i]):
                 continue
             label_id = int(labels[i])
             if label_id not in self._id2label:

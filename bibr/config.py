@@ -1437,6 +1437,16 @@ class LayoutOptions(_BibrSettings):
     detection_threshold: float = Field(
         0.3, description="Minimum confidence score for a layout detection to be kept."
     )
+    v4_text_rescue_threshold: float = Field(
+        0.15,
+        ge=0.0,
+        le=1.0,
+        description="PP-DocLayoutV4 only: a text, abstract, paragraph "
+        "title or reference entry detection scoring from this value up to "
+        "LAYOUT_DETECTION_THRESHOLD is kept when no kept region overlaps it. V4 scores the "
+        "opening paragraph of some structured abstracts below the threshold. A value at or "
+        "above LAYOUT_DETECTION_THRESHOLD turns it off.",
+    )
     nms_iou_same: float = Field(
         0.6, description="Non-max-suppression IoU threshold for boxes of the same class."
     )

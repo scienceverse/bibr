@@ -71,6 +71,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - A V4 bundle exported before the release is refused; export it again. On
     the PyTorch runtime a V4 checkpoint needs transformers 5.25 or later, and
     bibr says so instead of running the older preprocessing.
+  - V4 scores the opening paragraph of some structured abstracts far below
+    the 0.3 threshold (0.13 to 0.25 as both text and abstract), and the
+    paragraph was lost where V3 kept it. With V4, a text, abstract, paragraph
+    title or reference entry detection scoring from
+    `LAYOUT_V4_TEXT_RESCUE_THRESHOLD` (0.15) up to the threshold is now kept
+    when it overlaps no kept region by more than a fifth of either box, under
+    its abstract label when that scores 0.15 or more. On 1,971 pages of 120
+    JATS v1 papers (in-sample) this keeps 4 extra regions, 3 of them the lost
+    abstract paragraphs (an offline check of the rule). V3 is unchanged. The
+    OCR cache key includes the
+    setting.
 
 ### Fixed — an OCR answer that looped until the generation limit
 

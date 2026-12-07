@@ -806,6 +806,90 @@ def quad_corners(pred_boxes: np.ndarray) -> np.ndarray:
     return centers + offsets
 
 
+#: Labels a low-scoring PP-DocLayoutV4 detection may be rescued under: text a
+#: reader needs. Figures, tables, formulas and page furniture are not.
+RESCUE_LABELS: frozenset[str] = frozenset(
+    {"abstract", "text", "paragraph_title", "reference_content"}
+)
+
+#: Overlap with any kept box, as a share of either box's area, above which a
+#: low-scoring detection is a duplicate of it and is not rescued.
+RESCUE_MAX_OVERLAP = 0.2
+
+
+def _overlap_shares(box: np.ndarray, others: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Intersection of ``box`` with each of ``others`` as a share of each area."""
+    x1 = np.maximum(box[0], others[:, 0])
+    y1 = np.maximum(box[1], others[:, 1])
+    x2 = np.minimum(box[2], others[:, 2])
+    y2 = np.minimum(box[3], others[:, 3])
+    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+    own = max(float((box[2] - box[0]) * (box[3] - box[1])), 1e-9)
+    theirs = np.maximum((others[:, 2] - others[:, 0]) * (others[:, 3] - others[:, 1]), 1e-9)
+    return inter / own, inter / theirs
+
+
+def rescue_uncovered_text(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    queries: np.ndarray,
+    boxes: np.ndarray,
+    keep: np.ndarray,
+    *,
+    rescue_threshold: float,
+    id2label: dict[int, str],
+) -> np.ndarray:
+    """Rows of one page to keep although they score below the threshold.
+
+    PP-DocLayoutV4 sometimes scores a block of plain text far below the
+    threshold although nothing else covers it: the opening paragraph of a
+    structured abstract ("Background ...") came out at 0.13 to 0.25 as both
+    ``text`` and ``abstract`` on papers where V3 kept it, and the paragraph
+    was lost. A row is rescued when it scores at least ``rescue_threshold``,
+    has a label in :data:`RESCUE_LABELS`, and overlaps no kept box (nor a
+    box rescued before it) by more than :data:`RESCUE_MAX_OVERLAP` of either
+    box's area. One row per query: its ``abstract`` row when that scores at
+    least ``rescue_threshold`` (abstract assembly reads the label), else its
+    best text-like row.
+
+    ``scores``, ``labels`` and ``queries`` are one page's top-*k* rows,
+    ``boxes`` their ``xyxy`` boxes and ``keep`` the rows the threshold kept.
+    Returns a mask over the rows.
+    """
+    rescued = np.zeros(len(scores), dtype=bool)
+    candidates = np.flatnonzero(~keep & (scores >= rescue_threshold))
+    if len(candidates) == 0:
+        return rescued
+    kept_queries = set(queries[keep].tolist())
+    best: dict[int, int] = {}
+    for row in candidates.tolist():
+        label = id2label.get(int(labels[row]))
+        query = int(queries[row])
+        if label not in RESCUE_LABELS or query in kept_queries:
+            continue
+        current = best.get(query)
+        if (
+            current is None
+            or (label == "abstract") > (id2label.get(int(labels[current])) == "abstract")
+            or (
+                (label == "abstract") == (id2label.get(int(labels[current])) == "abstract")
+                and scores[row] > scores[current]
+            )
+        ):
+            best[query] = row
+    taken = [boxes[keep]] if keep.any() else []
+    for row in sorted(best.values(), key=lambda r: -float(scores[r])):
+        box = boxes[row]
+        if taken:
+            others = np.concatenate(taken)
+            own_share, their_share = _overlap_shares(box, others)
+            if (own_share > RESCUE_MAX_OVERLAP).any() or (their_share > RESCUE_MAX_OVERLAP).any():
+                continue
+        rescued[row] = True
+        taken.append(box[None, :])
+    return rescued
+
+
 def decode_detections_v4(
     logits: np.ndarray,
     pred_boxes: np.ndarray,
@@ -813,6 +897,9 @@ def decode_detections_v4(
     successor_order_logits: np.ndarray,
     orig_sizes: list[tuple[int, int]],
     threshold: float,
+    *,
+    rescue_threshold: float | None = None,
+    id2label: dict[int, str] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     """PP-DocLayoutV4 graph outputs → per-image ``{scores, labels, boxes, polygon_points, order_seq}``.
 
@@ -820,15 +907,41 @@ def decode_detections_v4(
     ``boxes`` is the ``xyxy`` rectangle enclosing each quad in original
     pixels, and rows are thresholded and sorted by the decoded reading order.
     A query kept under several labels shares one rank.
+
+    With ``rescue_threshold`` below ``threshold`` (and ``id2label``), the rows
+    :func:`rescue_uncovered_text` picks are kept too and ordered with the
+    rest; the result's ``rescued`` mask marks them.
     """
     scores, labels, queries = _top_detections(logits)
     corners = quad_corners(pred_boxes.astype(np.float32))
+    rescue = (
+        (float(rescue_threshold), id2label)
+        if rescue_threshold is not None and id2label is not None and rescue_threshold < threshold
+        else None
+    )
 
     results: list[dict[str, np.ndarray]] = []
     for b in range(len(orig_sizes)):
         height, width = orig_sizes[b]
         scale = np.asarray([width, height], dtype=np.float32)
         keep = scores[b] >= threshold
+        rescued = np.zeros_like(keep)
+        if rescue is not None:
+            rescue_at, rescue_labels = rescue
+            page_corners = corners[b][queries[b]] * scale
+            page_boxes = np.concatenate(
+                [page_corners.min(axis=-2), page_corners.max(axis=-2)], axis=-1
+            )
+            rescued = rescue_uncovered_text(
+                scores[b],
+                labels[b],
+                queries[b],
+                page_boxes,
+                keep,
+                rescue_threshold=rescue_at,
+                id2label=rescue_labels,
+            )
+            keep = keep | rescued
         b_queries = queries[b][keep]
         b_corners = corners[b][b_queries] * scale
         unique_queries, inverse = np.unique(b_queries, return_inverse=True)
@@ -849,6 +962,7 @@ def decode_detections_v4(
                 ),
                 "polygon_points": sorted_corners,
                 "order_seq": order_seq[sort_idx],
+                "rescued": rescued[keep][sort_idx],
             }
         )
     return results
@@ -871,6 +985,7 @@ class OnnxLayoutBackend:
         *,
         device: str | None = None,
         threshold: float,
+        rescue_threshold: float | None = None,
     ) -> None:
         from bibr.utils.onnx_providers import create_session
 
@@ -898,6 +1013,8 @@ class OnnxLayoutBackend:
             )
         self.float_resize = self.architecture == PP_DOCLAYOUT_V4
         self.threshold = threshold
+        # PP-DocLayoutV4 only: see rescue_uncovered_text.
+        self.rescue_threshold = rescue_threshold
         model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
         self._model_path = model_path
         self._cpu_session = None
@@ -982,7 +1099,20 @@ class OnnxLayoutBackend:
         )
         outputs = self.forward(pixel_values, session=session)
         if self.architecture == PP_DOCLAYOUT_V4:
-            results = decode_detections_v4(*outputs[:4], orig_sizes, self.threshold)
+            id2label = self.manifest.get("id2label")
+            logits, pred_boxes, relative_order, successor_order = outputs[:4]
+            results = decode_detections_v4(
+                logits,
+                pred_boxes,
+                relative_order,
+                successor_order,
+                orig_sizes,
+                self.threshold,
+                rescue_threshold=self.rescue_threshold,
+                id2label=(
+                    {int(k): str(v) for k, v in id2label.items()} if id2label is not None else None
+                ),
+            )
             if len(outputs) > 4:
                 for result, page_geometry in zip(results, outputs[4], strict=True):
                     result[_WARP_PARAMS] = page_geometry

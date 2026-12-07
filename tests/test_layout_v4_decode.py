@@ -287,3 +287,146 @@ def _record() -> None:
 
 if __name__ == "__main__":
     _record()
+
+
+# ---------------------------------------------------------------------------
+# Rescue of uncovered low-scoring text (PP-DocLayoutV4)
+# ---------------------------------------------------------------------------
+
+_ABSTRACT, _IMAGE, _TEXT = 0, 14, 22
+
+
+def _logit(p: float) -> float:
+    return float(np.log(p / (1 - p)))
+
+
+def _quad(x1: float, y1: float, x2: float, y2: float) -> list[float]:
+    """V4 box parameters of an axis-aligned rectangle (normalised page units)."""
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    return [cx, cy, *[v for x, y in corners for v in (x - cx + 0.5, y - cy + 0.5)]]
+
+
+def _rescue_page(rows: dict[int, tuple[dict[int, float], tuple[float, float, float, float]]]):
+    """One page of 10 queries; ``rows`` maps a query to its label scores and box."""
+    queries = 10
+    logits = np.full((1, queries, 25), -9.0, dtype=np.float32)
+    boxes = np.tile(np.asarray(_quad(0.0, 0.0, 0.01, 0.01), np.float32), (1, queries, 1))
+    for query, (label_scores, box) in rows.items():
+        for label, p in label_scores.items():
+            logits[0, query, label] = _logit(p)
+        boxes[0, query] = _quad(*box)
+    return logits, boxes, np.zeros((1, queries, queries), np.float32), _no_edges(queries)[None]
+
+
+def _decode_rescue(rows, rescue_threshold=0.15):
+    logits, boxes, relative, successor = _rescue_page(rows)
+    (result,) = decode_detections_v4(
+        logits,
+        boxes,
+        relative,
+        successor,
+        [(1000, 1000)],
+        0.3,
+        rescue_threshold=rescue_threshold,
+        id2label=_CORRECT_ID2LABEL,
+    )
+    return result
+
+
+def test_an_uncovered_low_scoring_paragraph_is_rescued_as_abstract():
+    # The opening paragraph of a structured abstract, as V4 scored it on a
+    # Psychological Medicine paper: text 0.24, abstract 0.15, nothing else on it.
+    result = _decode_rescue(
+        {
+            0: ({_ABSTRACT: 0.95}, (0.1, 0.4, 0.9, 0.7)),
+            1: ({_TEXT: 0.24, _ABSTRACT: 0.16}, (0.1, 0.2, 0.9, 0.35)),
+        }
+    )
+
+    assert sorted(result["labels"].tolist()) == [_ABSTRACT, _ABSTRACT]
+    assert result["rescued"].tolist().count(True) == 1
+    rescued = int(np.flatnonzero(result["rescued"])[0])
+    np.testing.assert_allclose(result["boxes"][rescued], [100, 200, 900, 350], atol=1e-3)
+    assert result["scores"][rescued] == pytest.approx(0.16, abs=1e-4)
+
+
+def test_a_low_scoring_paragraph_keeps_its_best_text_label_without_an_abstract_score():
+    result = _decode_rescue(
+        {
+            0: ({_TEXT: 0.95}, (0.1, 0.4, 0.9, 0.7)),
+            1: ({_TEXT: 0.18, _ABSTRACT: 0.11}, (0.1, 0.2, 0.9, 0.35)),
+        }
+    )
+
+    assert result["rescued"].tolist().count(True) == 1
+    assert result["labels"][result["rescued"]].tolist() == [_TEXT]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Below the rescue threshold.
+        {1: ({_TEXT: 0.12}, (0.1, 0.2, 0.9, 0.35))},
+        # Not a text-like label.
+        {1: ({_IMAGE: 0.25}, (0.1, 0.2, 0.9, 0.35))},
+        # A duplicate of a kept box: most of it lies inside one.
+        {1: ({_TEXT: 0.25}, (0.15, 0.45, 0.85, 0.65))},
+        # A small box over part of a kept one is not new text either.
+        {1: ({_TEXT: 0.25}, (0.1, 0.65, 0.9, 0.8))},
+    ],
+)
+def test_low_scoring_rows_that_are_not_uncovered_text_stay_out(rows):
+    rows = {0: ({_TEXT: 0.95}, (0.1, 0.4, 0.9, 0.7)), **rows}
+
+    result = _decode_rescue(rows)
+
+    assert not result["rescued"].any()
+    assert result["labels"].tolist() == [_TEXT]
+
+
+def test_two_low_scoring_boxes_on_the_same_text_give_one_region():
+    result = _decode_rescue(
+        {
+            0: ({_TEXT: 0.95}, (0.1, 0.6, 0.9, 0.9)),
+            1: ({_TEXT: 0.25}, (0.1, 0.2, 0.9, 0.35)),
+            2: ({_TEXT: 0.2}, (0.1, 0.21, 0.9, 0.36)),
+        }
+    )
+
+    assert result["rescued"].tolist().count(True) == 1
+    assert result["scores"][result["rescued"]][0] == pytest.approx(0.25, abs=1e-4)
+
+
+def test_no_rescue_without_a_threshold_or_at_the_detection_threshold():
+    rows = {
+        0: ({_TEXT: 0.95}, (0.1, 0.4, 0.9, 0.7)),
+        1: ({_TEXT: 0.24}, (0.1, 0.2, 0.9, 0.35)),
+    }
+
+    for rescue_threshold in (None, 0.3):
+        result = _decode_rescue(rows, rescue_threshold=rescue_threshold)
+        assert result["labels"].tolist() == [_TEXT]
+        assert not result["rescued"].any()
+
+
+def test_postprocess_keeps_a_rescued_row_below_the_threshold():
+    from tests.test_layout_utils import _bare_detector
+
+    det = _bare_detector()
+    result = {
+        "scores": np.array([0.95, 0.16, 0.2]),
+        "labels": np.array([_ABSTRACT, _ABSTRACT, _TEXT]),
+        "boxes": np.array(
+            [[100, 400, 900, 700], [100, 200, 900, 350], [100, 750, 900, 800]], dtype=float
+        ),
+        "order_seq": np.array([1, 0, 2]),
+        "rescued": np.array([False, True, False]),
+    }
+
+    regions = det._postprocess(result, 1000, 1000)
+
+    assert [(r["label"], r["bbox_2d"][1]) for r in regions] == [
+        ("abstract", 200),
+        ("abstract", 400),
+    ]
