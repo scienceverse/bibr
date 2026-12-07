@@ -492,7 +492,7 @@ bibr chew paper.pdf --preset fast-gemini
 ## Local model runtime
 
 bibr runs all of its own models on your machine. Four of them (the
-PP-DocLayoutV3 layout detector, the section classifier, the paper classifier
+PP-DocLayoutV4 layout detector, the section classifier, the paper classifier
 and the encoder+CRF reference parser) have both an ONNX Runtime and a PyTorch
 implementation, and `ML_RUNTIME` picks which one loads; the default reference
 parser ships as an ONNX bundle alone
@@ -516,7 +516,7 @@ These bundles are published, so a core install needs no configuration (the front
 
 | Model | Repo | Pinned revision |
 |---|---|---|
-| Layout | `scienceverse/bibr-layout-onnx` | `2bcb16a6` |
+| Layout | `scienceverse/bibr-layout-onnx` | `4b2f0ed6` |
 | Section classifier | `scienceverse/bibr-section-classifier` | `cf7c2d85` |
 | Paper classifier | `scienceverse/bibr-paper-classifier` | `a1d0b7f2` |
 | Reference parser | `scienceverse/bibr-parser-v7-mmbert-small` | `1045dc08` |

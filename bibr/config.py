@@ -1384,17 +1384,17 @@ class LayoutOptions(_BibrSettings):
 
     model_config = _section("LAYOUT_")
 
-    # The torch checkpoint. PP-DocLayoutV4 (PaddlePaddle/PP-DocLayoutV4_safetensors,
-    # released 2026-12-03) loads through the same Auto classes on transformers
-    # 5.25 or later; switch this, the revision and the ONNX pair below together,
-    # behind an eval gate.
+    # The torch checkpoint: PP-DocLayoutV4 (released 2026-12-03), which loads
+    # through the same Auto classes on transformers 5.25 or later. Keep this,
+    # the revision and the ONNX pair below on the same model. PP-DocLayoutV3 is
+    # PaddlePaddle/PP-DocLayoutV3_safetensors at 97d101e6db2642e162a1d05392d1b0231c91033e.
     model_id: str = Field(
-        "PaddlePaddle/PP-DocLayoutV3_safetensors",
+        "PaddlePaddle/PP-DocLayoutV4_safetensors",
         description="HF Hub repo id (or local directory) of the PP-DocLayout torch checkpoint "
         "(PP-DocLayoutV3 or PP-DocLayoutV4) used when layout runs on torch.",
     )
     model_revision: str = Field(
-        "97d101e6db2642e162a1d05392d1b0231c91033e",
+        "129c3f7aa406953441d56d443ac6883733d69f24",
         description="HF Hub revision (commit SHA or branch) of LAYOUT_MODEL_ID to load. Pinned "
         "so a hub push cannot change layout output; 'main' tracks the repo head.",
     )
@@ -1410,7 +1410,7 @@ class LayoutOptions(_BibrSettings):
         "layout model under onnx/. Null disables the ONNX runtime for layout.",
     )
     onnx_revision: str = Field(
-        "2bcb16a65f5128fd9e61ac6c503204721cf01ce0",
+        "4b2f0ed6ff146a92f59bace402c0666e636d80aa",
         description="HF Hub revision (commit SHA or branch) of LAYOUT_ONNX_MODEL_ID to load. "
         "Pinned to the export whose regions match the torch model exactly; 'main' tracks the head.",
     )

@@ -41,7 +41,7 @@ Checks MIME type, file corruption, and encryption. Refuses unsupported formats (
 
 - DOCX and JATS XML files are parsed natively (python-docx, and a JATS `<article>` parser respectively) to extract headings and text structure, skipping OCR entirely
 - HTML (`.html`/`.htm`) and ePub (`.epub`) files are also parsed natively — `HtmlHandlingStage` (`bibr/pipeline/stages/html.py`), backed by `bibr/input/html_native.py` and `bibr/input/epub_native.py` — skipping OCR the same way as DOCX/JATS
-- PP-DocLayoutV3 detects PDF regions (headings, body text, tables, formulas, figures, and more); regions then flow through native-text inspection and recognition
+- PP-DocLayoutV4 detects PDF regions (headings, body text, tables, formulas, figures, and more); regions then flow through native-text inspection and recognition
 - A fast run that names no OCR route reads PDFs with the text-layer backend and starts no OCR model (see below). Otherwise `OCR_BACKEND=paddle`, the default, selects one Paddle-first OCR runtime transactionally at startup; explicit `paddle-*`, `glm-*`, and cloud backends remain available through `OcrOptions`
 
 **PDF limits.** `PIPELINE_MAX_PAGES` limits the processed page count
@@ -304,7 +304,7 @@ instead of copying them. The superseded
 
 ### OCR selection and evidence
 
-PDF OCR starts with PP-DocLayoutV3 regions. A fast run that names no OCR route
+PDF OCR starts with PP-DocLayoutV4 regions. A fast run that names no OCR route
 reads them from the text layer and starts no OCR runtime. Otherwise
 `OCR_BACKEND=paddle` (the default) selects a
 concrete runtime transactionally at startup: Linux x86_64 tries
@@ -408,7 +408,7 @@ Pipeline orchestrator (`bibr/local/pipeline.py`). Loads models sequentially to f
 |---|---|
 | `bibr/local/cli/` | CLI entry point (`bibr chew`, `bibr batch` and the other subcommands) |
 | `bibr/local/pipeline.py` | `LocalPipeline` orchestrator with memory management |
-| `bibr/local/layout.py` | PP-DocLayoutV3 layout detector |
+| `bibr/local/layout.py` | PP-DocLayoutV4 layout detector |
 | `bibr/local/segmenter.py` | wtpsplit-lite sentence segmenter |
 | `bibr/local/ocr.py`, `bibr/local/vllm_ocr.py`, `bibr/local/mlx_vlm_ocr.py`, `bibr/local/rapid_mlx.py`, `bibr/local/ocr_cloud.py` | OCR backends behind `bibr/ocr/registry.py`: managed `paddle-vllm` / `glm-llama` / `paddle-*-mlx` / `glm-rapid-mlx` servers, `paddle-http` / `glm-http` external servers, and the cloud vision LLMs |
 | `bibr/pipeline/` | The stage pipeline (`stages/`), run context, resources and caches shared by the local and serve entry points |
@@ -458,7 +458,7 @@ generic `500`.
 | `InferenceWorker` | `bibr/serve/worker.py` | Spawns the worker, dispatches descriptors to it, answers its waiters when it dies, and restarts or fail-stops |
 | `UploadStore` / `InferenceDispatchTracker` | `bibr/serve/ingress.py` | Persists bounded uploads, queues opaque descriptors, and cleans files on consumption, cancellation, failure, or shutdown |
 | `BibrPipelineAPI` | `bibr/serve/deployments/pipeline.py` | Main processing orchestrator |
-| `LayoutDetector` | `bibr/serve/deployments/layout.py` | PP-DocLayoutV3 layout detection (GPU/CPU) |
+| `LayoutDetector` | `bibr/serve/deployments/layout.py` | PP-DocLayoutV4 layout detection (GPU/CPU) |
 | `SentenceSegmenter` | `bibr/serve/deployments/segmenter.py` | wtpsplit-lite sentence segmentation (GPU/CPU) |
 
 Exactly one inference worker is pinned in `build_server()`, with no setting to

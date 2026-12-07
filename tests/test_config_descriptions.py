@@ -73,5 +73,5 @@ def test_architecture_input_stage_describes_the_selected_paddle_first_runtime():
     ):
         assert obsolete not in architecture
 
-    assert "PP-DocLayoutV3 detects PDF regions" in architecture
+    assert "PP-DocLayoutV4 detects PDF regions" in architecture
     assert "selected OCR runtime" in architecture

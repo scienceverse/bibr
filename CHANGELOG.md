@@ -50,6 +50,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reader input and bibr's own exports are unchanged until a reader fills
   them. Consumers treat a missing table as an empty one.
 
+### Changed — the layout model is PP-DocLayoutV4
+
+- PDF regions are now detected with PP-DocLayoutV4
+  (`PaddlePaddle/PP-DocLayoutV4_safetensors` at `129c3f7`, Apache-2.0; its ONNX
+  export is in `scienceverse/bibr-layout-onnx`, pinned). It keeps V3's 25
+  region labels. Its layout step is 1.3 times as fast on the CPU and 1.7 times
+  on the GPU, with 2.4 GB less GPU memory; on 120 papers (JATS v1, in-sample)
+  text, paragraphs, links, statistics and references were as good as with V3,
+  and it reads pages turned by a quarter, which V3 does not. The fixes below
+  for its low-scoring abstract paragraphs and for sidebars inside the abstract
+  came out of that comparison.
+- The PyTorch runtime needs transformers 5.25 or later for V4. The `vllm`
+  extra still holds transformers below 5.20, so the serve image now builds the
+  ONNX stack by default; a torch-stack image needs the V3 build args (see the
+  deployment guide). To keep V3 anywhere, set `LAYOUT_ONNX_REVISION` to
+  `2bcb16a65f5128fd9e61ac6c503204721cf01ce0` and `LAYOUT_MODEL_ID` /
+  `LAYOUT_MODEL_REVISION` to `PaddlePaddle/PP-DocLayoutV3_safetensors` /
+  `97d101e6db2642e162a1d05392d1b0231c91033e`.
+
 ### Changed — text recognition defaults to PaddleOCR-VL-1.8
 
 - The managed vLLM OCR server and the PaddleOCR-VL HTTP default move from
@@ -67,9 +86,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - PaddlePaddle released PP-DocLayoutV4 on 3 December 2026 (Apache-2.0,
   `PaddlePaddle/PP-DocLayoutV4_safetensors`). bibr's support for it was written
   against a draft of the transformers code and now follows the released one
-  (transformers 5.25 and later). PP-DocLayoutV3 is still the default; the
-  switch is still a settings change behind an evaluation gate (Model runtime
-  guide, "Layout model generation").
+  (transformers 5.25 and later); see the Model runtime guide, "Layout model
+  generation".
   - Preprocessing: the ONNX runtime resizes the page in float32 and rounds it
     once to the 0–255 grid before rescaling, as the released processor does.
     The draft resized the rescaled image without rounding.

@@ -542,9 +542,14 @@ where `bibr-ocr` cannot run, choose one of two routes:
 - **An OCR server on another host**, set as `OCR_BASE_URL` (see the split
   deployment above).
 
-The image builds on the PyTorch stack by default. `--build-arg ML_STACK=onnx` builds
-it without PyTorch or the `ml` extra: every model, layout included, runs on ONNX
-Runtime, and the image pins `ML_RUNTIME=onnx`. Either stack bakes the front-matter
+The image builds on the ONNX stack by default: no PyTorch and no `ml` extra, every
+model, layout included, runs on ONNX Runtime, and the image pins `ML_RUNTIME=onnx`.
+`--build-arg ML_STACK=torch` builds the PyTorch stack, which can use torch.compile on
+layout, and pins `ML_RUNTIME=torch`. It cannot run the default layout model,
+PP-DocLayoutV4, until the locked transformers reaches 5.25 (the `vllm` extra holds
+it below 5.20), so build it with PP-DocLayoutV3:
+`--build-arg LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
+--build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which fast mode reads titles, authors and abstracts with.
 
 ### Environment variables

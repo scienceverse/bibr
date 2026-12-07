@@ -533,7 +533,7 @@ async def test_dry_run_uncached_repo_without_known_size_still_signals_download(
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "PaddlePaddle/PP-DocLayoutV3_safetensors — will download (size unknown)" in out
+    assert "PaddlePaddle/PP-DocLayoutV4_safetensors — will download (size unknown)" in out
 
 
 async def test_dry_run_ocr_weight_repo_has_approximate_size(tmp_path, capsys, monkeypatch):
