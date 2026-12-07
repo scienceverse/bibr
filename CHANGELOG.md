@@ -82,6 +82,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     abstract paragraphs (an offline check of the rule). V3 is unchanged. The
     OCR cache key includes the setting.
 
+### Fixed — an abstract cut short by the publisher sidebar printed beside it
+
+- PLOS and PeerJ print a sidebar (OPEN ACCESS, Citation, Editor, Received,
+  Funding, Competing interests, Copyright) beside the abstract. When the
+  layout model's reading order puts it between two parts of the abstract,
+  the metadata LLM ended the abstract at the first sidebar row and dropped
+  the rest (PP-DocLayoutV4 did this on 2 of 120 test papers). The text the
+  LLM reads now has those rows after the abstract.
+- A structured abstract's labels (Background, Methods, Results, Conclusions)
+  are counted as the abstract's when each is short. Sidebar statements on
+  the next page filed under the last label made it look long, and the
+  abstract was left in the body; a label's text is now counted on the page
+  it starts on.
+
 ### Fixed — a body paragraph labelled abstract pages after the abstract
 
 - Every region the layout model labelled abstract was filed under the
