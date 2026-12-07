@@ -536,12 +536,14 @@ def test_onnx_runtime_warns_when_layout_model_id_is_not_the_bundle_source(
     )
     monkeypatch.setenv("ML_RUNTIME", "onnx")
     monkeypatch.setenv("LAYOUT_ONNX_MODEL_ID", str(tmp_path))
+    monkeypatch.setenv("LAYOUT_MODEL_ID", "PaddlePaddle/PP-DocLayoutV3_safetensors")
     with caplog.at_level("WARNING", logger="bibr.layout_base"):
         LayoutDetector(device="cpu", settings=GlobalSettings()).unload()
     assert "LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors is not used" in caplog.text
 
+    # The default LAYOUT_MODEL_ID is the V4 checkpoint the bundle names.
     caplog.clear()
-    monkeypatch.setenv("LAYOUT_MODEL_ID", "PaddlePaddle/PP-DocLayoutV4_safetensors")
+    monkeypatch.delenv("LAYOUT_MODEL_ID")
     with caplog.at_level("WARNING", logger="bibr.layout_base"):
         LayoutDetector(device="cpu", settings=GlobalSettings()).unload()
     assert "is not used" not in caplog.text

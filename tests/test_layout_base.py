@@ -178,5 +178,5 @@ def test_init_disables_hf_cache_symlinks_before_transformers_load(monkeypatch):
 
     _Detector()
 
-    assert calls == [("PaddlePaddle/PP-DocLayoutV3_safetensors", "1")]
+    assert calls == [("PaddlePaddle/PP-DocLayoutV4_safetensors", "1")]
     assert hf_constants.HF_HUB_DISABLE_SYMLINKS is True
