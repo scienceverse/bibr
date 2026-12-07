@@ -46,6 +46,7 @@ KEEP_FIRST_COPY_MIN_CHARS = 40
 MIN_COUNTING_REPEATS = 8
 
 _DIGITS_RE = re.compile(r"\d+")
+_DANGLING_LABEL_RE = re.compile(r"[\s,;(\[]*\b(?:doi|pmid|pmcid|url)\s*:\Z", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -160,7 +161,8 @@ def trim_runaway_tail(text: str) -> RunawayTrim | None:
       none.
     * A loop of short fragments (``. A. A. A.``, ``the risk of the risk of``,
       a counting loop) is cut from its first copy on. A token the loop began
-      in is finished (``Salah Elli, M`` + ``. A. A.`` keeps ``M.``).
+      in is finished (``Salah Elli, M`` + ``. A. A.`` keeps ``M.``), and the
+      label of an identifier that went with the loop (``DOI:``) is dropped.
     * A loop of ``KEEP_FIRST_COPY_MIN_CHARS`` or more that holds whitespace
       keeps its first copy.
     """
@@ -181,13 +183,19 @@ def trim_runaway_tail(text: str) -> RunawayTrim | None:
         if not counting and unit_len >= KEEP_FIRST_COPY_MIN_CHARS:
             keep_to = start + unit_len
         # The loop is found from its first repeated character, which can sit
-        # inside a token: finish that token.
+        # inside a token: finish that token. Not when that would take a whole
+        # copy of the unit ("Semantic" + "Object-Based Object-Based …").
         if keep_to > 0 and not text[keep_to - 1].isspace():
-            while keep_to < len(text) and not text[keep_to].isspace():
-                keep_to += 1
+            token_end = keep_to
+            while token_end < len(text) and not text[token_end].isspace():
+                token_end += 1
+            if keep_to > start or token_end - start < len(unit.strip()):
+                keep_to = token_end
     # A separator before the loop ("Bakkam K," + " Ria A, Ria A, …") leads
     # nowhere now.
     content = text[:keep_to].rstrip().rstrip(",;").rstrip()
+    # So does the label of an identifier the loop took ("DOI: https://doi.org/10…").
+    content = _DANGLING_LABEL_RE.sub("", content)
     return RunawayTrim(
         content=content,
         loop_start=start,

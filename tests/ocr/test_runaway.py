@@ -38,11 +38,18 @@ def _looped(before: str, unit: str, copies: int, cut: str = "") -> str:
     [
         # A loop inside one token goes with the token it grew out of.
         ("2000: DOI:http://doi.org/10.1038/s00001", "0", "", "2000:"),
+        # The label of the identifier goes with it.
         (
             "Journal of Physiology 239:331–360. DOI: https://doi.org/10.1111/j.11111.0010.2011",
             ".0010",
             ".00",
-            "Journal of Physiology 239:331–360. DOI:",
+            "Journal of Physiology 239:331–360.",
+        ),
+        (
+            "12:53–63. DOI: https://doi.org/10.1002/j.1400-2075.1795.t003001.xj, PMID: 1200",
+            "1",
+            "",
+            "12:53–63. DOI: https://doi.org/10.1002/j.1400-2075.1795.t003001.xj",
         ),
         ("Cosine Similarity. http://cnl", ".org/cosine", "", "Cosine Similarity."),
         ("d01.org/701507/j.mse.com", "/12.2017", "/12.2", ""),
@@ -62,6 +69,8 @@ def _looped(before: str, unit: str, copies: int, cut: str = "") -> str:
             "25. Ohene S, Akoto L. Factors associated with",
         ),
         ("Jackendoll, R. S. (1996). Semantic ", "Object-Based ", "Object-Based", None),
+        # Glued to the word before it, the first copy still goes.
+        ("Jackendoll, R. S. (1996). Semantic", "Object-Based ", "Object-Based", None),
         (
             "38. Wickham H. Elegant Graphies for Data Analysis.",
             " -",
