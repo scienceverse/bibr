@@ -155,3 +155,48 @@ def test_a_non_english_structured_abstract_keeps_its_labels():
             CanonicalSection.RESULTS,
             CanonicalSection.DISCUSSION,
         ]
+
+
+def test_sidebar_statements_on_the_next_page_do_not_end_the_run():
+    """PLOS: the reading order files the next page's sidebar statements
+    (Data availability, Funding, Competing interests) under the abstract's
+    last-but-one label. Counted on its own page the label is short."""
+    contents = _contents(
+        [
+            ("Abstract", 1),
+            ("Background", 1),
+            ("Method", 1),
+            ("Results", 1),
+            ("Conclusion", 2),
+            ("Introduction", 2),
+            ("Methods", 3),
+        ]
+    )
+    results = _by_header(contents)["Results"]
+    for sentence in contents.sentences:
+        sentence.page_number = 2 if sentence.section_id in {5, 6} else 1
+    for offset in range(7):
+        contents.sentences.append(
+            PaperSentence(
+                text_id=100 + offset,
+                text="Funding: none.",
+                section_id=results.section_id,
+                paragraph_id=results.section_id,
+                page_number=2,
+            )
+        )
+    asyncio.run(_classify_sections(contents, [], True, None))
+    by = _by_header(contents)
+    for header in ("Background", "Method", "Results", "Conclusion"):
+        assert by[header].section_type == CanonicalSection.ABSTRACT, header
+
+
+def test_a_long_label_on_its_own_page_is_still_the_body():
+    contents = _contents(
+        [("Abstract", 1), ("Methods", 1), ("Results", 1), ("Keywords", 1)],
+        sentences_per_section=12,
+    )
+    for sentence in contents.sentences:
+        sentence.page_number = 1
+    asyncio.run(_classify_sections(contents, [], True, None))
+    assert _by_header(contents)["Methods"].section_type == CanonicalSection.METHODS
