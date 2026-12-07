@@ -128,3 +128,75 @@ def test_the_parser_keeps_a_text_layer_formula_as_printed():
     assert formula_text("text_layer") == "y = a + b x (1)"
     # OCR output goes through the LaTeX cleanup, which keeps its line breaks.
     assert formula_text(None) == "y = a +\n   b x (1)"
+
+
+def _parsed_entries(content: str, source: str | None = "text_layer"):
+    from bibr.structure.pdf_parser import PDFParser
+
+    region = {
+        "index": 0,
+        "label": "formula",
+        "native_label": "display_formula",
+        "content": content,
+        "bbox_2d": [100, 100, 900, 160],
+    }
+    if source is not None:
+        region["_formula_source"] = source
+    parser = PDFParser([[region]])
+    parser.parse()
+    return parser._deferred_texts
+
+
+def test_text_layer_results_lines_boxed_as_a_formula_stay_text():
+    """Lines of results the layout model boxed as a display equation were
+    exported as "[equation]", with every word and statistic in them lost."""
+    results = (
+        "Participants in the intervention group reported fewer symptoms at follow-up "
+        "than controls (t(41) = -2.31, p = .02, d = 0.41), and the effect held "
+        "after adjustment (B = -1.20, 95% CI -2.10 to -0.30)."
+    )
+    entries = _parsed_entries(results)
+    assert entries and not any(entry[4] for entry in entries)  # no is_formula entry
+    assert "t(41) = -2.31" in " ".join(entry[0] for entry in entries)
+
+
+def test_text_layer_equation_with_a_where_clause_stays_a_formula():
+    entries = _parsed_entries("y = b0 + b1 x + e, where y is the score (1)")
+    assert [entry[4] for entry in entries] == [True]
+
+
+def test_ocr_results_lines_boxed_as_a_formula_stay_text():
+    ocr = (
+        "$$ p<.001;\\text{three-item scale}:B=-1.22,SE=0.20,t=-6.04, \\text{and the effect "
+        "was not significant for the other item}, B=-0.51, SE=0.14. \\text{However, there was no "
+        "main effect of condition on anxiety}, B=-0.07 $$"
+    )
+    entries = _parsed_entries(ocr, source=None)
+    assert entries and not any(entry[4] for entry in entries)
+    assert "B=-1.22" in " ".join(entry[0] for entry in entries)
+
+
+def test_ocr_equation_with_spelled_out_variables_stays_a_formula():
+    ocr = (
+        "$$ \\mathrm{ICER}=\\frac{\\mathrm{Cost}_{new}-\\mathrm{Cost}_{reference}}"
+        "{\\mathrm{Health}\\ \\mathrm{QALY}_{new}-\\mathrm{Health}\\ \\mathrm{QALY}_{reference}} $$"
+    )
+    assert [entry[4] for entry in _parsed_entries(ocr, source=None)] == [True]
+
+
+def test_ocr_results_line_with_few_words_boxed_as_a_formula_stays_text():
+    """A short line of results (too few words to read as prose) carried three
+    statistics; exported as "[equation]", all of them were lost."""
+    ocr = "$$ p<.001;three-item loneliness:B=-1.22,SE=0.20,t=-6.04, $$"
+    entries = _parsed_entries(ocr, source=None)
+    assert entries and not any(entry[4] for entry in entries)
+    text = " ".join(entry[0] for entry in entries)
+    assert "B=-1.22" in text and "t=-6.04" in text
+
+
+def test_an_equation_that_sets_a_statistic_to_an_expression_stays_a_formula():
+    for ocr in (
+        "$$ t=\\frac{\\bar{x}_{1}-\\bar{x}_{2}}{SE},\\quad SE=\\sqrt{s^{2}/n} $$",
+        "$$ \\hat{y}_{i}=b_{0}+b_{1}x_{i},\\quad i=1,\\dots,n $$",
+    ):
+        assert [entry[4] for entry in _parsed_entries(ocr, source=None)] == [True], ocr

@@ -9,6 +9,7 @@ from bibr.input.consolidate_text import (
     clean_text_content,
     clean_text_content_late,
     fix_ocr_artifacts,
+    flatten_table_html_latex,
     strip_affiliation_markers,
     strip_inline_math,
     strip_markdown_fences,
@@ -563,10 +564,20 @@ class TestLateCleanupScope:
 
     def test_paddle_inline_math_is_flattened_in_full(self):
         """Paddle-OCR-VL writes inline math as ``\\(…\\)``; inside it ``_p``
-        and ``^2`` are LaTeX, as they are inside ``$…$``."""
+        and ``^2`` are LaTeX, as they are inside ``$…$``, and the delimiters
+        are not printed text."""
         text = r"The effect was large, \(\eta_p^2 = .12\), and \(d_z = 0.41\), see age_group."
         assert clean_text_content_late(text) == (
-            r"The effect was large, \(ηp2 = .12\), and \(dz = 0.41\), see age_group."
+            "The effect was large, ηp2 = .12, and dz = 0.41, see age_group."
+        )
+
+    def test_ocr_math_spacing_sizing_and_relations_are_read(self):
+        text = (
+            r"\(\chi^{2}(2)=27.0,\ p\lt .001\), \(p \le .05\), Cohen^{\prime}s \(d\), "
+            r"50\% of \(\left(n=40\right)\), \(\frac{a}{b}\)"
+        )
+        assert clean_text_content_late(text) == (
+            "χ2(2)=27.0, p< .001, p ≤ .05, Cohen's d, 50% of (n=40), a/b"
         )
         assert clean_text_content_late(text, from_ocr=False) == text
 
@@ -623,3 +634,50 @@ def test_late_cleanup_is_linear_on_long_inputs(text, from_ocr):
     start = time.perf_counter()
     clean_text_content_late(f"Seq: {text} end.", from_ocr=from_ocr)
     assert time.perf_counter() - start < 0.5
+
+
+class TestFlattenTableHtmlLatex:
+    def test_cell_maths_reads_as_printed(self):
+        html = (
+            r"<table><tr><td>ME \(\rightarrow\) SA</td><td>4.05\(^{***}\)</td>"
+            r"<td>12.3 \(\pm\) 1.2</td><td>\(\chi^{2}\)</td><td>50\%</td></tr></table>"
+        )
+        assert flatten_table_html_latex(html) == (
+            "<table><tr><td>ME \u2192 SA</td><td>4.05***</td>"
+            "<td>12.3 \u00b1 1.2</td><td>\u03c72</td><td>50%</td></tr></table>"
+        )
+
+    def test_a_relation_cannot_open_a_tag(self):
+        out = flatten_table_html_latex(
+            r"<table><tr><td>\(\lt\) 0.001</td><td>A &amp; B</td></tr></table>"
+        )
+        assert out == "<table><tr><td>&lt; 0.001</td><td>A &amp; B</td></tr></table>"
+
+    def test_table_without_latex_is_unchanged(self):
+        html = "<table><tr><td>$5</td><td>age_group</td><td>A &amp; B</td></tr></table>"
+        assert flatten_table_html_latex(html) is html
+
+
+def test_ocr_table_cell_maths_reaches_the_table_grid() -> None:
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser([])
+    parser._handle_table(
+        r"<table><tr><th>Path</th><th>b</th></tr><tr><td>ME \(\rightarrow\) SA</td><td>0.41 \(\pm\) 0.05</td></tr></table>",
+        page_number=1,
+    )
+    table = parser.tables[0]
+    assert "\\(" not in table.tbl_html
+    assert table.df.values.tolist() == [["ME \u2192 SA", "0.41 \u00b1 0.05"]]
+
+
+def test_a_literal_line_break_in_a_table_cell_reads_as_a_space():
+    html = r"<table><tr><td>flybase.org\nCG3929</td><td>\(\nu\), \(a \neq b\)</td></tr></table>"
+    assert flatten_table_html_latex(html) == (
+        "<table><tr><td>flybase.org CG3929</td><td>\u03bd, a \u2260 b</td></tr></table>"
+    )
+
+
+def test_a_doubled_script_group_in_a_table_cell_flattens():
+    html = r"<table><tr><td>\(0.169^{{***}}(0.052)\)</td></tr></table>"
+    assert flatten_table_html_latex(html) == "<table><tr><td>0.169***(0.052)</td></tr></table>"
