@@ -1008,14 +1008,14 @@ class OcrOptions(_BibrSettings):
         None, description="OCR generation temperature override for the resolved model profile."
     )
     paddle_model: str = Field(
-        "PaddlePaddle/PaddleOCR-VL-1.6", description="PaddleOCR-VL HuggingFace model id."
+        "PaddlePaddle/PaddleOCR-VL-1.8", description="PaddleOCR-VL HuggingFace model id."
     )
     paddle_revision: str = Field(
-        "66317acc4c9fc17bd154591ce650735cd2855f3e",
+        "ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
         description="Pinned revision for the PaddleOCR-VL HuggingFace model.",
     )
     paddle_served_model: str = Field(
-        "paddle-ocr-vl-1.6", description="Served model name expected from Paddle OCR HTTP servers."
+        "paddle-ocr-vl-1.8", description="Served model name expected from Paddle OCR HTTP servers."
     )
     paddle_vllm_port: int = Field(8774, description="Port for the managed Paddle vLLM OCR server.")
     paddle_vllm_startup_timeout: int = Field(

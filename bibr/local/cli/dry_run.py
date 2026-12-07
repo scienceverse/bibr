@@ -28,7 +28,7 @@ from bibr.ocr.profiles import GLM_SERVED_MODEL_ALIAS
 # preview cannot drift from what the run actually asks the server for.
 _OCR_HTTP_DEFAULT_SERVED_NAME = {
     "glm-http": GLM_SERVED_MODEL_ALIAS,
-    "paddle-http": "paddle-ocr-vl-1.6",
+    "paddle-http": "paddle-ocr-vl-1.8",
     "serve-http": GLM_SERVED_MODEL_ALIAS,
 }
 
@@ -80,6 +80,7 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     # Bare repo id — the ":Q8_0" quant suffix is stripped before lookup (see
     # _hf_cache_status's ``bare_repo_id``).
     "THUDM/GLM-OCR": "2.7 GB",
+    "PaddlePaddle/PaddleOCR-VL-1.8": "1.8 GB",
     "PaddlePaddle/PaddleOCR-VL-1.6": "1.8 GB",
     "olragon/PaddleOCR-VL-1.6-8bit": "1.0 GB",
     "mlx-community/GLM-OCR-bf16": "2.7 GB",

@@ -505,7 +505,7 @@ class PaddleHttpOcrClient(BaseHttpOcrClient):
     """HTTP client for external PaddleOCR-VL OpenAI-compatible servers."""
 
     name: ClassVar[str] = "paddle-http"
-    _DEFAULT_MODEL: ClassVar[str] = "paddle-ocr-vl-1.6"
+    _DEFAULT_MODEL: ClassVar[str] = "paddle-ocr-vl-1.8"
     _SERVICE_LABEL: ClassVar[str] = "Paddle OCR"
 
     async def recognize(self, image, prompt: str) -> str:

@@ -216,7 +216,7 @@ Also thanks to the whole [Metacheck](https://www.scienceverse.org/metacheck/) te
 
 We are grateful to the open-source projects that bibr builds on:
 
-- [PaddleOCR-VL-1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6) (PaddlePaddle) — default OCR recognizer
+- [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) (PaddlePaddle) — default OCR recognizer (1.6 on Apple Silicon)
 - [GLM-OCR](https://huggingface.co/zai-org/GLM-OCR) (Z.ai / Tsinghua University) — explicit compatibility backend and fallback
 - [Qwen3.5](https://huggingface.co/Qwen) (Alibaba Qwen) — base of bibr's fine-tuned extraction models
 - [GROBID](https://github.com/kermitt2/grobid) — a major source of inspiration for structured scientific document parsing

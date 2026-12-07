@@ -435,7 +435,7 @@ The normal external-Paddle configuration uses the served alias and profile:
 
 ```bash
 OCR_BACKEND=paddle-http
-OCR_MODEL=paddle-ocr-vl-1.6
+OCR_MODEL=paddle-ocr-vl-1.8
 OCR_PROFILE=paddle
 ```
 

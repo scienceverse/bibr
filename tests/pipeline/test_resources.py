@@ -113,7 +113,7 @@ def test_create_ocr_client_paddle_http_url_keeps_concrete_backend():
         rm._create_ocr_client()
 
     assert mk.call_args[0][0] == "paddle-http"
-    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.6"
+    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.8"
     assert mk.call_args[1]["profile"].name == "paddle"
 
 
@@ -125,7 +125,7 @@ def test_create_ocr_client_paddle_vllm_uses_served_alias_and_paddle_profile():
         rm._create_ocr_client()
 
     assert mk.call_args[0][0] == "paddle-vllm"
-    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.6"
+    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.8"
     assert mk.call_args[1]["model_path"] == "some/source-model"
     assert mk.call_args[1]["profile"].name == "paddle"
 
@@ -444,14 +444,14 @@ async def test_explicit_paddle_vllm_keeps_source_model_but_records_served_alias(
     client.wait_for_server = AsyncMock()
     monkeypatch.setattr(
         "bibr.ocr.registry.resolve_backend_candidates",
-        lambda name, settings, **_: (_candidate("paddle-vllm", "paddle-ocr-vl-1.6", "paddle"),),
+        lambda name, settings, **_: (_candidate("paddle-vllm", "paddle-ocr-vl-1.8", "paddle"),),
     )
     with patch.object(rm, "_create_ocr_client_for", return_value=client) as create:
         await rm.await_ocr()
 
-    assert create.call_args.args[0].model == "paddle-ocr-vl-1.6"
+    assert create.call_args.args[0].model == "paddle-ocr-vl-1.8"
     assert create.call_args.args[0].profile == "glm"
-    assert rm.ocr_runtime_identity.model == "paddle-ocr-vl-1.6"
+    assert rm.ocr_runtime_identity.model == "paddle-ocr-vl-1.8"
     assert rm.ocr_runtime_identity.profile == "glm"
 
 

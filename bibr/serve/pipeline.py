@@ -38,7 +38,7 @@ def serve_ocr_defaults(settings: GlobalSettings) -> tuple[str | None, str | None
     runtime — but ``paddle-http`` still says which *family* of server sits at
     ``OCR_BASE_URL``, as does an explicit ``OCR_PROFILE=paddle``. Then the
     served alias defaults to ``OCR_PADDLE_SERVED_MODEL``
-    (``paddle-ocr-vl-1.6``) and the profile to ``paddle``, instead of the GLM
+    (``paddle-ocr-vl-1.8``) and the profile to ``paddle``, instead of the GLM
     ``glm-ocr`` defaults every other value keeps (vLLM 404s on a wrong alias).
     An explicit ``OCR_MODEL`` / ``OCR_PROFILE`` always wins.
     """

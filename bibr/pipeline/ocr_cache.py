@@ -241,7 +241,7 @@ def _key(
         # every region in the bundle.
         #
         # ``identity.model`` does not cover this. For every served backend it
-        # is the *alias* ("paddle-ocr-vl-1.6"), which is what the vLLM server
+        # is the *alias* ("paddle-ocr-vl-1.8"), which is what the vLLM server
         # is launched with under `--served-model-name` while `--revision` takes
         # the pin below; the alias is unchanged by a re-pin.
         f"layout_model_id={layout.model_id}",
