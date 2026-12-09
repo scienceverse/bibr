@@ -128,18 +128,18 @@ def _extract_valid_orcid(match: re.Match[str]) -> str | None:
 
 
 def _author_family_tokens(family: str | None) -> tuple[str, ...]:
-    """Folded word tokens of a surname (handles multi-word and hyphenated surnames)."""
+    """Folded word tokens of a surname (handles multi-word, hyphenated, and non-Latin surnames)."""
     folded = _fold_letters(family)
     if not folded:
         return ()
-    return tuple(tok for tok in re.split(r"[^a-z0-9]+", folded) if tok)
+    return tuple(tok for tok in re.split(r"[\W_]+", folded) if tok)
 
 
 def _author_given_tokens(given: str | None) -> tuple[str, ...]:
     folded = _fold_letters(given)
     if not folded:
         return ()
-    return tuple(tok for tok in re.split(r"[^a-z0-9]+", folded) if tok)
+    return tuple(tok for tok in re.split(r"[\W_]+", folded) if tok)
 
 
 def _author_initial_keys(author: PaperAuthor) -> set[str]:
@@ -496,7 +496,7 @@ class AuthorOrcidHarvester:
         for author in authors:
             if author.orcid:
                 canonical = canonicalize_orcid(author.orcid)
-                if canonical:
+                if canonical and is_valid_orcid_checksum(canonical):
                     claimed.add(canonical)
 
         attached = self._harvest_from_printed_text(authors, claimed)
@@ -568,17 +568,27 @@ class AuthorOrcidHarvester:
                             )
                             if owner is None:
                                 owner = _match_author_by_initials(prev_ctx, authors)
-                    if owner is None and right_raw and not has_left_name:
-                        owner = _match_author_in_context(right_raw, authors, prefer_rightmost=False)
+                    # Left-of-name ORCID layout ("[iD1] Jane Smith, [iD2] John Doe"):
+                    # when left_clean matched an author who already holds a valid ORCID
+                    # (or had no name at all), check right_raw for an unclaimed author.
+                    if right_raw and (
+                        (owner is None and not has_left_name)
+                        or (owner is not None and _has_valid_orcid(owner))
+                    ):
+                        right_owner = _match_author_in_context(
+                            right_raw, authors, prefer_rightmost=False
+                        )
+                        if right_owner is not None and not _has_valid_orcid(right_owner):
+                            owner = right_owner
 
-                    if owner is not None and not owner.orcid:
+                    if owner is not None and not _has_valid_orcid(owner):
                         owner.orcid = canonical
                         claimed.add(canonical)
                         attached += 1
         return attached
 
     def _harvest_from_uri_links(self, authors: list[PaperAuthor], claimed: set[str]) -> int:
-        if all(author.orcid for author in authors):
+        if all(_has_valid_orcid(author) for author in authors):
             return 0
         raw_links = getattr(self.contents, "pdf_uri_links", None)
         uri_links = raw_links if isinstance(raw_links, (list, tuple)) else ()
@@ -612,13 +622,25 @@ class AuthorOrcidHarvester:
             owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
             if owner is None:
                 owner = _match_author_by_initials(left_clean, authors)
-            if owner is None and right_text and not has_left_name:
-                owner = _match_author_in_context(right_text, authors, prefer_rightmost=False)
-            if owner is not None and not owner.orcid:
+            if right_text and (
+                (owner is None and not has_left_name)
+                or (owner is not None and _has_valid_orcid(owner))
+            ):
+                right_owner = _match_author_in_context(right_text, authors, prefer_rightmost=False)
+                if right_owner is not None and not _has_valid_orcid(right_owner):
+                    owner = right_owner
+            if owner is not None and not _has_valid_orcid(owner):
                 owner.orcid = canonical
                 claimed.add(canonical)
                 attached += 1
         return attached
+
+
+def _has_valid_orcid(author: PaperAuthor) -> bool:
+    if not author.orcid:
+        return False
+    canonical = canonicalize_orcid(author.orcid)
+    return canonical is not None and is_valid_orcid_checksum(canonical)
 
 
 __all__ = [

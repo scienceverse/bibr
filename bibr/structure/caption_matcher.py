@@ -11,9 +11,18 @@ import numpy as np
 from bibr.paper_contents import CaptionAssignment, CaptionCandidate
 from bibr.structure.float_labels import OTHER_FIGURE_WORD, OTHER_TABLE_WORD
 
+_ROMAN_BODY = (
+    r"(?:m{1,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+    r"|(?:cm|cd|d?c{1,3}|d)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+    r"|(?:xc|xl|l?x{1,3}|l)(?:ix|iv|v?i{0,3})"
+    r"|(?:ix|iv|v?i{1,3}|v))"
+)
+
+_VALID_ROMAN_RE = re.compile(rf"^{_ROMAN_BODY}$", re.IGNORECASE)
+
 _NUMBERED_CAPTION_RE = re.compile(
     rf"^(?:fig(?:ure)?\.?|table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})\s+"
-    r"(?P<number>\d+|[ivxlcdm]+)\b",
+    rf"(?P<number>s\d+|\d+|{_ROMAN_BODY})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -21,6 +30,8 @@ _NUMBERED_CAPTION_RE = re.compile(
 def _roman_value(value: str) -> int | None:
     if value.isdigit():
         return int(value)
+    if not _VALID_ROMAN_RE.match(value):
+        return None
     values = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
     total = previous = 0
     for character in reversed(value.casefold()):

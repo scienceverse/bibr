@@ -1412,6 +1412,7 @@ async def _switch_demo_mode(
     pipeline_state["pipeline"] = replacement
     pipeline_state["ocr_backend"] = effective_ocr
     pipeline_state["warm"] = False
+    pipeline_state["loop"] = asyncio.get_running_loop()
 
     try:
         await old_pipeline.aclose()
@@ -1479,6 +1480,10 @@ async def _restore_demo_pipeline(
     def apply() -> str | None:
         vars(settings).clear()
         vars(settings).update(copy.deepcopy(initial["settings"]))
+        if "fields_set" in initial:
+            target = settings._get() if hasattr(settings, "_get") else settings
+            if hasattr(target, "__pydantic_fields_set__"):
+                object.__setattr__(target, "__pydantic_fields_set__", set(initial["fields_set"]))
         return initial["ocr_backend"]
 
     return await _swap_demo_pipeline(
@@ -1504,6 +1509,9 @@ async def _swap_demo_pipeline(
     or ``None`` when no OCR route is chosen (the pipeline then picks one).
     """
     settings_snapshot = copy.deepcopy(vars(settings))
+    fields_set_snapshot = (
+        set(settings.model_fields_set) if hasattr(settings, "model_fields_set") else None
+    )
     try:
         new_ocr = apply()
         new_llm = pipeline_state["llm_backend"] or settings.llm.backend
@@ -1522,6 +1530,10 @@ async def _swap_demo_pipeline(
         # its matching configuration instead of leaving a half-applied preset.
         vars(settings).clear()
         vars(settings).update(settings_snapshot)
+        if fields_set_snapshot is not None:
+            target = settings._get() if hasattr(settings, "_get") else settings
+            if hasattr(target, "__pydantic_fields_set__"):
+                object.__setattr__(target, "__pydantic_fields_set__", fields_set_snapshot)
         raise
 
     old_pipeline = pipeline_state["pipeline"]
@@ -1530,6 +1542,7 @@ async def _swap_demo_pipeline(
     effective_ocr = getattr(replacement, "ocr_backend", None) or new_ocr
     pipeline_state["pipeline"] = replacement
     pipeline_state["ocr_backend"] = effective_ocr
+    pipeline_state["loop"] = asyncio.get_running_loop()
 
     try:
         await old_pipeline.aclose()
@@ -1746,6 +1759,7 @@ def create_local_demo(
                     # What "(current .env)" goes back to after a preset.
                     initial = {
                         "settings": copy.deepcopy(vars(Settings)),
+                        "fields_set": set(Settings.model_fields_set),
                         "ocr_backend": ocr_backend,
                     }
                     preset_dropdown = gr.Dropdown(
@@ -1799,10 +1813,12 @@ def create_local_demo(
                         fn=_switch_preset,
                         inputs=[preset_dropdown],
                         outputs=[status_display],
+                        api_name=False,
                     ).then(
                         fn=lambda: (_summary_now(), _mode_toggle_update(), _notice_update()),
                         outputs=[status_line, mode_toggle, first_run_notice],
                         show_progress="hidden",
+                        api_name=False,
                     )
 
         async def _on_mode_change(selected_mode):

@@ -386,11 +386,32 @@ class TestDepositedTitleMarkup:
 
     @pytest.mark.parametrize("position", [0, 1])
     async def test_a_search_row_that_does_not_parse_costs_only_itself(self, position):
-        malformed = _item(doi="10.1000/malformed", authors=[{"given": None, "family": "Wansink"}])
+        malformed = _item(
+            doi="10.1000/malformed",
+            issued={"date-parts": [["not-a-year"]]},
+        )
         items = [_item()]
         items.insert(position, malformed)
         ref = _ref(authors="Wansink, B., & Sobal, J.")
         assert await _crossref_match(ref, items) == "10.1000/exact"
+
+    async def test_null_given_and_consortium_name_authors_parse_cleanly(self):
+        from bibr.enrich.schemas import CrossrefWorkItem
+
+        raw = _item(
+            doi="10.1000/consortium",
+            authors=[
+                {"given": None, "family": "Wansink"},
+                {"name": "World Health Organization"},
+            ],
+        )
+        parsed = CrossrefWorkItem.from_raw(raw)
+        assert [(a.given, a.family, a.literal) for a in parsed.authors] == [
+            ("", "Wansink", ""),
+            ("", "", "World Health Organization"),
+        ]
+        ref = _ref(authors="Wansink, B., & Sobal, J.")
+        assert await _crossref_match(ref, [raw]) == "10.1000/consortium"
 
     async def test_match_carries_plain_title_and_container(self):
         from bibr.enrich.references import enrich_references

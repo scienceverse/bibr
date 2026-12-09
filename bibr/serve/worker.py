@@ -115,6 +115,9 @@ class InferenceWorker:
         Raises :class:`WorkerStartError` when the setup fails or the process
         exits first; the setup's own traceback is in the worker's log.
         """
+        with self._lock:
+            if self._stopping:
+                return
         ctx = multiprocessing.get_context("spawn")
         request_reader, request_writer = ctx.Pipe(duplex=False)
         response_reader, response_writer = ctx.Pipe(duplex=False)
@@ -139,12 +142,21 @@ class InferenceWorker:
             response_reader.close()
             raise WorkerStartError(f"Inference worker setup failed: {first[1]}")
         with self._lock:
-            self._generation += 1
-            generation = self._generation
-            self._process = process
-            self._requests = request_writer
-            self._ready = True
-            self._died = False
+            if self._stopping:
+                stop_now = True
+                generation = self._generation
+            else:
+                stop_now = False
+                self._generation += 1
+                generation = self._generation
+                self._process = process
+                self._requests = request_writer
+                self._ready = True
+                self._died = False
+        if stop_now:
+            _end_process(process, request_writer)
+            response_reader.close()
+            return
         self._reader = threading.Thread(
             target=self._read_replies,
             args=(response_reader, process, generation),

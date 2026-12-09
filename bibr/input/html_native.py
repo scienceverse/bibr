@@ -520,13 +520,13 @@ def _anchor_offsets(block: Tag | _InlineRun, anchors: list[tuple[Tag, str]]) -> 
             offset = prefix.measure()
             if offset and display:
                 first_inside = next(
-                    (str(s) for s in anchor.descendants if isinstance(s, (NavigableString, CData))),
+                    (str(s) for s in anchor.descendants if type(s) in (NavigableString, CData)),
                     "",
                 )
                 if last.isspace() or first_inside[:1].isspace():
                     offset += 1
             offsets[i] = offset
-        elif isinstance(node, (NavigableString, CData)) and (text := str(node)):
+        elif type(node) in (NavigableString, CData) and (text := str(node)):
             prefix.add(text)
             last = text[-1]
     return offsets
@@ -682,9 +682,20 @@ class HtmlParser:
         self._remove_noise(soup)
         self._metadata = self._parse_metadata(soup)
         self._detected_title = self._metadata.title or self._first_heading_text(soup)
-        heading = soup.find("h1")
-        if heading is not None and self._detected_title and _text(heading) == self._detected_title:
-            self._title_styled = styled_from_soup(heading)
+        if self._detected_title:
+            norm_title = " ".join(self._detected_title.split()).casefold()
+            for heading in soup.find_all("h1"):
+                h_text = " ".join(_text(heading).split()).casefold()
+                if (
+                    h_text
+                    and (
+                        h_text == norm_title
+                        or (len(h_text) >= 12 and (h_text in norm_title or norm_title in h_text))
+                    )
+                    and (styled := styled_from_soup(heading))
+                ):
+                    self._title_styled = styled
+                    break
         if self._detected_title and not self._metadata.title:
             self._metadata.title = self._detected_title
 
@@ -880,6 +891,15 @@ class HtmlParser:
                 out.extend(lookup.get(_normal_meta_key(key), []))
             return out
 
+        def first_group(*keys: str) -> list[str]:
+            """Values from the first populated meta-tag family (avoids doubling
+            authors/keywords when both citation_* and dc.* tags are present)."""
+            for key in keys:
+                vals = lookup.get(_normal_meta_key(key))
+                if vals:
+                    return list(vals)
+            return []
+
         def first(*keys: str) -> str:
             vals = values(*keys)
             return vals[0] if vals else ""
@@ -887,12 +907,18 @@ class HtmlParser:
         title = first("citation_title", "dc.title", "og.title") or _text(soup.find("title"))
         meta.title = title
 
-        doi = first("citation_doi", "dc.identifier", "dc.identifier.doi")
-        match = _DOI_RE.search(doi)
-        meta.doi = (match.group(0) if match else doi).removeprefix("doi:").strip()
+        from bibr.utils.text import normalize_doi
+
+        meta_doi = ""
+        for raw_id in values("citation_doi", "dc.identifier.doi", "dc.identifier"):
+            norm = normalize_doi(raw_id)
+            if norm:
+                meta_doi = norm
+                break
+        meta.doi = meta_doi
 
         meta.abstract = first("citation_abstract", "dc.description", "description")
-        meta.keywords = _split_keywords(values("citation_keywords", "keywords", "dc.subject"))
+        meta.keywords = _split_keywords(first_group("citation_keywords", "keywords", "dc.subject"))
         meta.journal = first("citation_journal_title", "citation_journal_abbrev") or None
         meta.volume = first("citation_volume") or None
         meta.issue = first("citation_issue") or None
@@ -915,7 +941,7 @@ class HtmlParser:
         if not meta.license and license_link is not None:
             meta.license = str(license_link.get("href") or "").strip() or None
 
-        authors = values("citation_author", "dc.creator", "author")
+        authors = first_group("citation_author", "dc.creator", "author")
         meta.authors = []
         for idx, author in enumerate(authors, start=1):
             given, family = _split_person_name(author)
@@ -1099,16 +1125,31 @@ class HtmlParser:
                 tag.nodes if is_run else tag, separate=lambda name: name not in _INLINE_TAGS
             ),
         )
+
+        def _external_href(raw_href: str) -> str:
+            href = raw_href.strip()
+            if not href or href.startswith("#"):
+                return ""
+            low = href.lower()
+            if not (
+                low.startswith("http://")
+                or low.startswith("https://")
+                or low.startswith("ftp://")
+                or low.startswith("doi:")
+            ):
+                return ""
+            return clean_extracted_url(href)
+
         links: list[tuple[Tag, str, str]] = []
         if is_run:
             for node in _iter_block_nodes(tag):
                 if isinstance(node, Tag) and _tag_name(node) == "a" and node.has_attr("href"):
-                    url = clean_extracted_url(str(node.get("href") or ""))
+                    url = _external_href(str(node.get("href") or ""))
                     if url:
                         links.append((node, url, _text(node)))
         else:
             for a in tag.find_all("a", href=True):
-                url = clean_extracted_url(str(a.get("href") or ""))
+                url = _external_href(str(a.get("href") or ""))
                 if url:
                     links.append((a, url, _text(a)))
         if links:

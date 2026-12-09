@@ -769,7 +769,7 @@ class RemoteExecutor:
         if still:
             await asyncio.gather(*still, return_exceptions=True)
         for task in still:
-            on_outcome(tasks.pop(task), _interrupted())
+            on_outcome(tasks.pop(task), self._outcome_of(task))
 
     @staticmethod
     def _outcome_of(task: asyncio.Task[Outcome]) -> Outcome:

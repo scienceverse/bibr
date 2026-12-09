@@ -1126,8 +1126,6 @@ def _infer_bibtype(
     if crossref_type:
         return migrate_bib_type(crossref_type)
 
-    if container:
-        return BibType.JOURNAL_ARTICLE.value
     if isbn:
         return BibType.BOOK.value
     text_lower = bib_text.lower()
@@ -1143,6 +1141,8 @@ def _infer_bibtype(
         "in:" in text_lower and not any(kw in text_lower for kw in ("proceedings", "conference"))
     ):
         return BibType.BOOK_CHAPTER.value
+    if container:
+        return BibType.JOURNAL_ARTICLE.value
     return None
 
 

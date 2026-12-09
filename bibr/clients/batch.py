@@ -115,7 +115,7 @@ class AnthropicBatchAdapter:
 
     def __init__(
         self,
-        model="claude-haiku-4-5",
+        model="claude-haiku-5-5",
         max_tokens=1024,
         *,
         client=None,
@@ -174,7 +174,8 @@ class AnthropicBatchAdapter:
                 )
             import anthropic  # lazy: optional `anthropic` / `batch` extra
 
-            self._client = anthropic.Anthropic(api_key=self._settings.ANTHROPIC_API_KEY)
+            api_key = self._settings.llm.api_key or self._settings.ANTHROPIC_API_KEY
+            self._client = anthropic.Anthropic(api_key=api_key)
         return self._client
 
     @staticmethod
@@ -217,6 +218,12 @@ class AnthropicBatchAdapter:
             result = row.result
             if result.type != "succeeded":
                 err = getattr(result, "error", None)
+                inner = getattr(err, "error", None)
+                if inner is not None and (
+                    getattr(inner, "type", None) is not None
+                    or getattr(inner, "message", None) is not None
+                ):
+                    err = inner
                 out[cid] = BatchError(
                     custom_id=cid,
                     error_type=getattr(err, "type", result.type),

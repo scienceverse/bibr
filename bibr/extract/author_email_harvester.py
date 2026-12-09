@@ -88,7 +88,9 @@ _KNOWN_WRAPPED_TLDS = frozenset(
         "za",
     }
 )
-_PROSE_AMBIGUOUS_TLDS = frozenset({"at", "be", "in", "it", "my", "no", "us"})
+_PROSE_AMBIGUOUS_TLDS = frozenset(
+    {"at", "be", "in", "it", "my", "no", "us", "de", "es", "se", "il"}
+)
 _SPACE_WRAPPED_TLD_RE = re.compile(r"([\w.+-]+@[\w.-]+\.)[ \t]+([a-z]{2,3})(?=$|[\s,;)\]}])")
 _STANDALONE_EMAIL_LINE_RE = re.compile(r"^\s*[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\s*$")
 _NON_CORR_STAR_NOTE_RE = re.compile(
@@ -117,15 +119,27 @@ def _repair_wrapped_emails(text: str) -> str:
         )
 
     def _join_tld(m: re.Match[str]) -> str:
+        prefix = m.group(1)
         tld = m.group(2)
         if tld not in _KNOWN_WRAPPED_TLDS:
+            return m.group(0)
+        # If the prefix before the space already ends with a known country/gTLD
+        # followed by a sentence-ending dot ("foo@uni.fr. il est"), do not glue
+        # the next sentence's first word onto the email address.
+        domain_labels = prefix.split("@", 1)[1].rstrip(".").split(".")
+        if (
+            len(domain_labels) >= 2
+            and domain_labels[-1].lower() in _KNOWN_WRAPPED_TLDS
+            and len(domain_labels[-1]) == 2
+            and tld in _PROSE_AMBIGUOUS_TLDS
+        ):
             return m.group(0)
         if tld in _PROSE_AMBIGUOUS_TLDS:
             after = text[m.end() :]
             # Do not join an English word like ". in our study" unless terminated by punctuation/end.
             if re.match(r"^[ \t]+[a-z]", after):
                 return m.group(0)
-        return f"{m.group(1)}{tld}"
+        return f"{prefix}{tld}"
 
     if ". " in text or ".\t" in text:
         text = _SPACE_WRAPPED_TLD_RE.sub(_join_tld, text)
@@ -165,9 +179,9 @@ _CORRESPONDING_MARKER_RE = re.compile(
     # Taylor & Francis page-1 correspondence footer: "CONTACT Jane Doe jane@uni.edu ..."
     # Kept strictly uppercase and line-anchored so prose ("contact us") never fires.
     r"|(?:^|[\r\n])\s*[\W\d_]*(?-i:CONTACT)\b"
-    # GLM-OCR misread of envelope at line start; the capital stays case-sensitive so
-    # a unit ("10 pg ml-1") is not read as a marker.
-    r"|\b(?i:pg)\s+(?-i:(?=[A-Z]))",
+    # GLM-OCR misread of envelope at line start; line-anchored so biochemical
+    # units in prose ("10 pg IFN-gamma", "5 pg DNA") never match.
+    r"|(?:^|[\r\n])\s*(?i:pg)\s+(?-i:(?=[A-Z]))",
     re.IGNORECASE,
 )
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import platform
-import subprocess
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
@@ -646,28 +646,14 @@ def variants_for(
 
 
 def _nvidia_vram_gb() -> float | None:
-    """Total VRAM of GPU 0 via nvidia-smi, or None if unavailable."""
-    try:
-        result = subprocess.run(  # noqa: S603
-            [  # noqa: S607
-                "nvidia-smi",
-                "--query-gpu=memory.total",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    try:
-        first = result.stdout.strip().splitlines()[0]
-        return float(first) / 1024.0  # MiB -> GiB
-    except (ValueError, IndexError):
-        return None
+    """Total VRAM of CUDA's visible GPU 0 via nvidia-smi, or None if unavailable."""
+    from bibr.ocr.registry import _nvidia_gpu_inventory, _visible_gpu_vram_gb
+
+    return _visible_gpu_vram_gb(
+        _nvidia_gpu_inventory(),
+        os.environ.get("CUDA_VISIBLE_DEVICES"),
+        os.environ.get("CUDA_DEVICE_ORDER"),
+    )
 
 
 def _system_memory_gb() -> float:

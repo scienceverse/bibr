@@ -682,24 +682,30 @@ def _register_readiness_route(server, Settings) -> None:
             state["http_client"] = client
         return client
 
+    def _has_redis_cache_url() -> bool:
+        url = (Settings.redis.url or "").strip().lower()
+        return bool(Settings.cache.enabled and url.startswith(("redis://", "rediss://", "unix://")))
+
     async def _get_cache():
-        if "cache_inited" in state:
-            return state.get("cache")
-        state["cache_inited"] = True
+        if not _has_redis_cache_url():
+            return None
+        cached_client = state.get("cache")
+        if cached_client is not None:
+            return cached_client
         try:
             from bibr.cache import ResponseCache
+        except ImportError:
+            return None
 
-            if Settings.cache.enabled and Settings.redis.url:
-                state["cache"] = ResponseCache(
-                    redis_url=Settings.redis.url,
-                    ttl_seconds=Settings.cache.ttl_seconds,
-                    connect_timeout=Settings.redis.connect_timeout_seconds,
-                    socket_timeout=Settings.redis.socket_timeout_seconds,
-                    prefix=f"bibr:{Settings.cache.version}",
-                )
-        except Exception as e:
-            logger.warning("Readiness cache init failed: %s", e)
-        return state.get("cache")
+        client = ResponseCache(
+            redis_url=Settings.redis.url,
+            ttl_seconds=Settings.cache.ttl_seconds,
+            connect_timeout=Settings.redis.connect_timeout_seconds,
+            socket_timeout=Settings.redis.socket_timeout_seconds,
+            prefix=f"bibr:{Settings.cache.version}",
+        )
+        state["cache"] = client
+        return client
 
     async def _probe_services() -> tuple[dict[str, str], list[bool]]:
         """Check OCR, Redis and the job store concurrently."""
@@ -750,10 +756,12 @@ def _register_readiness_route(server, Settings) -> None:
             return "unreachable", False
 
     async def _probe_redis_result() -> tuple[str, bool] | None:
-        cache = await _get_cache()
-        if cache is None:
+        if not _has_redis_cache_url():
             return None
         try:
+            cache = await _get_cache()
+            if cache is None:
+                return None
             # Bound the ping so an unresponsive (vs unreachable) Redis
             # can't hang the readiness probe indefinitely.
             await asyncio.wait_for(cache._redis.ping(), timeout=3.0)
@@ -831,9 +839,14 @@ def _register_readiness_route(server, Settings) -> None:
         classifier_status, classifier_ok = classifier_check
 
         # A fresh dict (the probe round is shared), in the usual order: ocr,
-        # classifiers, then the stores.
+        # classifiers, then the stores. If the managed inference worker is
+        # restarting or dead, fail closed so load balancers stop routing here.
         checks = {"ocr": service_checks["ocr"], "classifiers": classifier_status, **service_checks}
-        all_ok = classifier_ok and all(service_results)
+        worker = getattr(server, "worker", None)
+        worker_ok = True if worker is None else bool(worker.ready)
+        if not worker_ok:
+            checks["worker"] = "not_ready"
+        all_ok = worker_ok and classifier_ok and all(service_results)
         status = "ready" if all_ok else "not_ready"
         return Response(
             content=json.dumps(
@@ -848,6 +861,20 @@ def _register_readiness_route(server, Settings) -> None:
             media_type="application/json",
             status_code=200 if all_ok else 503,
         )
+
+    async def _close_readiness_resources() -> None:
+        client = state.pop("http_client", None)
+        if isinstance(client, httpx.AsyncClient) and not client.is_closed:
+            await client.aclose()
+        cache = state.pop("cache", None)
+        if cache is not None:
+            close = getattr(cache, "close", None)
+            if callable(close):
+                res = close()
+                if asyncio.iscoroutine(res):
+                    await res
+
+    _compose_lifespan_cleanup(app, _close_readiness_resources)
 
 
 #: The import names the ``serve`` extra provides, and the packages they come from.

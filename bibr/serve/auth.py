@@ -123,10 +123,18 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 def _keyless_host(value: str, *, origin: bool = False) -> bool:
     """Whether a ``Host`` header (``host[:port]``) or an http(s) ``Origin``
     names one of :data:`KEYLESS_HOSTS`."""
+    if not value or any(ch in value for ch in ("@", "?", "#")) or any(ch.isspace() for ch in value):
+        return False
+    if not origin and "/" in value:
+        return False
     try:
         parts = urlsplit(value if origin else f"//{value}")
         host = parts.hostname
     except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    if parts.path or parts.query or parts.fragment:
         return False
     if origin and parts.scheme not in ("http", "https"):
         return False

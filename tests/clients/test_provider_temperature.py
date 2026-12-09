@@ -22,6 +22,11 @@ def _settings(**llm):
         # The provider default, Haiku 5.5, rejects every sampling parameter;
         # these tests need a Claude model that takes them.
         llm.setdefault("model", "claude-haiku-4-5")
+    elif llm.get("provider") == "openai" and not llm.get("base_url"):
+        # The provider default, gpt-5-nano, is a reasoning model that rejects
+        # explicit temperature on the real OpenAI API; these tests need a
+        # sampling-capable OpenAI model.
+        llm.setdefault("model", "gpt-4o-mini")
     return GlobalSettings(llm=llm)
 
 

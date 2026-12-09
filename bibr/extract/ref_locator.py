@@ -357,7 +357,7 @@ class RefLocator:
         # sections — expanding to full sections can pull in reference text
         # whose DOIs then get mistakenly used as the paper's own DOI.
         text = self.sentences_df["text"]
-        rescue_mask = text.str.contains("orcid.org", na=False)
+        rescue_mask = text.str.contains("orcid.org", case=False, na=False)
 
         # 2b. Front-matter affiliation/ORCID footnotes that the page-flattened
         # stream pushes BELOW the cutoff (De Gruyter house style): page-1 rows
@@ -1135,7 +1135,7 @@ class RefLocator:
                 header_to_type[section.header] = section.section_type or CanonicalSection.UNKNOWN
 
         if "section_name" not in self.sentences_df.columns:
-            raise ValueError("No section_name column in sentences_df")
+            return self.sentences_df.iloc[0:0].copy()
         sections = self.sentences_df["section_name"].dropna().unique()
 
         for section_name in reversed(sections):
@@ -1149,7 +1149,6 @@ class RefLocator:
                 )
                 return ref_df
 
-        raise ValueError(
-            "No reference section found (layout hints indicate references "
-            "but no UNKNOWN sections available for fallback)."
-        )
+        # Return empty so subsequent fallbacks (run-in headings, reference
+        # tables, misread headings) still get a chance to run.
+        return self.sentences_df.iloc[0:0].copy()

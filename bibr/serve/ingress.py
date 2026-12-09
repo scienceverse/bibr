@@ -510,6 +510,30 @@ class BodySizeLimit:
         from fastapi import HTTPException
 
         max_size = self.max_size
+        # Fast-reject declared oversized requests before FastAPI/Starlette
+        # begins spooling bytes to disk; streaming checks below still enforce
+        # the cap on chunked or lying Content-Length bodies.
+        for header_name, header_val in scope.get("headers", ()):
+            if header_name.lower() == b"content-length":
+                try:
+                    declared = int(header_val.decode("ascii").strip())
+                except (UnicodeDecodeError, ValueError):
+                    break
+                if declared > max_size:
+                    body = b'{"detail":"Payload too large"}'
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 413,
+                            "headers": [
+                                (b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode("ascii")),
+                            ],
+                        }
+                    )
+                    await send({"type": "http.response.body", "body": body})
+                    return
+                break
         total = 0
 
         async def limited_receive():
@@ -564,6 +588,10 @@ class InferenceDispatchTracker:
             self._owned_uploads.pop(done_task, None)
             if release_inflight is not None:
                 release_inflight()
+            if not done_task.cancelled():
+                # Consume any exception so early client disconnects do not log
+                # "Task exception was never retrieved".
+                done_task.exception()
 
         task.add_done_callback(_release_ownership)
         if request_state is not None:

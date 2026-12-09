@@ -77,12 +77,16 @@ def clean_extracted_url(url: str) -> str:
 
 # DOI URL prefixes to strip (order matters — longest first)
 _DOI_URL_PREFIXES = (
+    "https://www.doi.org/",
+    "http://www.doi.org/",
     "https://doi.org/",
     "http://doi.org/",
     "https://dx.doi.org/",
     "http://dx.doi.org/",
     "://doi.org/",
+    "www.doi.org/",
     "doi.org/",
+    "urn:doi:",
     "doi:",
 )
 
@@ -175,6 +179,26 @@ _DOI_SUPPLEMENT_PATH_RE = re.compile(r"/-/DC(?:Supplemental|\d+)\b.*$", re.IGNOR
 _DOI_URL_QUERY_RE = re.compile(r"\?[A-Za-z_][\w.%-]*(?:=|%3D).*$", re.DOTALL)
 
 
+def _strip_doi_trailing_junk(value: str) -> str:
+    """Trim trailing prose punctuation while keeping balanced closing brackets
+    (e.g. ``10.1000/foo(bar)`` stays intact, ``(10.1000/foo)`` loses ``)``)."""
+    pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
+    end = len(value)
+    while end > 0:
+        last = value[end - 1]
+        if last in ".,;:":
+            end -= 1
+        elif last in pairs:
+            opener = pairs[last]
+            if value.count(last, 0, end) > value.count(opener, 0, end):
+                end -= 1
+            else:
+                break
+        else:
+            break
+    return value[:end]
+
+
 def normalize_doi(doi: str | None) -> str | None:
     """Normalize a DOI string to its bare form (e.g. ``10.1016/j.foo.2024``).
 
@@ -188,17 +212,17 @@ def normalize_doi(doi: str | None) -> str | None:
     if not doi or not isinstance(doi, str):
         return None
 
-    cleaned = doi.strip()
+    cleaned = doi.strip().translate(DOI_HYPHENS)
 
     # Strip known URL prefixes (case-insensitive)
     lower = cleaned.lower()
     for prefix in _DOI_URL_PREFIXES:
         if lower.startswith(prefix):
-            cleaned = cleaned[len(prefix) :]
+            cleaned = cleaned[len(prefix) :].strip()
             break
 
-    # Strip trailing punctuation
-    cleaned = _DOI_TRAILING_JUNK_RE.sub("", cleaned)
+    # Strip trailing punctuation (balance-aware for closing brackets)
+    cleaned = _strip_doi_trailing_junk(cleaned)
 
     # Strip embedded URL suffixes (OCR often concatenates the next URL on the page
     # directly onto the DOI, e.g. "10.1177/0956797618796480www.example.org/PS").
@@ -218,7 +242,7 @@ def normalize_doi(doi: str | None) -> str | None:
     cleaned = _DOI_URL_QUERY_RE.sub("", cleaned)
 
     # Strip trailing punctuation again (embedded URL removal may expose new junk)
-    cleaned = _DOI_TRAILING_JUNK_RE.sub("", cleaned)
+    cleaned = _strip_doi_trailing_junk(cleaned)
 
     # Collapse repeated slashes (OCR artifact: "10.1037//0096..." → "10.1037/0096...").
     # Done after URL stripping so "https://" etc. aren't accidentally normalized first.

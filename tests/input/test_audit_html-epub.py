@@ -90,14 +90,14 @@ def _reference_offset(block: Tag, anchor: Tag, display: str) -> int:
     for node in block.descendants:
         if node is anchor:
             break
-        if isinstance(node, (NavigableString, CData)):
+        if type(node) in (NavigableString, CData):
             parts.append(str(node))
     pre_raw = "".join(parts)
     pre = collapse_ws(pre_raw)
     if not pre or not display:
         return len(pre)
     first_inside = next(
-        (str(s) for s in anchor.descendants if isinstance(s, (NavigableString, CData))),
+        (str(s) for s in anchor.descendants if type(s) in (NavigableString, CData)),
         "",
     )
     return len(pre) + (1 if pre_raw[-1:].isspace() or first_inside[:1].isspace() else 0)

@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 # Prefixes, so pinned point releases (``…-001``) inherit their family's rules.
 # Verified against the live API 2026-07-25.
 _NO_THINKING_DISABLE: tuple[str, ...] = (
+    "gemini-2.5-pro",
+    "gemini-3-pro",
+    "gemini-3.1-pro",
     "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
     "gemini-flash-latest",
@@ -39,6 +42,7 @@ _NO_THINKING_DISABLE: tuple[str, ...] = (
 )
 _MIN_THINKING_BUDGET: dict[str, int] = {
     "gemini-2.5-flash-lite": 512,
+    "gemini-2.5-pro": 128,
 }
 
 

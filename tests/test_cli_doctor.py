@@ -958,9 +958,7 @@ def test_doctor_pings_openai_with_max_completion_tokens(monkeypatch):
     lines, _code, fake = _run_doctor_lines(monkeypatch)
 
     assert "✓ LLM connection OK" in lines
-    assert fake.requests == [
-        {"temperature": 0.0, "max_completion_tokens": 4096, "reasoning_effort": "minimal"}
-    ]
+    assert fake.requests == [{"max_completion_tokens": 4096, "reasoning_effort": "minimal"}]
 
 
 def test_doctor_accepts_llm_api_key_for_google(monkeypatch):

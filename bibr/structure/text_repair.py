@@ -57,9 +57,16 @@ _COMPACT_ALIAS_DISPLAY: dict[str, str] = _compact_alias_display(CANONICAL_SECTIO
 _ALIAS_LOWER_SET: set[str] = {
     alias.lower() for aliases in CANONICAL_SECTION_ALIASES.values() for alias in aliases
 }
+# Match compact study/experiment labels like "Study1", "Experiment2a", "Study A",
+# "Exp. 1", while NOT splitting ordinary plural/abbreviated words ("Experiments",
+# "Experiments and Results", "Expt. 1").
 _COMPACT_STUDY_MARKER_RE = re.compile(
-    r"^\s*(?P<label>study|experiment|exp\.?)\s*"
-    r"(?P<token>\d+[a-z]?|[ivxl]+|[a-z])"
+    r"^\s*(?P<label>study|experiment|exp\.?)"
+    r"(?:"
+    r"\s*(?P<num_token>\d+[a-z]?)"
+    r"|\s+(?P<spaced_token>[ivxl]+|[a-z])"
+    r"|(?P<upper_token>(?-i:[A-Z]))"
+    r")"
     r"(?P<rest>$|[\s:.\-–—].*)",
     re.IGNORECASE,
 )
@@ -94,12 +101,13 @@ def _repair_study_marker_spacing(text: str) -> str:
     m = _COMPACT_STUDY_MARKER_RE.match(text)
     if m is None:
         return text
+    token = m.group("num_token") or m.group("spaced_token") or m.group("upper_token") or ""
     label = m.group("label")
     if label.lower().startswith("exp."):
         label_display = "Exp."
     else:
         label_display = label.capitalize()
-    return f"{label_display} {m.group('token')}{m.group('rest')}".strip()
+    return f"{label_display} {token}{m.group('rest')}".strip()
 
 
 def repair_heading_artifacts(text: str) -> str:

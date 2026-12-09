@@ -319,7 +319,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
         Path(cache_dir) / f"models--{bare_repo_id.replace('/', '--')}" if cache_dir else None
     )
     try:
-        cache_info = scan_cache_dir(cache_dir=cache_dir) if cache_dir else scan_cache_dir()
+        cache_info = scan_cache_dir(cache_dir=_hf_cache_root(cache_dir))
         cached_ids = {repo.repo_id for repo in cache_info.repos}
     except Exception:  # noqa: BLE001 — a broken/unreadable cache dir shouldn't crash the preview
         if cache_model_dir is not None and cache_model_dir.exists():
@@ -454,6 +454,10 @@ def _dry_run_model_specs(
     if not config.no_llm and parse_strategy != "off":
         if seg_strategy == "geom":
             specs.append(("ref segmenter (geom)", Settings.REF_GEOM_SEG_MODEL_ID))
+            if Settings.REF_GEOM_TAGGER_MODEL_ID:
+                specs.append(
+                    ("ref tagger (geom)", _hub_or_local(Settings.REF_GEOM_TAGGER_MODEL_ID))
+                )
         elif seg_strategy == "crf" and Settings.REF_TEXT_SEG_MODEL_ID:
             specs.append(("ref segmenter (text)", _hub_or_local(Settings.REF_TEXT_SEG_MODEL_ID)))
         elif seg_strategy == "crf":
@@ -679,7 +683,7 @@ def _print_dry_run_plan(
     downloads: list[str] = []
     for label, repo_id in specs:
         status = _hf_cache_status(repo_id, llm_backend=config.llm_backend)
-        if status in ("cached", "available locally"):
+        if status.startswith("cached") or status == "available locally":
             mark = f"[green]{ui.OK}[/green]"
         elif status.startswith("will download"):
             mark = "[yellow]↓[/yellow]"
@@ -785,4 +789,27 @@ def _dry_run_blockers(config, files: list, missing_count: int) -> list[str]:
         ocr_reason = _preflight_ocr_runtime(config)
         if ocr_reason is not None:
             blockers.append(ocr_reason)
+    from bibr.config import Settings, snapshot_settings
+    from bibr.utils.model_overrides import check_model_overrides
+
+    try:
+        ov_settings = snapshot_settings(Settings)
+        if getattr(config, "mode", "full") == "fast" and not getattr(config, "no_llm", False):
+            from bibr.run_mode import fast_settings
+
+            ov_settings = fast_settings(ov_settings)
+        if getattr(config, "refs", None):
+            ov_settings.REF_PARSE_STRATEGY = config.refs
+        if getattr(config, "ref_seg", None):
+            ov_settings.REF_SEG_STRATEGY = config.ref_seg
+        ov_problems, _ = check_model_overrides(
+            ov_settings,
+            load=False,
+            memory_mode=getattr(config, "memory_mode", None),
+            no_llm=getattr(config, "no_llm", False) is True,
+        )
+        if ov_problems:
+            blockers.append("Model override problem: " + "; ".join(ov_problems))
+    except Exception as exc:  # noqa: BLE001 - dry-run reports, never crashes
+        blockers.append(f"Model override problem: {exc}")
     return blockers
