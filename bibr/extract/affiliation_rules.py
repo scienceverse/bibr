@@ -79,13 +79,21 @@ _REGIONS = frozenset(
      "west virginia", "western australia", "wisconsin", "wyoming"}
 )  # fmt: skip
 
+# Short country codes that are common lowercase words ("us", "can") or
+# ambiguous unless printed in uppercase (e.g. "US", "UK", "CAN", "NZ", "UAE").
+_UPPER_ONLY_COUNTRIES = frozenset({"us", "uk", "nz", "uae", "can"})
+# Regions that also name major cities of the same name and may legitimately
+# stand alone as a city ("New York", "Washington", "Quebec").
+_CITY_STATES = frozenset({"new york", "washington", "district of columbia", "quebec", "québec"})
+_NON_CITY_REGIONS = _REGIONS - _CITY_STATES
+
 # Where "Georgia" closing an address is the country, not the US state.
 _GEORGIAN_CITIES = frozenset({"tbilisi", "batumi", "kutaisi", "rustavi", "telavi", "zugdidi"})
 
 _UNI = re.compile(
     r"\b(?:universit\w*|univ\.|universidad\w*|universidade|università|universita|université|"
     r"universite|universiteit|universitat|uniklinik\w*|hochschule|polytechnic|politecnico|"
-    r"politécnica|eth|epfl|mit)\b",
+    r"politécnica)\b|(?-i:\b(?:ETH|EPFL|MIT)\b)",
     re.I,
 )
 _ORG = re.compile(
@@ -153,7 +161,12 @@ _RUNNING_HEAD = re.compile(r"\s+(?:[A-Z][\w&]*\s+){1,5}(?:19|20)\d\d,?\s+Vol\..*
 _CUT_TAIL = re.compile(
     r"[.;]?\s*(?:correspondence|corresponding author|e-?mails?|tel\.?|phone|fax)\b.*$", re.I
 )
-_SENTENCE_STOP = re.compile(r"(?<=[a-zà-ÿ]{3})\.\s+(?=[A-Z])")
+# Avoid splitting common institutional abbreviations ("Univ. Tokyo", "Dept. Biology").
+_SENTENCE_STOP = re.compile(
+    r"(?<!\bUniv)(?<!\bDept)(?<!\bInst)(?<!\bHosp)(?<!\bNatl)(?<!\bTech)(?<!\bColl)"
+    r"(?<!\bAcad)(?<!\bProf)(?<!\bRes)(?<!\bMed)(?<!\bSci)(?<!\bDiv)(?<!\bFac)"
+    r"(?<!\bLab)(?<!\bSch)(?<!\bCtr)(?<=[a-zà-ÿ]{3})\.\s+(?=[A-Z])"
+)
 _STATE_SUFFIX = re.compile(r"^(.*?)\s+[A-Z]{2}$")  # "Cambridge MA"
 _STATE_IN_BRACKETS = re.compile(r"\s*\([A-Z]{2}\)$")  # "Rio de Janeiro (RJ)"
 _HOUSE_NUMBER = re.compile(r"^\d{1,4}\s+[A-Z]")
@@ -200,15 +213,17 @@ def parse_affiliation(text: str) -> AffiliationParts:
     if universities:
         # Anchored on the university: the places after it are the city, then regions.
         idx = universities[-1]
-        places = [x for x in segs[idx + 1 :] if _placeish(x)]
+        places = [x for x in segs[idx + 1 :] if _placeish(x) and x.lower() not in _NON_CITY_REGIONS]
         if places:
             out["city"] = places[0]
         before, after = segs[:idx], [x for x in segs[idx + 1 :] if not _placeish(x)]
     else:
-        # No university: the last place is the city ("Public Health England, London").
+        # No university: strip trailing state/province regions before picking the city.
+        while len(segs) >= 2 and segs[-1].lower() in _NON_CITY_REGIONS:
+            segs = segs[:-1]
         while len(segs) >= 3 and segs[-1].lower() in _REGIONS and _placeish(segs[-2]):
             segs = segs[:-1]
-        if len(segs) >= 2 and _placeish(segs[-1]):
+        if len(segs) >= 2 and _placeish(segs[-1]) and segs[-1].lower() not in _NON_CITY_REGIONS:
             out["city"] = segs[-1]
             segs = segs[:-1]
         plain = [i for i, x in enumerate(segs) if not _DEPT_START.match(x)]
@@ -263,7 +278,11 @@ def _merge_split_names(segs: list[str]) -> list[str]:
 
 def _is_country(seg: str) -> bool:
     # "Taiwan (Republic of China)" is Taiwan.
-    return re.sub(r"\s*\([^()]*\)$", "", seg.lower()).strip(" .") in _COUNTRIES
+    cleaned = re.sub(r"\s*\([^()]*\)$", "", seg).strip(" .")
+    low = cleaned.lower()
+    if low in _UPPER_ONLY_COUNTRIES:
+        return cleaned.isupper()
+    return low in _COUNTRIES
 
 
 def _placeish(seg: str) -> bool:
@@ -291,7 +310,7 @@ def _take_country(segs: list[str], out: AffiliationParts) -> list[str]:
         return segs[:-1]
     words = last.split()
     for k in (3, 2, 1):
-        if len(words) > k and " ".join(words[-k:]).lower().strip(".") in _COUNTRIES:
+        if len(words) > k and _is_country(" ".join(words[-k:])):
             rest = " ".join(words[:-k])
             if not _names_org(rest):
                 out["country"] = " ".join(words[-k:])

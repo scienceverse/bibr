@@ -35,7 +35,12 @@ from typing import Any
 # needs. cli.py is a light import (argparse/json/stdlib + a couple of lazy
 # in-function imports), so importing it here doesn't pull in heavy deps.
 from bibr.local.cli import _format_validation_line
-from bibr.local.cli.process import processing_notes, validation_issues, validation_subject
+from bibr.local.cli.process import (
+    _ROUTINE_NOTES,
+    processing_notes,
+    validation_issues,
+    validation_subject,
+)
 from bibr.validation import payload_validation
 
 
@@ -240,7 +245,12 @@ def _processing_note_lines(data: dict) -> list[str]:
     notes = processing_notes(data)
     if not notes:
         return ["  none"]
-    return [f"  · {note.get('message') or '?'}  [{note.get('code') or '?'}]" for note in notes]
+    lines: list[str] = []
+    for note in notes:
+        code = note.get("code")
+        tag = "  (routine)" if code in _ROUTINE_NOTES else ""
+        lines.append(f"  · {note.get('message') or '?'}  [{code or '?'}]{tag}")
+    return lines
 
 
 def _print_report(console, data: dict, source: str) -> None:

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import re
 from collections.abc import Iterable
 
@@ -232,22 +233,31 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
             near_size_change[lo:hi] = b"\x01" * (hi - lo)
             prev_size = cur_size
 
+    angles: dict[int, float] = {}
+
+    def angle_of(index: int) -> float:
+        found = angles.get(index)
+        if found is None:
+            found = angles[index] = float(raw.FPDFText_GetCharAngle(handle, index))
+        return found
+
     out: dict[tuple[float, float], int] = {}
     for index, (cx, cy, style, _size, _char, _right, _alnum) in enumerate(glyphs):
         if near_size_change[index]:
-            style |= _script_style(glyphs, index, origin)
+            style |= _script_style(glyphs, index, origin, angle_of)
         if style:
             out[_key(cx, cy)] = style
     return out
 
 
-def _script_style(glyphs, index: int, origin) -> int:
+def _script_style(glyphs, index: int, origin, angle_of=None) -> int:
     """SUP or SUB when the glyph at *index* is a script beside a full-size glyph, else 0.
 
     A glyph is compared with the nearest glyph of another size within
     :data:`_SCRIPT_REACH` glyphs, before it and then after it, skipping
     glyphs of its own size (the rest of a script run such as "12") and
-    punctuation.
+    punctuation. Projects onto each host glyph's baseline and perpendicular
+    axis so rotated/landscape pages classify scripts accurately.
     """
     size = glyphs[index][3]
     if size <= 0:
@@ -268,15 +278,28 @@ def _script_style(glyphs, index: int, origin) -> int:
                 continue
             x, y = origin(glyphs[index][4])
             x_j, y_j = origin(glyphs[j][4])
-            right_j = glyphs[j][5]
             reach = _SCRIPT_GAP * size_j
-            if step < 0:
-                near = -0.5 * size_j <= x - right_j <= reach
+            angle = angle_of(glyphs[j][4]) if angle_of is not None else 0.0
+            if abs(angle) < 1e-3:
+                right_j = glyphs[j][5]
+                if step < 0:
+                    near = -0.5 * size_j <= x - right_j <= reach
+                else:
+                    near = -0.5 * size_j <= x_j - x <= reach + size
+                rise = y - y_j
             else:
-                near = -0.5 * size_j <= x_j - x <= reach + size
-            if not near or abs(y - y_j) > size_j:
+                ca = math.cos(angle)
+                sa = math.sin(angle)
+                dx = x - x_j
+                dy = y - y_j
+                along = dx * ca + dy * sa
+                rise = -dx * sa + dy * ca
+                if step < 0:
+                    near = -0.5 * size_j <= along <= size_j + reach
+                else:
+                    near = -0.5 * size_j <= -along <= reach + size
+            if not near or abs(rise) > size_j:
                 break
-            rise = y - y_j
             if rise >= _SUP_RISE * size_j:
                 return SUP
             if rise <= -_SUB_DROP * size_j:
