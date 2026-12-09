@@ -125,14 +125,15 @@ async def _predict_front_roles(
         classifier = await asyncio.to_thread(ensure)
         if classifier is None:
             return None
-        kwargs = {"first_page_index": first_page_index}
+        kwargs: dict[str, object] = {
+            "first_page_index": first_page_index,
+            "scope_for_pipeline": True,
+        }
         if front_regions is not None:
             kwargs["regions"] = front_regions
         try:
             predictions = await asyncio.to_thread(classifier.predict_pages, ocr_regions, **kwargs)
         except TypeError:
-            if "regions" not in kwargs:
-                raise
             predictions = await asyncio.to_thread(
                 classifier.predict_pages, ocr_regions, first_page_index=first_page_index
             )

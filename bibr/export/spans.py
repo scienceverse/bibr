@@ -14,6 +14,7 @@ linear in the sentence length.
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable
 
@@ -67,6 +68,7 @@ _COMPARATORS = {
 _VALUE_CONTINUES = r"(?!\d|\.\d|[−–-]\d)"
 
 
+@functools.lru_cache(maxsize=512)
 def equation_pattern(
     lhs: str, df: str | None, comp: str, rhs: str, *, fused_lhs: bool = False
 ) -> re.Pattern[str] | None:

@@ -446,16 +446,17 @@ def _repair_word_boundaries(
     """
     n_glyphs = len(glyphs)
     pairs: list[tuple[str | None, float]] = []
-    # Whether two glyphs belong to one link run (see _link_kinds).
-    connected: list[bool] = []
+    # Keep track of whether each glyph pair had a valid line-gap measurement so
+    # ``connected`` (only needed when ``insert`` is non-empty) can be computed
+    # lazily on the rare pages that actually synthesize missing spaces.
+    pair_has_gap: list[bool] = []
     if n_glyphs > 1:
         printable = [_printable_glyph(c) for _, c, _ in glyphs]
         same_line_tol = _SAME_LINE_TOLERANCE
         gap_lo, gap_hi = _LINE_GAP_RANGE
-        link_joiners = _LINK_JOINERS
         has_blank = bool(blank)
         pairs_append = pairs.append
-        connected_append = connected.append
+        has_gap_append = pair_has_gap.append
 
         ra, ca, la = glyphs[0]
         pa = printable[0]
@@ -474,20 +475,15 @@ def _repair_word_boundaries(
                         if gap_lo <= g <= gap_hi:
                             gap = g
 
+            has_gap_append(gap is not None)
             diff = rb - ra
             if diff == 1:
                 # Common case: adjacent glyphs with no records in between.
-                connected_append(True)
                 pairs_append(("adjacent" if gap is not None else None, gap or 0.0))
             elif diff == 2:
                 mid = ra + 1
                 in_blank = has_blank and mid in blank
                 in_gen_break = mid in generated_breaks
-                connected_append(
-                    in_blank
-                    or (gap is not None and in_gen_break)
-                    or (mid in generated_spaces and (ca in link_joiners or cb in link_joiners))
-                )
                 if gap is not None and (in_blank or in_gen_break):
                     pairs_append(("adjacent" if in_blank else "break", gap))
                 else:
@@ -500,15 +496,6 @@ def _repair_word_boundaries(
                     or (has_blank and index in blank)
                     or (after_accent and index in generated_spaces)
                     for index in between
-                )
-                is_link_joiner = ca in link_joiners or cb in link_joiners
-                connected_append(
-                    all(
-                        (has_blank and index in blank)
-                        or (gap is not None and index in generated_breaks)
-                        or (is_link_joiner and index in generated_spaces)
-                        for index in between
-                    )
                 )
                 kind = None
                 if gap is not None and joined:
@@ -530,34 +517,77 @@ def _repair_word_boundaries(
     # span check alone keeps the space before it, and a marked gap inside the
     # link still joins ("10.0000/abc00001|23").
     marked: set[int] = set()
+    word_gap_min = _WORD_GAP_MIN
+    n_pairs = len(pairs)
     for k, (kind, gap) in enumerate(pairs):
         if kind is None:
             continue
-        (ra, ca, la), (rb, cb, lb) = glyphs[k], glyphs[k + 1]
-        if la is None or lb is None:  # kind is only set for two boxed glyphs
-            continue
-        at = ((la[2] + lb[0]) / 2.0, (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0)
         if kind == "break":
+            (ra, ca, la), (rb, cb, lb) = glyphs[k], glyphs[k + 1]
+            if la is None or lb is None:
+                continue
             drop.update(
                 index
                 for index in range(ra + 1, rb)
                 if index in generated_breaks or index in generated_spaces
             )
-            if gap >= _WORD_GAP_MIN and _may_split(ca, cb, line_break=True):
-                insert[ra] = at
+            if gap >= word_gap_min and _may_split(ca, cb, line_break=True):
+                insert[ra] = (
+                    (la[2] + lb[0]) / 2.0,
+                    (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
+                )
                 spaces[ra] = k
                 if ca.isalnum() and cb.isalnum():
                     marked.add(k)
-        elif gap >= _WORD_GAP_MIN and _may_split(ca, cb):
-            in_word = [
-                pairs[j][1]
-                for j in (k - 1, k + 1)
-                if 0 <= j < len(pairs) and pairs[j][0] == "adjacent" and pairs[j][1] < _WORD_GAP_MIN
-            ]
-            if in_word and gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
-                insert[ra] = at
-                spaces[ra] = k
+        elif gap >= word_gap_min:
+            (ra, ca, la), (rb, cb, lb) = glyphs[k], glyphs[k + 1]
+            if la is None or lb is None:
+                continue
+            if _may_split(ca, cb):
+                in_word = [
+                    pairs[j][1]
+                    for j in (k - 1, k + 1)
+                    if 0 <= j < n_pairs and pairs[j][0] == "adjacent" and pairs[j][1] < word_gap_min
+                ]
+                if in_word and gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
+                    insert[ra] = (
+                        (la[2] + lb[0]) / 2.0,
+                        (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
+                    )
+                    spaces[ra] = k
     if insert:
+        # Build ``connected`` lazily only when at least one synthetic space is
+        # being considered (skips ~35k bools on pages with no insertions).
+        link_joiners = _LINK_JOINERS
+        has_blank = bool(blank)
+        connected: list[bool] = []
+        connected_append = connected.append
+        for k in range(n_pairs):
+            ra, ca, _ = glyphs[k]
+            rb, cb, _ = glyphs[k + 1]
+            diff = rb - ra
+            if diff == 1:
+                connected_append(True)
+            elif diff == 2:
+                mid = ra + 1
+                in_blank = has_blank and mid in blank
+                connected_append(
+                    in_blank
+                    or (pair_has_gap[k] and mid in generated_breaks)
+                    or (mid in generated_spaces and (ca in link_joiners or cb in link_joiners))
+                )
+            else:
+                between = range(ra + 1, rb)
+                is_link_joiner = ca in link_joiners or cb in link_joiners
+                has_g = pair_has_gap[k]
+                connected_append(
+                    all(
+                        (has_blank and index in blank)
+                        or (has_g and index in generated_breaks)
+                        or (is_link_joiner and index in generated_spaces)
+                        for index in between
+                    )
+                )
         word_gaps = {
             k for k in spaces.values() if glyphs[k][1].isalnum() and glyphs[k + 1][1].isalnum()
         }
@@ -1416,6 +1446,9 @@ def _char_is_italic(textpage, idx: int) -> bool:
     return bool(flags & _FONT_FLAG_ITALIC) or _font_name_looks_italic(name)
 
 
+_DEFAULT_CHAR_IS_ITALIC = _char_is_italic
+
+
 def _sample_font_metadata_in_bbox(
     textpage,
     n_chars: int,
@@ -1423,6 +1456,13 @@ def _sample_font_metadata_in_bbox(
     bottom: float,
     right: float,
     top: float,
+    *,
+    codes: list[int] | None = None,
+    boxes: list[tuple[float, float, float, float] | None] | None = None,
+    font_obj_cache: dict[int, tuple[int, bool]] | None = None,
+    font_buf=None,
+    flags_c=None,
+    flags_ref=None,
 ) -> tuple[float | None, int | None, bool | None]:
     """Sample character font metrics within a PDF-coordinate bbox.
 
@@ -1432,9 +1472,13 @@ def _sample_font_metadata_in_bbox(
     """
     import pypdfium2 as pdfium
 
+    from bibr.ocr.char_styles import text_obj_addr_fn
+
+    raw = pdfium.raw
+    tp_raw = textpage.raw
     tol = _FONT_BBOX_TOLERANCE
-    start_idx = pdfium.raw.FPDFText_GetCharIndexAtPos(
-        textpage.raw,
+    start_idx = raw.FPDFText_GetCharIndexAtPos(
+        tp_raw,
         (left + right) / 2,
         (top + bottom) / 2,
         (right - left) / 2 + tol,
@@ -1447,25 +1491,73 @@ def _sample_font_metadata_in_bbox(
     char_weights: list[int] = []
     char_italics: list[bool] = []
 
+    use_codes = codes is not None and len(codes) == n_chars
+    use_boxes = boxes is not None and len(boxes) == n_chars
+    is_real_tp = (
+        isinstance(textpage, pdfium.PdfTextPage) and _char_is_italic is _DEFAULT_CHAR_IS_ITALIC
+    )
+    get_unicode = raw.FPDFText_GetUnicode
+    get_weight = raw.FPDFText_GetFontWeight
+    get_font_info = raw.FPDFText_GetFontInfo
+    get_obj_addr = (
+        text_obj_addr_fn(getattr(raw, "FPDFText_GetTextObject", None)) if is_real_tp else None
+    )
+    if font_buf is None:
+        font_buf = ctypes.create_string_buffer(256)
+    if flags_c is None:
+        flags_c = ctypes.c_int(0)
+        flags_ref = ctypes.byref(flags_c)
+    if font_obj_cache is None:
+        font_obj_cache = {}
+    unsampled = _UNSAMPLED_CODES
+    italic_flag = _FONT_FLAG_ITALIC
+
     scan_start = max(0, start_idx - 10)
     scan_end = min(n_chars, start_idx + 40)
     for i in range(scan_start, scan_end):
         # Compared as a code: past U+10FFFF (a broken ToUnicode map) chr() raises.
-        if pdfium.raw.FPDFText_GetUnicode(textpage.raw, i) in _UNSAMPLED_CODES:
+        code = codes[i] if use_codes else get_unicode(tp_raw, i)
+        if code in unsampled:
             continue
-        try:
-            cl, cb, cr, ct = textpage.get_charbox(i)
-        except Exception:  # noqa: S112, BLE001 - pdfium per-char failures are noisy and benign here
-            continue
+        if use_boxes:
+            box = boxes[i]
+            if box is None:
+                continue
+            cl, cb, cr, ct = box
+        else:
+            try:
+                cl, cb, cr, ct = textpage.get_charbox(i)
+            except Exception:  # noqa: S112, BLE001 - pdfium per-char failures are noisy and benign here
+                continue
         if cl < left - tol or cr > right + tol or cb < bottom - tol or ct > top + tol:
             continue
         char_h = abs(ct - cb)
         if char_h > 0:
             char_heights.append(char_h)
-        weight = pdfium.raw.FPDFText_GetFontWeight(textpage.raw, i)
+        if is_real_tp:
+            addr = get_obj_addr(tp_raw, i) if get_obj_addr is not None else 0
+            cached = font_obj_cache.get(addr) if addr else None
+            if cached is not None:
+                weight, is_it = cached
+            else:
+                weight = get_weight(tp_raw, i)
+                flags_c.value = 0
+                n_bytes = get_font_info(tp_raw, i, font_buf, 256, flags_ref)
+                if flags_c.value & italic_flag:
+                    is_it = True
+                elif n_bytes > 0:
+                    fname = font_buf.raw[:n_bytes].split(b"\x00", 1)[0].decode("utf-8", "replace")
+                    is_it = _font_name_looks_italic(fname)
+                else:
+                    is_it = False
+                if addr:
+                    font_obj_cache[addr] = (weight, is_it)
+        else:
+            weight = get_weight(tp_raw, i)
+            is_it = _char_is_italic(textpage, i)
         if weight > 0:
             char_weights.append(weight)
-        char_italics.append(_char_is_italic(textpage, i))
+        char_italics.append(is_it)
         if len(char_heights) >= _FONT_SAMPLE_SIZE:
             break
 
@@ -1551,6 +1643,8 @@ def _sample_page_font_metadata(
     n_chars: int,
     regions: list[dict],
     rotation: int = 0,
+    *,
+    page_cache: dict[str, object] | None = None,
 ) -> None:
     """Attach per-region font metadata sampled from an already-open textpage.
 
@@ -1558,13 +1652,30 @@ def _sample_page_font_metadata(
     regions with a ``bbox_2d`` and at least one measurable character. Operates
     on a caller-provided (lock-held) textpage; does not open or lock anything.
     """
+    codes = page_cache.get("codes") if page_cache is not None else None
+    boxes = page_cache.get("boxes") if page_cache is not None else None
+    font_obj_cache: dict[int, tuple[int, bool]] = {}
+    font_buf = ctypes.create_string_buffer(256)
+    flags_c = ctypes.c_int(0)
+    flags_ref = ctypes.byref(flags_c)
     for region in regions:
         bbox = region.get("bbox_2d")
         if not bbox:
             continue
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
         med_h, weight, is_italic = _sample_font_metadata_in_bbox(
-            textpage, n_chars, left, bottom, right, top
+            textpage,
+            n_chars,
+            left,
+            bottom,
+            right,
+            top,
+            codes=codes,  # type: ignore[arg-type]
+            boxes=boxes,  # type: ignore[arg-type]
+            font_obj_cache=font_obj_cache,
+            font_buf=font_buf,
+            flags_c=flags_c,
+            flags_ref=flags_ref,
         )
         if med_h is not None:
             region["_font_size"] = round(med_h, 2)
@@ -1631,7 +1742,11 @@ def _covered_length(spans: list[tuple[float, float]]) -> float:
 
 
 def _masthead_needs_ocr(
-    textpage, box_pts: tuple[float, float, float, float], image_boxes: list
+    textpage,
+    box_pts: tuple[float, float, float, float],
+    image_boxes: list,
+    *,
+    boxes: list[tuple[float, float, float, float] | None] | None = None,
 ) -> bool:
     """Whether a first-page header/footer box is partly raster (see the rule above)."""
     left, bottom, right, top = box_pts
@@ -1646,8 +1761,16 @@ def _masthead_needs_ocr(
     if clipped and _union_area(clipped) >= _MASTHEAD_MAX_IMAGE_COVERAGE * area:
         return True
     spans = []
-    for index in range(textpage.count_chars()):
-        char_left, char_bottom, char_right, char_top = textpage.get_charbox(index)
+    n_chars = textpage.count_chars()
+    use_boxes = boxes is not None and len(boxes) == n_chars
+    for index in range(n_chars):
+        if use_boxes:
+            box = boxes[index]
+            if box is None:
+                continue
+            char_left, char_bottom, char_right, char_top = box
+        else:
+            char_left, char_bottom, char_right, char_top = textpage.get_charbox(index)
         centre_x, centre_y = (char_left + char_right) / 2, (char_bottom + char_top) / 2
         if char_top > char_bottom and left <= centre_x <= right and bottom <= centre_y <= top:
             spans.append((max(bottom, char_bottom), min(top, char_top)))
@@ -1664,18 +1787,41 @@ def _masthead_needs_ocr(
 _EDGE_CUT_MAX_GAP = 0.5
 
 
-def _char_geometry(textpage) -> list[tuple[float, float, float, float, bool]]:
+def _char_geometry(
+    textpage,
+    *,
+    codes: list[int] | None = None,
+    boxes: list[tuple[float, float, float, float] | None] | None = None,
+) -> list[tuple[float, float, float, float, bool]]:
     """``(left, bottom, right, top, blank)`` of every char of *textpage*."""
     import pypdfium2.raw as pdfium_c
 
-    out = []
-    for index in range(textpage.count_chars()):
-        left, bottom, right, top = textpage.get_charbox(index)
-        code = pdfium_c.FPDFText_GetUnicode(textpage.raw, index)
-        blank = code in _UNCOUNTED_CHAR_CODES or (
-            code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF and chr(code).isspace()
-        )
-        out.append((left, bottom, right, top, blank or top <= bottom))
+    n_chars = textpage.count_chars()
+    use_codes = codes is not None and len(codes) == n_chars
+    use_boxes = boxes is not None and len(boxes) == n_chars
+    get_unicode = pdfium_c.FPDFText_GetUnicode
+    tp_raw = textpage.raw
+    uncounted = _UNCOUNTED_CHAR_CODES
+    ascii_ws = _ASCII_WHITESPACE_CODES
+    out: list[tuple[float, float, float, float, bool]] = []
+    append = out.append
+    for index in range(n_chars):
+        if use_boxes:
+            box = boxes[index]
+            if box is None:
+                left = bottom = right = top = 0.0
+            else:
+                left, bottom, right, top = box
+        else:
+            left, bottom, right, top = textpage.get_charbox(index)
+        code = codes[index] if use_codes else get_unicode(tp_raw, index)
+        if code < 128:
+            blank = code in ascii_ws or code in uncounted
+        else:
+            blank = code in uncounted or (
+                code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF and chr(code).isspace()
+            )
+        append((left, bottom, right, top, blank or top <= bottom))
     return out
 
 
@@ -1775,7 +1921,9 @@ def _fill_page_regions_from_textpage(
             else:
                 try:
                     codes = page_cache.get("codes") if page_cache is not None else None
-                    share = _invisible_text_share(textpage, codes=codes)
+                    share = _invisible_text_share(
+                        textpage, codes=codes, page=page, page_cache=page_cache
+                    )
                     if page_cache is not None:
                         page_cache["invisible_share"] = share
                 except Exception:  # noqa: BLE001 - without the rule the page reads as visible
@@ -1805,7 +1953,12 @@ def _fill_page_regions_from_textpage(
         if "images" not in furniture_state:
             furniture_state["images"] = _page_image_boxes(page)
         box_pts = _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
-        return _masthead_needs_ocr(textpage, box_pts, furniture_state["images"])
+        return _masthead_needs_ocr(
+            textpage,
+            box_pts,
+            furniture_state["images"],
+            boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
+        )
 
     for region in regions:
         label = region.get("label")
@@ -1858,7 +2011,11 @@ def _fill_page_regions_from_textpage(
         edge_cut = False
         if label in HEADER_FOOTER_LABELS:
             if "chars" not in furniture_state:
-                furniture_state["chars"] = _char_geometry(textpage)
+                furniture_state["chars"] = _char_geometry(
+                    textpage,
+                    codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
+                    boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
+                )
             edge_cut = _box_cuts_a_line(
                 furniture_state["chars"],
                 _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation),
@@ -3911,7 +4068,59 @@ def _coverage_qualifies(coverage: float) -> bool:
 _ASCII_WHITESPACE_CODES = frozenset((9, 10, 11, 12, 13, 28, 29, 30, 31, 32))
 
 
-def _invisible_text_share(textpage, *, codes: list[int] | None = None) -> float | None:
+def _page_has_invisible_text_objects(page) -> bool | None:
+    """Fast O(page-objects) check for whether *page* holds any invisible text object.
+
+    Returns ``False`` when every text object (including inside nested Form
+    XObjects up to depth 8) uses a visible render mode, ``True`` when at least
+    one uses render mode 3 or 7, and ``None`` when the check cannot be run
+    (e.g. a mocked page or PDFium lacking the form-object helpers).
+    """
+    import pypdfium2.raw as pdfium_c
+
+    page_raw = getattr(page, "raw", None)
+    if page_raw is None:
+        return None
+    count_objs = getattr(pdfium_c, "FPDFPage_CountObjects", None)
+    get_obj = getattr(pdfium_c, "FPDFPage_GetObject", None)
+    get_type = getattr(pdfium_c, "FPDFPageObj_GetType", None)
+    get_render_mode = getattr(pdfium_c, "FPDFTextObj_GetTextRenderMode", None)
+    form_count = getattr(pdfium_c, "FPDFFormObj_CountObjects", None)
+    form_get = getattr(pdfium_c, "FPDFFormObj_GetObject", None)
+    if not (count_objs and get_obj and get_type and get_render_mode and form_count and form_get):
+        return None
+    type_text = getattr(pdfium_c, "FPDF_PAGEOBJ_TEXT", 1)
+    type_form = getattr(pdfium_c, "FPDF_PAGEOBJ_FORM", 5)
+    invisible_modes = _INVISIBLE_TEXT_RENDER_MODES
+    try:
+        n = count_objs(page_raw)
+        stack: list[tuple[object, int]] = [(get_obj(page_raw, i), 0) for i in range(n)]
+        while stack:
+            obj, depth = stack.pop()
+            if not obj:
+                continue
+            otype = get_type(obj)
+            if otype == type_text:
+                if get_render_mode(obj) in invisible_modes:
+                    return True
+            elif otype == type_form:
+                if depth >= 8:
+                    return True
+                fn = form_count(obj)
+                for j in range(fn):
+                    stack.append((form_get(obj, j), depth + 1))
+        return False
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _invisible_text_share(
+    textpage,
+    *,
+    codes: list[int] | None = None,
+    page=None,
+    page_cache: dict[str, object] | None = None,
+) -> float | None:
     """:func:`_invisible_share` of a text page, read through PDFium.
 
     Raises when this PDFium build cannot map a character to its text object,
@@ -3919,18 +4128,37 @@ def _invisible_text_share(textpage, *, codes: list[int] | None = None) -> float 
     """
     import pypdfium2.raw as pdfium_c
 
+    from bibr.ocr.char_styles import text_obj_addr_fn
+
     text_object_of = getattr(pdfium_c, "FPDFText_GetTextObject", None)
     if text_object_of is None:
         raise RuntimeError("this PDFium build has no FPDFText_GetTextObject")
+    if page is not None:
+        has_inv = (
+            page_cache.get("has_invisible_text")
+            if page_cache is not None and "has_invisible_text" in page_cache
+            else _page_has_invisible_text_objects(page)
+        )
+        if page_cache is not None and has_inv is not None:
+            page_cache["has_invisible_text"] = has_inv
+        if has_inv is False:
+            return 0.0 if textpage.count_chars() > 0 else None
+
+    import pypdfium2 as pdfium
+
     is_generated = getattr(pdfium_c, "FPDFText_IsGenerated", None)
     get_render_mode = pdfium_c.FPDFTextObj_GetTextRenderMode
     get_unicode = pdfium_c.FPDFText_GetUnicode
+    get_obj_addr = (
+        text_obj_addr_fn(text_object_of) if isinstance(textpage, pdfium.PdfTextPage) else None
+    )
     handle = textpage.raw
     n_chars = textpage.count_chars()
     use_codes = codes is not None and len(codes) == n_chars
     uncounted = _UNCOUNTED_CHAR_CODES
     ascii_ws = _ASCII_WHITESPACE_CODES
     invisible_modes = _INVISIBLE_TEXT_RENDER_MODES
+    obj_invisible: dict[int, bool] = {}
 
     counted = invisible = 0
     for index in range(n_chars):
@@ -3942,12 +4170,25 @@ def _invisible_text_share(textpage, *, codes: list[int] | None = None) -> float 
             continue
         if is_generated is not None and is_generated(handle, index) == 1:
             continue
-        obj = text_object_of(handle, index)
-        if not obj:
-            continue
-        counted += 1
-        if get_render_mode(obj) in invisible_modes:
-            invisible += 1
+        if get_obj_addr is not None:
+            addr = get_obj_addr(handle, index) or 0
+            if not addr:
+                continue
+            counted += 1
+            is_inv = obj_invisible.get(addr)
+            if is_inv is None:
+                obj = text_object_of(handle, index)
+                is_inv = bool(obj and get_render_mode(obj) in invisible_modes)
+                obj_invisible[addr] = is_inv
+            if is_inv:
+                invisible += 1
+        else:
+            obj = text_object_of(handle, index)
+            if not obj:
+                continue
+            counted += 1
+            if get_render_mode(obj) in invisible_modes:
+                invisible += 1
     return invisible / counted if counted else None
 
 
@@ -3969,7 +4210,7 @@ def _is_invisible_text_layer_page_cached(
         share = page_cache["invisible_share"]
     else:
         codes = page_cache.get("codes") if page_cache is not None else None
-        share = _invisible_text_share(textpage, codes=codes)
+        share = _invisible_text_share(textpage, codes=codes, page=page, page_cache=page_cache)
         if page_cache is not None:
             page_cache["invisible_share"] = share
     return _share_qualifies(share)

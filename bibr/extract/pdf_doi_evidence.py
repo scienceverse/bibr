@@ -132,6 +132,7 @@ def _printed_char_records(
     *,
     codes: list[int] | None = None,
     char_boxes: list[tuple[float, float, float, float] | None] | None = None,
+    has_invisible_text: bool | None = None,
 ) -> list[tuple[str, float, float, bool]]:
     """``(char, centre x, centre y, is_newline)`` for each printed character.
 
@@ -145,11 +146,20 @@ def _printed_char_records(
     count = textpage.count_chars()
     if not count:
         return records
+    from bibr.ocr.char_styles import text_obj_addr_fn
+
     raw = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
     get_text_obj = pdfium_c.FPDFText_GetTextObject
+    get_obj_addr = (
+        text_obj_addr_fn(get_text_obj)
+        if has_invisible_text is not False and isinstance(textpage, pdfium.PdfTextPage)
+        else None
+    )
     get_render_mode = pdfium_c.FPDFTextObj_GetTextRenderMode
     unpainted = _UNPAINTED_RENDER_MODES
+    check_unpainted = has_invisible_text is not False
+    obj_unpainted: dict[int, bool] = {}
     use_codes = codes is not None and len(codes) == count
     use_boxes = char_boxes is not None and len(char_boxes) == count
 
@@ -196,10 +206,23 @@ def _printed_char_records(
             append((ch, 0.0, 0.0, True))
             index += width
             continue
-        text_object = get_text_obj(raw, index)
-        if text_object and get_render_mode(text_object) in unpainted:
-            index += width
-            continue
+        if check_unpainted:
+            if get_obj_addr is not None:
+                addr = get_obj_addr(raw, index) or 0
+                if addr:
+                    is_unp = obj_unpainted.get(addr)
+                    if is_unp is None:
+                        text_object = get_text_obj(raw, index)
+                        is_unp = bool(text_object and get_render_mode(text_object) in unpainted)
+                        obj_unpainted[addr] = is_unp
+                    if is_unp:
+                        index += width
+                        continue
+            else:
+                text_object = get_text_obj(raw, index)
+                if text_object and get_render_mode(text_object) in unpainted:
+                    index += width
+                    continue
         box = _box(index)
         if box is None:
             index += width

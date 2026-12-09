@@ -1799,8 +1799,13 @@ def resolve_integrity_statements(
     author_aliases = _author_aliases(author_names)
     rows_by_section = _section_rows(contents)
     section_by_id = {section.section_id: section for section in contents.sections}
-    candidates = _build_legacy_snapshot_candidates(
-        _matching_rows(contents), contents.sections, section_by_id
+    need_legacy = mode != "active"
+    candidates = (
+        _build_legacy_snapshot_candidates(
+            _matching_rows(contents), contents.sections, section_by_id
+        )
+        if need_legacy
+        else []
     )
     for section in contents.sections:
         candidates.extend(
@@ -1818,45 +1823,49 @@ def resolve_integrity_statements(
             author_aliases=author_aliases,
         )
     )
-    legacy = _legacy_indices(candidates)
+    legacy = _legacy_indices(candidates) if need_legacy else ()
     selected = _active_indices(contents, candidates)
     frozen_candidates = tuple(candidates)
-    snapshot_resolution = IntegrityStatementResolution(
-        mode="legacy",
-        candidates=frozen_candidates,
-        legacy_candidate_indices=legacy,
-        selected_candidate_indices=selected,
-        legacy_statement_snapshots=(),
-        issues=(),
-    )
-    by_id = {sentence.text_id: sentence for sentence in contents.sentences}
-    legacy_map = dict(legacy)
-    legacy_snapshots = tuple(
-        (
-            field,
-            _render_indices(
+    if need_legacy:
+        snapshot_resolution = IntegrityStatementResolution(
+            mode="legacy",
+            candidates=frozen_candidates,
+            legacy_candidate_indices=legacy,
+            selected_candidate_indices=selected,
+            legacy_statement_snapshots=(),
+            issues=(),
+        )
+        by_id = {sentence.text_id: sentence for sentence in contents.sentences}
+        legacy_map = dict(legacy)
+        legacy_snapshots = tuple(
+            (
+                field,
+                _render_indices(
+                    contents,
+                    snapshot_resolution,
+                    legacy_map.get(field, ()),
+                    by_id=by_id,
+                    section_by_id=section_by_id,
+                ),
+            )
+            for field in _FIELDS
+        )
+        issues = (
+            _comparison_issues(
                 contents,
-                snapshot_resolution,
-                legacy_map.get(field, ()),
+                frozen_candidates,
+                legacy,
+                selected,
+                legacy_snapshots,
                 by_id=by_id,
                 section_by_id=section_by_id,
-            ),
+            )
+            if mode == "shadow"
+            else ()
         )
-        for field in _FIELDS
-    )
-    issues = (
-        _comparison_issues(
-            contents,
-            frozen_candidates,
-            legacy,
-            selected,
-            legacy_snapshots,
-            by_id=by_id,
-            section_by_id=section_by_id,
-        )
-        if mode == "shadow"
-        else ()
-    )
+    else:
+        legacy_snapshots = ()
+        issues = ()
     return IntegrityStatementResolution(
         mode=mode,
         candidates=frozen_candidates,

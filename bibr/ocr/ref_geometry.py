@@ -115,6 +115,7 @@ def _extract_page_chars(
     bulk_buf = None
     bulk_t_start = 0
     bulk_len = 0
+    bulk_direct_1to1 = False
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     if is_real_tp:
         active = textpage._get_active_text_range(0, n_chars - 1)
@@ -133,6 +134,9 @@ def _extract_page_chars(
                 bulk_buf = buf
                 bulk_t_start = t_start
                 bulk_len = out_count - 1
+                bulk_direct_1to1 = (
+                    t_start == 0 and l_passive == 0 and r_passive == 0 and bulk_len == n_chars
+                )
 
     if is_real_tp and not use_boxes:
         _c_l = ctypes.c_double()
@@ -193,13 +197,16 @@ def _extract_page_chars(
             i += width
             continue
         if bulk_buf is not None:
-            tidx = get_text_idx(raw, i)
-            if tidx >= 0:
-                pos = tidx - bulk_t_start
-                if 0 <= pos < bulk_len:
-                    u = bulk_buf[pos]
-                    if not (0xD800 <= u <= 0xDFFF):
-                        out_append((chr(u), _box(i)))
+            if bulk_direct_1to1 and bulk_buf[i] == code and not (0xD800 <= code <= 0xDFFF):
+                out_append((chr(code), _box(i)))
+            else:
+                tidx = get_text_idx(raw, i)
+                if tidx >= 0:
+                    pos = tidx - bulk_t_start
+                    if 0 <= pos < bulk_len:
+                        u = bulk_buf[pos]
+                        if not (0xD800 <= u <= 0xDFFF):
+                            out_append((chr(u), _box(i)))
         else:
             ch = textpage.get_text_range(i, 1)
             if ch:
