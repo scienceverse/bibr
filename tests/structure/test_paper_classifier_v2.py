@@ -465,5 +465,65 @@ class TestCoreMetadataV2Wiring:
         # L1 gate cleared both domain and subdomain while keeping paper_type.
         assert ext.metadata.oecd_l1 == ""
         assert ext.metadata.oecd_l2 == ""
+        assert ext.metadata.oecd_confidence is None
         assert ext.metadata.paper_type == "empirical"
         assert ext.metadata.paper_type_confidence == pytest.approx(0.91)
+
+
+class TestV2AuditRegressions:
+    def test_region_summary_content_synthetic_headings_and_pdf_ref_count(self):
+        from bibr.paper_contents import RegionSummary
+
+        contents = SimpleNamespace(
+            detected_headers=["Methods", "Discussion"],
+            region_summaries=[
+                RegionSummary(
+                    page=1,
+                    index=0,
+                    label="header",
+                    bbox=(20.0, 30.0, 300.0, 60.0),
+                    content="Brief Report",
+                )
+            ],
+            sections=[
+                PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN, 1.0),
+                PaperSection(1, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0),
+                PaperSection(
+                    2, "Figure 1", 1, 0, CanonicalSection.FIGURE, 1.0, synthetic_kind="figure"
+                ),
+                PaperSection(
+                    3, "Table 1", 1, 0, CanonicalSection.TABLE, 1.0, synthetic_kind="table"
+                ),
+                PaperSection(
+                    4, "Footnote 1", 1, 0, CanonicalSection.FOOTNOTE, 1.0, synthetic_kind="footnote"
+                ),
+                PaperSection(5, "References", 1, 0, CanonicalSection.REFERENCES, 1.0),
+            ],
+            sentences=[
+                # 8 sentence-split fragments across only 2 bibliography entries
+                *[
+                    PaperSentence(
+                        text_id=i,
+                        text="Fragment of reference.",
+                        section_id=5,
+                        paragraph_id=10 + (i // 4),
+                        page_number=2,
+                    )
+                    for i in range(8)
+                ],
+            ],
+            page_sizes={1: (612.0, 792.0), 2: (612.0, 792.0)},
+            tables=[],
+            figures=[],
+        )
+        inp = extract_paper_classification_input(
+            contents,  # type: ignore[arg-type]
+            title="A Study",
+            abstract="Short.",
+        )
+        assert inp.banner == "Brief Report"
+        assert inp.headings == "Introduction | References"
+        assert "refs=1-5" in inp.stats
+        # Bare IMRaD words must not register as article-type banners.
+        assert normalize_article_banner("Methods") == ""
+        assert normalize_article_banner("Discussion") == ""

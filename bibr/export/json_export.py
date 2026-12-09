@@ -1375,6 +1375,45 @@ def _export_paper_payload(
         equations.append((eq, comp))
 
     sha256 = paper.input_file.sha256
+    title_plain = (meta.title or None) if meta else None
+    title_formatted = transfer(title_plain, contents_title_styled)
+    if title_formatted is None and title_plain:
+        # Fallback when the title came from a non-doc_title region (e.g. a
+        # mislabelled text block, subtitle fold, or unstyled DOCX paragraph).
+        front_styled: list[tuple[str, str | None]] = []
+        seen_src: set[int] = set()
+        for sent in paper.contents.sentences[:20]:
+            src = sent.styled_source
+            if isinstance(src, str) and src and id(src) not in seen_src:
+                seen_src.add(id(src))
+                front_styled.append((sent.text, src))
+        if front_styled:
+            title_formatted = transfer(title_plain, join_styled(front_styled))
+
+    abstract_formatted = transfer(
+        abstract_text,
+        _styled_or_none(getattr(paper.contents, "abstract_styled", None))
+        or join_styled(abstract_rows),
+    )
+    if abstract_formatted is None and abstract_text and not abstract_rows:
+        # Unheaded abstract extracted from front-matter sentences outside an
+        # explicit ABSTRACT section: try styled front sentences.
+        front_abs = [
+            (sent.text, sent.styled_source)
+            for sent in paper.contents.sentences[:40]
+            if isinstance(sent.styled_source, str) and sent.styled_source
+        ]
+        if front_abs:
+            # Deduplicate paragraph styled sources in order so StyleAligner sees
+            # each paragraph once.
+            dedup_abs: list[tuple[str, str | None]] = []
+            seen_abs: set[int] = set()
+            for txt, src in front_abs:
+                if id(src) not in seen_abs:
+                    seen_abs.add(id(src))
+                    dedup_abs.append((txt, src))
+            abstract_formatted = transfer(abstract_text, join_styled(dedup_abs))
+
     export = PaperExport(
         paper_id=(
             paper._compute_paper_id()
@@ -1388,14 +1427,10 @@ def _export_paper_payload(
             input_format=_export_input_format(input_fmt),
         ),
         metadata=MetadataExport(
-            title=(meta.title or None) if meta else None,
-            title_formatted=transfer((meta.title or None) if meta else None, contents_title_styled),
+            title=title_plain,
+            title_formatted=title_formatted,
             abstract=abstract_text,
-            abstract_formatted=transfer(
-                abstract_text,
-                _styled_or_none(getattr(paper.contents, "abstract_styled", None))
-                or join_styled(abstract_rows),
-            ),
+            abstract_formatted=abstract_formatted,
             keywords=exported_keywords,
             doi=exported_doi,
             pmid=(meta.pmid or None) if meta else None,

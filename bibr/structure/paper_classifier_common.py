@@ -16,6 +16,7 @@ Also provides the shared hierarchical L1->L2 decoding helper and the determinist
 from __future__ import annotations
 
 import logging
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -50,12 +51,12 @@ _ARTICLE_BANNER_RE = re.compile(
     r"|(?:research\s+(?:article|paper|note|letter|report|brief|communication))"
     r"|(?:full[- ]length\s+article|regular\s+(?:article|paper)|feature\s+article)"
     r"|(?:brief\s+(?:report|communication|research\s+report)|short\s+(?:communication|report|paper|note)|rapid\s+communication|preliminary\s+report|technical\s+(?:note|report))"
-    r"|(?:data\s+(?:paper|descriptor|article|note)|methods?(?:\s+article)?|methodology(?:\s+article)?|protocol|study\s+protocol|registered\s+report|clinical\s+trial)"
+    r"|(?:data\s+(?:paper|descriptor|article|note)|methods?\s+(?:article|paper)|methodology\s+(?:article|paper)|study\s+protocol|registered\s+report|clinical\s+trial)"
     r"|(?:(?:systematic|scoping|narrative|literature|critical|integrative|mini[- ]?|umbrella|rapid|state[- ]of[- ]the[- ]art|invited|topical)?\s*review(?:\s+article|\s+paper)?(?:\s+and\s+meta[- ]?analysis)?)"
     r"|(?:survey(?:\s+paper|\s+article)?|overview|tutorial)"
     r"|(?:(?:network\s+)?meta[- ]?analysis)"
     r"|(?:case\s+(?:report|study|studies|series|presentation|note|conference|in\s+point)|clinical\s+case(?:\s+report)?)"
-    r"|(?:commentary|comment|invited\s+commentary|editorial|guest\s+editorial|letter(?:\s+to\s+the\s+editors?)?|letters?\s+to\s+the\s+editors?|correspondence|perspective|perspectives|viewpoint|opinion|debate|forum|essay|reply|response|rejoinder|author['’]?s?\s+reply|book\s+review|news\s+and\s+views|spotlight|focus|highlight|research\s+highlight|point\s+of\s+view|special\s+report|policy\s+forum|discussion(?:\s+paper)?)"
+    r"|(?:commentary|comment|invited\s+commentary|editorial|guest\s+editorial|letter(?:\s+to\s+the\s+editors?)?|letters?\s+to\s+the\s+editors?|correspondence|perspective|perspectives|viewpoint|opinion|debate|forum|essay|reply|response|rejoinder|author['’]?s?\s+reply|book\s+review|news\s+and\s+views|spotlight|focus|highlight|research\s+highlight|point\s+of\s+view|special\s+report|policy\s+forum|discussion\s+paper)"
     r"|(?:corrigendum|correction|author\s+correction|publisher\s+correction|erratum|errata|retraction(?:\s+note|\s+notice)?|withdrawal|expression\s+of\s+concern)"
     r"|(?:art[ií]culo\s+original|art[ií]culo\s+de\s+revisi[oó]n|revisi[oó]n(?:\s+sistem[aá]tica)?|estudio\s+de\s+caso|caso\s+cl[ií]nico|carta\s+al\s+editor|fe\s+de\s+erratas|correcci[oó]n|retractaci[oó]n)"
     r"|(?:artigo\s+original|artigo\s+de\s+revis[aã]o|revis[aã]o(?:\s+sistem[aá]tica)?|relato\s+de\s+caso|estudo\s+de\s+caso|carta\s+aos?\s+editor(?:es)?|retrata[cç][aã]o)"
@@ -295,34 +296,84 @@ def extract_paper_classification_input(
 
     from bibr.paper_contents import CanonicalSection
 
-    # 1. Page-1 article-type banner (from front-matter resolution, region summaries, or headers).
+    sentences = _seq_or_empty(contents, "sentences")
+    sections = _seq_or_empty(contents, "sections")
+    raw_page_sizes = getattr(contents, "page_sizes", None)
+    page_keys = (
+        [int(p) for p in raw_page_sizes if isinstance(p, int) and p > 0]
+        if isinstance(raw_page_sizes, dict)
+        else []
+    )
+    sent_pages = [
+        int(p)
+        for s in sentences
+        if isinstance((p := getattr(s, "page_number", None)), int) and p > 0
+    ]
+    front_page = min(page_keys) if page_keys else (min(sent_pages) if sent_pages else 1)
+
+    # 1. Front-page article-type banner (from selected front-matter block,
+    #    region summaries, or detected running headers).
     banner = ""
     if front_matter_resolution is not None:
+        selected_block_id = getattr(front_matter_resolution, "selected_block_id", None)
         for cand in _seq_or_empty(front_matter_resolution, "candidates"):
-            if getattr(cand, "page", None) in (None, 1):
+            if selected_block_id is not None and getattr(cand, "block_id", None) not in (
+                None,
+                selected_block_id,
+            ):
+                continue
+            if getattr(cand, "page", None) in (None, front_page):
                 raw = getattr(cand, "raw_text", None)
                 if isinstance(raw, str) and (b := normalize_article_banner(raw)):
                     banner = b
                     break
     if not banner:
+        _NON_BANNER_LABELS = frozenset(
+            {"reference", "reference_content", "footnote", "table", "figure", "formula"}
+        )
         for summary in _seq_or_empty(contents, "region_summaries"):
-            if getattr(summary, "page", None) in (None, 1):
-                preview = getattr(summary, "text_preview", None)
-                if isinstance(preview, str) and (b := normalize_article_banner(preview)):
-                    banner = b
-                    break
+            if getattr(summary, "page", None) not in (None, front_page):
+                continue
+            label = getattr(summary, "label", None)
+            if isinstance(label, str) and label in _NON_BANNER_LABELS:
+                continue
+            bbox = getattr(summary, "bbox", None) or getattr(summary, "bbox_2d", None)
+            if (
+                isinstance(bbox, (list, tuple))
+                and len(bbox) == 4
+                and isinstance(bbox[1], (int, float))
+                and bbox[1] > 400
+            ):
+                # Publisher rubrics sit near the top of the front page (y1 < 400 in 0..1000).
+                continue
+            # RegionSummary stores its text in `.content` (keep `.text_preview` as duck-type fallback).
+            preview = getattr(summary, "content", None) or getattr(summary, "text_preview", None)
+            if isinstance(preview, str) and (b := normalize_article_banner(preview)):
+                banner = b
+                break
     if not banner:
         for hdr in _seq_or_empty(contents, "detected_headers"):
             if isinstance(hdr, str) and (b := normalize_article_banner(hdr)):
                 banner = b
                 break
 
-    # 2. Ordered body section headings (up to 16 distinct non-empty headings).
+    # 2. Ordered body section headings (up to 16 distinct non-empty real headings;
+    #    skip synthetic float/footnote containers and the level-0 synthetic root).
     headings: list[str] = []
     seen_headings: set[str] = set()
-    skip_types = {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
-    sections = _seq_or_empty(contents, "sections")
+    skip_types = {
+        CanonicalSection.TITLE,
+        CanonicalSection.ABSTRACT,
+        CanonicalSection.KEYWORDS,
+        CanonicalSection.FIGURE,
+        CanonicalSection.TABLE,
+        CanonicalSection.FOOTNOTE,
+    }
     for sec in sections:
+        if getattr(sec, "level", 1) == 0:
+            continue
+        if getattr(sec, "synthetic_kind", None):
+            continue
         if getattr(sec, "section_type", None) in skip_types:
             continue
         raw_hdr = getattr(sec, "header", None)
@@ -342,16 +393,9 @@ def extract_paper_classification_input(
     headings_str = " | ".join(headings)[:350]
 
     # 3. Bucketed structural stats (only when the document actually has body sentences/pages).
-    sentences = _seq_or_empty(contents, "sentences")
-    raw_page_sizes = getattr(contents, "page_sizes", None)
     n_pages = len(raw_page_sizes) if isinstance(raw_page_sizes, dict) else 0
-    if not n_pages and sentences:
-        pages = [
-            int(p)
-            for s in sentences
-            if isinstance((p := getattr(s, "page_number", None)), int) and p > 0
-        ]
-        n_pages = max(pages) if pages else 0
+    if not n_pages and sent_pages:
+        n_pages = max(sent_pages) - min(sent_pages) + 1
 
     stats_str = ""
     if sentences or n_pages:
@@ -364,7 +408,31 @@ def extract_paper_classification_input(
             len(t) for s in sentences if isinstance((t := getattr(s, "text", None)), str)
         )
         n_words = total_chars // 6
-        n_refs = sum(1 for s in sentences if getattr(s, "section_id", None) in ref_sec_ids)
+        native_refs = _seq_or_empty(contents, "native_references") or _seq_or_empty(
+            contents, "native_ref_strings"
+        )
+        if native_refs:
+            n_refs = len(native_refs)
+        else:
+            ref_sents = [s for s in sentences if getattr(s, "section_id", None) in ref_sec_ids]
+            if not ref_sents:
+                n_refs = 0
+            else:
+                # PDF reference regions are sentence-split (~3-5 sentences/entry),
+                # inflating raw sentence counts. Count distinct paragraphs (one per
+                # reference region/entry), or estimate from char length if merged.
+                para_ids = {
+                    p for s in ref_sents if (p := getattr(s, "paragraph_id", None)) is not None
+                }
+                if len(para_ids) > 1 or len(ref_sents) <= 4:
+                    n_refs = len(para_ids) if para_ids else len(ref_sents)
+                else:
+                    ref_chars = sum(
+                        len(t)
+                        for s in ref_sents
+                        if isinstance((t := getattr(s, "text", None)), str)
+                    )
+                    n_refs = max(1, ref_chars // 160)
         n_tables = len(_seq_or_empty(contents, "tables"))
         n_figs = len(_seq_or_empty(contents, "figures"))
         stats_str = format_doc_stats(
@@ -381,12 +449,16 @@ def extract_paper_classification_input(
         skip_excerpt_sec_ids = {
             getattr(sec, "section_id", None)
             for sec in sections
-            if getattr(sec, "section_type", None)
+            if getattr(sec, "synthetic_kind", None)
+            or getattr(sec, "section_type", None)
             in {
                 CanonicalSection.TITLE,
+                CanonicalSection.ABSTRACT,
                 CanonicalSection.KEYWORDS,
                 CanonicalSection.REFERENCES,
                 CanonicalSection.FOOTNOTE,
+                CanonicalSection.FIGURE,
+                CanonicalSection.TABLE,
             }
         }
         chunks: list[str] = []
@@ -426,6 +498,11 @@ def _softmax_np(x: np.ndarray, axis: int = -1) -> np.ndarray:
     return e / np.maximum(e.sum(axis=axis, keepdims=True), 1e-12)
 
 
+def _safe_temp(t: float) -> float:
+    val = float(t)
+    return val if math.isfinite(val) and val > 0.0 else 1.0
+
+
 def decode_paper_logits(
     l1_logits: np.ndarray,
     l2_logits: np.ndarray,
@@ -442,9 +519,9 @@ def decode_paper_logits(
     """Decode raw 3-head logits with temperature scaling and optional strict L1->L2 hierarchy."""
     from bibr.structure.paper_classifier import OECD_L2_TO_L1
 
-    l1_arr = np.asarray(l1_logits, dtype=np.float32) / float(oecd_l1_temperature)
-    l2_arr = np.asarray(l2_logits, dtype=np.float32) / float(oecd_l2_temperature)
-    pt_arr = np.asarray(pt_logits, dtype=np.float32) / float(paper_type_temperature)
+    l1_arr = np.asarray(l1_logits, dtype=np.float32) / _safe_temp(oecd_l1_temperature)
+    l2_arr = np.asarray(l2_logits, dtype=np.float32) / _safe_temp(oecd_l2_temperature)
+    pt_arr = np.asarray(pt_logits, dtype=np.float32) / _safe_temp(paper_type_temperature)
 
     l1_probs = _softmax_np(l1_arr, axis=-1)
     pt_probs = _softmax_np(pt_arr, axis=-1)

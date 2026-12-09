@@ -20,10 +20,12 @@ from typing import TYPE_CHECKING, Literal
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.structure.paper_classifier_common import (
+    INPUT_TEMPLATE_V1,
     PaperClassificationInput,
     PaperClassifierItem,
     _build_input_text,
-    build_doc_context_v2,
+    _clean_str,
+    format_classifier_item,
 )
 from bibr.utils.locks import LOCAL_INFERENCE_LOCK, inference_lock_for
 
@@ -514,9 +516,11 @@ async def classify_paper_async(
     artifact — so return ``None`` without running it and let the caller take
     the LLM path with the full classification text.
     """
-    has_signal = bool(_build_input_text(title, abstract)) or (
-        paper_input is not None and bool(build_doc_context_v2(paper_input))
+    has_v2_text = paper_input is not None and any(
+        _clean_str(getattr(paper_input, f, ""))
+        for f in ("title", "abstract", "banner", "journal", "keywords", "headings", "excerpt")
     )
+    has_signal = bool(_build_input_text(title, abstract)) or has_v2_text
     if not has_signal:
         logger.info("Skipping trained paper classifier on empty title+abstract; using LLM fallback")
         return None
@@ -535,6 +539,13 @@ async def classify_paper_async(
         else await _get_paper_model_async(settings)
     )
     if model is None:
+        return None
+    template = getattr(model, "input_template", INPUT_TEMPLATE_V1)
+    if not format_classifier_item(item, template):
+        logger.info(
+            "Skipping trained paper classifier (%s) on empty formatted input; using LLM fallback",
+            template,
+        )
         return None
 
     predictions = await asyncio.to_thread(_classify_paper_locked, model, item)

@@ -10,8 +10,6 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-import numpy as np
-
 from bibr.structure.paper_classifier_common import (
     _MAX_INFERENCE_BATCH,
     INPUT_TEMPLATE_V1,
@@ -29,12 +27,6 @@ from bibr.utils.onnx_tokenizer import encode_batch, load_tokenizer, require_adde
 logger = logging.getLogger(__name__)
 
 
-def _softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
-    shifted = x - x.max(axis=axis, keepdims=True)
-    e = np.exp(shifted)
-    return e / e.sum(axis=axis, keepdims=True)
-
-
 def _item_sort_len(item: PaperClassifierItem) -> int:
     if isinstance(item, PaperClassificationInput):
         return (
@@ -42,6 +34,7 @@ def _item_sort_len(item: PaperClassifierItem) -> int:
             + len(item.banner)
             + len(item.journal)
             + len(item.keywords)
+            + len(item.stats)
             + len(item.headings)
             + len(item.abstract)
             + len(item.excerpt)
@@ -228,10 +221,3 @@ class OnnxPaperClassifierModel:
             oecd_l2_temperature=self.oecd_l2_temperature,
             paper_type_temperature=self.paper_type_temperature,
         )
-
-    @staticmethod
-    def _label(classes: list[str], probs: np.ndarray) -> str:
-        """Argmax label, or "" when the head has no class space."""
-        if not classes:
-            return ""
-        return classes[int(probs.argmax())]

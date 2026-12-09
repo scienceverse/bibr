@@ -107,19 +107,26 @@ def styled_from_xml(
             builder.add(" ")
         if node.text:
             builder.add(node.text, own)
-        children = [child for child in node if isinstance(child.tag, str)]
         scripts = _MATH_SCRIPTS.get(name)
         pending: list[tuple[Any, int, int]] = []
-        for index, child in enumerate(children):
+        elem_index = 0
+        for child in node:
+            if not isinstance(child.tag, str):
+                # Comments and processing instructions still carry tail text in parent's style.
+                if child.tail:
+                    pending.append((_TailOnly(child.tail), own, 1))
+                continue
             child_name = _local(child.tag)
             if child_name in skipped:
                 if child.tail:
                     pending.append((_TailOnly(child.tail), own, 1))
+                elem_index += 1
                 continue
             child_style = own
-            if scripts is not None and 0 < index < len(scripts):
-                child_style = own | scripts[index]
+            if scripts is not None and 0 < elem_index < len(scripts):
+                child_style = own | scripts[elem_index]
             pending.append((child, child_style, 0))
+            elem_index += 1
         stack.extend(reversed(pending))
     return builder.markup()
 

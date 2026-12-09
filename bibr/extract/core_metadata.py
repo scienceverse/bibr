@@ -4115,6 +4115,7 @@ class CoreMetadataExtractor:
         if oecd_l1 and l1_score < l1_gate:
             oecd_l1 = ""
             oecd_l2 = ""
+            oecd_confidence = None
 
         # OECD L2 is the most ambiguous head; below the gate, emit null rather
         # than a low-confidence subdomain (no LLM fallback for OECD labels).

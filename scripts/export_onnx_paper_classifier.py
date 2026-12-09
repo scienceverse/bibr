@@ -76,7 +76,6 @@ def main() -> int:
     import torch
 
     from bibr.config import GlobalSettings
-    from bibr.structure.paper_classifier_common import _build_input_text
     from bibr.structure.paper_classifier_model import PaperClassifierModel, _download_snapshot
     from bibr.structure.paper_classifier_onnx import OnnxPaperClassifierModel
 
@@ -127,7 +126,9 @@ def main() -> int:
         bundle,
         {
             "model": "paper_classifier",
-            "architecture": "PaperClassifierMultitaskModel",
+            "architecture": type(torch_model.model).__name__,
+            "input_template": str(torch_model.input_template),
+            "constrain_l2": bool(torch_model.constrain_l2),
             "opset": args.opset,
             "exporter": "dynamo" if args.dynamo else "torchscript",
             "inputs": [
@@ -149,6 +150,8 @@ def main() -> int:
             "l1_classes": list(torch_model.l1_classes),
             "l2_classes": list(torch_model.l2_classes),
             "paper_type_classes": list(torch_model.paper_type_classes),
+            "oecd_l1_temperature": float(torch_model.oecd_l1_temperature),
+            "oecd_l2_temperature": float(torch_model.oecd_l2_temperature),
             "paper_type_temperature": float(torch_model.paper_type_temperature),
             "source": {"repo_id": model_id, "revision": revision},
         },
@@ -169,7 +172,9 @@ def main() -> int:
         (a.oecd_l1, a.oecd_l2, a.paper_type) == (b.oecd_l1, b.oecd_l2, b.paper_type)
         for a, b in zip(torch_preds, onnx_preds, strict=True)
     )
-    texts = [_build_input_text(t, a) for t, a in SAMPLES]
+    from bibr.structure.paper_classifier_common import format_classifier_item
+
+    texts = [format_classifier_item((t, a), torch_model.input_template) for t, a in SAMPLES]
     enc = torch_model.tokenizer(
         texts, padding=True, truncation=True, max_length=torch_model.max_length, return_tensors="pt"
     )

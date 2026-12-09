@@ -139,6 +139,15 @@ class PaperClassifierModel:
             self.oecd_l2_temperature = float(inference_config.get("oecd_l2_temperature", 1.0))
             self.paper_type_temperature = float(inference_config.get("paper_type_temperature", 1.0))
 
+        # Prefer a locally bundled encoder config when present so offline /
+        # air-gapped Torch deployments do not need Hub access for the base config.
+        resolved_encoder_name = encoder_name
+        for local_cfg_name in ("encoder_config.json", "config.json"):
+            local_cfg = model_dir / local_cfg_name
+            if local_cfg.is_file():
+                resolved_encoder_name = str(local_cfg)
+                break
+
         if architecture == "PaperClassifierV2Model":
             if l2_parent_ids is None and self.l2_classes and self.l1_classes:
                 from bibr.structure.paper_classifier import OECD_L2_TO_L1
@@ -152,7 +161,7 @@ class PaperClassifierModel:
                 num_l2=max(1, len(self.l2_classes)),
                 num_paper_type=max(1, len(self.paper_type_classes)),
                 l2_parent_ids=l2_parent_ids,
-                encoder_name=encoder_name,
+                encoder_name=resolved_encoder_name,
                 num_mix_layers=num_mix_layers,
             )
         else:
@@ -160,7 +169,7 @@ class PaperClassifierModel:
                 num_l1=len(self.l1_classes),
                 num_l2=max(1, len(self.l2_classes)),
                 num_paper_type=max(1, len(self.paper_type_classes)),
-                encoder_name=encoder_name,
+                encoder_name=resolved_encoder_name,
             )
         state = load_file(str(model_dir / "model.safetensors"))
         self.model.load_state_dict(state)

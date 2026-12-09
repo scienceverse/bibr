@@ -35,8 +35,8 @@ _FLAG_FORCE_BOLD = 1 << 18
 _SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
 _ITALIC_NAME_RE = re.compile(
     r"ital|oblique|slant|kursiv"
-    # Adobe "-It", "-BoldIt", "-SemiboldIt"; Advent ".I", ".BI"
-    r"|[-_,.](?:[a-z]*)it$|\.b?i$"
+    # Adobe "-It", "-BoldIt", "-SemiboldIt", "-ItDisp"; Advent ".I", ".BI"
+    r"|[-_,.](?:(?:bold|semi|demi|med(?:ium)?|light|book|reg(?:ular)?|cond(?:ensed)?|ext(?:ended)?|math|text|display|caption|subhead)?it(?:disp|capt|subh)?)$|\.b?i$"
     # TeX Computer Modern text, math and slanted italics; Latin Modern "LMRoman10-Italic"
     r"|^(?:cm|eu)(?:ti|mi|bxti|sl|bxsl|ssi|itt|mib)\d"
 )
@@ -116,7 +116,8 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
     oy_ref = ctypes.byref(oy)
     name_buf = ctypes.create_string_buffer(256)
     font_styles: dict[int, int] = {}
-    object_styles: dict[int, int] = {}
+    # Each FPDF_PAGEOBJECT (text object) shares one font and one rendered size.
+    object_info: dict[int, tuple[int, float]] = {}
 
     def font_style(font) -> int:
         address = ctypes.cast(font, ctypes.c_void_p).value or 0
@@ -125,7 +126,7 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
             return cached
         style = 0
         length = raw.FPDFFont_GetBaseFontName(font, name_buf, len(name_buf))
-        if length > 0:
+        if 0 < length <= len(name_buf):
             style |= font_name_style(name_buf.value.decode("latin-1", "replace"))
         flags = raw.FPDFFont_GetFlags(font)
         if flags > 0:
@@ -141,15 +142,22 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
         font_styles[address] = style
         return style
 
-    # (centre key, style, font size, pdfium index, right edge, alphanumeric)
-    # per printed glyph.
-    glyphs: list[tuple[tuple[float, float], int, float, int, float, bool]] = []
+    # (cx, cy, style, font size, pdfium index, right edge, alphanumeric)
+    # per printed glyph. Rounding into the dict key is deferred to styled glyphs.
+    glyphs: list[tuple[float, float, int, float, int, float, bool]] = []
     if codes is not None and len(codes) != n_chars:
         codes = None
     if boxes is not None and len(boxes) != n_chars:
         boxes = None
+    c_void_p = ctypes.c_void_p
+    cast = ctypes.cast
+    get_unicode = raw.FPDFText_GetUnicode
+    get_char_box = raw.FPDFText_GetCharBox
+    get_text_obj = raw.FPDFText_GetTextObject
+    get_font_size = raw.FPDFText_GetFontSize
+    get_obj_font = raw.FPDFTextObj_GetFont
     for i in range(n_chars):
-        code = codes[i] if codes is not None else raw.FPDFText_GetUnicode(handle, i)
+        code = codes[i] if codes is not None else get_unicode(handle, i)
         if code in (0x0A, 0x0D) or code == 0x20 or code == 0 or code > 0x10FFFF:
             continue
         if 0xD800 <= code <= 0xDFFF:
@@ -162,7 +170,7 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
             if box is None:
                 continue
             box_left, box_bottom, box_right, box_top = box
-        elif raw.FPDFText_GetCharBox(handle, i, left_ref, right_ref, bottom_ref, top_ref):
+        elif get_char_box(handle, i, left_ref, right_ref, bottom_ref, top_ref):
             box_left, box_bottom, box_right, box_top = (
                 left.value,
                 bottom.value,
@@ -172,28 +180,35 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
         else:
             continue
         style = 0
-        obj = raw.FPDFText_GetTextObject(handle, i)
+        size = 0.0
+        obj = get_text_obj(handle, i)
         if obj:
-            address = ctypes.cast(obj, ctypes.c_void_p).value or 0
-            obj_style = object_styles.get(address)
-            if obj_style is None:
-                font = raw.FPDFTextObj_GetFont(obj)
+            address = cast(obj, c_void_p).value or 0
+            cached_obj = object_info.get(address)
+            if cached_obj is None:
+                font = get_obj_font(obj)
                 obj_style = font_style(font) if font else 0
-                object_styles[address] = obj_style
-            style = obj_style
+                obj_size = float(get_font_size(handle, i))
+                cached_obj = object_info[address] = (obj_style, obj_size)
+            style, size = cached_obj
+        else:
+            size = float(get_font_size(handle, i))
         glyphs.append(
             (
-                _key((box_left + box_right) / 2.0, (box_bottom + box_top) / 2.0),
+                (box_left + box_right) * 0.5,
+                (box_bottom + box_top) * 0.5,
                 style,
-                raw.FPDFText_GetFontSize(handle, i),
+                size,
                 i,
                 box_right,
                 ch.isalnum(),
             )
         )
 
-    # Baselines are read only for the glyphs a script test needs: most glyphs
-    # sit among glyphs of their own size and are never asked.
+    # Baselines are read only for the glyphs a script test needs: only glyphs
+    # within ±_SCRIPT_REACH of a font-size change can have a different-sized
+    # neighbor, so uniform-size runs skip _script_style completely (bit-exact).
+    n_glyphs = len(glyphs)
     origins: dict[int, tuple[float, float]] = {}
 
     def origin(index: int) -> tuple[float, float]:
@@ -203,11 +218,26 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
             found = origins[index] = (ox.value, oy.value)
         return found
 
+    near_size_change = bytearray(n_glyphs)
+    prev_size = glyphs[0][3] if n_glyphs else 0.0
+    for idx in range(1, n_glyphs):
+        cur_size = glyphs[idx][3]
+        if cur_size != prev_size:
+            lo = idx - _SCRIPT_REACH
+            if lo < 0:
+                lo = 0
+            hi = idx + _SCRIPT_REACH
+            if hi > n_glyphs:
+                hi = n_glyphs
+            near_size_change[lo:hi] = b"\x01" * (hi - lo)
+            prev_size = cur_size
+
     out: dict[tuple[float, float], int] = {}
-    for index, (key, style, _size, _char, _right, _alnum) in enumerate(glyphs):
-        style |= _script_style(glyphs, index, origin)
+    for index, (cx, cy, style, _size, _char, _right, _alnum) in enumerate(glyphs):
+        if near_size_change[index]:
+            style |= _script_style(glyphs, index, origin)
         if style:
-            out[key] = style
+            out[_key(cx, cy)] = style
     return out
 
 
@@ -219,7 +249,7 @@ def _script_style(glyphs, index: int, origin) -> int:
     glyphs of its own size (the rest of a script run such as "12") and
     punctuation.
     """
-    size = glyphs[index][2]
+    size = glyphs[index][3]
     if size <= 0:
         return 0
     for step in (-1, 1):
@@ -227,18 +257,18 @@ def _script_style(glyphs, index: int, origin) -> int:
             j = index + step * k
             if j < 0 or j >= len(glyphs):
                 break
-            size_j = glyphs[j][2]
+            size_j = glyphs[j][3]
             if size_j <= 0 or abs(size - size_j) <= 0.05 * size:
                 continue
             if size > _SCRIPT_SIZE_RATIO * size_j:
                 # A smaller glyph beside this one, or one barely larger: this
                 # glyph is no script of it.
                 break
-            if not glyphs[j][5]:
+            if not glyphs[j][6]:
                 continue
-            x, y = origin(glyphs[index][3])
-            x_j, y_j = origin(glyphs[j][3])
-            right_j = glyphs[j][4]
+            x, y = origin(glyphs[index][4])
+            x_j, y_j = origin(glyphs[j][4])
+            right_j = glyphs[j][5]
             reach = _SCRIPT_GAP * size_j
             if step < 0:
                 near = -0.5 * size_j <= x - right_j <= reach
@@ -271,18 +301,48 @@ def styled_text_in_box(
     builder = StyledText()
     pending_break = False
     any_style = False
-    for ch, cx, cy, is_newline in records:
-        if is_newline:
+    get_style = styles.get
+    get_line_runs = getattr(records, "_get_line_runs", None)
+    if callable(get_line_runs):
+        for min_x, max_x, min_y, max_y, _run_text, run_items in get_line_runs():
+            if max_x < left or min_x > right or max_y < bottom or min_y > top:
+                if builder:
+                    pending_break = True
+                continue
+            full_inside = min_x >= left and max_x <= right and min_y >= bottom and max_y <= top
+            for ch, cx, cy in run_items:
+                if full_inside or (left <= cx <= right and bottom <= cy <= top):
+                    if pending_break:
+                        builder.add_char("\n", 0)
+                        pending_break = False
+                    style = (
+                        get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
+                        if not ch.isspace()
+                        else 0
+                    )
+                    if style:
+                        any_style = True
+                    builder.add_char(ch, style)
             if builder:
                 pending_break = True
-            continue
-        if left <= cx <= right and bottom <= cy <= top:
-            if pending_break:
-                builder.add("\n")
-                pending_break = False
-            style = styles.get(_key(cx, cy), 0) if not ch.isspace() else 0
-            any_style = any_style or bool(style)
-            builder.add(ch, style)
+    else:
+        for ch, cx, cy, is_newline in records:
+            if is_newline:
+                if builder:
+                    pending_break = True
+                continue
+            if left <= cx <= right and bottom <= cy <= top:
+                if pending_break:
+                    builder.add_char("\n", 0)
+                    pending_break = False
+                style = (
+                    get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
+                    if not ch.isspace()
+                    else 0
+                )
+                if style:
+                    any_style = True
+                builder.add_char(ch, style)
     if not any_style:
         return None
     return builder.markup()
