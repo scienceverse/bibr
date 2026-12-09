@@ -121,7 +121,10 @@ class RorClient:
                 if other.is_closed():
                     self._loop_clients.pop(other, None)
             client = self._loop_clients[loop] = httpx.AsyncClient(
-                headers=self._headers, timeout=httpx.Timeout(self._timeout)
+                headers=self._headers,
+                timeout=httpx.Timeout(self._timeout),
+                http2=True,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
             )
         return client
 

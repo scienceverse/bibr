@@ -3,6 +3,8 @@ formats - as a text_df, in a section:text dictionary, as a single string etc.
 
 Is built by PDFParser from OCR output."""
 
+from __future__ import annotations
+
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -10,12 +12,12 @@ from enum import StrEnum
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
 from bibr.input.consolidate_text import clean_text_content_late
 from bibr.processing_warnings import ProcessingWarning
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from bibr.document.model import DocumentLayer
     from bibr.extract.front_matter import FrontMatterResolution
     from bibr.extract.front_role import FrontRolePredictions
@@ -770,7 +772,7 @@ class PaperSection:
     # serialized (json_export builds SectionExport from named fields).
     outline_level_authoritative: bool = False
     provenance: list[Provenance] = field(default_factory=list)
-    children: list["PaperSection"] = field(default_factory=list, repr=False, compare=False)
+    children: list[PaperSection] = field(default_factory=list, repr=False, compare=False)
     # Internal provenance: an inferred label is not text printed in the document.
     # Keep this independent of classification_source, which later tiers overwrite.
     header_is_synthetic: bool = False
@@ -799,7 +801,7 @@ class PaperSentence:
     # Source bboxes for the underlying paragraph(s).  All sentences split from a
     # single paragraph share the same provenance list — sub-sentence bbox is
     # not derivable from region-level OCR output.  Empty for DOCX-native input.
-    provenance: list["Provenance"] = field(default_factory=list)
+    provenance: list[Provenance] = field(default_factory=list)
     # Training-side region metadata sourced from the first contributing layout region.
     # Keys: font_size, font_bold, is_italic, bbox (0..1000 layout space),
     # region_type, plus region_page/region_index: that region's RegionSummary
@@ -1084,16 +1086,16 @@ class PaperContents:
     # Immutable record-boundary IR built after section classification and
     # before implicit-section normalization mutates the section structure.
     # Internal-only; metadata consumers opt into it incrementally.
-    front_matter_resolution: "FrontMatterResolution | None" = None
+    front_matter_resolution: FrontMatterResolution | None = None
     # Per-region role scores from the optional front-role classifier
     # (bibr/extract/front_role.py), keyed by (page_number, region index) —
     # the same key RegionSummary carries. None when the model is disabled or
     # the input had no OCR regions (native DOCX/JATS/HTML). Internal-only.
-    front_role_predictions: "FrontRolePredictions | None" = None
+    front_role_predictions: FrontRolePredictions | None = None
     # The front-matter tagger's answer (bibr/front_tagger/), assembled into the
     # title/keywords and authors LLM responses. None unless
     # ML_FRONT_TAGGER_MODE is on and the input had OCR regions. Internal-only.
-    front_tagger_result: "TaggedFrontMatter | None" = None
+    front_tagger_result: TaggedFrontMatter | None = None
     # Warnings recorded during content-level extraction (e.g. reference
     # segmentation falling back to CRF); surfaced onto
     # ``Paper.processing_warnings`` in post_parse.
@@ -1118,11 +1120,11 @@ class PaperContents:
     # Front-matter metadata parsed natively from a structured input format
     # (JATS XML); when set, post-parse uses it as the PaperMetadata base and
     # skips the core LLM extraction. None for PDF/DOCX (→ LLM extraction).
-    preparsed_metadata: "PaperMetadata | None" = None
+    preparsed_metadata: PaperMetadata | None = None
     # References parsed directly from structured element-citations (JATS); when
     # set, post-parse assigns them to metadata.references and skips the
     # ReferenceExtractor entirely. None otherwise.
-    native_references: "list[PaperReference] | None" = None
+    native_references: list[PaperReference] | None = None
     # Pre-segmented reference strings from unstructured mixed-citations (JATS):
     # each entry is one full reference. Consumed by the ``native`` segmentation
     # branch so LLM/geom segmentation is skipped, then parsed as configured.
@@ -1138,17 +1140,17 @@ class PaperContents:
     reference_yield_receipt: ReferenceYieldReceipt | None = None
     reference_review_receipt: dict | None = field(default=None, kw_only=True)
     reference_boundary_reason_flags: list[str] = field(default_factory=list)
-    structure_validation_issues: list["ValidationIssue"] = field(default_factory=list)
+    structure_validation_issues: list[ValidationIssue] = field(default_factory=list)
     # The internal document layer (``bibr.document``) when
     # ``pipeline.document_layer`` is on; its glyph columns are freed after
     # PostParse (``DocumentLayer.columns_freed``). Keyword-only so positional
     # callers and the receipt staying last are unaffected; never exported.
-    document: "DocumentLayer | None" = field(default=None, compare=False, repr=False, kw_only=True)
+    document: DocumentLayer | None = field(default=None, compare=False, repr=False, kw_only=True)
     # The paper's own citation line on its first page and its parse
     # (``bibr.extract.self_citation``), read in post-parse; the identity stage
     # compares it with the extraction and records what it filled in the
     # receipt, exported as ``extraction.diagnostics.self_citation``.
-    printed_citation: "PrintedCitation | None" = field(default=None, kw_only=True)
+    printed_citation: PrintedCitation | None = field(default=None, kw_only=True)
     printed_citation_receipt: dict | None = field(default=None, kw_only=True)
     caption_assignment_receipt: CaptionAssignmentReceipt | None = None
 
@@ -1192,6 +1194,8 @@ class PaperContents:
     @cached_property
     def links_df(self) -> pd.DataFrame:
         """Populate a flattened DataFrame with all URL links."""
+        import pandas as pd
+
         rows = []
         for link in self.links:
             rows.append(
@@ -1206,6 +1210,8 @@ class PaperContents:
     @cached_property
     def text_df(self) -> pd.DataFrame:
         """Export view — all sections including bibliography."""
+        import pandas as pd
+
         rows = []
         for sent in self.sentences:
             text = "[equation]" if sent.is_display_formula else sent.text
@@ -1225,6 +1231,8 @@ class PaperContents:
     @cached_property
     def equations_df(self) -> pd.DataFrame:
         """DataFrame of decomposed equations extracted from sentences."""
+        import pandas as pd
+
         rows = []
         for eq in self.equations:
             rows.append(
@@ -1246,6 +1254,8 @@ class PaperContents:
         The extractor uses sentences_df with section_name lookups. This builds
         a denormalized view with section headers for that purpose.
         """
+        import pandas as pd
+
         section_map = {s.section_id: s for s in self.sections}
         rows = []
         for sent in self.sentences:

@@ -152,7 +152,11 @@ class OnnxSectionClassifierModel:
     ) -> list[SectionPrediction]:
         contexts = [_coerce_header_context(item) for item in items]
         n = len(contexts)
-        if n <= _MAX_INFERENCE_BATCH:
+        on_gpu = getattr(self, "device", None) == "cuda"
+        # Smaller length-sorted micro-batches on CPU avoid padding short 2-token
+        # headings ("References") to the longest 256-token heading+body snippet.
+        batch_step = _MAX_INFERENCE_BATCH if on_gpu else min(_MAX_INFERENCE_BATCH, 8)
+        if n <= batch_step:
             order: list[int] | None = None
             ordered = contexts
         else:
@@ -164,9 +168,8 @@ class OnnxSectionClassifierModel:
             )
             ordered = [contexts[i] for i in order]
         results: list[SectionPrediction] = []
-        on_gpu = getattr(self, "device", None) == "cuda"
-        for start in range(0, n, _MAX_INFERENCE_BATCH):
-            chunk = ordered[start : start + _MAX_INFERENCE_BATCH]
+        for start in range(0, n, batch_step):
+            chunk = ordered[start : start + batch_step]
             # A GPU out-of-memory failure halves the chunk and finally runs a
             # single header on the CPU, instead of failing the whole paper's
             # headers over to the alias/LLM tier. A CPU session's failure is

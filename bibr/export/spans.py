@@ -17,8 +17,6 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from bibr.extract.equation_extractor import repair_statistic_glitches
-
 Span = tuple[int, int]
 
 _WS = re.compile(r"\s+")
@@ -134,6 +132,7 @@ class SpanLocator:
         self._texts = texts
         self._shared = shared
         self._taken: dict[tuple[int, str], int] = {}
+        self._matches_cache: dict[tuple[int, str], list[Span]] = {}
         self._repaired: dict[int, tuple[str, str, list[int] | None]] = {}
 
     def locate(
@@ -141,18 +140,37 @@ class SpanLocator:
         text_id: int,
         key: str,
         pattern: Callable[[], re.Pattern[str] | None],
+        *,
+        literal: str | None = None,
     ) -> Span | None:
         text = self._texts.get(text_id)
         if text is None:
             return None
-        compiled = pattern()
-        if compiled is None:
-            return None
-        matches = [m.span() for m in compiled.finditer(text)]
-        index = 0 if self._shared else self._taken.get((text_id, key), 0)
+        cache_key = (text_id, key)
+        matches = self._matches_cache.get(cache_key)
+        if matches is None:
+            if literal and literal in text:
+                # Exact substring fast-path avoids compiling dynamic \s*/\s+
+                # regexes in the common case where the printed text is verbatim.
+                matches = []
+                start_pos = 0
+                step = len(literal)
+                while True:
+                    hit = text.find(literal, start_pos)
+                    if hit < 0:
+                        break
+                    matches.append((hit, hit + step))
+                    start_pos = hit + step
+            else:
+                compiled = pattern()
+                if compiled is None:
+                    return None
+                matches = [m.span() for m in compiled.finditer(text)]
+            self._matches_cache[cache_key] = matches
+        index = 0 if self._shared else self._taken.get(cache_key, 0)
         if index >= len(matches):
             return None
-        self._taken[(text_id, key)] = index + 1
+        self._taken[cache_key] = index + 1
         return matches[index]
 
     def locate_repaired(
@@ -175,6 +193,8 @@ class SpanLocator:
         if text is None or compiled is None:
             return None
         if text_id not in self._repaired:
+            from bibr.extract.equation_extractor import repair_statistic_glitches
+
             read, offsets = _read_text(text)
             self._repaired[text_id] = (read, repair_statistic_glitches(read), offsets)
         read, repaired, offsets = self._repaired[text_id]
@@ -213,15 +233,31 @@ def xref_span(locator: SpanLocator, texts: dict[int, str], xref) -> Span | None:
             return recorded
     if getattr(xref, "xref_type", None) == "foot":
         return None
-    return locator.locate(xref.text_id, contents, lambda: _whitespace_flexible(contents))
+    stripped = contents.strip()
+    return locator.locate(
+        xref.text_id,
+        contents,
+        lambda: _whitespace_flexible(contents),
+        literal=stripped if stripped and "  " not in stripped and "\n" not in stripped else None,
+    )
 
 
 def url_span(locator: SpanLocator, link, href: str) -> Span | None:
     """Span of one link: its visible text when that differs from the URL, else the URL."""
     shown = (link.link_text or "").strip()
     if shown and shown != href:
-        return locator.locate(link.text_id, "text:" + shown, lambda: _whitespace_flexible(shown))
-    return locator.locate(link.text_id, "url:" + href, lambda: _gap_flexible(href))
+        return locator.locate(
+            link.text_id,
+            "text:" + shown,
+            lambda: _whitespace_flexible(shown),
+            literal=shown if "  " not in shown and "\n" not in shown else None,
+        )
+    return locator.locate(
+        link.text_id,
+        "url:" + href,
+        lambda: _gap_flexible(href),
+        literal=href if href and not any(c.isspace() for c in href) else None,
+    )
 
 
 def equation_span(locator: SpanLocator, eq) -> Span | None:

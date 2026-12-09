@@ -8,6 +8,9 @@ without importing transformers (or torch).
 
 from __future__ import annotations
 
+import hashlib
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +18,128 @@ from typing import Any
 import numpy as np
 
 from bibr.utils.text import strip_lone_surrogates
+
+# Bounded process-wide cache of parsed ``tokenizers.Tokenizer`` objects keyed by
+# content digest. Both the v2 paper classifier and the v7 mmBERT NER parser ship
+# the exact same 34.4 MB ``tokenizer.json`` (~1.3-1.6 s to parse and ~150-250 MB
+# in RAM): deduplicating them saves >1.3 s per single-paper run and avoids a
+# second resident copy in ``bibr serve`` and ``bibr batch``.
+_TOKENIZER_CACHE_MAX = 8
+_TOKENIZER_CACHE_LOCK = threading.Lock()
+# (resolved_path_str, size, mtime_ns) -> content_key
+_PATH_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
+# content_key -> (Tokenizer, threading.Lock)
+_PARSED_TOKENIZER_CACHE: OrderedDict[str, tuple[Any, threading.Lock]] = OrderedDict()
+
+
+class _SharedTokenizer:
+    """Thread-safe per-model view over a shared Rust ``tokenizers.Tokenizer``.
+
+    Each model keeps its own padding and truncation settings (for example, the
+    v2 paper classifier truncates at 512 while the NER parser truncates at 256,
+    and the front-matter tagger disables both). The underlying Rust tokenizer is
+    reconciled under its lock only when settings actually differ between calls.
+    """
+
+    __slots__ = ("_base", "_lock", "_padding", "_truncation")
+
+    def __init__(self, base: Any, lock: threading.Lock) -> None:
+        self._base = base
+        self._lock = lock
+        self._padding: dict[str, Any] | None = None
+        self._truncation: dict[str, Any] | None = None
+
+    @property
+    def truncation(self) -> dict[str, Any] | None:
+        return dict(self._truncation) if self._truncation is not None else None
+
+    @property
+    def padding(self) -> dict[str, Any] | None:
+        return dict(self._padding) if self._padding is not None else None
+
+    def enable_padding(self, **kwargs: Any) -> None:
+        self._padding = dict(kwargs)
+
+    def no_padding(self) -> None:
+        self._padding = None
+
+    def enable_truncation(self, max_length: int, **kwargs: Any) -> None:
+        self._truncation = {"max_length": int(max_length), **kwargs}
+
+    def no_truncation(self) -> None:
+        self._truncation = None
+
+    def _apply_config_locked(self) -> None:
+        if self._padding is None:
+            if self._base.padding is not None:
+                self._base.no_padding()
+        else:
+            cur_pad = self._base.padding
+            if (
+                cur_pad is None
+                or cur_pad.get("pad_id") != self._padding.get("pad_id")
+                or cur_pad.get("pad_token") != self._padding.get("pad_token")
+            ):
+                self._base.enable_padding(**self._padding)
+        if self._truncation is None:
+            if self._base.truncation is not None:
+                self._base.no_truncation()
+        else:
+            cur_trunc = self._base.truncation
+            if cur_trunc is None or cur_trunc.get("max_length") != self._truncation.get(
+                "max_length"
+            ):
+                self._base.enable_truncation(**self._truncation)
+
+    def encode(self, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            self._apply_config_locked()
+            return self._base.encode(*args, **kwargs)
+
+    def encode_batch(self, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            self._apply_config_locked()
+            return self._base.encode_batch(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def _tokenizer_content_key(path: Path) -> str:
+    resolved = path.resolve()
+    st = resolved.stat()
+    path_key = (str(resolved), st.st_size, st.st_mtime_ns)
+    with _TOKENIZER_CACHE_LOCK:
+        cached = _PATH_DIGEST_CACHE.get(path_key)
+        if cached is not None:
+            return cached
+    digest = hashlib.blake2b(resolved.read_bytes(), digest_size=16).hexdigest()
+    key = f"{st.st_size}:{digest}"
+    with _TOKENIZER_CACHE_LOCK:
+        _PATH_DIGEST_CACHE[path_key] = key
+    return key
+
+
+def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock]:
+    from tokenizers import Tokenizer
+
+    key = _tokenizer_content_key(path)
+    with _TOKENIZER_CACHE_LOCK:
+        hit = _PARSED_TOKENIZER_CACHE.get(key)
+        if hit is not None:
+            _PARSED_TOKENIZER_CACHE.move_to_end(key)
+            return hit
+    parsed = Tokenizer.from_file(str(path))
+    entry = (parsed, threading.Lock())
+    with _TOKENIZER_CACHE_LOCK:
+        existing = _PARSED_TOKENIZER_CACHE.get(key)
+        if existing is not None:
+            _PARSED_TOKENIZER_CACHE.move_to_end(key)
+            return existing
+        _PARSED_TOKENIZER_CACHE[key] = entry
+        while len(_PARSED_TOKENIZER_CACHE) > _TOKENIZER_CACHE_MAX:
+            _PARSED_TOKENIZER_CACHE.popitem(last=False)
+    return entry
 
 
 @dataclass
@@ -26,12 +151,11 @@ class TokenizedBatch:
 
 def load_tokenizer(bundle_dir: str | Path, manifest: dict[str, Any]):
     """Open the bundle's ``tokenizer.json`` with truncation and padding armed."""
-    from tokenizers import Tokenizer
-
     path = Path(bundle_dir) / manifest.get("tokenizer_file", "tokenizer.json")
     if not path.is_file():
         raise FileNotFoundError(f"ONNX bundle {bundle_dir} has no tokenizer file {path.name}")
-    tokenizer = Tokenizer.from_file(str(path))
+    base, lock = _get_or_parse_tokenizer(path)
+    tokenizer = _SharedTokenizer(base, lock)
     pad_id = manifest.get("pad_token_id")
     pad_token = manifest.get("pad_token", "[PAD]")
     if pad_id is None:

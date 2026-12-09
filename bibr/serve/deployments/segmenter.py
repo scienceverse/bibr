@@ -65,10 +65,18 @@ class SentenceSegmenter(BaseSentenceSegmenter):
             self._gpu_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="segmenter-gpu"
             )
-            timeout = max(0.0, self._settings.SEGMENTER_BATCH_TIMEOUT_MS / 1000.0)
+            is_cpu = getattr(self, "_cpu_session", False)
+            timeout = (
+                0.0 if is_cpu else max(0.0, self._settings.SEGMENTER_BATCH_TIMEOUT_MS / 1000.0)
+            )
+            max_batch = (
+                self._settings.SEGMENTER_CPU_SUB_BATCH_SIZE
+                if is_cpu
+                else self._settings.SEGMENTER_SUB_BATCH_SIZE
+            )
             batcher = GpuBatcher(
                 self._split_many,
-                max_batch_size=self._settings.SEGMENTER_SUB_BATCH_SIZE,
+                max_batch_size=max(1, int(max_batch)),
                 batch_timeout=timeout,
                 executor=self._gpu_executor,
                 name="segmenter",
@@ -79,18 +87,24 @@ class SentenceSegmenter(BaseSentenceSegmenter):
     async def segment_batch(self, texts: list[str]) -> list[list[str]]:
         """Segment a pre-collected batch of texts in one call.
 
-        Each text is submitted to the shared GpuBatcher; the single collector +
-        single-thread executor serialize entry into the non-thread-safe
-        wtpsplit/ONNX model (shared across concurrent serve requests and files
-        in one parse chunk) while coalescing concurrent texts into fuller calls.
-        Result order matches ``texts``.
+        Each text is submitted to the shared GpuBatcher in length-sorted order
+        so CUDA batches group similar-length paragraphs together instead of
+        padding short headings to the longest paragraph in a document-order
+        slice. Result order matches ``texts``.
         """
         if not texts:
             return []
         import asyncio
 
         batcher = self._get_batcher()
-        return await asyncio.gather(*(batcher.submit(t) for t in texts))
+        if len(texts) <= 1:
+            return [await batcher.submit(texts[0])]
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        sorted_results = await asyncio.gather(*(batcher.submit(texts[i]) for i in order))
+        out: list[list[str]] = [[] for _ in texts]
+        for idx, res in zip(order, sorted_results, strict=True):
+            out[idx] = res
+        return out
 
     async def aclose(self) -> None:
         """Release the batcher + GPU executor (best-effort worker teardown)."""

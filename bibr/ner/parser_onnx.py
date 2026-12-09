@@ -163,7 +163,8 @@ class OnnxRefParser:
         results: list[dict[str, str | int]] = [{} for _ in ref_texts]
         slots = [i for i, t in enumerate(ref_texts) if t and t.strip()]
         slots.sort(key=lambda i: len(ref_texts[i]))
-        step = max(1, batch_size)
+        on_gpu = getattr(self, "device", None) == "cuda"
+        step = max(1, batch_size if on_gpu else min(batch_size, 8))
         truncated = 0
         for start in range(0, len(slots), step):
             chunk_slots = slots[start : start + step]
@@ -173,7 +174,6 @@ class OnnxRefParser:
             # paper's reference extraction, which then shipped without its
             # references (or, when it raised further up, failed the paper).
             # A CPU session's failure is raised as before.
-            on_gpu = getattr(self, "device", None) == "cuda"
             parsed = split_on_gpu_oom(
                 texts,
                 self._parse_chunk,

@@ -39,7 +39,6 @@ import json
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from numbers import Number
 from pathlib import Path
 from typing import Any, cast
 
@@ -87,7 +86,7 @@ class DictFeatures:
                     j = vocab.get(f"{f}{sep}{v}")
                     if j is not None:
                         out[i, j] += np.float64(1)
-                elif isinstance(v, Number) or v is None:
+                elif isinstance(v, (int, float, np.number)) or v is None:
                     j = vocab.get(f)
                     if j is not None:
                         out[i, j] += np.float64(cast(Any, v))  # None is NaN, a missing value

@@ -236,12 +236,16 @@ class _PageText:
     char_styles: dict[tuple[float, float], int] = field(
         default_factory=dict, repr=False, compare=False
     )
+    _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def _materialize(self, broken_lines: list[Any] | None = None) -> None:
         raw = self._raw_chars
         if raw is None:
             return
         self._raw_chars = None
+        self._glyphs_cache = None
         self.chars, self.lines = _build_layout_chars_and_lines(
             raw, self.index, self.crop_box, self.rotation, broken_lines=broken_lines
         )
@@ -249,11 +253,15 @@ class _PageText:
     @property
     def glyphs(self) -> list[tuple[str, tuple[float, float, float, float]]]:
         """The visible glyphs: no whitespace, no empty boxes."""
-        return [
-            (ch, box)
-            for ch, box in self.chars
-            if ch and not ch.isspace() and box[2] > box[0] and box[3] > box[1]
-        ]
+        cached = self._glyphs_cache
+        if cached is None:
+            cached = [
+                (ch, box)
+                for ch, box in self.chars
+                if ch and not ch.isspace() and box[2] > box[0] and box[3] > box[1]
+            ]
+            self._glyphs_cache = cached
+        return cached
 
 
 def _build_layout_chars_and_lines(
@@ -468,11 +476,23 @@ def _page_text(
         )
         chars = _extract_page_chars(textpage, codes=codes, char_boxes=boxes)  # type: ignore[arg-type]
 
-    char_styles = page_char_styles(
-        textpage,
-        codes=(raw_out or page_cache or {}).get("codes"),  # type: ignore[arg-type]
-        boxes=(raw_out or page_cache or {}).get("boxes"),  # type: ignore[arg-type]
-    )
+    # Skip inline font-style extraction on hidden scanner OCR text layers
+    # (their invisible overlay fonts carry arbitrary/unreliable bold/italic flags),
+    # and reuse page_cache["char_styles"] when native_text already computed it.
+    if ocr_layer:
+        char_styles: dict[tuple[float, float], int] = {}
+    else:
+        cached_styles = page_cache.get("char_styles") if page_cache is not None else None
+        if cached_styles is not None:
+            char_styles = cached_styles  # type: ignore[assignment]
+        else:
+            char_styles = page_char_styles(
+                textpage,
+                codes=(raw_out or page_cache or {}).get("codes"),  # type: ignore[arg-type]
+                boxes=(raw_out or page_cache or {}).get("boxes"),  # type: ignore[arg-type]
+            )
+            if page_cache is not None:
+                page_cache["char_styles"] = char_styles
     if defer_lines:
         return _PageText(
             page_index,

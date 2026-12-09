@@ -1757,7 +1757,13 @@ def _fill_page_regions_from_textpage(
     *textpage* (the document layer does) passes them as *records*.
     """
     if records is None:
-        records = _build_page_char_records(textpage)
+        raw_records: dict[str, object] = {}
+        records = _build_page_char_records(textpage, raw_out=raw_records)
+        if page_cache is None:
+            page_cache = raw_records
+        else:
+            page_cache.setdefault("codes", raw_records.get("codes"))
+            page_cache.setdefault("boxes", raw_records.get("boxes"))
     furniture_state: dict[str, object] = {}
 
     def furniture_to_ocr(region: dict, text: str) -> bool:
@@ -1874,11 +1880,16 @@ def _fill_page_regions_from_textpage(
         region.pop("_styled", None)
         if label in STYLED_LABELS:
             if "styles" not in furniture_state:
-                furniture_state["styles"] = page_char_styles(
-                    textpage,
-                    codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
-                    boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
-                )
+                cached_styles = page_cache.get("char_styles") if page_cache is not None else None
+                if cached_styles is None:
+                    cached_styles = page_char_styles(
+                        textpage,
+                        codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
+                        boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
+                    )
+                    if page_cache is not None:
+                        page_cache["char_styles"] = cached_styles
+                furniture_state["styles"] = cached_styles
             styled = styled_text_in_box(
                 records,
                 furniture_state["styles"],

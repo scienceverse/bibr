@@ -47,6 +47,15 @@ _MAX_THROTTLE_WINDOW_SECONDS = 2.0
 _THROTTLE_RECOVERY_QUIET_SECONDS = 60.0
 
 # Module-level singleton (double-checked locking, same pattern as SectionClassifier etc.)
+# Fields read by CrossrefWorkItem.from_raw (bibr/enrich/schemas.py). Passing
+# ``select=`` on ``/works`` list routes (both ``search`` and bulk DOI prefetch)
+# omits each cited work's full ``reference[]`` array, cutting bulk payload size
+# and cache RAM by ~10-30x. (``select=`` is not supported on ``/works/{doi}``.)
+_CROSSREF_SELECT = (
+    "DOI,title,author,editor,issued,container-title,volume,issue,page,publisher,type,URL,"
+    "score,funder,license"
+)
+
 # A DOI lookup's cached 404 is this one-key entry holding its wall-clock
 # expiry: Redis also expires it on its own, the in-process LRU checks the time.
 _NOT_FOUND_UNTIL = "__bibr_not_found_until__"
@@ -277,6 +286,8 @@ class CrossrefClient:
             # Crossref 301-redirects /works/{doi} for non-canonical DOI forms
             # (casing, encoding); without this those refs fail permanently.
             follow_redirects=True,
+            http2=True,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
         )
 
     async def _get_http_client(self) -> httpx.AsyncClient:
@@ -450,6 +461,7 @@ class CrossrefClient:
                         # Without an explicit rows the default (20) would
                         # silently truncate a full chunk's results.
                         "rows": len(chunk),
+                        "select": _CROSSREF_SELECT,
                     },
                 )
             except Exception as e:  # noqa: BLE001 — degrade to the per-ref path
@@ -498,16 +510,11 @@ class CrossrefClient:
         Returns:
             The JSON response from CrossRef.
         """
-        # select= is only supported on the list/search route, not on /works/{doi}
-        _SELECT = (
-            "DOI,title,author,editor,issued,container-title,volume,issue,page,publisher,type,URL,"
-            "score,funder,license"
-        )
         return await self._cached(
             f"search:{limit}:{query}",
             lambda: self._request(
                 "/works",
-                params={"query.bibliographic": query, "rows": limit, "select": _SELECT},
+                params={"query.bibliographic": query, "rows": limit, "select": _CROSSREF_SELECT},
             ),
         )
 
@@ -578,16 +585,45 @@ class CrossrefClient:
                         cache.popitem(last=False)
                 return self._unless_not_found(hit, not_found_path)
 
-        try:
-            data = await fetch()
-        except httpx.HTTPStatusError as exc:
-            ttl = self._settings.crossref.not_found_ttl_seconds
-            if not_found_path is not None and ttl > 0 and exc.response.status_code == 404:
-                await self._cache_store(key, {_NOT_FOUND_UNTIL: time.time() + ttl}, ttl_seconds=ttl)
-            raise
+        # Singleflight per (event_loop, key): concurrent papers asking for the
+        # same DOI or bibliographic search share one upstream call.
+        loop = asyncio.get_running_loop()
+        inflight_by_loop = self.__dict__.setdefault("_inflight_by_loop", {})
+        inflight: dict[str, asyncio.Future[dict[str, Any]]] = inflight_by_loop.setdefault(loop, {})
+        existing = inflight.get(key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
 
-        await self._cache_store(key, data)
-        return data
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        inflight[key] = future
+        try:
+            try:
+                data = await fetch()
+            except httpx.HTTPStatusError as exc:
+                ttl = self._settings.crossref.not_found_ttl_seconds
+                if not_found_path is not None and ttl > 0 and exc.response.status_code == 404:
+                    await self._cache_store(
+                        key, {_NOT_FOUND_UNTIL: time.time() + ttl}, ttl_seconds=ttl
+                    )
+                if not future.done():
+                    future.set_exception(exc)
+                    # Prevent "Future exception was never retrieved" when no peer awaited it.
+                    future.exception()
+                raise
+            except BaseException as exc:
+                if not future.done():
+                    future.set_exception(exc)
+                    with contextlib.suppress(BaseException):
+                        future.exception()
+                raise
+
+            await self._cache_store(key, data)
+            if not future.done():
+                future.set_result(data)
+            return data
+        finally:
+            if inflight.get(key) is future:
+                inflight.pop(key, None)
 
     @staticmethod
     def _unless_not_found(entry: dict[str, Any], not_found_path: str | None) -> dict[str, Any]:
