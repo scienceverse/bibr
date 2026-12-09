@@ -264,6 +264,7 @@ class BibrServer:
             log_level=log_level,
             log_config=log_config,
             timeout_graceful_shutdown=30,
+            timeout_keep_alive=25,
         )
         sock = config.bind_socket()
         server = uvicorn.Server(config)
@@ -384,8 +385,8 @@ def _build_server(upload_stores):
     )
     app = FastAPI()
     server = BibrServer(app, worker)
-    # Innermost first: gzip (level 6 from 1000 bytes; it compresses on the
-    # event loop, where Starlette's default level 9 takes 2.5x the time), then
+    # Innermost first: gzip (level 3 from 1000 bytes; it compresses on the
+    # event loop, where Starlette's default level 9 is much slower), then
     # the body cap, which also covers bodies sent without a length.
     app.add_middleware(
         GZipMiddleware, minimum_size=GZIP_MIN_BYTES, compresslevel=GZIP_COMPRESSLEVEL
@@ -425,25 +426,42 @@ def _build_server(upload_stores):
     )
     app.state.upload_admission_gate = admission_gate
 
-    @app.middleware("http")
-    async def _auth_gate(request, call_next):  # pyright: ignore[reportUnusedFunction]
-        # Gate on the path the router dispatches, never on request.url, which
-        # older Starlette rebuilds from the client's Host header.
-        path = route_path(request.scope)
-        # Keyless (loopback-only) serve: refuse DNS-rebound hosts and cross-site
-        # browser requests on every path, /mcp and the probes included.
-        refusal = check_keyless_request(request.method, request.headers)
-        if refusal is not None:
-            return JSONResponse({"detail": refusal[1]}, status_code=refusal[0])
-        if path not in PUBLIC_PATHS:
-            detail = check_bearer(request.headers.get("authorization"))
-            if detail is not None:
-                return JSONResponse(
-                    {"detail": detail},
-                    status_code=401,
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-        return await call_next(request)
+    from starlette.datastructures import Headers, MutableHeaders
+
+    class AuthGateMiddleware:
+        """Raw ASGI auth & keyless-host gate (avoids BaseHTTPMiddleware overhead)."""
+
+        def __init__(self, asgi_app) -> None:
+            self.app = asgi_app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope.get("type") != "http":
+                await self.app(scope, receive, send)
+                return
+            # Gate on the path the router dispatches, never on request.url, which
+            # older Starlette rebuilds from the client's Host header.
+            path = route_path(scope)
+            headers = Headers(scope=scope)
+            # Keyless (loopback-only) serve: refuse DNS-rebound hosts and cross-site
+            # browser requests on every path, /mcp and the probes included.
+            refusal = check_keyless_request(scope.get("method", ""), headers)
+            if refusal is not None:
+                response = JSONResponse({"detail": refusal[1]}, status_code=refusal[0])
+                await response(scope, receive, send)
+                return
+            if path not in PUBLIC_PATHS:
+                detail = check_bearer(headers.get("authorization"))
+                if detail is not None:
+                    response = JSONResponse(
+                        {"detail": detail},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                    await response(scope, receive, send)
+                    return
+            await self.app(scope, receive, send)
+
+    app.add_middleware(AuthGateMiddleware)
 
     # Per-request usage metering (D2). Registered AFTER the auth gate so it is
     # the OUTER of the two — 401s from the gate are still timed and logged —
@@ -452,55 +470,73 @@ def _build_server(upload_stores):
 
     _configure_metering_logging(Settings)
 
-    @app.middleware("http")
-    async def _metering(request, call_next):  # pyright: ignore[reportUnusedFunction]
-        if not Settings.metering.enabled or route_path(request.scope) in ("/health", "/ready"):
-            return await call_next(request)
-        request_id = _sanitize_request_id(request.headers.get("x-request-id")) or uuid.uuid4().hex
-        request.state.request_id = request_id
-        start = time.perf_counter()
-        try:
-            response = await call_next(request)
-        except Exception:
-            # An unhandled route failure still emits its per-request metering
-            # record (status 500, with the request id) before Starlette's
-            # ServerErrorMiddleware turns it into the 500 response. The 500
-            # body itself is left to the error mapping, so no x-request-id
-            # header can be attached there without changing error body shapes.
+    class MeteringMiddleware:
+        """Raw ASGI request-metering middleware (zero body buffering)."""
+
+        def __init__(self, asgi_app) -> None:
+            self.app = asgi_app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if (
+                scope.get("type") != "http"
+                or not Settings.metering.enabled
+                or route_path(scope) in ("/health", "/ready")
+            ):
+                await self.app(scope, receive, send)
+                return
+            headers = Headers(scope=scope)
+            request_id = _sanitize_request_id(headers.get("x-request-id")) or uuid.uuid4().hex
+            state = scope.setdefault("state", {})
+            state["request_id"] = request_id
+            start = time.perf_counter()
+            method = scope.get("method", "")
+            req_path = scope.get("path", "")
+            status_code: int | None = None
+
+            async def send_with_metering(message) -> None:
+                nonlocal status_code
+                if message["type"] == "http.response.start":
+                    status_code = int(message["status"])
+                    duration_ms = int((time.perf_counter() - start) * 1000)
+                    out_headers = MutableHeaders(scope=message)
+                    out_headers["x-request-id"] = request_id
+                    out_headers["x-bibr-duration-ms"] = str(duration_ms)
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_with_metering)
+            except Exception:
+                duration_ms = int((time.perf_counter() - start) * 1000)
+                metering_logger.info(
+                    _request_metering_line(
+                        request_id=request_id,
+                        method=method,
+                        path=req_path,
+                        status=500,
+                        duration_ms=duration_ms,
+                        outstanding=state.get(
+                            "inference_outstanding",
+                            app.state.inference_tracker.outstanding,
+                        ),
+                    )
+                )
+                raise
             duration_ms = int((time.perf_counter() - start) * 1000)
             metering_logger.info(
                 _request_metering_line(
                     request_id=request_id,
-                    method=request.method,
-                    path=request.url.path,
-                    status=500,
+                    method=method,
+                    path=req_path,
+                    status=status_code if status_code is not None else 500,
                     duration_ms=duration_ms,
-                    outstanding=getattr(
-                        request.state,
+                    outstanding=state.get(
                         "inference_outstanding",
                         app.state.inference_tracker.outstanding,
                     ),
                 )
             )
-            raise
-        duration_ms = int((time.perf_counter() - start) * 1000)
-        response.headers["x-request-id"] = request_id
-        response.headers["x-bibr-duration-ms"] = str(duration_ms)
-        metering_logger.info(
-            _request_metering_line(
-                request_id=request_id,
-                method=request.method,
-                path=request.url.path,
-                status=response.status_code,
-                duration_ms=duration_ms,
-                outstanding=getattr(
-                    request.state,
-                    "inference_outstanding",
-                    app.state.inference_tracker.outstanding,
-                ),
-            )
-        )
-        return response
+
+    app.add_middleware(MeteringMiddleware)
 
     # Async job API (D1). JOBS_STORE picks the in-process store (lives on the
     # single API-server process pinned in main()) or the Redis store shared

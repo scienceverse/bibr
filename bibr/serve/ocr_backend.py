@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from typing import ClassVar
 
@@ -24,7 +25,7 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.registry import register
 from bibr.ocr.table_recovery import recover_paddle_table
-from bibr.utils.circuit_breaker import AsyncCircuitBreaker
+from bibr.utils.circuit_breaker import AsyncCircuitBreaker, CircuitOpenError
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,8 @@ class BibrServeOcrBackend:
         )
         self._ready = False
         self._cooldown_until = 0.0
+        # Bounds concurrent Pillow JPEG encodes without holding remote OCR slots.
+        self._encode_sem = asyncio.Semaphore(max(4, min(16, (os.cpu_count() or 4) * 2)))
         # Serializes concurrent first ``wait_for_server`` callers so they
         # don't all run the polling loop in parallel (duplicate /health
         # probes) or race over ``_cooldown_until`` writes on timeout.
@@ -218,21 +221,21 @@ class BibrServeOcrBackend:
         # inside the semaphore also bounds how many encoded payloads are
         # resident at once. Pillow releases the GIL, so wall time improves too.
         try:
-            async with self._sem_per_worker, self._breaker:
+            async with self._encode_sem:
                 image_b64 = await asyncio.to_thread(
                     encode_region_for_ocr, image, self._profile.image
                 )
-                result = await self._post_with_retry(image_b64, prompt)
-                return await recover_paddle_table(
-                    profile=self._profile,
-                    prompt=prompt,
-                    result=result,
-                    retry=lambda: self._post_with_retry(
-                        image_b64,
-                        prompt,
-                        max_tokens=PADDLE_TABLE_RECOVERY_MAX_TOKENS,
-                    ),
-                )
+            result = await self._post_with_retry(image_b64, prompt)
+            return await recover_paddle_table(
+                profile=self._profile,
+                prompt=prompt,
+                result=result,
+                retry=lambda: self._post_with_retry(
+                    image_b64,
+                    prompt,
+                    max_tokens=PADDLE_TABLE_RECOVERY_MAX_TOKENS,
+                ),
+            )
         except CircuitOpenError as exc:
             # The breaker only counts server-side failures (5xx/connection/
             # timeout), so an OPEN breaker means the OCR server is down. Surface
@@ -259,39 +262,43 @@ class BibrServeOcrBackend:
         url = f"{self._base_url}/v1/chat/completions"
         last_exc: Exception | None = None
         for attempt in range(1 + _OCR_MAX_RETRIES):
+            retry_delay: float | None = None
             try:
-                resp = await self._http.post(url, json=payload)
-                if resp.status_code in _OCR_RETRYABLE_STATUS and attempt < _OCR_MAX_RETRIES:
-                    delay = min(
-                        _OCR_RETRY_BACKOFF_BASE * (2**attempt),
-                        _OCR_RETRY_BACKOFF_MAX,
-                    )
-                    logger.warning(
-                        "OCR retry %d/%d (status %d), backoff %.1fs",
-                        attempt + 1,
-                        _OCR_MAX_RETRIES,
-                        resp.status_code,
-                        delay,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-                resp.raise_for_status()
-                data = resp.json()
-                try:
-                    choice = data["choices"][0]
-                    content: str = choice["message"]["content"]
-                    return OcrText(content, finish_reason=choice.get("finish_reason"))
-                except (KeyError, IndexError, TypeError) as exc:
-                    raise ValueError(
-                        f"Unexpected OCR response structure: {exc} "
-                        f"(keys: {list(data.keys()) if isinstance(data, dict) else type(data).__name__})"
-                    ) from exc
-            except httpx.HTTPStatusError:
+                # Hold the global OCR semaphore and circuit breaker only across
+                # the actual network RPC, releasing both during retry backoffs
+                # so other regions keep the remote OCR GPU saturated.
+                async with self._sem_per_worker, self._breaker:
+                    resp = await self._http.post(url, json=payload)
+                    if resp.status_code in _OCR_RETRYABLE_STATUS and attempt < _OCR_MAX_RETRIES:
+                        retry_delay = min(
+                            _OCR_RETRY_BACKOFF_BASE * (2**attempt),
+                            _OCR_RETRY_BACKOFF_MAX,
+                        )
+                        logger.warning(
+                            "OCR retry %d/%d (status %d), backoff %.1fs",
+                            attempt + 1,
+                            _OCR_MAX_RETRIES,
+                            resp.status_code,
+                            retry_delay,
+                        )
+                    else:
+                        resp.raise_for_status()
+                        data = resp.json()
+                        try:
+                            choice = data["choices"][0]
+                            content: str = choice["message"]["content"]
+                            return OcrText(content, finish_reason=choice.get("finish_reason"))
+                        except (KeyError, IndexError, TypeError) as exc:
+                            raise ValueError(
+                                f"Unexpected OCR response structure: {exc} "
+                                f"(keys: {list(data.keys()) if isinstance(data, dict) else type(data).__name__})"
+                            ) from exc
+            except (CircuitOpenError, httpx.HTTPStatusError):
                 raise
             except Exception as e:
                 last_exc = e
                 if attempt < _OCR_MAX_RETRIES:
-                    delay = min(
+                    retry_delay = min(
                         _OCR_RETRY_BACKOFF_BASE * (2**attempt),
                         _OCR_RETRY_BACKOFF_MAX,
                     )
@@ -301,10 +308,11 @@ class BibrServeOcrBackend:
                         _OCR_MAX_RETRIES,
                         type(e).__name__,
                         e or "(no message)",
-                        delay,
+                        retry_delay,
                     )
-                    await asyncio.sleep(delay)
-                    continue
-                raise
+                else:
+                    raise
+            if retry_delay is not None:
+                await asyncio.sleep(retry_delay)
         assert last_exc is not None  # noqa: S101 — loop sets it on every retry path
         raise last_exc

@@ -61,7 +61,7 @@ def test_jobs_queue_defaults_are_bounded(monkeypatch):
     from bibr.config import GlobalSettings
 
     jobs = GlobalSettings().jobs
-    assert jobs.max_running == 2
+    assert jobs.max_running == 8
     assert not hasattr(jobs, "max_upload_admission_retries")
 
 
