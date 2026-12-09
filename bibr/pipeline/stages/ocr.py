@@ -1591,12 +1591,21 @@ class OcrStage:
         # auto-tune that sets it to 1 (vision prefill serializes on the GPU, so
         # client concurrency only grows queue latency toward the read timeout)
         # was defeated — 4 x 1 still admitted four concurrent regions.
+        # In serve mode every request runs a single-file chunk against a shared
+        # server-wide semaphore, so cap each request to concurrent_regions_per_file
+        # to keep one large scanned PDF from starving concurrent requests.
+        is_serve_http = getattr(ctx.config, "ocr_backend", None) == "serve-http"
+        per_call_cap = (
+            ctx.settings.ocr.concurrent_regions_per_file
+            if is_serve_http
+            else ctx.settings.ocr.max_concurrent_files
+            * ctx.settings.ocr.concurrent_regions_per_file
+        )
         region_sem = asyncio.Semaphore(
             max(
                 1,
                 min(
-                    ctx.settings.ocr.max_concurrent_files
-                    * ctx.settings.ocr.concurrent_regions_per_file,
+                    per_call_cap,
                     ctx.settings.ocr.max_concurrent_regions,
                 ),
             )

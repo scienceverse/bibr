@@ -303,21 +303,35 @@ def add_upload_admission(
     # Only the synchronous route holds a slot past the upload itself.
     inflight_paths = frozenset({"/papers/extract"})
 
-    def _rejected(detail: str) -> JSONResponse:
-        return JSONResponse({"detail": detail}, status_code=429, headers={"Retry-After": "1"})
+    class UploadAdmissionMiddleware:
+        """Raw ASGI upload-admission middleware (avoids BaseHTTPMiddleware overhead)."""
 
-    @app.middleware("http")
-    async def _upload_admission(request, call_next):
-        path = route_path(request.scope)
-        if request.method != "POST" or path not in upload_paths:
-            return await call_next(request)
-        try:
-            with gate.admit(inflight=path in inflight_paths) as admission:
-                setattr(request.state, _SPOOL_RELEASE_ATTR, admission.release_spool)
-                request.state.upload_admission = admission
-                return await call_next(request)
-        except UploadAdmissionError as exc:
-            return _rejected(str(exc))
+        def __init__(self, asgi_app) -> None:
+            self.app = asgi_app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope.get("type") != "http":
+                await self.app(scope, receive, send)
+                return
+            path = route_path(scope)
+            if scope.get("method") != "POST" or path not in upload_paths:
+                await self.app(scope, receive, send)
+                return
+            try:
+                with gate.admit(inflight=path in inflight_paths) as admission:
+                    state = scope.setdefault("state", {})
+                    state[_SPOOL_RELEASE_ATTR] = admission.release_spool
+                    state["upload_admission"] = admission
+                    await self.app(scope, receive, send)
+            except UploadAdmissionError as exc:
+                response = JSONResponse(
+                    {"detail": str(exc)},
+                    status_code=429,
+                    headers={"Retry-After": "1"},
+                )
+                await response(scope, receive, send)
+
+    app.add_middleware(UploadAdmissionMiddleware)
 
     gated = tuple(body_gated_paths)
     if gated:

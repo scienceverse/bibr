@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import json
 import logging
 import multiprocessing
 import multiprocessing.connection
@@ -43,6 +42,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -99,6 +99,9 @@ class InferenceWorker:
         self._stopping = False
         self._died = False
         self._reader: threading.Thread | None = None
+        # Dedicated 1-thread executor so pipe sends never stall behind default
+        # thread-pool work (PDFium, Pillow, disk I/O).
+        self._ipc_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bibr-ipc-send")
 
     @property
     def ready(self) -> bool:
@@ -197,7 +200,7 @@ class InferenceWorker:
             raw_json = bool(payload_desc.pop("_raw_json", False))
             message = ("request", uid, time.monotonic(), payload_desc)
             try:
-                await asyncio.to_thread(self._send, requests, message)
+                await loop.run_in_executor(self._ipc_executor, self._send, requests, message)
             except (OSError, EOFError, ValueError):
                 raise HTTPException(status_code=503, detail=WORKER_UNAVAILABLE_DETAIL) from None
             reply = await future
@@ -208,7 +211,11 @@ class InferenceWorker:
         if kind == "ok":
             return reply[1]
         if kind == "ok_json":
-            return PreEncodedJson(reply[1]) if raw_json else json.loads(reply[1])
+            if raw_json:
+                return PreEncodedJson(reply[1])
+            from bibr.utils.json_fast import loads_bytes
+
+            return await asyncio.to_thread(loads_bytes, reply[1])
         if kind == "http_error":
             raise HTTPException(status_code=reply[1], detail=reply[2])
         if kind == "worker_stopped":
@@ -226,6 +233,7 @@ class InferenceWorker:
         if self._reader is not None:
             self._reader.join(timeout=_STOP_GRACE_SECONDS)
         self._fail_pending(None)
+        self._ipc_executor.shutdown(wait=False)
 
     def _send(self, connection, message) -> None:
         with self._send_lock:
@@ -358,7 +366,12 @@ def _worker_main(api, device, requests, replies, timeout) -> None:
         replies.close()
         raise SystemExit(1) from None
     _send_quietly(replies, ("ready", os.getpid()))
-    asyncio.run(_serve(api, requests, replies, timeout))
+    try:
+        import uvloop
+
+        uvloop.run(_serve(api, requests, replies, timeout))
+    except ImportError:
+        asyncio.run(_serve(api, requests, replies, timeout))
 
 
 def _send_quietly(connection, message) -> bool:
@@ -373,6 +386,7 @@ async def _serve(api, requests, replies, timeout) -> None:
     loop = asyncio.get_running_loop()
     inbox: asyncio.Queue = asyncio.Queue()
     send_lock = threading.Lock()
+    ipc_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bibr-worker-ipc")
     tasks: set[asyncio.Task] = set()
 
     def receive() -> None:
@@ -391,29 +405,34 @@ async def _serve(api, requests, replies, timeout) -> None:
 
     async def reply(uid: str, answer: tuple) -> None:
         try:
-            await asyncio.to_thread(send, (uid, answer))
+            await loop.run_in_executor(ipc_executor, send, (uid, answer))
         except (OSError, EOFError):
             return  # the API process is gone
         except Exception:  # noqa: BLE001 - an unpicklable result
             logger.exception("Inference request %s produced a result that cannot be sent", uid)
-            await asyncio.to_thread(_send_locked_quietly, send, (uid, ("error",)))
+            await loop.run_in_executor(ipc_executor, _send_locked_quietly, send, (uid, ("error",)))
 
     async def handle(uid: str, descriptor: dict) -> None:
         from fastapi import HTTPException
 
         try:
             decoded = await _call(api.decode_request, descriptor)
+            if isinstance(decoded, dict):
+                decoded["_release_content"] = True
             predicted = await _call(api.predict, decoded)
+            del decoded
             encoded = await _call(api.encode_response, predicted)
-            if isinstance(encoded, dict):
+            pre_encoded = predicted.get("_encoded_json") if isinstance(predicted, dict) else None
+            if isinstance(encoded, PreEncodedJson):
+                answer: tuple = ("ok_json", encoded.data)
+            elif isinstance(pre_encoded, bytes) and isinstance(encoded, dict):
+                answer = ("ok_json", pre_encoded)
+            elif isinstance(encoded, dict):
+                from bibr.utils.json_fast import dumps_bytes
+
                 try:
-                    raw_bytes = json.dumps(
-                        encoded,
-                        ensure_ascii=False,
-                        allow_nan=False,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                    answer: tuple = ("ok_json", raw_bytes)
+                    raw_bytes = await asyncio.to_thread(dumps_bytes, encoded)
+                    answer = ("ok_json", raw_bytes)
                 except (TypeError, ValueError):
                     answer = ("ok", encoded)
             else:
@@ -426,28 +445,31 @@ async def _serve(api, requests, replies, timeout) -> None:
         await reply(uid, answer)
 
     threading.Thread(target=receive, name="bibr-inference-requests", daemon=True).start()
-    while True:
-        message = await inbox.get()
-        if message[0] == "stop":
-            break
-        _, uid, enqueued_at, descriptor = message
-        if timeout and time.monotonic() - enqueued_at > timeout:
-            logger.error(
-                "Request %s waited %.0f s for the worker (timeout %s s); not run",
-                uid,
-                time.monotonic() - enqueued_at,
-                timeout,
-            )
-            await reply(uid, ("http_error", 504, "Request timed out"))
-            continue
-        task = asyncio.create_task(handle(uid, descriptor), name=f"bibr-inference-{uid}")
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-    for task in tuple(tasks):
-        task.cancel()
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
-    replies.close()
+    try:
+        while True:
+            message = await inbox.get()
+            if message[0] == "stop":
+                break
+            _, uid, enqueued_at, descriptor = message
+            if timeout and time.monotonic() - enqueued_at > timeout:
+                logger.error(
+                    "Request %s waited %.0f s for the worker (timeout %s s); not run",
+                    uid,
+                    time.monotonic() - enqueued_at,
+                    timeout,
+                )
+                await reply(uid, ("http_error", 504, "Request timed out"))
+                continue
+            task = asyncio.create_task(handle(uid, descriptor), name=f"bibr-inference-{uid}")
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        for task in tuple(tasks):
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        ipc_executor.shutdown(wait=False)
+        replies.close()
 
 
 def _send_locked_quietly(send, message) -> None:

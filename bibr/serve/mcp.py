@@ -366,15 +366,26 @@ def build_serve_mcp(
         from fastapi import HTTPException
 
         try:
-            result = await tracker.submit(stored.to_descriptor(options), admission=admission)
+            descriptor = stored.to_descriptor(options)
+            descriptor["_raw_json"] = True
+            raw_result = await tracker.submit(descriptor, admission=admission)
         except HTTPException as e:
             detail = e.detail if isinstance(e.detail, str) else str(e.detail)
             raise ToolError(f"extraction failed for {source}: {detail}") from None
-        if not isinstance(result, dict):
-            raise ToolError("extraction returned an unexpected response shape")
+        from bibr.serve.worker import PreEncodedJson
+        from bibr.utils.json_fast import loads_bytes
 
-        # Sized off the loop: serializing a multi-MB export takes a while.
-        size = await asyncio.to_thread(_export_size, result)
+        if isinstance(raw_result, PreEncodedJson):
+            size = len(raw_result.data)
+            result = await asyncio.to_thread(loads_bytes, raw_result.data)
+            if not isinstance(result, dict):
+                raise ToolError("extraction returned an unexpected response shape")
+        else:
+            if not isinstance(raw_result, dict):
+                raise ToolError("extraction returned an unexpected response shape")
+            result = raw_result
+            # Sized off the loop: serializing a multi-MB export takes a while.
+            size = await asyncio.to_thread(_export_size, result)
         store = stores.resolve(ctx)
         pid = store.add(result, source=source, size=size)
         summary = _summarize(pid, result, source)
@@ -417,7 +428,7 @@ def build_serve_mcp(
                 max_mib = upload_store.max_size / 1024 / 1024
                 raise ToolError(f"file too large (>{max_mib:.0f}MB)")
             try:
-                content = base64.b64decode(content_base64, validate=True)
+                content = await asyncio.to_thread(base64.b64decode, content_base64, None, True)
             except (binascii.Error, ValueError):
                 raise ToolError("content_base64 is not valid base64") from None
             return await _extract_and_register(

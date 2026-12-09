@@ -402,14 +402,36 @@ class BibrPipelineAPI:
         # the layout model auto-detects it here in the worker (see
         # _resolve_layout_device); LAYOUT_USE_GPU=false forces CPU.
         layout_device = _resolve_layout_device(device, use_gpu=self._settings.layout.use_gpu)
-        self.layout = LayoutDetector(device=layout_device, settings=self._settings)
-        # Segmenter auto-detects the GPU (SEGMENTER_USE_GPU=None). CPU
-        # segmentation is the dominant cost on large papers (~197s vs ~0.7s on
-        # GPU); set SEGMENTER_USE_GPU=false to force CPU on VRAM-tight boxes.
-        self.segmenter = SentenceSegmenter(
-            use_gpu=self._settings.SEGMENTER_USE_GPU,
-            settings=self._settings,
-        )
+        # When both layout and segmenter run on CPU, construct their ORT
+        # sessions concurrently to shave seconds off worker startup.
+        from bibr.utils.onnx_providers import cuda_provider_available
+
+        has_cuda = cuda_provider_available()
+        layout_on_cpu = layout_device == "cpu" or (layout_device is None and not has_cuda)
+        seg_on_cpu = self._settings.SEGMENTER_USE_GPU is False or not has_cuda
+        if layout_on_cpu and seg_on_cpu:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="serve-init") as init_pool:
+                layout_fut = init_pool.submit(
+                    LayoutDetector, device=layout_device, settings=self._settings
+                )
+                seg_fut = init_pool.submit(
+                    SentenceSegmenter,
+                    use_gpu=self._settings.SEGMENTER_USE_GPU,
+                    settings=self._settings,
+                )
+                self.layout = layout_fut.result()
+                self.segmenter = seg_fut.result()
+        else:
+            self.layout = LayoutDetector(device=layout_device, settings=self._settings)
+            # Segmenter auto-detects the GPU (SEGMENTER_USE_GPU=None). CPU
+            # segmentation is the dominant cost on large papers (~197s vs ~0.7s on
+            # GPU); set SEGMENTER_USE_GPU=false to force CPU on VRAM-tight boxes.
+            self.segmenter = SentenceSegmenter(
+                use_gpu=self._settings.SEGMENTER_USE_GPU,
+                settings=self._settings,
+            )
 
         self._ocr_breaker = AsyncCircuitBreaker(
             failure_threshold=self._settings.cb.failure_threshold,
@@ -434,6 +456,7 @@ class BibrPipelineAPI:
                 allow_insecure_http=self._settings.ocr.allow_insecure_http,
             )
 
+            ocr_max = max(1, int(self._settings.ocr.max_concurrent_regions))
             self._http_client = httpx.AsyncClient(
                 headers=ocr_headers,
                 timeout=httpx.Timeout(
@@ -444,8 +467,8 @@ class BibrPipelineAPI:
                 ),
                 http2=True,
                 limits=httpx.Limits(
-                    max_connections=100,
-                    max_keepalive_connections=50,
+                    max_connections=max(100, ocr_max * 2),
+                    max_keepalive_connections=max(50, ocr_max),
                     keepalive_expiry=30.0,
                 ),
             )
@@ -840,52 +863,94 @@ class BibrPipelineAPI:
             wait_budget = float(self._settings.pipeline.timeout)
         loop = asyncio.get_running_loop()
         wait_until = min(loop.time() + wait_budget, deadline)
-        poll_seconds = self._settings.cache.singleflight_poll_interval_ms / 1000
+        base_poll = max(0.01, self._settings.cache.singleflight_poll_interval_ms / 1000)
+        max_poll = max(base_poll, 0.5)
+        poll_seconds = base_poll
+        has_pipelined = callable(getattr(self._cache, "get_and_lease_alive", None))
         while loop.time() < wait_until:
-            await asyncio.sleep(poll_seconds)
-            try:
-                cached_response = await self._read_cached_response(
-                    cache_key,
-                    file_hash=file_hash,
-                    filename=filename,
-                    started_at=started_at,
-                    request_id=inputs.get("request_id"),
-                    job_id=inputs.get("job_id"),
-                )
-            except Exception:
-                logger.warning("Distributed cache wait failed; extracting normally", exc_info=True)
-                _emit_singleflight_metric(
-                    "redis_error_fallback",
-                    cache_key=cache_key,
-                    settings=self._settings,
-                )
-                return await self._run_pipeline(
-                    inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                )
-            if cached_response is not None:
-                _emit_singleflight_metric(
-                    "waiter_hit",
-                    cache_key=cache_key,
-                    settings=self._settings,
-                )
-                return cached_response
-            try:
-                lease_alive = await asyncio.wait_for(
-                    self._cache.lease_alive(cache_key),
-                    timeout=self._settings.cache.operation_timeout_seconds,
-                )
-            except Exception:
-                logger.warning(
-                    "Distributed cache lease check failed; extracting normally", exc_info=True
-                )
-                _emit_singleflight_metric(
-                    "redis_error_fallback",
-                    cache_key=cache_key,
-                    settings=self._settings,
-                )
-                return await self._run_pipeline(
-                    inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                )
+            await asyncio.sleep(min(poll_seconds, max(0.0, wait_until - loop.time())))
+            poll_seconds = min(max_poll, poll_seconds * 1.5)
+            if has_pipelined:
+                try:
+                    raw_cached, lease_alive = await asyncio.wait_for(
+                        self._cache.get_and_lease_alive(cache_key),
+                        timeout=self._settings.cache.operation_timeout_seconds,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Distributed cache wait failed; extracting normally", exc_info=True
+                    )
+                    _emit_singleflight_metric(
+                        "redis_error_fallback",
+                        cache_key=cache_key,
+                        settings=self._settings,
+                    )
+                    return await self._run_pipeline(
+                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
+                    )
+                if raw_cached:
+                    cached_response = await self._decode_cached_response(
+                        cache_key,
+                        raw_cached,
+                        file_hash=file_hash,
+                        filename=filename,
+                        started_at=started_at,
+                        request_id=inputs.get("request_id"),
+                        job_id=inputs.get("job_id"),
+                    )
+                    if cached_response is not None:
+                        _emit_singleflight_metric(
+                            "waiter_hit",
+                            cache_key=cache_key,
+                            settings=self._settings,
+                        )
+                        return cached_response
+            else:
+                try:
+                    cached_response = await self._read_cached_response(
+                        cache_key,
+                        file_hash=file_hash,
+                        filename=filename,
+                        started_at=started_at,
+                        request_id=inputs.get("request_id"),
+                        job_id=inputs.get("job_id"),
+                    )
+                except Exception:
+                    logger.warning(
+                        "Distributed cache wait failed; extracting normally", exc_info=True
+                    )
+                    _emit_singleflight_metric(
+                        "redis_error_fallback",
+                        cache_key=cache_key,
+                        settings=self._settings,
+                    )
+                    return await self._run_pipeline(
+                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
+                    )
+                if cached_response is not None:
+                    _emit_singleflight_metric(
+                        "waiter_hit",
+                        cache_key=cache_key,
+                        settings=self._settings,
+                    )
+                    return cached_response
+                try:
+                    lease_alive = await asyncio.wait_for(
+                        self._cache.lease_alive(cache_key),
+                        timeout=self._settings.cache.operation_timeout_seconds,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Distributed cache lease check failed; extracting normally", exc_info=True
+                    )
+                    _emit_singleflight_metric(
+                        "redis_error_fallback",
+                        cache_key=cache_key,
+                        settings=self._settings,
+                    )
+                    return await self._run_pipeline(
+                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
+                    )
             if not lease_alive:
                 # The owner's publish and lease release may both have landed
                 # between this poll's cache read and the lease check — re-read
@@ -1018,6 +1083,69 @@ class BibrPipelineAPI:
             )
             return None
 
+    async def _decode_cached_response(
+        self,
+        cache_key: str,
+        cached: bytes | str,
+        *,
+        file_hash: str,
+        filename: str,
+        started_at: float,
+        request_id: str | None = None,
+        job_id: str | None = None,
+    ) -> dict | None:
+        import gzip
+
+        from bibr.utils.json_fast import loads_bytes
+
+        def _parse(raw: bytes | str) -> tuple[object, bytes | None]:
+            raw_bytes: bytes | None = None
+            if isinstance(raw, bytes | bytearray):
+                if len(raw) >= 2 and raw[0] == 0x1F and raw[1] == 0x8B:
+                    raw_bytes = gzip.decompress(raw)
+                else:
+                    raw_bytes = bytes(raw)
+                return loads_bytes(raw_bytes), raw_bytes
+            return loads_bytes(raw), None
+
+        # Decompress + deserialize off-loop: a multi-MB payload shouldn't stall
+        # other in-flight requests on the worker's event loop.
+        try:
+            paper_json, raw_json_bytes = await asyncio.to_thread(_parse, cached)
+        except (ValueError, UnicodeDecodeError, TypeError, OSError):
+            logger.warning("Corrupt response cache entry %s; deleting", cache_key, exc_info=True)
+            await self._bounded_cache_call(self._cache.delete(cache_key), what="delete")
+            return None
+        # v11: the input artifact's identity lives at the root ``source`` block.
+        # When the cached filename already matches, preserve raw_json_bytes so
+        # worker.py skips re-serialization completely.
+        source = paper_json.get("source") if isinstance(paper_json, dict) else None
+        encoded_reuse: bytes | None = raw_json_bytes
+        if isinstance(source, dict) and source.get("file_name") != filename:
+            source["file_name"] = filename
+            encoded_reuse = None
+        _emit_extract_metric(
+            file_hash=file_hash,
+            filename=filename,
+            duration_ms=int((time.perf_counter() - started_at) * 1000),
+            cache_hit=True,
+            success=True,
+            error_kind=None,
+            result_json=paper_json,
+            settings=self._settings,
+            request_id=request_id,
+            job_id=job_id,
+        )
+        out: dict[str, object] = {
+            "success": True,
+            "paper_json": paper_json,
+            "error": None,
+            "error_kind": None,
+        }
+        if encoded_reuse is not None:
+            out["_encoded_json"] = encoded_reuse
+        return out
+
     async def _read_cached_response(
         self,
         cache_key: str,
@@ -1031,36 +1159,15 @@ class BibrPipelineAPI:
         cached = await self._bounded_cache_call(self._cache.get(cache_key), what="get")
         if not cached:
             return None
-        # Deserialize off-loop: a multi-MB json.loads shouldn't stall other
-        # in-flight requests on the worker's event loop.
-        try:
-            paper_json = await asyncio.to_thread(json.loads, cached)
-        except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
-            logger.warning("Corrupt response cache entry %s; deleting", cache_key, exc_info=True)
-            await self._bounded_cache_call(self._cache.delete(cache_key), what="delete")
-            return None
-        # v11: the input artifact's identity lives at the root ``source`` block.
-        source = paper_json.get("source") if isinstance(paper_json, dict) else None
-        if isinstance(source, dict):
-            source["file_name"] = filename
-        _emit_extract_metric(
+        return await self._decode_cached_response(
+            cache_key,
+            cached,
             file_hash=file_hash,
             filename=filename,
-            duration_ms=int((time.perf_counter() - started_at) * 1000),
-            cache_hit=True,
-            success=True,
-            error_kind=None,
-            result_json=paper_json,
-            settings=self._settings,
+            started_at=started_at,
             request_id=request_id,
             job_id=job_id,
         )
-        return {
-            "success": True,
-            "paper_json": paper_json,
-            "error": None,
-            "error_kind": None,
-        }
 
     def _timed_out(self, inputs: dict, *, file_hash: str, started_at: float) -> HTTPException:
         """Record a request that ran out of PIPELINE_TIMEOUT; return the 504 to raise."""
@@ -1132,7 +1239,13 @@ class BibrPipelineAPI:
 
         async def _gated_run() -> dict:
             async with gate:
-                return await self._pipeline.process_file(filename, **process_kwargs)
+                kwargs = dict(process_kwargs)
+                # Drop our reference to the raw upload bytes once handed to the
+                # pipeline so free_pre_ocr() can actually reclaim them mid-run.
+                process_kwargs.pop("content", None)
+                if inputs.get("_release_content"):
+                    inputs.pop("content", None)
+                return await self._pipeline.process_file(filename, **kwargs)
 
         run_start = time.perf_counter()
         try:
@@ -1167,11 +1280,20 @@ class BibrPipelineAPI:
             return failure
 
         run_duration_ms = int((time.perf_counter() - run_start) * 1000)
+        encoded_json: bytes | None = None
         if self._cache and _is_final_result(result_json):
-            # Serialize off-loop: a multi-MB json.dumps shouldn't stall other
-            # in-flight requests on the worker's event loop.
-            encoded = await asyncio.to_thread(lambda: json.dumps(result_json).encode())
-            await self._bounded_cache_call(self._cache.set(cache_key, encoded), what="set")
+            import gzip
+
+            from bibr.utils.json_fast import dumps_bytes
+
+            def _encode_and_compress() -> tuple[bytes, bytes]:
+                raw = dumps_bytes(result_json, allow_nan=False)
+                return raw, gzip.compress(raw, compresslevel=3)
+
+            # Serialize + compress once off-loop and reuse raw UTF-8 bytes for
+            # worker IPC so large exports are never JSON-encoded twice.
+            encoded_json, compressed = await asyncio.to_thread(_encode_and_compress)
+            await self._bounded_cache_call(self._cache.set(cache_key, compressed), what="set")
         elif self._cache:
             logger.info("[%s] not caching a result shaped by a failure", filename)
 
@@ -1187,12 +1309,15 @@ class BibrPipelineAPI:
             request_id=inputs.get("request_id"),
             job_id=inputs.get("job_id"),
         )
-        return {
+        out: dict[str, object] = {
             "success": True,
             "paper_json": result_json,
             "error": None,
             "error_kind": None,
         }
+        if encoded_json is not None:
+            out["_encoded_json"] = encoded_json
+        return out
 
     async def encode_response(self, output: dict):
         if not output["success"]:

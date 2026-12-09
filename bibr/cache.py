@@ -14,6 +14,7 @@ layer serialization or bookkeeping on top without duplicating the
 Redis-handling logic.
 """
 
+import inspect
 import logging
 import uuid
 from dataclasses import dataclass
@@ -46,15 +47,23 @@ class RedisLease:
     key: str
     token: str
     ttl_seconds: int
+    renew_script: object | None = None
+    release_script: object | None = None
 
     async def renew(self) -> bool:
-        result = await self.redis.eval(
-            _RENEW_LEASE_SCRIPT, 1, self.key, self.token, self.ttl_seconds
-        )
+        if self.renew_script is not None:
+            result = await self.renew_script(keys=[self.key], args=[self.token, self.ttl_seconds])
+        else:
+            result = await self.redis.eval(
+                _RENEW_LEASE_SCRIPT, 1, self.key, self.token, self.ttl_seconds
+            )
         return bool(result)
 
     async def release(self) -> bool:
-        result = await self.redis.eval(_RELEASE_LEASE_SCRIPT, 1, self.key, self.token)
+        if self.release_script is not None:
+            result = await self.release_script(keys=[self.key], args=[self.token])
+        else:
+            result = await self.redis.eval(_RELEASE_LEASE_SCRIPT, 1, self.key, self.token)
         return bool(result)
 
 
@@ -88,6 +97,28 @@ class ResponseCache:
         self._redis = self._connect(redis_url)
         self._ttl = ttl_seconds
         self._prefix = prefix
+        self._renew_script: object | None = None
+        self._release_script: object | None = None
+        self._scripts_registered = False
+
+    def _ensure_lease_scripts(self, redis) -> tuple[object | None, object | None]:
+        if not getattr(self, "_scripts_registered", False):
+            self._scripts_registered = True
+            self._renew_script = None
+            self._release_script = None
+            register = getattr(redis, "register_script", None)
+            if callable(register) and not inspect.iscoroutinefunction(register):
+                renew = register(_RENEW_LEASE_SCRIPT)
+                release = register(_RELEASE_LEASE_SCRIPT)
+                if inspect.iscoroutine(renew):
+                    renew.close()
+                else:
+                    self._renew_script = renew
+                if inspect.iscoroutine(release):
+                    release.close()
+                else:
+                    self._release_script = release
+        return getattr(self, "_renew_script", None), getattr(self, "_release_script", None)
 
     def _redis_client_kwargs(self) -> dict:
         """Keyword arguments every Redis client built by this cache must carry."""
@@ -175,7 +206,15 @@ class ResponseCache:
         acquired = await redis.set(lease_key, token, nx=True, ex=ttl_seconds)
         if not acquired:
             return None
-        return RedisLease(redis, lease_key, token, ttl_seconds)
+        renew_script, release_script = self._ensure_lease_scripts(redis)
+        return RedisLease(
+            redis,
+            lease_key,
+            token,
+            ttl_seconds,
+            renew_script=renew_script,
+            release_script=release_script,
+        )
 
     def _flight_key(self, key: str) -> str:
         return f"{self._prefix}:flight:{key}"
@@ -187,6 +226,20 @@ class ResponseCache:
         normally) rather than as an owner death.
         """
         return bool(await self._client().exists(self._flight_key(key)))
+
+    async def get_and_lease_alive(self, key: str) -> tuple[bytes | None, bool]:
+        """Fetch cached bytes and flight-lease liveness in a single Redis RTT."""
+        client = self._client()
+        pipeline_fn = getattr(client, "pipeline", None)
+        if callable(pipeline_fn):
+            async with pipeline_fn(transaction=False) as pipe:
+                pipe.get(self._full_key(key))
+                pipe.exists(self._flight_key(key))
+                raw, alive = await pipe.execute()
+            return raw, bool(alive)
+        raw = await client.get(self._full_key(key))
+        alive = bool(await client.exists(self._flight_key(key)))
+        return raw, alive
 
     async def close(self) -> None:
         """Shut down the Redis connection."""

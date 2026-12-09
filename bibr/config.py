@@ -2629,7 +2629,7 @@ class JobsOptions(_BibrSettings):
     ttl_seconds: int = Field(3600, description="TTL in seconds for completed job records.")
     max_active: int = Field(32, description="Max admitted queued plus running jobs.")
     max_running: int = Field(
-        2,
+        8,
         ge=1,
         description="Max job inference descriptors dispatched concurrently.",
     )

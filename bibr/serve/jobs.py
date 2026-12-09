@@ -101,7 +101,9 @@ _SHUTDOWN_ERROR = {"detail": "replica shut down before the job finished"}
 CANCELLED_ERROR = {"detail": "job cancelled before it started", "error_code": "job_cancelled"}
 CANCELLED_HTTP_STATUS = 410
 # Results from this size up are gzipped by the result route itself (see job_result).
-_RESULT_GZIP_MIN_BYTES = 64 * 1024
+# Matches GZIP_MIN_BYTES (1000) so RedisJobStore serves stored gzip directly for
+# [1 KiB, 64 KiB) instead of decompressing and re-compressing on the event loop.
+_RESULT_GZIP_MIN_BYTES = 1000
 # A job id fit for a download's file name (ids are uuid hex).
 _SAFE_FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -221,36 +223,19 @@ def is_cancelled(job: Job) -> bool:
     )
 
 
-_RESULT_ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-# iterencode yields a small str per token (several per number or key). Joining a
-# bounded batch at a time keeps the peak near json.dumps' (one str, one bytes); a
-# list of every token costs several times the body.
-_ENCODE_BATCH_CHUNKS = 8192
-
-
-def encode_result(result: dict) -> bytes:
+def encode_result(result: object) -> bytes:
     """Render a job result the way ``JSONResponse`` does, once, at completion.
 
-    The stores call it in a worker thread. ``iterencode`` is the pure-Python encoder
-    (the same bytes as ``json.dumps``): the C one holds the GIL for the whole call, so
-    a large export would stall the event loop even from a thread.
+    Accepts ``PreEncodedJson`` directly (zero copy/encode when the inference
+    worker already serialized the response) and uses ``orjson`` (with strict
+    ``allow_nan=False`` and stdlib fallback) otherwise.
     """
-    parts: list[bytes] = []
-    batch: list[str] = []
-    try:
-        for chunk in _RESULT_ENCODER.iterencode(result):
-            batch.append(chunk)
-            if len(batch) >= _ENCODE_BATCH_CHUNKS:
-                parts.append("".join(batch).encode("utf-8"))
-                batch.clear()
-    except RecursionError:
-        # Nested deeper than the pure-Python encoder's generator frames reach. encode()
-        # takes the C encoder, which goes about ten times deeper (and raises
-        # RecursionError past that).
-        parts.clear()
-        return _RESULT_ENCODER.encode(result).encode("utf-8")
-    parts.append("".join(batch).encode("utf-8"))
-    return b"".join(parts)
+    from bibr.serve.worker import PreEncodedJson
+    from bibr.utils.json_fast import dumps_bytes
+
+    if isinstance(result, PreEncodedJson):
+        return result.data
+    return dumps_bytes(result, allow_nan=False)
 
 
 class JobStore(Protocol):
@@ -441,9 +426,14 @@ class MemoryJobStore:
             self._purge_locked()
             return job
 
-    async def set_succeeded(self, job_id: str, result: dict) -> None:
-        # Encode outside the lock and off the loop: a large export takes real CPU time.
-        encoded = await asyncio.to_thread(encode_result, result)
+    async def set_succeeded(self, job_id: str, result: object) -> None:
+        from bibr.serve.worker import PreEncodedJson
+
+        if isinstance(result, PreEncodedJson):
+            encoded = result.data
+        else:
+            # Encode outside the lock and off the loop: a large export takes real CPU time.
+            encoded = await asyncio.to_thread(encode_result, result)
         async with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
@@ -806,7 +796,10 @@ async def _run_job(
         await tracker.discard(descriptor)
         return
     try:
-        result = await tracker.submit(descriptor)
+        if hasattr(tracker, "submit_raw"):
+            result = await tracker.submit_raw(descriptor)
+        else:
+            result = await tracker.submit(descriptor)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {"detail": str(exc.detail)}
         await store.set_failed(
@@ -1052,7 +1045,9 @@ def register_job_routes(
             # Compress a large body here, off the loop. The app's GZipMiddleware (same
             # Accept-Encoding test) would do it on the loop, and passes an already
             # encoded response through untouched.
-            body = await asyncio.to_thread(gzip.compress, body, 6)
+            from bibr.serve.ingress import GZIP_COMPRESSLEVEL
+
+            body = await asyncio.to_thread(gzip.compress, body, GZIP_COMPRESSLEVEL)
             return Response(
                 content=body,
                 media_type="application/json",
