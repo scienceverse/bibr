@@ -28,7 +28,7 @@ class JatsHandlingStage:
         ctx.progress.stage_start(self.name)
         from bibr.input.jats_native import JatsParser
 
-        for fs in xml_files:
+        async def _process_one(fs) -> None:
             fs_t0 = time.monotonic()
             try:
                 if fs.pdf_bytes is None:
@@ -57,4 +57,9 @@ class JatsHandlingStage:
                 )
                 fs.free_all()
                 logger.warning("Native JATS parse failed for %s", fs.path.name, exc_info=True)
+
+        if len(xml_files) == 1:
+            await _process_one(xml_files[0])
+        else:
+            await asyncio.gather(*(_process_one(fs) for fs in xml_files))
         ctx.progress.stage_end(self.name)

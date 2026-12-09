@@ -487,6 +487,7 @@ async def enrich_paper_identity(
     crossref_client=None,
     resolver_client=None,
     *,
+    resolver_healthy: bool | None = None,
     settings: GlobalSettings | None = None,
 ) -> EnrichmentReport:
     """Look up the paper's OWN DOI once and store the hit in ``metadata.match``.
@@ -518,11 +519,15 @@ async def enrich_paper_identity(
             max_concurrency=effective.resolver.max_concurrency,
         )
         owns_resolver = True
-    if resolver_client is not None and not await resolver_client.healthy():
-        if owns_resolver:
-            await resolver_client.close()
-        resolver_client = None
-        owns_resolver = False
+    if resolver_client is not None:
+        healthy = (
+            resolver_healthy if resolver_healthy is not None else await resolver_client.healthy()
+        )
+        if not healthy:
+            if owns_resolver:
+                await resolver_client.close()
+            resolver_client = None
+            owns_resolver = False
 
     # An empty title confines _resolve_reference to its DOI-lookup branch (the
     # title-search / fingerprint tiers are gated on a >=10-char title), so this

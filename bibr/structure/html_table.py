@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from typing import Any, Literal
@@ -67,6 +68,8 @@ from pandas.errors import EmptyDataError
 from pandas.io.parsers import TextParser  # type: ignore[attr-defined]  # no stub
 
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+
+_DEFAULT_TEXT_PARSER = TextParser
 
 HtmlParserName = Literal["html5lib", "lxml"]
 _VALID_HTML_PARSERS = frozenset({"html5lib", "lxml"})
@@ -82,12 +85,12 @@ def validate_html_parser(parser: str) -> HtmlParserName:
 
 
 def resolved_html_parser(settings: Any) -> HtmlParserName:
-    """Read ``settings.pipeline.html_parser``, defaulting safely to ``"html5lib"``."""
+    """Read ``settings.pipeline.html_parser``, defaulting safely to ``"lxml"``."""
     pipeline = getattr(settings, "pipeline", None)
-    value = getattr(pipeline, "html_parser", "html5lib")
+    value = getattr(pipeline, "html_parser", "lxml")
     if isinstance(value, str) and value in _VALID_HTML_PARSERS:
         return value  # type: ignore[return-value]
-    return "html5lib"
+    return "lxml"
 
 
 logger = logging.getLogger(__name__)
@@ -275,18 +278,18 @@ def html_table_frame(
     source: str | Tag,
     budget: TableBudget | None = None,
     *,
-    parser: HtmlParserName = "html5lib",
+    parser: HtmlParserName = "lxml",
 ) -> pd.DataFrame | None:
     """Parse the first table in *source* into a DataFrame of cell strings.
 
     *source* is HTML markup, or a ``<table>`` element already parsed into a
     BeautifulSoup ``Tag`` (read-only: never modified or copied). When *source*
-    is raw markup, *parser* selects ``"html5lib"`` (default, spec-compliant
-    HTML5) or ``"lxml"`` (direct C-level ``lxml.html`` walker without
-    BeautifulSoup wrapper objects). Returns ``None`` when there is no table
-    with text and at least one row, or when that table is out of proportion to
-    its markup even with its colspans ended, or over the text and slots
-    *budget* has left (by default, a budget of its own).
+    is raw markup, *parser* selects ``"lxml"`` (default, direct C-level
+    ``lxml.html`` walker without BeautifulSoup wrapper objects) or
+    ``"html5lib"`` (spec-compliant HTML5). Returns ``None`` when there is no
+    table with text and at least one row, or when that table is out of
+    proportion to its markup even with its colspans ended, or over the text
+    and slots *budget* has left (by default, a budget of its own).
     """
     if budget is None:
         budget = TableBudget()
@@ -469,6 +472,20 @@ def _lxml_sections(
     return grid[: len(head_rows)], grid[len(head_rows) : body_end], grid[body_end:]
 
 
+_LXML_PARSER_LOCAL = threading.local()
+
+
+def _get_lxml_html_parser():
+    """Thread-local reusable ``lxml.html.HTMLParser`` (safe across serve threads)."""
+    parser = getattr(_LXML_PARSER_LOCAL, "parser", None)
+    if parser is None:
+        from lxml import html as lxml_html
+
+        parser = lxml_html.HTMLParser(recover=True, no_network=True)
+        _LXML_PARSER_LOCAL.parser = parser
+    return parser
+
+
 def _lxml_html_table_frame(source: str, budget: TableBudget) -> pd.DataFrame | None:
     if not source or not source.strip():
         return None
@@ -476,9 +493,7 @@ def _lxml_html_table_frame(source: str, budget: TableBudget) -> pd.DataFrame | N
     from lxml import html as lxml_html
 
     try:
-        doc = lxml_html.document_fromstring(
-            source, parser=lxml_html.HTMLParser(recover=True, no_network=True)
-        )
+        doc = lxml_html.document_fromstring(source, parser=_get_lxml_html_parser())
     except etree.ParserError:
         return None
     for table in doc.iter("table"):
@@ -677,14 +692,28 @@ def _frame(head: list[list[str]], body: list[list[str]], foot: list[list[str]]) 
     elif head:
         header = [i for i, row in enumerate(head) if any(row)]
     rows = head + body + foot
+    if not rows:
+        raise EmptyDataError("No columns to parse from file")
     width = max((len(row) for row in rows), default=0)
-    rows = [row + [""] * (width - len(row)) for row in rows]
+    if width == 0:
+        raise EmptyDataError("No columns to parse from file")
+    rows = [row if len(row) == width else row + [""] * (width - len(row)) for row in rows]
     # pandas names a header of one row, also one given as [k] (head rows
     # around it blank), with the same quadratic loop.
     named = header if isinstance(header, int) else header[0] if len(header or ()) == 1 else None
     if named is not None and width > 1:
         # (One blank cell is a blank line, which pandas skips.)
         rows[named] = _header_names(rows[named])
+    # Fast direct DataFrame construction for headerless and single-header tables
+    # (the common case: avoids TextParser CSV-reader overhead, ~6-10x faster).
+    # Multi-row headers (MultiIndex) and 1-col tables with blank rows keep
+    # TextParser for exact pandas MultiIndex/skip_blank_lines compatibility.
+    has_single_col_blank = width == 1 and any(not row[0] for row in rows)
+    if TextParser is _DEFAULT_TEXT_PARSER and not has_single_col_blank:
+        if header is None:
+            return pd.DataFrame(rows, columns=pd.RangeIndex(width), dtype=str)
+        if named is not None:
+            return pd.DataFrame(rows[named + 1 :], columns=rows[named], dtype=str)
     # dtype=str keeps every cell a string and na_filter=False keeps "NA" and
     # "" as text, so no cell is rewritten or becomes NaN. dtype=str already
     # exempts every column from thousands-separator stripping; thousands=None

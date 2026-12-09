@@ -31,7 +31,7 @@ class HtmlHandlingStage:
 
         html_parser = resolved_html_parser(ctx.settings)
 
-        for fs in html_files:
+        async def _process_one(fs) -> None:
             fs_t0 = time.monotonic()
             try:
                 if fs.pdf_bytes is None:
@@ -43,7 +43,7 @@ class HtmlHandlingStage:
                 def _parse(content=content, suffix=suffix, artifact=artifact):
                     parser: EpubParser | HtmlParser
                     if suffix == ".epub":
-                        if html_parser == "html5lib":
+                        if html_parser == "lxml":
                             parser = (
                                 EpubParser(content, document=artifact)
                                 if artifact
@@ -55,7 +55,7 @@ class HtmlHandlingStage:
                                 if artifact
                                 else EpubParser(content, html_parser=html_parser)
                             )
-                    elif html_parser == "html5lib":
+                    elif html_parser == "lxml":
                         parser = (
                             HtmlParser(content, parsed_soup=artifact)
                             if artifact
@@ -82,4 +82,9 @@ class HtmlHandlingStage:
                 )
                 fs.free_all()
                 logger.warning("Native HTML/ePub parse failed for %s", fs.path.name, exc_info=True)
+
+        if len(html_files) == 1:
+            await _process_one(html_files[0])
+        else:
+            await asyncio.gather(*(_process_one(fs) for fs in html_files))
         ctx.progress.stage_end(self.name)

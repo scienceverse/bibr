@@ -365,9 +365,11 @@ class ExportStage:
                         warnings=tuple(getattr(fs, "enrichment_warnings", ())),
                         detail=getattr(fs, "enrichment_detail", None),
                     )
-                    checkpoint = (
-                        copy.deepcopy(fs.result_json) if isinstance(fs.result_json, dict) else None
-                    )
+                    # The in-memory core checkpoint is never mutated by the
+                    # sidecar write/reload/replay path (which builds a fresh
+                    # ``replayed_payload`` from disk), so keep a direct
+                    # reference instead of deep-copying multi-MB figure dicts.
+                    checkpoint = fs.result_json if isinstance(fs.result_json, dict) else None
                     if checkpoint is None:
                         raise RuntimeError("Verified in-memory core checkpoint is unavailable")
                     materialized = False

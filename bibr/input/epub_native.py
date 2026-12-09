@@ -333,7 +333,7 @@ class EpubParser:
         epub_bytes: bytes,
         *,
         document: EpubDocument | None = None,
-        html_parser: HtmlParserName = "html5lib",
+        html_parser: HtmlParserName = "lxml",
     ) -> None:
         self.epub_bytes = epub_bytes
         self._document = document
