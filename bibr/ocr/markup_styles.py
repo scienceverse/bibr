@@ -46,6 +46,7 @@ _MD_ITALIC_RE = re.compile(r"(?<![*\w])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![*\
 # A script of one character inside math: ``R^2``, ``x_i``, ``\chi^\prime``.
 _SINGLE_SCRIPT_RE = re.compile(r"([\^_])(\\[A-Za-z]+|[A-Za-z0-9*+\-′'])")
 _MATH_SPAN_RE = re.compile(r"\$(?!\$)([^$\n]+?)\$|\\\((.+?)\\\)", re.DOTALL)
+_DIGIT_LED_MATH_RE = re.compile(r"^\d[\d.,]*\s*[\^_\\{×·±*/=<>+\-]")
 _HINTS = ("^", "_", "\\", "<", "*")
 
 
@@ -112,8 +113,8 @@ def _mark(content: str) -> str:
     def math(m: re.Match[str]) -> str:
         if m.group(1) is not None:
             inner = m.group(1)
-            if inner[:1].isdigit():
-                # A currency amount, not math.
+            if inner[:1].isdigit() and not _DIGIT_LED_MATH_RE.match(inner):
+                # A currency amount, not math (keep $10^{-3}$, $2^n$, $3.2 \times 10^{-5}$).
                 return m.group(0)
             return "$" + _mark_braced(inner, in_math=True) + "$"
         return "\\(" + _mark_braced(m.group(2), in_math=True) + "\\)"

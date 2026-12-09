@@ -465,3 +465,35 @@ def test_styled_from_xml_reads_mathml_scripts_and_skips_floats():
         b"</mml:msubsup></mml:math> b<fig><caption>cap <italic>x</italic></caption></fig> c</p>"
     )
     assert styled_from_xml(p, skip={"fig"}) == "a <i>x</i><sub>1</sub><sup>2</sup> b c"
+
+
+def test_ocr_markup_preserves_digit_leading_scientific_notation():
+    assert styled_from_ocr(r"p < $10^{-3}$ and $2^n$ with $3.2 \times 10^{-5}$") == (
+        "p &lt; 10<sup>-3</sup> and 2<sup>n</sup> with 3.2 × 10<sup>-5</sup>"
+    )
+    # Plain currency amounts remain untouched.
+    assert styled_from_ocr("Costs $10 to $20 per dose.") is None
+
+
+def test_soft_hyphen_and_xml_comment_tail_and_font_suffix_fixes():
+    from lxml import etree
+
+    assert (
+        transfer("A re\u00adport here.", "A <i>report</i> here.") == "A <i>re\u00adport</i> here."
+    )
+    assert font_name_style("MyFont-Init") == 0
+    assert font_name_style("MyFont-Unit") == 0
+    assert font_name_style("MinionPro-ItDisp") == ITALIC
+
+    p = etree.fromstring(b"<p>Before <!-- comment --> <italic>after</italic> tail.</p>")
+    assert styled_from_xml(p) == "Before  <i>after</i> tail."
+
+
+def test_style_aligner_local_window_keeps_reading_order_on_repeated_sentences():
+    src = "In Study 1, <i>p</i> &lt; .05 was found. In Study 2, <b>p</b> &lt; .05 was found."
+    aligner = StyleAligner(src)
+    # Slight edits force SequenceMatcher fallback on both sentences.
+    first = aligner.transfer("In Study 1, p < 0.05 was found.")
+    second = aligner.transfer("In Study 2, p < 0.05 was found.")
+    assert first == "In Study 1, <i>p</i> &lt; 0.05 was found."
+    assert second == "In Study 2, <b>p</b> &lt; 0.05 was found."

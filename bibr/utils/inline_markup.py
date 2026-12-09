@@ -32,6 +32,7 @@ SUP = 8
 # Outermost first: a bold italic superscript renders "<b><i><sup>x</sup></i></b>".
 _TAG_ORDER: tuple[tuple[int, str], ...] = ((BOLD, "b"), (ITALIC, "i"), (SUB, "sub"), (SUP, "sup"))
 _TAG_BITS = {name: bit for bit, name in _TAG_ORDER}
+_BIT_TO_NAME = dict(_TAG_ORDER)
 _TOKEN_RE = re.compile(r"<(/?)(b|i|sub|sup)>|&(?:amp|lt|gt);|[^<&]+|[<&]")
 _TAG_RE = re.compile(r"</?(?:b|i|sub|sup)>")
 _ENTITY = {"&amp;": "&", "&lt;": "<", "&gt;": ">"}
@@ -126,10 +127,10 @@ def render(text: str, styles: list[int]) -> str:
 
 
 def _name_of(bit: int) -> str:
-    for tag_bit, name in _TAG_ORDER:
-        if tag_bit == bit:
-            return name
-    raise ValueError(bit)
+    try:
+        return _BIT_TO_NAME[bit]
+    except KeyError as exc:
+        raise ValueError(bit) from exc
 
 
 def has_style(markup: str | None) -> bool:
@@ -158,7 +159,14 @@ class StyledText:
         if not text:
             return
         self._chars.append(text)
-        self._styles.extend([style] * len(text))
+        if len(text) == 1:
+            self._styles.append(style)
+        else:
+            self._styles.extend([style] * len(text))
+
+    def add_char(self, ch: str, style: int = 0) -> None:
+        self._chars.append(ch)
+        self._styles.append(style)
 
     def add_markup(self, markup: str | None, fallback_text: str = "") -> None:
         """Append another styled source, or *fallback_text* unstyled when it is None."""
@@ -209,6 +217,20 @@ def _collapse(text: str) -> tuple[str, list[int]]:
     so "ﬁ" matches "fi" and "–" matches "-"; zero-width marks and soft
     hyphens are dropped.
     """
+    # Fast path for the common case: already-normalized single-spaced ASCII.
+    if (
+        text
+        and text.isascii()
+        and text[0] != " "
+        and text[-1] != " "
+        and "  " not in text
+        and "\n" not in text
+        and "\t" not in text
+        and "\r" not in text
+        and "\v" not in text
+        and "\f" not in text
+    ):
+        return text, list(range(len(text)))
     out: list[str] = []
     index: list[int] = []
     in_space = False
@@ -292,16 +314,41 @@ class StyleAligner:
                 matched[k] = self._index[found + k]
             self._cursor = found + len(target_norm)
         else:
-            if len(self._norm) * len(target_norm) > _MAX_ALIGN_WORK:
+            # First align inside a local window around self._cursor so
+            # multi-sentence paragraphs with repeated phrasing match in reading
+            # order (and stay O(T^2) instead of O(S * T)).
+            letters = sum(1 for ch in target_norm if ch != " ")
+            if letters == 0:
                 return None
-            matcher = SequenceMatcher(None, self._norm, target_fold, autojunk=False)
-            last = None
-            for a, b, size in matcher.get_matching_blocks():
-                for k in range(size):
-                    matched[b + k] = self._index[a + k]
-                if size:
-                    last = a + size
-            if last is not None:
+
+            def _align_slice(start: int, end: int) -> tuple[list[int | None], int, int | None]:
+                sl = self._norm[start:end]
+                if len(sl) * len(target_norm) > _MAX_ALIGN_WORK:
+                    return [None] * len(target_norm), 0, None
+                m_out: list[int | None] = [None] * len(target_norm)
+                matcher = SequenceMatcher(None, sl, target_fold, autojunk=False)
+                last_pos: int | None = None
+                for a, b, size in matcher.get_matching_blocks():
+                    base = start + a
+                    for k in range(size):
+                        m_out[b + k] = self._index[base + k]
+                    if size:
+                        last_pos = base + size
+                al = sum(
+                    1 for k, src in enumerate(m_out) if src is not None and target_norm[k] != " "
+                )
+                return m_out, al, last_pos
+
+            win_start = max(0, self._cursor - 64)
+            win_end = min(len(self._norm), self._cursor + len(target_norm) * 2 + 128)
+            matched, aligned, last = _align_slice(win_start, win_end)
+            if aligned < MIN_ALIGNED_SHARE * letters and (
+                win_start > 0 or win_end < len(self._norm)
+            ):
+                full_matched, full_aligned, full_last = _align_slice(0, len(self._norm))
+                if full_aligned > aligned:
+                    matched, aligned, last = full_matched, full_aligned, full_last
+            if last is not None and aligned >= MIN_ALIGNED_SHARE * letters:
                 self._cursor = max(self._cursor, last)
         aligned = sum(
             1 for k, src in enumerate(matched) if src is not None and target_norm[k] != " "
@@ -368,20 +415,28 @@ def _fill_gaps(styles: list[int | None]) -> list[int]:
 def _settle_whitespace(text: str, styles: list[int]) -> list[int]:
     """Whitespace keeps only the styles of the characters on both sides of it,
     so a run never starts or ends with a space and sub/superscripts never
-    cover a space."""
+    cover a space. Dropped invisible marks (soft hyphens, zero-width chars)
+    between two identically styled glyphs inherit their shared style so a
+    soft hyphen inside an italic word does not split the tag."""
     n = len(text)
     prev_style = 0
     k = 0
     while k < n:
-        if not text[k].isspace():
+        ch = text[k]
+        if not ch.isspace() and ch not in _DROPPED:
             prev_style = styles[k]
             k += 1
             continue
+        is_ws = ch.isspace()
         end = k
-        while end < n and text[end].isspace():
+        while end < n and (text[end].isspace() or text[end] in _DROPPED):
+            if text[end].isspace():
+                is_ws = True
             end += 1
         after = styles[end] if end < n else 0
-        shared = (prev_style & after) & ~(SUB | SUP) if k > 0 else 0
+        shared = (prev_style & after) if k > 0 else 0
+        if is_ws:
+            shared &= ~(SUB | SUP)
         for pos in range(k, end):
             styles[pos] = shared
         k = end

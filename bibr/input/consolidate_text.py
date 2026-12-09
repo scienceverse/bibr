@@ -7,6 +7,7 @@ in text content.
 import logging
 import re
 from collections.abc import Iterable, Iterator
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from bibr.utils.text import CONTROL_CHAR_RE, DOI_BODY, URL_RE, normalize_unicode
@@ -172,6 +173,7 @@ def _lang_candidates(fragment: str, context_langs: tuple[str, ...] = ()) -> tupl
     return () if _NON_ASCII_RE.search(fragment) else ("en",)
 
 
+@lru_cache(maxsize=8192)
 def _max_zipf(word: str, langs: tuple[str, ...]) -> float:
     """Strongest zipf opinion any of *langs* holds about *word* (0.0 = unknown)."""
     from wordfreq import zipf_frequency
@@ -1384,20 +1386,28 @@ def _balanced_wrapped_text_inners(text: str) -> list[str] | None:
         pos = i
 
 
+# Digit-led inline math (e.g. ``$10^{-3}$``, ``$2^n$``, ``$3.2 \times 10^{-5}$``)
+# as opposed to currency amounts (``$5 and $10``, ``$10 to $20``). Includes the
+# private-use style markers markup_styles.py inserts before late cleaning.
+_DIGIT_LED_MATH_RE = re.compile(r"^\d[\d.,]*\s*[\^_\\{\ue100-\ue107×·±*/=<>+\-]")
+
+
 def _inline_math_spans(text: str, *, strict: bool = False) -> Iterator[re.Match[str]]:
     """Yield the ``$ ... $`` spans :func:`strip_inline_math` unwraps.
 
-    A ``$`` immediately followed by a digit is a currency amount, not a math
-    delimiter — otherwise two amounts in one sentence (``$5 … $10``) would pair
-    up as a math span and the text between them would be fused.  When a
-    currency ``$`` is skipped, scanning resumes right after it so a later real
+    A ``$`` immediately followed by a digit is usually a currency amount, not a
+    math delimiter — otherwise two amounts in one sentence (``$5 … $10``) would
+    pair up as a math span and the text between them would be fused. Scientific
+    notation (``$10^{-3}$``, ``$2^n$``, ``$3.2 \\times 10^{-5}$``) is allowed
+    through because a math operator/script immediately follows the number. When
+    a currency ``$`` is skipped, scanning resumes right after it so a later real
     math span can still match.  ``strict`` applies the tighter delimiter rule
     of :data:`_STRICT_INLINE_MATH_RE`, for text that is not OCR output.
     """
     pattern = _STRICT_INLINE_MATH_RE if strict else _INLINE_MATH_RE
     pos = 0
     while (m := pattern.search(text, pos)) is not None:
-        if text[m.start() + 1].isdigit():
+        if text[m.start() + 1].isdigit() and not _DIGIT_LED_MATH_RE.match(m.group(1)):
             # Currency, not math: let its closing ``$`` candidate re-open the
             # next search.
             pos = m.start() + 1

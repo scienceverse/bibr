@@ -1217,15 +1217,18 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         """The styled source of the region that printed *text* (a caption or a
         note, which keep no provenance): the first styled region on *page*
         whose text holds *text* or is held by it; None when there is none."""
+        from bibr.utils.inline_markup import plain_text
+
         needle = " ".join(text.split())
         if not needle:
             return None
         for (region_page, _box), (content, styled) in self._region_styles.items():
             if styled is None or (page is not None and region_page != page):
                 continue
-            hay = " ".join(content.split())
-            if needle in hay or (len(hay) > 20 and hay in needle):
-                return styled
+            for candidate in (content, plain_text(styled)):
+                hay = " ".join(candidate.split())
+                if needle in hay or (len(hay) > 20 and hay in needle):
+                    return styled
         return None
 
     def _styled_source(self, entry) -> str | None:
