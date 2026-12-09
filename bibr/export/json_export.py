@@ -34,6 +34,7 @@ from bibr.export.models import (
     CaptionCandidateExport,
     CitationCandidateExport,
     CitationLinkingExport,
+    ContributorExport,
     EnrichmentExport,
     EqCompLiteral,
     EqExport,
@@ -56,12 +57,17 @@ from bibr.export.models import (
     ReferenceSegmentationAttemptExport,
     ReferenceYieldExport,
     RegionExport,
+    ReviewExport,
+    ReviewTextExport,
+    ReviewTypeLiteral,
     SectionClassificationExport,
     SectionExport,
     SectionTypeLiteral,
     SelfCitationExport,
     SeverityLiteral,
     SourceExport,
+    SubjectExport,
+    SupplementExport,
     TableExport,
     TextExport,
     TextRegionExport,
@@ -99,6 +105,7 @@ _OECD_L2 = frozenset(get_args(OecdL2Literal))
 _INPUT_FORMATS = frozenset(get_args(InputFormatLiteral))
 _EQ_COMPS = frozenset(get_args(EqCompLiteral))
 _XREF_TIERS = frozenset(get_args(XrefTierLiteral))
+_REVIEW_TYPES = frozenset(get_args(ReviewTypeLiteral))
 
 # Runtime labels spelled differently in the published vocabularies. The
 # vocabulary names the format, not the file extension; bibr reads XML only as
@@ -362,6 +369,7 @@ def _export_affiliations(paper: Paper) -> list[AffiliationExport]:
                 city=parse.city if parse else None,
                 country=parse.country if parse else None,
                 author_ids=ids,
+                ror=_conformed(parse.ror, _ROR_RE, "affiliation.ror") if parse else None,
             )
         )
     return exported
@@ -1319,7 +1327,12 @@ def _export_paper_payload(
 
     affiliation_data = _export_affiliations(paper)
     funding_data = [
-        FundingExport(funding_id=position, funder=f.funder, award_ids=f.award_ids)
+        FundingExport(
+            funding_id=position,
+            funder=f.funder,
+            award_ids=f.award_ids,
+            funder_doi=_export_doi(f.funder_doi, "funding.funder_doi"),
+        )
         for position, f in enumerate(meta.funding if meta else [], start=1)
     ]
     exported_doi = _export_doi(meta.doi if meta else None, "metadata.doi")
@@ -1414,6 +1427,11 @@ def _export_paper_payload(
                     dedup_abs.append((txt, src))
             abstract_formatted = transfer(abstract_text, join_styled(dedup_abs))
 
+    valid_contributor_ids = {
+        c.contributor_id for c in paper.contents.contributors if c.contributor_id >= 1
+    }
+    valid_review_ids = {r.review_id for r in paper.contents.reviews if r.review_id >= 1}
+
     export = PaperExport(
         paper_id=(
             paper._compute_paper_id()
@@ -1441,6 +1459,7 @@ def _export_paper_payload(
             ),
             language=(meta.language or None) if meta else None,
             paper_type=paper_type,
+            article_type=(meta.article_type or None) if meta else None,
             oecd_l1=oecd_l1,
             oecd_l2=oecd_l2,
             journal=(meta.journal or None) if meta else None,
@@ -1533,6 +1552,94 @@ def _export_paper_payload(
             for position, t in enumerate(ids.tables, start=1)
         ],
         footnote=ids.footnotes,
+        supplement=(
+            [
+                SupplementExport(
+                    supplement_id=position,
+                    label=_or_none(s.label),
+                    text_id=s.text_id if s.text_id in texts else None,
+                    caption=_or_none(s.caption),
+                    doi=_export_doi(s.doi, "supplement.doi"),
+                    url=_or_none(s.url),
+                    file_name=_or_none(s.file_name),
+                    media_type=_or_none(s.media_type),
+                )
+                for position, s in enumerate(paper.contents.supplements, start=1)
+            ]
+            or None
+        ),
+        subject=(
+            [
+                SubjectExport(
+                    subject_id=position,
+                    scheme=subj.scheme.strip().lower(),
+                    term=subj.term.strip(),
+                    code=_or_none(subj.code),
+                )
+                for position, subj in enumerate(
+                    (
+                        s
+                        for s in paper.contents.subjects
+                        if s.scheme and s.scheme.strip() and s.term and s.term.strip()
+                    ),
+                    start=1,
+                )
+            ]
+            or None
+        ),
+        contributor=(
+            [
+                ContributorExport(
+                    contributor_id=c.contributor_id,
+                    given=_or_none(c.given),
+                    family=_or_none(c.family),
+                    literal=_or_none(c.literal),
+                    orcid=_conformed(canonicalize_orcid(c.orcid), _ORCID_RE, "contributor.orcid"),
+                    role=[r for r in c.role if r and r.strip()],
+                    affiliation=_or_none(c.affiliation),
+                )
+                for c in paper.contents.contributors
+                if c.contributor_id >= 1
+            ]
+            or None
+        ),
+        review=(
+            [
+                ReviewExport(
+                    review_id=r.review_id,
+                    review_type=cast(
+                        ReviewTypeLiteral,
+                        r.review_type if r.review_type in _REVIEW_TYPES else "other",
+                    ),
+                    title=_or_none(r.title),
+                    round=r.round if (r.round is not None and r.round >= 1) else None,
+                    date=_conformed(r.date, _ISO_DATE_RE, "review.date"),
+                    doi=_export_doi(r.doi, "review.doi"),
+                    url=_or_none(r.url),
+                    contributor_ids=[
+                        cid for cid in r.contributor_ids if cid in valid_contributor_ids
+                    ],
+                )
+                for r in paper.contents.reviews
+                if r.review_id >= 1
+            ]
+            or None
+        ),
+        review_text=(
+            [
+                ReviewTextExport(
+                    review_text_id=position,
+                    review_id=rt.review_id,
+                    paragraph_id=max(1, rt.paragraph_id),
+                    text=rt.text,
+                )
+                for position, rt in enumerate(
+                    (t for t in paper.contents.review_texts if t.review_id in valid_review_ids),
+                    start=1,
+                )
+            ]
+            or None
+        ),
         eq=[
             EqExport(
                 eq_id=position,

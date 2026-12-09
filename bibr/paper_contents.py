@@ -1060,6 +1060,67 @@ class PaperEquation:
 
 
 @dataclass
+class PaperSupplement:
+    """One supplementary file declared by the input (e.g. JATS supplementary-material)."""
+
+    supplement_id: int
+    label: str | None = None
+    text_id: int | None = None
+    caption: str | None = None
+    doi: str | None = None
+    url: str | None = None
+    file_name: str | None = None
+    media_type: str | None = None
+
+
+@dataclass
+class PaperSubject:
+    """One classified subject term declared by the input."""
+
+    subject_id: int
+    scheme: str
+    term: str
+    code: str | None = None
+
+
+@dataclass
+class PaperContributor:
+    """One credited non-author contributor (editor, reviewer, etc.)."""
+
+    contributor_id: int
+    given: str | None = None
+    family: str | None = None
+    literal: str | None = None
+    orcid: str | None = None
+    role: list[str] = field(default_factory=list)
+    affiliation: str | None = None
+
+
+@dataclass
+class PaperReview:
+    """One published peer-review document (decision letter, referee report, response)."""
+
+    review_id: int
+    review_type: str
+    title: str | None = None
+    round: int | None = None
+    date: str | None = None
+    doi: str | None = None
+    url: str | None = None
+    contributor_ids: list[int] = field(default_factory=list)
+
+
+@dataclass
+class PaperReviewText:
+    """One paragraph of a published peer-review document (kept out of text[])."""
+
+    review_text_id: int
+    review_id: int
+    paragraph_id: int
+    text: str
+
+
+@dataclass
 class PaperContents:
     sentences: list[PaperSentence]
     sections: list[PaperSection]
@@ -1153,6 +1214,12 @@ class PaperContents:
     printed_citation: PrintedCitation | None = field(default=None, kw_only=True)
     printed_citation_receipt: dict | None = field(default=None, kw_only=True)
     caption_assignment_receipt: CaptionAssignmentReceipt | None = None
+    # Schema 12.6 publisher-XML tables (populated by native XML parsers when declared).
+    supplements: list[PaperSupplement] = field(default_factory=list, kw_only=True)
+    subjects: list[PaperSubject] = field(default_factory=list, kw_only=True)
+    contributors: list[PaperContributor] = field(default_factory=list, kw_only=True)
+    reviews: list[PaperReview] = field(default_factory=list, kw_only=True)
+    review_texts: list[PaperReviewText] = field(default_factory=list, kw_only=True)
 
     def invalidate_text_caches(self) -> None:
         """Drop cached DataFrames whose contents derive from sentence text or links.

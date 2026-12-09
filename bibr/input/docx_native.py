@@ -31,8 +31,18 @@ from typing import Any
 
 import pandas as pd
 
-from bibr.input.docx_footnotes import load_endnotes as _load_endnotes
-from bibr.input.docx_footnotes import load_footnotes as _load_footnotes
+from bibr.input.docx_footnotes import (
+    load_endnote_styles as _load_endnote_styles,
+)
+from bibr.input.docx_footnotes import (
+    load_endnotes as _load_endnotes,
+)
+from bibr.input.docx_footnotes import (
+    load_footnote_styles as _load_footnote_styles,
+)
+from bibr.input.docx_footnotes import (
+    load_footnotes as _load_footnotes,
+)
 from bibr.input.docx_omml import omml_to_text as _omml_to_text
 from bibr.input.docx_references import (
     ReferenceParagraph,
@@ -669,6 +679,43 @@ def _paragraph_text(p) -> str:
     return "".join(run.text for run in _wrapped_runs(p))
 
 
+def _cell_paragraph_text(p) -> str:
+    """Paragraph text inside a table cell, preserving ``m:oMath`` and ``w:noBreakHyphen``
+    while keeping python-docx's ``run.text`` newline/tab conventions."""
+    parts: list[str] = []
+    w_nbh = f"{{{_NS['w']}}}noBreakHyphen"
+    m_omath_para = f"{{{_NS['m']}}}oMathPara"
+
+    def walk(el) -> None:
+        for child in el.iterchildren():
+            tag = child.tag
+            if tag == _W_R:
+                for sub in child:
+                    stag = sub.tag
+                    if stag == _W_T:
+                        if sub.text:
+                            parts.append(sub.text)
+                    elif stag == w_nbh:
+                        parts.append("-")
+                    elif stag in (_W_BR, _W_CR):
+                        parts.append("\n")
+                    elif stag == _W_TAB:
+                        parts.append("\t")
+                    elif stag == _M_OMATH and (math := _omml_to_text(sub)):
+                        parts.append(math)
+            elif tag == _M_OMATH:
+                if math := _omml_to_text(child):
+                    parts.append(math)
+            elif tag == m_omath_para:
+                if math := _display_math_text(child):
+                    parts.append(math)
+            elif tag in _INLINE_WRAPPERS:
+                walk(child)
+
+    walk(p)
+    return "".join(parts)
+
+
 def _line_texts(p) -> tuple[str, ...]:
     """A paragraph's text split at its explicit line breaks (Shift+Enter, a
     legacy carriage return); tabs read as spaces, page breaks are ignored."""
@@ -760,6 +807,52 @@ def _table_caption_blocks(
     return captions
 
 
+def _is_figure_caption(
+    blocks: list[_Block], index: int, styles: _Styles, taken_table_captions: set[int]
+) -> bool:
+    """Can the block at *index* be a figure's caption paragraph?"""
+    if index in taken_table_captions:
+        return False
+    block = blocks[index]
+    if block.kind != "paragraph" or not styles.of(block.obj)[1] or _has_picture(block.obj):
+        return False
+    text = _paragraph_text(block.obj._p).strip()
+    return bool(text) and not _TABLE_CAPTION_START_RE.match(text)
+
+
+def _figure_caption_blocks(
+    blocks: list[_Block], taken_table_captions: set[int], styles: _Styles
+) -> dict[int, int]:
+    """Map each picture paragraph block index to its paired Caption block index.
+
+    Mirrors :func:`_table_caption_blocks` so manuscripts that print figure
+    captions *above* figures do not suffer an off-by-one shift onto the
+    previous figure. Ties prefer below-figure captions (the common convention).
+    """
+    above: dict[int, int] = {}
+    below: dict[int, int] = {}
+    for index, block in enumerate(blocks):
+        if block.kind != "paragraph" or not _has_picture(block.obj):
+            continue
+        for side, step in ((below, 1), (above, -1)):
+            neighbour = _nearest_block(blocks, index, step)
+            if neighbour is not None and _is_figure_caption(
+                blocks, neighbour, styles, taken_table_captions
+            ):
+                side[index] = neighbour
+    shared = set(above.values()) & set(below.values())
+    votes_above = sum(caption not in shared for caption in above.values())
+    votes_below = sum(caption not in shared for caption in below.values())
+    captions: dict[int, int] = {}
+    taken: set[int] = set()
+    for side in (above, below) if votes_above > votes_below else (below, above):
+        for fig_index, caption_index in side.items():
+            if fig_index not in captions and caption_index not in taken:
+                captions[fig_index] = caption_index
+                taken.add(caption_index)
+    return captions
+
+
 class DocxParser:
     """Parses DOCX bytes directly into a :class:`PaperContents`.
 
@@ -825,7 +918,7 @@ class DocxParser:
         # Each referenced note once, in first-reference order: (note_text, kind).
         # A note referenced again was queued again, text and all, so one note
         # referenced 20,000 times in a 34 KB file made 1 GB of sentences.
-        self._pending_footnotes: list[tuple[str, str]] = []
+        self._pending_footnotes: list[tuple[str, str, str | None]] = []
         self._note_index: dict[tuple[str, str], int] = {}  # (kind, id) -> queue index
         # One xref per (queue index, deferred_text_index) pair: each deferred
         # entry referencing a note links to it once, however many marks it holds.
@@ -898,6 +991,8 @@ class DocxParser:
         self._styles = _Styles(doc)
         self._footnotes_map = _load_footnotes(doc)
         self._endnotes_map = _load_endnotes(doc)
+        self._footnote_styles_map = _load_footnote_styles(doc)
+        self._endnote_styles_map = _load_endnote_styles(doc)
 
         blocks = _iter_blocks(doc)
         self._field_bibliography = _field_bibliography_paragraphs(doc.element.body)
@@ -948,11 +1043,14 @@ class DocxParser:
             {index for index, cells in table_cells.items() if cells is not None},
             self._styles,
         )
-        caption_blocks = set(table_captions.values())
+        figure_captions = _figure_caption_blocks(blocks, set(table_captions.values()), self._styles)
+        caption_blocks = set(table_captions.values()) | set(figure_captions.values())
         for index, block in enumerate(blocks):
             if block.kind == "paragraph":
                 if index not in caption_blocks:
-                    self._handle_paragraph(block.obj)
+                    fig_cap_idx = figure_captions.get(index)
+                    paired_cap = blocks[fig_cap_idx].obj._p if fig_cap_idx is not None else None
+                    self._handle_paragraph(block.obj, paired_figure_caption_p=paired_cap)
             elif block.kind == "table":
                 cells = table_cells[index]
                 if cells is None:
@@ -1000,15 +1098,30 @@ class DocxParser:
     def _paragraph_styled(self, p) -> str | None:
         """A ``w:p``'s text with its runs' inline formatting, as a styled source."""
         builder = StyledText()
-        for run in _wrapped_runs(p):
-            style = _run_style(run, self._styles)
-            for child in run:
-                if child.tag == _W_T:
-                    builder.add(child.text or "", style)
-                elif child.tag in _RUN_SEPARATORS:
-                    builder.add(" ")
-                elif child.tag == f"{{{_NS['w']}}}noBreakHyphen":
-                    builder.add("-", style)
+        w_nbh = f"{{{_NS['w']}}}noBreakHyphen"
+
+        def walk(el) -> None:
+            for child in el.iterchildren():
+                tag = child.tag
+                if tag == _W_R:
+                    style = _run_style(child, self._styles)
+                    for sub in child:
+                        stag = sub.tag
+                        if stag == _W_T:
+                            builder.add(sub.text or "", style)
+                        elif stag in _RUN_SEPARATORS:
+                            builder.add(" ")
+                        elif stag == w_nbh:
+                            builder.add("-", style)
+                        elif stag == _M_OMATH and (math := _omml_to_text(sub)):
+                            builder.add(math)
+                elif tag == _M_OMATH:
+                    if math := _omml_to_text(child):
+                        builder.add(math)
+                elif tag in _INLINE_WRAPPERS:
+                    walk(child)
+
+        walk(p)
         return builder.markup()
 
     def _remember_paragraph_style(self, text: str, p) -> None:
@@ -1210,7 +1323,7 @@ class DocxParser:
         # note's own text row (``text_id``), unique across both kinds.
         printed_counts: dict[str, int] = {}
         note_rows: list[tuple[int, int]] = []  # (text_id, printed number) per note
-        for fn_text, kind in self._pending_footnotes:
+        for fn_text, kind, fn_styled in self._pending_footnotes:
             printed_counts[kind] = printed_counts.get(kind, 0) + 1
             printed_num = printed_counts[kind]
             label = "Endnote" if kind == "endnote" else "Footnote"
@@ -1238,6 +1351,7 @@ class DocxParser:
                     paragraph_id=self._paragraph_counter,
                     page_number=None,
                     from_ocr=False,
+                    styled_source=fn_styled,
                 )
             )
             self._sentence_counter += 1
@@ -1267,7 +1381,7 @@ class DocxParser:
     # Block handlers
     # ------------------------------------------------------------------
 
-    def _handle_paragraph(self, paragraph) -> None:
+    def _handle_paragraph(self, paragraph, *, paired_figure_caption_p=None) -> None:
         self._current_paragraph = paragraph._p
         traits = self._styles.traits(paragraph)
         style_name, caption_style = traits.name, traits.caption
@@ -1358,8 +1472,13 @@ class DocxParser:
                     note_text = source.get(note_id, "").strip()
                     if not note_text:
                         continue
+                    style_src = (
+                        self._footnote_styles_map
+                        if kind == "footnote"
+                        else self._endnote_styles_map
+                    )
                     index = self._note_index[kind, note_id] = len(self._pending_footnotes)
-                    self._pending_footnotes.append((note_text, kind))
+                    self._pending_footnotes.append((note_text, kind, style_src.get(note_id)))
                 self._note_refs[index, deferred_idx] = None
             pending_note_refs.clear()
 
@@ -1528,16 +1647,25 @@ class DocxParser:
 
         # Images: extract after the text walk so we know section context
         if had_image:
-            for image_part in _image_parts(paragraph, self._doc):
+            paired_caption_text = (
+                _paragraph_text(paired_figure_caption_p).strip()
+                if paired_figure_caption_p is not None
+                else None
+            )
+            if paired_caption_text:
+                self._remember_paragraph_style(paired_caption_text, paired_figure_caption_p)
+            for img_pos, image_part in enumerate(_image_parts(paragraph, self._doc)):
                 if len(self.figures) >= _MAX_FIGURES:
                     self._figures_dropped += 1
                     continue
                 image_b64 = self._figure_image(image_part)
+                cap_for_fig = paired_caption_text if img_pos == 0 and paired_caption_text else None
                 fig = PaperFigure(
                     figure_id=self._figure_counter,
                     section_id=self._current_section_id,
                     image_b64=image_b64,
-                    caption=None,
+                    caption=cap_for_fig,
+                    label=caption_label(cap_for_fig, "figure") if cap_for_fig else None,
                     page_number=None,
                     parts=[
                         PaperFigurePart(
@@ -1548,7 +1676,8 @@ class DocxParser:
                     ],
                 )
                 self.figures.append(fig)
-                self._unfilled_caption_figures.append(fig)
+                if cap_for_fig is None:
+                    self._unfilled_caption_figures.append(fig)
                 self._figure_counter += 1
 
         flush_body()
@@ -1685,7 +1814,7 @@ class DocxParser:
             for tc, columns in row:
                 cost = costs.get(tc)
                 if cost is None:
-                    text = texts[tc] = "\n".join(_paragraph_text(p) for p in tc.p_lst).strip()
+                    text = texts[tc] = "\n".join(_cell_paragraph_text(p) for p in tc.p_lst).strip()
                     cost, char_bytes = _rendered_size(text)
                     costs[tc] = cost
                     char_width = max(char_width, char_bytes)

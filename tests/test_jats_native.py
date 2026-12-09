@@ -2232,3 +2232,42 @@ class TestLinkSentenceFallbacks:
 
         resolve = importlib.import_module(module)._resolve_link_sentence
         assert resolve([], "https://x.org", "x", None, "", None) is None
+
+
+def test_appendix_ref_list_is_not_dropped_when_main_ref_list_exists():
+    xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front>
+  <body><sec><title>Intro</title><p>Body.</p></sec></body>
+  <back>
+    <ref-list>
+      <ref id="r1"><element-citation><article-title>Main Ref</article-title><year>2020</year></element-citation></ref>
+    </ref-list>
+    <app-group>
+      <app id="app1">
+        <title>Appendix A</title>
+        <p>Extra details.</p>
+        <ref-list>
+          <ref id="r2"><element-citation><article-title>Appendix Ref</article-title><year>2021</year></element-citation></ref>
+        </ref-list>
+      </app>
+    </app-group>
+  </back>
+</article>"""
+    c = _segment(_parse(xml))
+    assert c.native_references is not None
+    assert [r.title for r in c.native_references] == ["Main Ref", "Appendix Ref"]
+
+
+def test_split_paragraph_slices_styled_source_per_chunk():
+    xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front>
+  <body><sec><title>S</title>
+    <p>Before <italic>styled</italic> block.<disp-formula>x = 1</disp-formula>After plain block.</p>
+  </sec></body>
+</article>"""
+    c = _segment(_parse(xml))
+    by_text = {s.text: s.styled_source for s in c.sentences}
+    assert by_text["Before styled block."] == "Before <i>styled</i> block."
+    assert by_text["After plain block."] is None
