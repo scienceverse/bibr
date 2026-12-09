@@ -353,9 +353,16 @@ async def extract_structured_integrity(
         record_transforms,
     )
 
+    existing_funder_dois = {
+        f.funder.strip().casefold(): f.funder_doi
+        for f in metadata.funding
+        if f.funder and f.funder_doi
+    }
     parsed_funding = [
         FundingEntry(
-            funder=f.funder.strip(), award_ids=[a.strip() for a in f.award_ids if a.strip()]
+            funder=f.funder.strip(),
+            award_ids=[a.strip() for a in f.award_ids if a.strip()],
+            funder_doi=existing_funder_dois.get(f.funder.strip().casefold()),
         )
         for f in result.funding
         if f.funder and f.funder.strip()
@@ -363,18 +370,26 @@ async def extract_structured_integrity(
     # Gate funding on the funding statement actually existing: when funding_text
     # is empty (only affiliations/contributions drove the call), NuExtract3 can
     # hallucinate placeholder funding entries — discard them wholesale.
-    funding = FieldCandidate(
-        "funding",
-        "llm",
-        parsed_funding if funding_text else [],
-        transforms=("discarded_without_statement",) if parsed_funding and not funding_text else (),
-    )
-    apply_decision(metadata, decide_value("funding", funding))
+    # Preserve natively declared funders (e.g. JATS <funding-group>) when LLM
+    # produced nothing.
+    if (parsed_funding and funding_text) or not metadata.funding:
+        funding = FieldCandidate(
+            "funding",
+            "llm",
+            parsed_funding if funding_text else [],
+            transforms=(
+                ("discarded_without_statement",) if parsed_funding and not funding_text else ()
+            ),
+        )
+        apply_decision(metadata, decide_value("funding", funding))
     # The roles go onto the decided authors in place; the author receipt
     # records it (the one-writer scan allows this call by name).
     if _apply_contributions(metadata.authors, result.contributions):
         record_transforms(metadata, "author", "contribution_roles")
-    built_affils = _build_affiliations(unique_affils, affil_author_ids, result.affiliations)
+    existing_rors = {affiliation_key(a.text): a.ror for a in metadata.affiliations if a.ror}
+    built_affils = _build_affiliations(
+        unique_affils, affil_author_ids, result.affiliations, existing_rors=existing_rors
+    )
     # Do not wipe already-extracted affiliations (e.g. from front_tagger) when
     # an LLM research-integrity call returns no affiliations.
     if built_affils or not metadata.affiliations:
@@ -426,14 +441,21 @@ def _apply_affiliation_rules(
         parts = parse_affiliation(text)
         return {"city": parts["city"], "country": parts["country"]}
 
+    existing_rors = {affiliation_key(a.text): a.ror for a in existing if a.ror}
     rows = [
-        Affiliation(text=text, author_ids=ids, **places(text))
+        Affiliation(
+            text=text,
+            author_ids=ids,
+            ror=existing_rors.get(affiliation_key(text)),
+            **places(text),
+        )
         for text, ids in zip(unique, author_ids, strict=True)
     ]
     seen = {affiliation_key(text) for text in unique}
     carried = [a for a in existing if affiliation_key(a.text) not in seen]
     rows += [
-        Affiliation(text=a.text, author_ids=list(a.author_ids), **places(a.text)) for a in carried
+        Affiliation(text=a.text, author_ids=list(a.author_ids), ror=a.ror, **places(a.text))
+        for a in carried
     ]
     candidate = FieldCandidate(
         "affiliations", "rules", rows, transforms=("front_tagger_rows",) if carried else ()
@@ -471,7 +493,11 @@ def _clean_component(value: str | None) -> str | None:
 
 
 def _build_affiliations(
-    unique: list[str], author_ids: list[list[int]], parsed: list[AffiliationLLM]
+    unique: list[str],
+    author_ids: list[list[int]],
+    parsed: list[AffiliationLLM],
+    *,
+    existing_rors: dict[str, str] | None = None,
 ) -> list[Affiliation]:
     """Merge our verbatim affiliation strings with the LLM's structured parse.
 
@@ -497,6 +523,7 @@ def _build_affiliations(
                 city=_clean_component(entry.city) if entry else None,
                 country=_clean_component(entry.country) if entry else None,
                 author_ids=author_ids[position - 1],
+                ror=(existing_rors or {}).get(affiliation_key(text)),
             )
         )
     return affiliations

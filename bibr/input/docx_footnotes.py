@@ -23,8 +23,8 @@ _NOTE_SEPARATORS: frozenset[str] = frozenset(
 )
 
 
-def _load_notes(doc, *, part_attr: str, reltype: str, tag: str) -> dict[str, str]:
-    """Return ``{note_id: text}`` for one notes part."""
+def _note_root(doc, *, part_attr: str, reltype: str):
+    """Return the parsed XML root of a footnotes/endnotes part, or None."""
     part = getattr(doc.part, part_attr, None)
     if part is None:
         rels = getattr(doc.part, "rels", None)
@@ -34,9 +34,8 @@ def _load_notes(doc, *, part_attr: str, reltype: str, tag: str) -> dict[str, str
                     part = rel.target_part
                     break
     if part is None:
-        return {}
+        return None
 
-    out: dict[str, str] = {}
     root = getattr(part, "element", None)
     if root is None:
         # Fallback for parts whose element isn't auto-parsed (Part vs StoryPart).
@@ -49,8 +48,17 @@ def _load_notes(doc, *, part_attr: str, reltype: str, tag: str) -> dict[str, str
         try:
             root = etree.fromstring(part.blob, parser=parser)
         except Exception:
-            return {}
+            return None
+    return root
 
+
+def _load_notes(doc, *, part_attr: str, reltype: str, tag: str) -> dict[str, str]:
+    """Return ``{note_id: text}`` for one notes part."""
+    root = _note_root(doc, part_attr=part_attr, reltype=reltype)
+    if root is None:
+        return {}
+
+    out: dict[str, str] = {}
     # Notes are the root's children. Searching the whole tree also took notes
     # nested in notes, each again holding the text of every note inside it: a
     # nest 250 deep turned 1 MB of note text into 250 MB.
@@ -63,18 +71,96 @@ def _load_notes(doc, *, part_attr: str, reltype: str, tag: str) -> dict[str, str
             continue
         parts: list[str] = []
         for node in note.iter():
-            tag = node.tag
-            if not isinstance(tag, str):  # comments / PIs
+            ntag = node.tag
+            if not isinstance(ntag, str):  # comments / PIs
                 continue
-            if tag == f"{{{_W_NAMESPACE}}}t":
+            if ntag == f"{{{_W_NAMESPACE}}}t":
                 if node.text:
                     parts.append(node.text)
-            elif tag in _NOTE_SEPARATORS and parts and not parts[-1][-1].isspace():
+            elif ntag == f"{{{_W_NAMESPACE}}}noBreakHyphen":
+                parts.append("-")
+            elif ntag in _NOTE_SEPARATORS and parts and not parts[-1][-1].isspace():
                 # Word splits runs mid-word for formatting, so only explicit
                 # separators may contribute whitespace; adjacent <w:t> still
                 # concatenates untouched.
                 parts.append(" ")
         out[note_id] = "".join(parts).strip()
+    return out
+
+
+def _load_note_styles(doc, *, part_attr: str, reltype: str, tag: str) -> dict[str, str]:
+    """Return ``{note_id: styled_markup}`` for notes carrying inline formatting."""
+    from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
+
+    root = _note_root(doc, part_attr=part_attr, reltype=reltype)
+    if root is None:
+        return {}
+
+    w_r = f"{{{_W_NAMESPACE}}}r"
+    w_t = f"{{{_W_NAMESPACE}}}t"
+    w_nbh = f"{{{_W_NAMESPACE}}}noBreakHyphen"
+    w_rpr = f"{{{_W_NAMESPACE}}}rPr"
+    w_b = f"{{{_W_NAMESPACE}}}b"
+    w_i = f"{{{_W_NAMESPACE}}}i"
+    w_va = f"{{{_W_NAMESPACE}}}vertAlign"
+    w_val = f"{{{_W_NAMESPACE}}}val"
+    off_vals = frozenset({"0", "false", "off"})
+
+    def run_style(run) -> int:
+        rpr = run.find(w_rpr)
+        if rpr is None:
+            return 0
+        st = 0
+        b = rpr.find(w_b)
+        if b is not None and (b.get(w_val) or "").lower() not in off_vals:
+            st |= BOLD
+        i = rpr.find(w_i)
+        if i is not None and (i.get(w_val) or "").lower() not in off_vals:
+            st |= ITALIC
+        va = rpr.find(w_va)
+        if va is not None:
+            v = (va.get(w_val) or "").lower()
+            if v == "superscript":
+                st |= SUP
+            elif v == "subscript":
+                st |= SUB
+        return st
+
+    out: dict[str, str] = {}
+    for note in root.iterchildren(f"{{{_W_NAMESPACE}}}{tag}"):
+        note_type = note.get(f"{{{_W_NAMESPACE}}}type")
+        if note_type in ("separator", "continuationSeparator"):
+            continue
+        note_id = note.get(f"{{{_W_NAMESPACE}}}id")
+        if note_id is None:
+            continue
+        builder = StyledText()
+        has_text = False
+        last_space = True
+        for node in note.iter():
+            ntag = node.tag
+            if not isinstance(ntag, str):
+                continue
+            if ntag == w_r:
+                st = run_style(node)
+                for child in node:
+                    ctag = child.tag
+                    if ctag == w_t and child.text:
+                        builder.add(child.text, st)
+                        has_text = True
+                        last_space = child.text[-1].isspace()
+                    elif ctag == w_nbh:
+                        builder.add("-", st)
+                        has_text = True
+                        last_space = False
+                    elif ctag in _NOTE_SEPARATORS and has_text and not last_space:
+                        builder.add(" ")
+                        last_space = True
+            elif ntag == f"{{{_W_NAMESPACE}}}p" and has_text and not last_space:
+                builder.add(" ")
+                last_space = True
+        if markup := builder.markup():
+            out[note_id] = markup
     return out
 
 
@@ -94,3 +180,13 @@ def load_endnotes(doc) -> dict[str, str]:
     than footnotes lost every one of them silently.
     """
     return _load_notes(doc, part_attr="endnotes_part", reltype=ENDNOTES_REL, tag="endnote")
+
+
+def load_footnote_styles(doc) -> dict[str, str]:
+    """Return ``{footnote_id: styled_markup}`` for formatted footnotes."""
+    return _load_note_styles(doc, part_attr="footnotes_part", reltype=FOOTNOTES_REL, tag="footnote")
+
+
+def load_endnote_styles(doc) -> dict[str, str]:
+    """Return ``{endnote_id: styled_markup}`` for formatted endnotes."""
+    return _load_note_styles(doc, part_attr="endnotes_part", reltype=ENDNOTES_REL, tag="endnote")

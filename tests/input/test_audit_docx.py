@@ -490,3 +490,41 @@ def test_rendered_size_counts_escapes_and_character_width():
     assert docx_native._rendered_size("café") == (4, 1)
     assert docx_native._rendered_size("naïve Ω") == (7, 2)
     assert docx_native._rendered_size("x\U0001f600") == (2, 4)
+
+
+def test_omml_math_in_table_cell_is_preserved():
+    doc = Document()
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "Formula"
+    p = table.cell(1, 0).paragraphs[0]
+    p.add_run("Value ")
+    _append(
+        p,
+        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        "<m:r><m:t>x+1</m:t></m:r></m:oMath>",
+    )
+    _, contents = _parse(_save(doc))
+    assert contents.tables[0].df.to_numpy().tolist() == [["Value x+1"]]
+
+
+def test_above_figure_captions_pair_without_off_by_one_shift():
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (120, 120, 120)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    doc = Document()
+    doc.add_paragraph("Figure 1. First plot.", style="Caption")
+    doc.add_paragraph().add_run().add_picture(io.BytesIO(png_bytes))
+    doc.add_paragraph("Figure 2. Second plot.", style="Caption")
+    doc.add_paragraph().add_run().add_picture(io.BytesIO(png_bytes))
+    _, contents = _parse(_save(doc))
+
+    assert [f.caption for f in contents.figures] == [
+        "Figure 1. First plot.",
+        "Figure 2. Second plot.",
+    ]
+    assert [f.label for f in contents.figures] == ["1", "2"]

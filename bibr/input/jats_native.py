@@ -34,6 +34,8 @@ from bibr.input.mathml_whitespace import FlatText, mspace_separates
 from bibr.input.xml_entities import parse_xml, resolve_entity_refs
 from bibr.models import (
     ORGANIZATION_ROLE,
+    Affiliation,
+    FundingEntry,
     PaperAuthor,
     PaperMetadata,
     PaperReference,
@@ -43,10 +45,15 @@ from bibr.models import (
 from bibr.paper_contents import (
     CanonicalSection,
     PaperContents,
+    PaperContributor,
     PaperFigure,
     PaperFigurePart,
+    PaperReview,
+    PaperReviewText,
     PaperSection,
     PaperSentence,
+    PaperSubject,
+    PaperSupplement,
     PaperTable,
     PaperTablePart,
     PaperURLLink,
@@ -62,7 +69,15 @@ from bibr.structure.html_table import (
 )
 from bibr.structure.xref_utils import detect_xrefs
 from bibr.utils.inline_markup import join_styled
-from bibr.utils.text import CollapsedLength, clean_extracted_url, collapse_ws, find_text_links
+from bibr.utils.inline_markup import parse as parse_inline
+from bibr.utils.inline_markup import render as render_inline
+from bibr.utils.text import (
+    CollapsedLength,
+    clean_extracted_url,
+    collapse_ws,
+    find_text_links,
+    normalize_doi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +100,74 @@ _JATS_PUB_TYPE: dict[str, str] = {
     "webpage": "other",
     "other": "other",
 }
+
+_ROR_ID_RE = re.compile(r"^(?:https?://ror\.org/)?(0[a-z0-9]{6}[0-9]{2})/?$", re.IGNORECASE)
+_REVIEW_ROUND_RE = re.compile(r"(?:\bround\s*|\br)([1-9][0-9]*)\b", re.IGNORECASE)
+
+# JATS <sub-article article-type="..."> / <response response-type="..."> → Schema 12.6 review_type.
+_REVIEW_TYPE_MAP: dict[str, str] = {
+    "decision-letter": "decision_letter",
+    "decision_letter": "decision_letter",
+    "decision": "decision_letter",
+    "referee-report": "referee_report",
+    "referee_report": "referee_report",
+    "reviewer-report": "referee_report",
+    "reviewer_report": "referee_report",
+    "peer-review": "referee_report",
+    "peer_review": "referee_report",
+    "peer-review-report": "referee_report",
+    "review-comment": "referee_report",
+    "review": "referee_report",
+    "reply": "author_response",
+    "author-comment": "author_response",
+    "author_comment": "author_response",
+    "author-response": "author_response",
+    "author_response": "author_response",
+    "response": "author_response",
+    "editor-report": "editor_report",
+    "editor_report": "editor_report",
+    "editorial-decision": "editor_report",
+    "assessment": "assessment",
+    "elife-assessment": "assessment",
+    "elife_assessment": "assessment",
+    "acceptance-letter": "acceptance_letter",
+    "acceptance_letter": "acceptance_letter",
+}
+
+# <kwd-group kwd-group-type="..."> values that belong in metadata.keywords rather than subject[].
+_AUTHOR_KWD_GROUP_TYPES: frozenset[str] = frozenset(
+    {"", "author", "author-keywords", "author_keywords", "keywords", "kwd"}
+)
+_SKIP_KWD_SUBJECT_TYPES: frozenset[str] = frozenset({"abbreviations", "abbreviation"})
+
+
+def _canonicalize_ror(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    m = _ROR_ID_RE.match(raw.strip())
+    return f"https://ror.org/{m.group(1).lower()}" if m else None
+
+
+def _collapse_inline_styled(styled: str) -> tuple[str, list[int]]:
+    """Parse *styled* and collapse whitespace runs while keeping per-char styles."""
+    plain, bits = parse_inline(styled)
+    out_chars: list[str] = []
+    out_bits: list[int] = []
+    in_ws = False
+    for ch, bit in zip(plain, bits, strict=True):
+        if ch.isspace():
+            if out_chars and not in_ws:
+                out_chars.append(" ")
+                out_bits.append(bit)
+            in_ws = True
+        else:
+            out_chars.append(ch)
+            out_bits.append(bit)
+            in_ws = False
+    if out_chars and out_chars[-1] == " ":
+        out_chars.pop()
+        out_bits.pop()
+    return "".join(out_chars), out_bits
 
 
 # ----------------------------------------------------------------------------
@@ -802,6 +885,17 @@ class JatsParser:
         self._title_styled: str | None = None
         self._abstract_styled: str | None = None
         self._aff_map: dict[str, str] = {}
+        self._aff_ror_map: dict[str, str] = {}
+        self._aff_text_ror: dict[str, str] = {}
+        self._corresp_email_map: dict[str, str] = {}
+        self.supplements: list[PaperSupplement] = []
+        self._supplement_deferred: list[tuple[PaperSupplement, int]] = []
+        self.subjects: list[PaperSubject] = []
+        self._subject_seen: set[tuple[str, str, str | None]] = set()
+        self.contributors: list[PaperContributor] = []
+        self._contributor_key_to_id: dict[tuple, int] = {}
+        self.reviews: list[PaperReview] = []
+        self.review_texts: list[PaperReviewText] = []
         self._body_ref_lists: list[tuple[object, int]] = []
         # Anchor targets seen while walking paragraphs: (url, display text,
         # section id, deferred entry index, anchor offset in the entry text),
@@ -866,6 +960,9 @@ class JatsParser:
             self._metadata.language = (
                 root.get("{http://www.w3.org/XML/1998/namespace}lang") or root.get("lang") or None
             )
+        article_type = (_attr(root, "article-type") or "").strip() or None
+        if article_type:
+            self._metadata.article_type = article_type
         if body is not None:
             self._process_container(body, section_id=0, depth=0)
         if back is not None:
@@ -874,6 +971,11 @@ class JatsParser:
         # walk it so those floats register instead of vanishing.
         for floats in _iter_children(root, "floats-group"):
             self._process_container(floats, section_id=0, depth=0)
+        # Peer-review sub-articles and responses live outside body/back so
+        # their paragraphs go strictly into review_text[], never text[].
+        for child in root:
+            if _ln(child) in ("sub-article", "response"):
+                self._parse_review_sub_article(child)
         self._recover_body_ref_list()
         self._finalize_references()
 
@@ -893,6 +995,11 @@ class JatsParser:
             native_ref_strings=self._native_ref_strings,
             native_ref_strings_authoritative=True,
             processing_warnings=self._table_budget.warnings(),
+            supplements=self.supplements,
+            subjects=self.subjects,
+            contributors=self.contributors,
+            reviews=self.reviews,
+            review_texts=self.review_texts,
         )
 
     def _make_sentence(self, entry, text: str, text_id: int, paragraph_id: int) -> PaperSentence:
@@ -960,6 +1067,12 @@ class JatsParser:
 
         for sent in self.sentences:
             self._detect_urls(sent, covered)
+
+        for supp, deferred_index in self._supplement_deferred:
+            entry_para = start_paragraph + deferred_index + 1
+            candidates = by_paragraph.get(entry_para, [])
+            if candidates:
+                supp.text_id = candidates[0].text_id
 
         contents.sentences = self.sentences
         contents.links = self.links
@@ -1134,20 +1247,51 @@ class JatsParser:
                 abstract_el, skip={"title"}, separate={"p", "sec"}
             )
 
-        # Keywords
+        # Keywords and classified subjects
+        self._parse_subjects(article_meta)
         keywords: list[str] = []
         for kwd_group in _iter_children(article_meta, "kwd-group"):
-            for kwd in kwd_group.iter():
-                if _ln(kwd) == "kwd":
-                    kw = _text(kwd)
-                    if kw:
-                        keywords.append(kw)
+            kwd_type = (_attr(kwd_group, "kwd-group-type") or "").strip().lower()
+            if kwd_type in _AUTHOR_KWD_GROUP_TYPES:
+                for kwd in kwd_group.iter():
+                    if _ln(kwd) == "kwd":
+                        kw = _text(kwd)
+                        if kw:
+                            keywords.append(kw)
+            elif kwd_type not in _SKIP_KWD_SUBJECT_TYPES:
+                for kwd in kwd_group.iter():
+                    if _ln(kwd) == "kwd":
+                        term = _text(kwd)
+                        if term:
+                            code = (
+                                _attr(kwd, "code") or _attr(kwd, "kwd-code") or ""
+                            ).strip() or None
+                            self._add_subject(kwd_type, term, code)
         meta.keywords = keywords
 
         # Authors + affiliations + corresponding-author emails from <author-notes><corresp>
         self._aff_map = self._collect_affs(article_meta)
         self._corresp_email_map = self._collect_corresp_emails(article_meta)
         meta.authors = self._parse_authors(article_meta)
+        self._collect_non_author_contributors(article_meta, aff_map=self._aff_map)
+        if self._aff_text_ror:
+            from bibr.extract.research_integrity import affiliation_key, collect_affiliations
+
+            unique_affs, aff_author_ids = collect_affiliations(meta.authors)
+            ror_by_key = {
+                affiliation_key(text): ror for text, ror in self._aff_text_ror.items() if ror
+            }
+            meta.affiliations = [
+                Affiliation(text=text, author_ids=ids, ror=ror)
+                for text, ids in zip(unique_affs, aff_author_ids, strict=True)
+                if (ror := ror_by_key.get(affiliation_key(text)))
+            ]
+        # Structured funding from <funding-group>
+        funding_entries, funding_stmt = self._parse_funding(article_meta)
+        if funding_entries:
+            meta.funding = funding_entries
+        if funding_stmt and not meta.funding_statement:
+            meta.funding_statement = funding_stmt
 
         # Bibliographic self-identity
         meta.volume = _text(_first_child_or_desc(article_meta, "volume")) or None
@@ -1221,15 +1365,419 @@ class JatsParser:
         return text or None
 
     def _collect_affs(self, scope) -> dict[str, str]:
-        """Map every ``<aff>`` id to its flattened text (label excluded)."""
+        """Map every ``<aff>`` id to its flattened text (label excluded),
+        and record any declared ROR IDs from ``<institution-id>``."""
         affs: dict[str, str] = {}
         for aff in scope.iter():
             if _ln(aff) != "aff":
                 continue
+            text = self._aff_text(aff)
             aid = _attr(aff, "id")
             if aid:
-                affs[aid] = self._aff_text(aff)
+                affs[aid] = text
+            ror = self._aff_ror(aff)
+            if ror:
+                if aid:
+                    self._aff_ror_map[aid] = ror
+                if text and text not in self._aff_text_ror:
+                    self._aff_text_ror[text] = ror
         return affs
+
+    @staticmethod
+    def _aff_ror(aff) -> str | None:
+        """Extract canonical ROR URI from ``<institution-id institution-id-type='ror'>``."""
+        for el in aff.iter():
+            if _ln(el) != "institution-id":
+                continue
+            id_type = (_attr(el, "institution-id-type") or "").strip().lower()
+            raw = _text(el)
+            if (id_type == "ror" or (raw and "ror.org/" in raw.lower())) and (
+                ror := _canonicalize_ror(raw)
+            ):
+                return ror
+        return None
+
+    def _add_subject(self, scheme: str, term: str, code: str | None = None) -> None:
+        scheme_norm = scheme.strip().lower() or "heading"
+        term_clean = term.strip()
+        if not term_clean:
+            return
+        key = (scheme_norm, term_clean, code)
+        if key in self._subject_seen:
+            return
+        self._subject_seen.add(key)
+        self.subjects.append(
+            PaperSubject(
+                subject_id=len(self.subjects) + 1,
+                scheme=scheme_norm,
+                term=term_clean,
+                code=code,
+            )
+        )
+
+    def _parse_subjects(self, article_meta) -> None:
+        """Collect ``<article-categories><subj-group><subject>`` terms into ``subjects``."""
+        categories = _first_child(article_meta, "article-categories")
+        if categories is None:
+            return
+
+        def walk_group(group, inherited_scheme: str) -> None:
+            scheme = (_attr(group, "subj-group-type") or "").strip().lower() or inherited_scheme
+            for child in group:
+                ln = _ln(child)
+                if ln == "subject":
+                    term = _text(child)
+                    code = (_attr(child, "code") or _attr(child, "subj-code") or "").strip() or None
+                    if term:
+                        self._add_subject(scheme, term, code)
+                elif ln == "subj-group":
+                    walk_group(child, scheme)
+
+        for sg in _iter_children(categories, "subj-group"):
+            walk_group(sg, "heading")
+
+    @staticmethod
+    def _parse_funding(article_meta) -> tuple[list[FundingEntry], str | None]:
+        """Parse ``<funding-group>`` into ``FundingEntry`` rows and optional statement."""
+        entries: list[FundingEntry] = []
+        statement: str | None = None
+        for fg in _iter_children(article_meta, "funding-group"):
+            if statement is None:
+                stmt_el = _first_child(fg, "funding-statement")
+                if stmt_el is not None:
+                    statement = _text(stmt_el) or None
+            for ag in _iter_children(fg, "award-group"):
+                award_ids = [aid for el in _iter_children(ag, "award-id") if (aid := _text(el))]
+                sources = list(_iter_children(ag, "funding-source"))
+                if not sources:
+                    continue
+                for src in sources:
+                    funder_doi: str | None = None
+                    for iid in src.iter():
+                        if _ln(iid) != "institution-id":
+                            continue
+                        id_type = (_attr(iid, "institution-id-type") or "").strip().lower()
+                        raw = _text(iid)
+                        if not raw:
+                            continue
+                        if (
+                            id_type
+                            in (
+                                "fundref",
+                                "funder_id",
+                                "doi",
+                                "crossref",
+                                "open-funder-registry",
+                            )
+                            or "10.13039/" in raw
+                        ) and (doi := normalize_doi(raw)):
+                            funder_doi = doi
+                            break
+                    funder_name = collapse_ws(_flatten_excluding(src, {"institution-id"})).strip()
+                    if not funder_name:
+                        continue
+                    entries.append(
+                        FundingEntry(
+                            funder=funder_name,
+                            award_ids=list(award_ids),
+                            funder_doi=funder_doi,
+                        )
+                    )
+        return entries, statement
+
+    def _register_contributor(
+        self,
+        contrib,
+        *,
+        aff_map: dict[str, str],
+        default_role: str | None = None,
+    ) -> int | None:
+        """Parse one non-author ``<contrib>`` into ``self.contributors`` (deduped)."""
+        contrib_type = (_attr(contrib, "contrib-type") or "").strip()
+        name_el = _first_child(contrib, "name")
+        string_name_el = _first_child(contrib, "string-name")
+        collab = _first_child(contrib, "collab")
+
+        given: str | None = None
+        family: str | None = None
+        literal: str | None = None
+        if name_el is not None:
+            given = _text(_first_child(name_el, "given-names")) or None
+            family = _text(_first_child(name_el, "surname")) or None
+        elif string_name_el is not None:
+            sn_given = _text(_first_child(string_name_el, "given-names")) or None
+            sn_surname = _text(_first_child(string_name_el, "surname")) or None
+            if sn_given or sn_surname:
+                given, family = sn_given, sn_surname
+            else:
+                family = _text(string_name_el) or None
+        elif collab is not None:
+            literal = collapse_ws(_flatten_excluding(collab, {"contrib-group"})).strip() or None
+
+        if not given and not family and not literal:
+            return None
+
+        orcid: str | None = None
+        for desc in _iter_contrib_descs(contrib, frozenset({"contrib-id"})):
+            if (_attr(desc, "contrib-id-type") or "").strip().lower() == "orcid":
+                orcid = canonicalize_orcid(_text(desc))
+                if orcid:
+                    break
+
+        roles: list[str] = []
+        for role_el in _iter_children(contrib, "role"):
+            r = _text(role_el)
+            if r and r not in roles:
+                roles.append(r)
+        if not roles:
+            fallback = (
+                contrib_type.replace("-", " ").replace("_", " ").title()
+                if contrib_type
+                else default_role
+            )
+            if fallback:
+                roles.append(fallback)
+
+        aff_texts: list[str] = []
+        seen_aff: set[str] = set()
+        for aff in _iter_children(contrib, "aff"):
+            txt = self._aff_text(aff)
+            if txt and txt not in seen_aff:
+                seen_aff.add(txt)
+                aff_texts.append(txt)
+        for xref in _iter_contrib_descs(contrib, frozenset({"xref"})):
+            if (_attr(xref, "ref-type") or "").lower() == "aff":
+                for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
+                    txt = aff_map.get(rid)
+                    if txt and txt not in seen_aff:
+                        seen_aff.add(txt)
+                        aff_texts.append(txt)
+        affiliation = "; ".join(aff_texts) or None
+
+        dedup_key = (
+            (given or "").casefold(),
+            (family or "").casefold(),
+            (literal or "").casefold(),
+            orcid or "",
+        )
+        if existing_id := self._contributor_key_to_id.get(dedup_key):
+            existing = self.contributors[existing_id - 1]
+            for r in roles:
+                if r not in existing.role:
+                    existing.role.append(r)
+            if not existing.affiliation and affiliation:
+                existing.affiliation = affiliation
+            return existing_id
+
+        cid = len(self.contributors) + 1
+        self._contributor_key_to_id[dedup_key] = cid
+        self.contributors.append(
+            PaperContributor(
+                contributor_id=cid,
+                given=given,
+                family=family,
+                literal=literal,
+                orcid=orcid,
+                role=roles,
+                affiliation=affiliation,
+            )
+        )
+        return cid
+
+    def _collect_non_author_contributors(
+        self,
+        scope,
+        *,
+        aff_map: dict[str, str],
+        include_authors: bool = False,
+        default_role: str | None = None,
+    ) -> list[int]:
+        """Collect credited non-author ``<contrib>``s (or all contribs in a review)."""
+        cids: list[int] = []
+        for child in scope:
+            ln = _ln(child)
+            contribs = (
+                list(_iter_children(child, "contrib"))
+                if ln == "contrib-group"
+                else [child]
+                if ln == "contrib"
+                else []
+            )
+            for contrib in contribs:
+                ctype = (_attr(contrib, "contrib-type") or "author").strip().lower()
+                if not include_authors and ctype == "author":
+                    continue
+                cid = self._register_contributor(
+                    contrib, aff_map=aff_map, default_role=default_role
+                )
+                if cid is not None and cid not in cids:
+                    cids.append(cid)
+        return cids
+
+    def _record_supplement(self, el, start_entry: int, end_entry: int) -> None:
+        """Record a ``<supplementary-material>`` element in ``self.supplements``."""
+        label_el = _first_child(el, "label")
+        label = _text(label_el) if label_el is not None else None
+        caption_el = _first_child(el, "caption")
+        caption = _text(caption_el) if caption_el is not None else None
+        if not caption:
+            title_el = _first_child(el, "title")
+            caption = _text(title_el) if title_el is not None else None
+
+        doi: str | None = None
+        for oid in _iter_children(el, "object-id"):
+            if (_attr(oid, "pub-id-type") or "").strip().lower() == "doi" and (
+                d := normalize_doi(_text(oid))
+            ):
+                doi = d
+                break
+
+        media_el = _first_child(el, "media")
+        href = (_attr(el, "href") or "").strip()
+        if not href and media_el is not None:
+            href = (_attr(media_el, "href") or "").strip()
+        url: str | None = None
+        file_name: str | None = None
+        if href:
+            if href.lower().startswith(("http://", "https://")):
+                url = clean_extracted_url(href) or href
+                tail = href.rstrip("/").rsplit("/", 1)[-1].split("?", 1)[0]
+                if "." in tail and not tail.startswith("."):
+                    file_name = tail
+            else:
+                file_name = href
+
+        if url is None:
+            for desc in el.iter():
+                if _ln(desc) == "ext-link":
+                    ehref = (_attr(desc, "href") or "").strip()
+                    if ehref.lower().startswith(("http://", "https://")):
+                        url = clean_extracted_url(ehref) or ehref
+                        break
+
+        mime_src = el if _attr(el, "mimetype") else media_el
+        media_type: str | None = None
+        if mime_src is not None:
+            mt = (_attr(mime_src, "mimetype") or "").strip()
+            mst = (_attr(mime_src, "mime-subtype") or "").strip()
+            if mt and mst:
+                media_type = f"{mt}/{mst}"
+            elif mt:
+                media_type = mt
+
+        supp = PaperSupplement(
+            supplement_id=len(self.supplements) + 1,
+            label=label or None,
+            text_id=None,
+            caption=caption or None,
+            doi=doi,
+            url=url,
+            file_name=file_name,
+            media_type=media_type,
+        )
+        self.supplements.append(supp)
+        if end_entry > start_entry:
+            self._supplement_deferred.append((supp, start_entry))
+
+    def _parse_review_sub_article(self, el) -> None:
+        """Parse a peer-review ``<sub-article>`` or ``<response>`` into ``review[]`` / ``review_text[]``."""
+        ln = _ln(el)
+        raw_type = (
+            _attr(el, "article-type") if ln == "sub-article" else _attr(el, "response-type")
+        ) or ""
+        review_type = _REVIEW_TYPE_MAP.get(raw_type.strip().lower())
+        if review_type is None:
+            if ln == "response":
+                review_type = "author_response"
+            else:
+                return  # skip non-review sub-articles (e.g. translations)
+
+        front_stub = _first_child(el, "front-stub")
+        if front_stub is None:
+            front_stub = _first_child(el, "front")
+        meta_scope = (
+            _first_desc(front_stub, "article-meta")
+            if front_stub is not None and _ln(front_stub) == "front"
+            else front_stub
+        )
+        title: str | None = None
+        date: str | None = None
+        doi: str | None = None
+        url: str | None = None
+        round_num: int | None = None
+        contributor_ids: list[int] = []
+
+        if meta_scope is not None:
+            title_el = _first_desc(meta_scope, "article-title")
+            title = _text(title_el) if title_el is not None else None
+            date = self._pub_date(meta_scope)
+            for aid in _iter_children(meta_scope, "article-id"):
+                if (_attr(aid, "pub-id-type") or "").strip().lower() == "doi" and (
+                    d := normalize_doi(_text(aid))
+                ):
+                    doi = d
+                    break
+            for uri in _iter_children(meta_scope, "self-uri"):
+                href = (_attr(uri, "href") or "").strip()
+                if href.lower().startswith(("http://", "https://")):
+                    url = clean_extracted_url(href) or href
+                    break
+            for cm in meta_scope.iter():
+                if _ln(cm) == "custom-meta":
+                    mname = _text(_first_child(cm, "meta-name")).lower()
+                    if "round" in mname:
+                        mval = _text(_first_child(cm, "meta-value"))
+                        if mval.isdigit() and int(mval) >= 1:
+                            round_num = int(mval)
+                            break
+            sub_affs = {**self._aff_map, **self._collect_affs(meta_scope)}
+            contributor_ids = self._collect_non_author_contributors(
+                meta_scope,
+                aff_map=sub_affs,
+                include_authors=True,
+                default_role="Reviewer" if review_type == "referee_report" else "Editor",
+            )
+
+        if round_num is None:
+            for hint in (_attr(el, "id") or "", title or ""):
+                if m := _REVIEW_ROUND_RE.search(hint):
+                    round_num = int(m.group(1))
+                    break
+
+        review_id = len(self.reviews) + 1
+        body = _first_child(el, "body")
+        para_id = 0
+        if body is not None:
+            for desc in body.iter():
+                if _ln(desc) != "p":
+                    continue
+                txt = _text(desc)
+                if not txt:
+                    continue
+                para_id += 1
+                self.review_texts.append(
+                    PaperReviewText(
+                        review_text_id=len(self.review_texts) + 1,
+                        review_id=review_id,
+                        paragraph_id=para_id,
+                        text=txt,
+                    )
+                )
+
+        if para_id == 0 and not title and not doi and not url and not contributor_ids:
+            return
+        self.reviews.append(
+            PaperReview(
+                review_id=review_id,
+                review_type=review_type,
+                title=title or None,
+                round=round_num,
+                date=date,
+                doi=doi,
+                url=url,
+                contributor_ids=contributor_ids,
+            )
+        )
 
     @staticmethod
     def _collect_corresp_emails(scope) -> dict[str, str]:
@@ -1508,9 +2056,15 @@ class JatsParser:
             # for a list-item or <fn>, whose <label> is a list marker ('1.',
             # 'a') rather than a heading: emitting it alone would add a
             # label-only sentence the flattening never produced.
+            wrapper_start = len(self.assembler) if ln == "supplementary-material" else -1
             if ln not in ("list-item", "fn"):
                 self._emit_wrapper_heading(child, section_id)
+            caption_start = len(self.assembler) if ln == "supplementary-material" else -1
             self._process_container(child, section_id, depth, in_paragraph=in_paragraph)
+            if ln == "supplementary-material":
+                end_entry = len(self.assembler)
+                ref_start = caption_start if end_entry > caption_start else wrapper_start
+                self._record_supplement(child, ref_start, end_entry)
         elif ln in ("attrib", "term", "def", "preformat"):
             txt = _text(child)
             if txt:
@@ -1592,6 +2146,28 @@ class JatsParser:
         # entry being accumulated, with the anchor's offset in that entry so
         # apply_segmentation can place it on the sentence covering it.
         links: list[tuple[str, str, int]] = []  # (url, display text, offset)
+        styled = styled_from_xml(p, skip=_P_BLOCKS)
+        styled_collapsed: tuple[str, list[int]] | None = None
+        styled_cursor = 0
+        has_blocks = any(desc is not p and _ln(desc) in _P_BLOCKS for desc in p.iter())
+
+        def _chunk_styled(txt: str) -> str | None:
+            nonlocal styled_collapsed, styled_cursor
+            if styled is None:
+                return None
+            if not has_blocks:
+                return styled
+            if styled_collapsed is None:
+                styled_collapsed = _collapse_inline_styled(styled)
+            c_plain, c_bits = styled_collapsed
+            pos = c_plain.find(txt, styled_cursor)
+            if pos < 0:
+                return None
+            styled_cursor = pos + len(txt)
+            chunk_bits = c_bits[pos : pos + len(txt)]
+            if not any(chunk_bits):
+                return None
+            return render_inline(txt, chunk_bits)
 
         def flush() -> None:
             txt = collapse_ws(walker.flat.join()).strip()
@@ -1600,7 +2176,9 @@ class JatsParser:
             links.clear()
             if not txt:
                 return
-            entry_idx = self.assembler.append(txt, None, section_id, True, False, styled=styled)
+            entry_idx = self.assembler.append(
+                txt, None, section_id, True, False, styled=_chunk_styled(txt)
+            )
             for url, link_text, offset in segment_links:
                 self._pending_url_links.append((url, link_text, section_id, entry_idx, offset))
 
@@ -1614,7 +2192,6 @@ class JatsParser:
         def on_link(url: str, link_text: str, offset: int) -> None:
             links.append((url, link_text, offset))
 
-        styled = styled_from_xml(p, skip=_P_BLOCKS)
         walker = _Walker(None, on_block=on_block, on_link=on_link)
         walker.run(p)
         flush()
@@ -1928,10 +2505,16 @@ class JatsParser:
                             CanonicalSection.APPENDIX,
                             header_fallback=_attr(app, "id") or "Appendix",
                         )
+                        for nested_list in _topmost_ref_lists(app):
+                            self._handle_ref_list(nested_list)
+                            ref_lists_handled = True
                 else:
                     self._handle_back_section(
                         child, CanonicalSection.APPENDIX, header_fallback="Appendix"
                     )
+                    for nested_list in _topmost_ref_lists(child):
+                        self._handle_ref_list(nested_list)
+                        ref_lists_handled = True
             elif ln == "glossary":
                 self._handle_back_section(
                     child, CanonicalSection.UNKNOWN, header_fallback="Glossary"

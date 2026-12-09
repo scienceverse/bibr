@@ -290,6 +290,7 @@ class FundingEntry(_Base):
 
     funder: str
     award_ids: list[str] = Field(default_factory=list)
+    funder_doi: str | None = None
 
 
 class Affiliation(_Base):
@@ -301,6 +302,7 @@ class Affiliation(_Base):
     city: str | None = None
     country: str | None = None
     author_ids: list[int] = Field(default_factory=list)  # PaperAuthor.author_id refs
+    ror: str | None = None
 
 
 class PaperMetadata(_Base):
@@ -314,6 +316,8 @@ class PaperMetadata(_Base):
     _abstract_explicitly_absent: bool = PrivateAttr(default=False)
     paper_type: str = ""
     paper_type_confidence: float | None = None
+    # Publisher-declared article type (e.g. JATS <article article-type="research-article">).
+    article_type: str | None = None
     oecd_l1: str = ""
     oecd_l2: str = ""
     oecd_confidence: float | None = None
