@@ -114,7 +114,9 @@ def test_a_key_message_box_point_labelled_abstract_stays_in_the_box():
         [
             [
                 _region("paragraph_title", "ABSTRACT", 100),
-                _region("abstract", "Background Current clinical rating scales miss symptoms.", 140),
+                _region(
+                    "abstract", "Background Current clinical rating scales miss symptoms.", 140
+                ),
                 _region("paragraph_title", "WHAT THIS STUDY ADDS", 180),
                 _region("abstract", "Neuropsychiatric symptoms occur early on in FTD.", 220),
                 _region("paragraph_title", "INTRODUCTION", 260),
