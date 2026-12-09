@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from dataclasses import replace
@@ -277,6 +278,7 @@ class ParseSegmentStage:
                 role_warnings: list[ProcessingWarning] = []
                 tagger_warnings: list[ProcessingWarning] = []
                 scanned = False
+                side_task = None
 
                 if native_parser is not None:
                     parser = native_parser
@@ -352,46 +354,68 @@ class ParseSegmentStage:
                     async def _noop_none():
                         return None
 
-                    (parser, contents), doc_layer, predictions, tagged = await _gather_cancelling(
-                        parse_coro,
-                        doc_layer_coro if doc_layer_coro is not None else _noop_none(),
-                        roles_coro if roles_coro is not None else _noop_none(),
-                        tagger_coro if tagger_coro is not None else _noop_none(),
+                    # Launch the independent side tasks (document layer,
+                    # front-role GBM, front-matter tagger) alongside PDF
+                    # parsing, and overlap them behind sentence segmentation
+                    # instead of blocking segment_batch on the tagger.
+                    side_task = asyncio.create_task(
+                        _gather_cancelling(
+                            doc_layer_coro if doc_layer_coro is not None else _noop_none(),
+                            roles_coro if roles_coro is not None else _noop_none(),
+                            tagger_coro if tagger_coro is not None else _noop_none(),
+                        )
                     )
-                    fs.contents = contents
-                    if role_warnings:
-                        fs.warnings.extend(role_warnings)
-                    if tagger_warnings:
-                        fs.warnings.extend(tagger_warnings)
+                    try:
+                        parser, contents = await parse_coro
+                        fs.contents = contents
+                    except BaseException:
+                        side_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await side_task
+                        raise
 
-                # Hand captured reference-line geometry to the extract stage.
-                if contents is not None:
-                    contents.ref_line_geometry = getattr(fs, "ref_line_geometry", None)
-                    contents.ref_page_lines = getattr(fs, "ref_page_lines", None)
-                    contents.pdf_uri_links = getattr(fs, "pdf_uri_links", None)
-                    if native_parser is None:
-                        if doc_layer_coro is not None:
-                            contents.document = doc_layer
-                        if predictions is not None:
-                            contents.front_role_predictions = predictions
-                        if tagger_coro is not None:
-                            if tagged is not None and scanned:
-                                tagged = replace(
-                                    tagged, problems=[*tagged.problems, "scanned_front_page"]
-                                )
-                            contents.front_tagger_result = tagged
+                try:
+                    # Hand captured reference-line geometry to the extract stage.
+                    if contents is not None:
+                        contents.ref_line_geometry = getattr(fs, "ref_line_geometry", None)
+                        contents.ref_page_lines = getattr(fs, "ref_page_lines", None)
+                        contents.pdf_uri_links = getattr(fs, "pdf_uri_links", None)
 
-                assembler = parser.assembler
-                if len(assembler):
-                    texts = assembler.segmentable_texts
-                    if texts:
-                        # segment_batch serializes access to the shared,
-                        # non-thread-safe segmenter internally.
-                        all_segments = await rm.segmenter.segment_batch(texts)
-                    else:
-                        all_segments = []
-                    await asyncio.to_thread(parser.apply_segmentation, contents, all_segments)
-                await asyncio.to_thread(parser.create_content_sections, contents)
+                    assembler = parser.assembler
+                    if len(assembler):
+                        texts = assembler.segmentable_texts
+                        if texts:
+                            # segment_batch serializes access to the shared,
+                            # non-thread-safe segmenter internally.
+                            all_segments = await rm.segmenter.segment_batch(texts)
+                        else:
+                            all_segments = []
+                        await asyncio.to_thread(parser.apply_segmentation, contents, all_segments)
+                    await asyncio.to_thread(parser.create_content_sections, contents)
+
+                    if side_task is not None:
+                        doc_layer, predictions, tagged = await side_task
+                        if role_warnings:
+                            fs.warnings.extend(role_warnings)
+                        if tagger_warnings:
+                            fs.warnings.extend(tagger_warnings)
+                        if contents is not None:
+                            if doc_layer_coro is not None:
+                                contents.document = doc_layer
+                            if predictions is not None:
+                                contents.front_role_predictions = predictions
+                            if tagger_coro is not None:
+                                if tagged is not None and scanned:
+                                    tagged = replace(
+                                        tagged, problems=[*tagged.problems, "scanned_front_page"]
+                                    )
+                                contents.front_tagger_result = tagged
+                except BaseException:
+                    if side_task is not None and not side_task.done():
+                        side_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await side_task
+                    raise
 
                 if contents is not None:
                     # Links printed in table cells, which are in no sentence.

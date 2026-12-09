@@ -99,7 +99,9 @@ class TaggedStatement:
 
 def normalize_block_text(text: str | None) -> str:
     """A block's text as the model saw it in training (NFKC, invisible marks out, one space)."""
-    text = unicodedata.normalize("NFKC", text or "").translate(_INVISIBLE)
+    from bibr.utils.text import strip_lone_surrogates
+
+    text = unicodedata.normalize("NFKC", strip_lone_surrogates(text or "")).translate(_INVISIBLE)
     return _WS.sub(" ", text).strip()
 
 
@@ -371,10 +373,13 @@ class StatementTagger:
         out = np.zeros((len(pairs), len(self.labels)), dtype=np.float32)
         if not pairs:
             return out
-        # Length-sorted batches pad less; results go back in block order.
+        # Length-sorted batches pad less; smaller micro-batches on CPU avoid
+        # padding short headings to 256-token paragraphs.
         order = np.argsort([len(c) + len(t) for c, t in pairs], kind="stable")
-        for begin in range(0, len(order), self.batch_size):
-            idx = order[begin : begin + self.batch_size]
+        on_gpu = getattr(self, "device", None) == "cuda"
+        step = self.batch_size if on_gpu else max(1, min(self.batch_size, 8))
+        for begin in range(0, len(order), step):
+            idx = order[begin : begin + step]
             batch_pairs = [pairs[j] for j in idx]
             if self._run_batch is not None:
                 probs = self._run_batch(batch_pairs, self._forward)

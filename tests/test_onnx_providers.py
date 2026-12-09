@@ -506,6 +506,7 @@ def test_create_session_opens_on_cpu_when_the_cuda_session_is_out_of_memory(
     expected = {
         "log_severity_level": 3,
         "intra_op_num_threads": onnx_providers.available_cpu_count(),
+        "inter_op_num_threads": 1,
         "config:session.intra_op.allow_spinning": "0",
     }
     if disable_cpu_arena:

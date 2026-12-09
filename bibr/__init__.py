@@ -56,7 +56,6 @@ don't load at ``import bibr`` time.
 """
 
 import logging
-from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
 # A library leaves logging to its application (the Python logging HOWTO). Without a
@@ -95,11 +94,6 @@ if TYPE_CHECKING:
     from bibr.export.tables import write_tables
     from bibr.local.pipeline import LocalPipeline
     from bibr.pipeline.pipeline import Pipeline
-
-try:
-    __version__ = version("bibr")
-except PackageNotFoundError:
-    __version__ = "0.0.0-dev"
 
 __all__ = [
     "BibrError",
@@ -161,6 +155,15 @@ _LAZY = {
 
 
 def __getattr__(name: str) -> Any:
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            ver = version("bibr")
+        except PackageNotFoundError:
+            ver = "0.0.0-dev"
+        globals()["__version__"] = ver
+        return ver
     if name in _LAZY:
         from importlib import import_module
 

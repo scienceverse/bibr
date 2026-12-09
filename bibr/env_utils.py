@@ -4,12 +4,31 @@ import os
 from collections.abc import Collection
 from pathlib import Path
 
+# Bounded cache keyed by (resolved_path, mtime_ns, size, encoding): GlobalSettings
+# instantiates ~21 nested section models that each read the same .env file(s).
+_DOTENV_CACHE_MAX = 32
+_DOTENV_CACHE: dict[tuple[str, int, int, str], dict[str, str | None]] = {}
+
 
 def read_dotenv(path: Path, *, encoding: str = "utf-8") -> dict[str, str | None]:
     """Read dotenv syntax without expanding literal ``${VAR}`` values."""
+    try:
+        resolved = path.resolve()
+        st = resolved.stat()
+    except OSError:
+        return {}
+    cache_key = (str(resolved), st.st_mtime_ns, st.st_size, encoding)
+    cached = _DOTENV_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
     from dotenv import dotenv_values
 
-    return dict(dotenv_values(path, encoding=encoding, interpolate=False))
+    parsed = dict(dotenv_values(resolved, encoding=encoding, interpolate=False))
+    if len(_DOTENV_CACHE) >= _DOTENV_CACHE_MAX:
+        _DOTENV_CACHE.clear()
+    _DOTENV_CACHE[cache_key] = parsed
+    return dict(parsed)
 
 
 # Characters that force the value to be double-quoted so pydantic-settings

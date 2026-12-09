@@ -2,16 +2,15 @@
 
 The models come from :mod:`bibr.export.models` — the canonical home for the
 v12 schema types. :mod:`bibr.export.json_export` owns the *serialization*
-(building a payload from a :class:`~bibr.paper.Paper`) and imports the models
-from ``models`` like everyone else, so it is not in the import path for a
-caller that only wants a type.
+(building a payload from a :class:`~bibr.paper.Paper`) and is imported lazily
+via :func:`__getattr__` so callers that only need the schema models (such as
+:class:`bibr.Result`) do not load the full serialization or dataframe stack.
 """
 
-from bibr.export.json_export import (
-    build_paper_export,
-    export_paper_to_json,
-    validate_export,
-)
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from bibr.export.models import (
     AffiliationExport,
     AuthorExport,
@@ -20,6 +19,7 @@ from bibr.export.models import (
     CaptionAssignmentExport,
     CaptionAssignmentReceiptExport,
     CaptionCandidateExport,
+    ContributorExport,
     EqExport,
     FigureExport,
     FloatPartExport,
@@ -30,8 +30,12 @@ from bibr.export.models import (
     PersonNameExport,
     ReferenceSegmentationAttemptExport,
     ReferenceYieldExport,
+    ReviewExport,
+    ReviewTextExport,
     SectionExport,
     SourceExport,
+    SubjectExport,
+    SupplementExport,
     TableExport,
     TextExport,
     UrlExport,
@@ -40,10 +44,36 @@ from bibr.export.models import (
     WarningExport,
     XrefExport,
 )
-from bibr.export.qualification_provenance import (
-    DeploymentIdentity,
-    build_qualification_provenance,
-)
+
+if TYPE_CHECKING:
+    from bibr.export.json_export import (
+        build_paper_export,
+        export_paper_to_json,
+        validate_export,
+    )
+    from bibr.export.qualification_provenance import (
+        DeploymentIdentity,
+        build_qualification_provenance,
+    )
+
+_LAZY = {
+    "build_paper_export": "bibr.export.json_export",
+    "export_paper_to_json": "bibr.export.json_export",
+    "validate_export": "bibr.export.json_export",
+    "DeploymentIdentity": "bibr.export.qualification_provenance",
+    "build_qualification_provenance": "bibr.export.qualification_provenance",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY:
+        from importlib import import_module
+
+        value = getattr(import_module(_LAZY[name]), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "DeploymentIdentity",
@@ -51,6 +81,7 @@ __all__ = [
     "AuthorExport",
     "BibExport",
     "BibMatchExport",
+    "ContributorExport",
     "EqExport",
     "CaptionAssignmentExport",
     "CaptionAssignmentReceiptExport",
@@ -64,8 +95,12 @@ __all__ = [
     "PersonNameExport",
     "ReferenceSegmentationAttemptExport",
     "ReferenceYieldExport",
+    "ReviewExport",
+    "ReviewTextExport",
     "SectionExport",
     "SourceExport",
+    "SubjectExport",
+    "SupplementExport",
     "TableExport",
     "TextExport",
     "UrlExport",

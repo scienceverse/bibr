@@ -558,7 +558,8 @@ class BaseSentenceSegmenter:
             session.get_providers(),
         )
         report_device(f"SentenceSegmenter ({self._variant})", device, gpu_capable=True)
-        self._run_warmup()
+        if not (self._variant == "local" and getattr(self, "_cpu_session", False)):
+            self._run_warmup()
 
     def _run_warmup(self):
         """Run warmup inference to initialize ONNX session and JIT caches."""

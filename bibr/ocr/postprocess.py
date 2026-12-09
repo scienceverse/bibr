@@ -470,11 +470,10 @@ def merge_text_blocks(json_page_results: list[dict[str, Any]]) -> list[dict[str,
 
     Uses Zipf frequency >= 2.5 as the validity threshold for merged words.
     """
-    from wordfreq import zipf_frequency
-
     if not json_page_results:
         return json_page_results
 
+    zipf_frequency = None
     merged_results: list[dict[str, Any]] = []
     skip_indices: set[int] = set()
 
@@ -514,6 +513,9 @@ def merge_text_blocks(json_page_results: list[dict[str, Any]]) -> list[dict[str,
                             word_fragment_before = words_before[-1]
                             word_fragment_after = next_words[0]
                             merged_word = word_fragment_before + word_fragment_after
+
+                            if zipf_frequency is None:
+                                from wordfreq import zipf_frequency
 
                             zipf_score = zipf_frequency(merged_word.lower(), "en")
                             if zipf_score >= 2.5:
