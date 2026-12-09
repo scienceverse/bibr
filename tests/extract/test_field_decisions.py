@@ -79,6 +79,8 @@ _OTHER_OBJECTS = {
     # The paper's printed citation, parsed as a reference: its author string.
     ("extract/self_citation.py", "reference.authors"),
     ("structure/citation_matcher.py", "r.authors"),
+    # PaperClassificationInput carries a pre-joined keywords string, not PaperMetadata.keywords.
+    ("structure/paper_classifier_common.py", "inp.keywords"),
 }
 _MUTATORS = {"append", "extend", "insert", "remove", "clear", "pop", "sort", "reverse"}
 _METADATA_NAME = re.compile(r"meta(?:data)?$|preparsed$|record$")

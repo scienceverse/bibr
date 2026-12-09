@@ -319,7 +319,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
         Path(cache_dir) / f"models--{bare_repo_id.replace('/', '--')}" if cache_dir else None
     )
     try:
-        cache_info = scan_cache_dir(cache_dir=_hf_cache_root(cache_dir))
+        cache_info = scan_cache_dir(cache_dir=cache_dir) if cache_dir else scan_cache_dir()
         cached_ids = {repo.repo_id for repo in cache_info.repos}
     except Exception:  # noqa: BLE001 — a broken/unreadable cache dir shouldn't crash the preview
         if cache_model_dir is not None and cache_model_dir.exists():

@@ -76,6 +76,7 @@ _PROBE_SENTENCES = (
 _SHORT_PROBE_TOKENS = 24
 
 _WS = re.compile(r"\s+")
+_LONE_SURROGATES = re.compile(r"[\ud800-\udfff]")
 _INVISIBLE = str.maketrans("", "", "­​﻿")
 
 
@@ -99,9 +100,8 @@ class TaggedStatement:
 
 def normalize_block_text(text: str | None) -> str:
     """A block's text as the model saw it in training (NFKC, invisible marks out, one space)."""
-    from bibr.utils.text import strip_lone_surrogates
-
-    text = unicodedata.normalize("NFKC", strip_lone_surrogates(text or "")).translate(_INVISIBLE)
+    cleaned = _LONE_SURROGATES.sub("", text or "")
+    text = unicodedata.normalize("NFKC", cleaned).translate(_INVISIBLE)
     return _WS.sub(" ", text).strip()
 
 

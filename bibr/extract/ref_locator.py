@@ -548,12 +548,17 @@ class RefLocator:
         # Fallback 2: layout detection found reference regions but section
         # classification didn't identify a REFERENCES section (e.g., unusual
         # or non-English header that didn't match aliases or zero-shot NLI).
+        layout_fallback_err: ValueError | None = None
         if self.contents.layout_hints:
             hint_labels = {label for label, _ in self.contents.layout_hints}
             if "reference" in hint_labels or "reference_content" in hint_labels:
-                ref_df = self._drop_preceding_article_rows(
-                    self._collect_last_unknown_section_rows()
-                )
+                try:
+                    ref_df = self._drop_preceding_article_rows(
+                        self._collect_last_unknown_section_rows()
+                    )
+                except ValueError as exc:
+                    layout_fallback_err = exc
+                    ref_df = self.sentences_df.iloc[0:0].copy()
                 if not ref_df.empty:
                     self._reclassify_as_references(ref_df)
                     self._record_inferred_section(len(ref_df))
@@ -574,6 +579,8 @@ class RefLocator:
         if not misread_df.empty:
             return self._trim_terminal_boundary(misread_df)
 
+        if layout_fallback_err is not None:
+            raise layout_fallback_err
         raise ValueError("No reference section found.")
 
     def _collect_displaced_entry_rows(self) -> tuple[str, pd.DataFrame] | None:
@@ -1135,7 +1142,7 @@ class RefLocator:
                 header_to_type[section.header] = section.section_type or CanonicalSection.UNKNOWN
 
         if "section_name" not in self.sentences_df.columns:
-            return self.sentences_df.iloc[0:0].copy()
+            raise ValueError("No section_name column in sentences_df")
         sections = self.sentences_df["section_name"].dropna().unique()
 
         for section_name in reversed(sections):
@@ -1149,6 +1156,7 @@ class RefLocator:
                 )
                 return ref_df
 
-        # Return empty so subsequent fallbacks (run-in headings, reference
-        # tables, misread headings) still get a chance to run.
-        return self.sentences_df.iloc[0:0].copy()
+        raise ValueError(
+            "No reference section found (layout hints indicate references "
+            "but no UNKNOWN sections available for fallback)."
+        )
