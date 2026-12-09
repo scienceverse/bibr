@@ -309,7 +309,7 @@ class TestV2ArchAndOnnxParity:
         dummy_mask = torch.tensor([[1, 1, 1, 0], [1, 1, 0, 0]], dtype=torch.long)
         onnx_path = bundle_dir / "model.onnx"
         torch.onnx.export(
-            _ExportWrapper(model),
+            _ExportWrapper(model).eval(),
             (dummy_ids, dummy_mask),
             str(onnx_path),
             input_names=["input_ids", "attention_mask"],

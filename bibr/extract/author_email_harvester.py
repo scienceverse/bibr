@@ -839,8 +839,9 @@ class AuthorEmailHarvester:
                 )
                 if sentences[j].section_id == sent.section_id
             ]
-            joined_window = " ".join(sentences[j].text for j in window_indices)
-            window_has_marker = bool(_CORRESPONDING_MARKER_RE.search(joined_window))
+            window_has_marker = any(
+                _CORRESPONDING_MARKER_RE.search(sentences[j].text) for j in window_indices
+            )
 
             for email_match in _EMAIL_RE.finditer(sent.text):
                 email = email_match.group(1)
@@ -1502,7 +1503,9 @@ class AuthorEmailHarvester:
                 else (section.section_type if section else "")
             )
 
-            anchor_in_window = bool(_CORRESPONDING_MARKER_RE.search(joined_window))
+            anchor_in_window = any(
+                _CORRESPONDING_MARKER_RE.search(sentences[j].text) for j in window_indices
+            )
             anchor_in_header = bool(_CORRESPONDING_MARKER_RE.search(section_header))
 
             for m in _EMAIL_RE.finditer(sent.text):
