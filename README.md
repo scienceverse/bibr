@@ -49,7 +49,7 @@ only, no LLM and no API key.
   test the whole first run took about a minute and a half. `bibr chew paper.pdf --dry-run`
   lists what would download.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
-  and about 10 seconds for the one-page sample.
+  and under 10 seconds for the two-page sample.
 - **Scanned PDF?** Fast mode reads the text layer that a born-digital PDF carries. A scan
   has none and needs an OCR backend: see
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,

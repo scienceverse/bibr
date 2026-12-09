@@ -8,10 +8,11 @@ Python: run it in a terminal or from R, then read what it writes with
 
 ## Before you start
 
-Install bibr once, as in the [quickstart](../getting-started/quickstart.md).
-That creates a project folder (`paper-extraction` in the quickstart) where
-`uv run bibr ...` works. With nothing configured, bibr runs in fast mode: local
-models only, no LLM and no API key.
+Install bibr once, as in the [quickstart](../getting-started/quickstart.md)
+(`uv tool install --python 3.12 bibr`, which puts `bibr` directly on your
+`PATH`; if you instead added bibr inside a uv project folder with `uv add bibr`,
+prefix the commands below with `uv run`). With nothing configured, bibr runs in
+fast mode: local models only, no LLM and no API key.
 
 In R you need:
 
@@ -23,28 +24,28 @@ To try everything below without a paper of your own, process bibr's bundled
 synthetic sample paper:
 
 ```bash
-uv run bibr chew --sample -o sample.json
+bibr chew --sample -o sample.json
 ```
 
 ## Run bibr
 
-In a terminal, from the project folder:
+In a terminal:
 
 ```bash
-uv run bibr chew paper.pdf -o paper.json
+bibr chew paper.pdf -o paper.json
 ```
 
-From R, call the same command with `system2()`. R's working directory must be
-the project folder, so that `uv run` finds bibr:
+From R, call the same command with `system2()`:
 
 ```r
-setwd("~/paper-extraction")
-status <- system2("uv", c("run", "bibr", "chew", "paper.pdf", "-o", "paper.json"))
+status <- system2("bibr", c("chew", "paper.pdf", "-o", "paper.json"))
 if (status != 0) stop("bibr chew failed with exit status ", status)
 ```
 
-If `system2()` cannot find `uv`, `Sys.which("uv")` is empty: give the full
-path to `uv`, or restart R after installing uv so it sees the new `PATH`.
+If `system2()` cannot find `bibr`, `Sys.which("bibr")` is empty: run
+`uv tool update-shell` and restart R so it sees the updated `PATH`, or pass the
+full path to `bibr` (or use `system2("uv", c("run", "bibr", ...))` inside a uv
+project folder).
 
 A paper that fails validation badly is not written to `paper.json`: bibr
 writes it under `_quarantine/` next to it, prints where it went, and still
@@ -156,12 +157,12 @@ Zotero imports all three formats. Values are as the paper printed them; see
 
 ## Call a bibr server from R
 
-`bibr serve` runs bibr as an HTTP API, which R can call with
-[httr2](https://cran.r-project.org/package=httr2). Start it in a terminal in
-the project folder:
+`bibr serve` runs bibr as an HTTP API (install with the `serve` extra, e.g.
+`uv tool install --python 3.12 'bibr[serve]'`), which R can call with
+[httr2](https://cran.r-project.org/package=httr2). Start it in a terminal:
 
 ```bash
-uv run bibr serve
+bibr serve
 ```
 
 It listens on `http://127.0.0.1:8000` and, with nothing configured, runs in fast

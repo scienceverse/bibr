@@ -1,6 +1,6 @@
 # Known limitations
 
-Last updated: 2026-11-16
+Last updated: 2026-12-09
 
 bibr is alpha software. It already exports rich paper structure, metadata,
 references, cross-references, tables, figures, equations, and provenance fields,
@@ -61,7 +61,7 @@ development papers the smaller models score lower than the 27B; see
 | Author names | Every author's full name, in order | 🟢 Strong | Answer key | 0.99 F1 on 192 papers. Oct 2026 |
 | Abstract | The abstract text | 🟢 Strong | Answer key | 0.94 text overlap (ROUGE-L) on 178 papers. Oct 2026 |
 | Affiliations | Which institution each author belongs to | 🟡 Good | Answer key | Author–affiliation pairs: 0.90 F1 on 120 papers that weren't used to build this part, 0.96 on 99 that were. Oct 2026 |
-| Corresponding author | Who to write to | 🟠 Fair | Answer key | 0.74 F1 on 300 biomedical papers; finds about half on social-science papers. Oct 2026 |
+| Corresponding author | Who to write to | 🟡 Good (0.9.3 4B) · 🟠 Fair (earlier) | Answer key | 0.807 on 643 papers in the 1,226-paper evaluation with the 0.9.3 4B revision (up from 0.505 on the earlier revision; 0.74 F1 on 300 biomedical papers in Oct 2026). See [extraction models](docs/guides/extraction-models.md). Dec 2026 |
 | Reference list | Finds and splits every printed reference | 🟢 Strong | Answer key | 0.96 F1 on 188 papers, 0.98 on 200. Oct 2026 |
 | Reference details | Authors, title, year, DOI, journal and pages of each reference | 🟢 Strong for authors, titles and years · 🟡 Good for DOIs · 🟠 Fair for journal names and pages | Answer key; sealed test for footnote styles | Authors 0.98, titles 0.96, years 0.98, DOIs 0.93, journals 0.73 on 192 papers (Oct 2026); pages 0.65 (Sep 2026). Footnote styles and other languages are harder: every field right on 42% of 9,728 German, Italian and English footnote references (sealed test) and 56% of 10,000 RenoBench references |
 | Reference reviewer (opt-in, experimental) | A small fine-tuned model (0.8B) double-checks the parsed references. Needs a GPU server | 🟡 Good, for the model on its own | Sealed test | Every field right on 82.6% of the sealed footnote references above (built-in parser: 42.4%), and on 68.0% of RenoBench references it never saw (55.7%). Not yet measured inside bibr. Oct 2026 |
@@ -74,8 +74,8 @@ development papers the smaller models score lower than the 27B; see
 | In-text citations | Links "(Smith, 2020)" to the right reference | 🟡 Good | Answer key | 0.80 F1 on 89 papers. Links to tables 0.85, links to figures 0.51. Oct 2026 |
 | URLs | Every URL printed in the paper | 🟡 Good | Answer key | 0.81 F1 on 92 papers. Oct 2026 |
 | Statements | Funding, conflicts of interest, ethics approval, data availability | ⚪ Not measured | None yet | Exported, no answer key |
-| Paper type | Research article, review and so on | 🟡 Good | Answer key (MEDLINE labels) | 0.94 macro F1. Jul 2026 |
-| Research field | OECD field of science | 🟠 Fair | Rough labels only | About 0.68 macro F1 at the top level, against OpenAlex labels. Jul 2026 |
+| Paper type | Research article, review and so on | 🟡 Good | Answer key (MEDLINE / multi-domain labels) | v2 mmBERT-small hierarchical classifier predicts all 8 paper types from document context (replaced the Jul 2026 v1 MiniLM model, which scored 0.94 macro F1 on MEDLINE). Dec 2026 |
+| Research field | OECD field of science (6 L1, 36 L2) | 🟠 Fair | Rough labels only | v2 mmBERT-small hierarchical classifier predicts L1 and L1-conditioned L2 domains (replaced the Jul 2026 v1 model, ~0.68 L1 macro F1 against OpenAlex labels). Dec 2026 |
 | Word, JATS, HTML and ePub files | Read natively, without OCR | ⚪ Not measured | None yet | All our benchmarks are PDFs |
 
 Most of these papers are in English, and most are from the social sciences.
@@ -255,7 +255,9 @@ Known caveats:
   between papers stayed at 1.6 to 2.0 GB. Before 0.9.1 the same runs stopped after 33
   to 51 papers, because each model's onnxruntime CPU memory arena kept its largest
   allocation and the batch grew from paper to paper (see the changelog).
-  `ML_ONNX_CPU_ARENA=true` brings those arenas back, and with them that growth.
+  `ML_ONNX_CPU_ARENA_SHRINK=false` turns off post-run arena shrinkage and brings
+  back that growth (`ML_ONNX_CPU_ARENA=false` disables CPU memory arenas
+  altogether).
 - `bibr serve` takes this route under the same rule as the command line: a fast
   server with no OCR setting, or any server started with `--ocr text-layer`. It
   answers a scanned PDF with a 422 and `error_code: scan_needs_ocr`. The route

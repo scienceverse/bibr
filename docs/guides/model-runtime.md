@@ -324,8 +324,11 @@ own pair of settings, `LAYOUT_ONNX_MODEL_ID` and `LAYOUT_ONNX_REVISION`.
 
 ### Default models and earlier versions
 
-The paper-classifier pin is the 0.9 model, which replaced the PyTorch weights
-and the ONNX bundle together; set
+The paper-classifier pin is the v2 multilingual hierarchical model
+(`jhu-clsp/mmBERT-small`), which replaced both the PyTorch weights and the ONNX
+bundle; set
+`ML_PAPER_CLASSIFIER_REVISION=600ef07f4f9c7c88fd66939a79d15274cc8049e4` to keep
+the 0.9 v1 MiniLM model or
 `ML_PAPER_CLASSIFIER_REVISION=6046171b3198a255acb1f07f81a586a32f399ac4` to keep
 0.8.0's. The reference-parser pin
 is the v7 parser (mmBERT-small encoder), published as an ONNX bundle alone: it
@@ -436,10 +439,11 @@ DOIs that a line break split:
   the request of the third paper in a row the model raised on answers `500`
   with `error_code` `model_override_failed`, and so does every later one it
   raises on, until a paper it runs on without an error ends the row.
-- **Checked first.** `bibr chew` and `bibr batch` load every override this run
-  will use (given its mode, `--no-llm`, `--refs` and `--ref-seg`), local or
-  Hub, before the first paper, whatever the input (PDF, DOCX, XML or HTML),
-  `--dry-run` included. Every overridden ONNX model (the reference parser, the
+- **Checked first.** `bibr chew` and `bibr batch` check model overrides before
+  the first paper, whatever the input (PDF, DOCX, XML or HTML): `--dry-run`
+  validates override paths and settings without loading weights, and real runs
+  load every override this run will use (given its mode, `--no-llm`, `--refs`
+  and `--ref-seg`), local or Hub. Every overridden ONNX model (the reference parser, the
   text segmenter, the geometry tagger, the front-matter tagger, the section
   and paper classifiers and the statement tagger) is also run at the preflight
   and whenever the run loads it on inputs built as a paper's are (its

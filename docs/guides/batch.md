@@ -79,7 +79,7 @@ The ledger's latest line per `paper_id` decides what a new run does with it:
 
 A paper the run was interrupted on (Ctrl-C), whose upload the serve refused
 because of the token, or that was running when the run stopped on a model
-override (see "Model overrides" in the configuration guide), never got a
+override (see [Running a candidate model](model-runtime.md#running-a-candidate-model)), never got a
 verdict, so it always runs again. A paper on which an overridden model raised
 was written with the fallback, so its export does not hold the candidate's
 answer: a resumed run takes it again too, without `--retry-failed`, until it

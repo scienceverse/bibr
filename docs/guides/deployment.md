@@ -431,7 +431,7 @@ fallback for a configured Paddle endpoint.
 The public release provides Dockerfiles and Compose configuration for
 building locally. Prebuilt GHCR images are not part of the release.
 Start from the source of the release you want: replace `<VERSION>` with a
-version number such as `0.6.0`, without the `v` that the tags in the
+version number such as `0.9.3`, without the `v` that the tags in the
 [release list](https://github.com/scienceverse/bibr/releases) carry
 (`bibr --version` prints the one you have installed):
 
@@ -728,9 +728,10 @@ resolver, keep their caps together at or below the resolver's own
 
 ## Hardware sizing
 
-Size the API host separately from the OCR and LLM services. The serve image
-includes PyTorch, the layout model, classifiers, and the sentence segmenter;
-it is not a torch-free installation even when OCR and LLM calls are remote.
+Size the API host separately from the OCR and LLM services. The default serve
+image (`--build-arg ML_STACK=torch`) includes PyTorch, the layout model,
+classifiers, and the sentence segmenter; build with `--build-arg ML_STACK=onnx`
+for a smaller, torch-free ONNX-only image.
 The API can run these local stages on CPU. The bundled SGLang OCR service
 requires an NVIDIA GPU. Exact RAM and VRAM requirements depend on the model,
 PDF page dimensions, batch sizes, and concurrently processed pages; measure a

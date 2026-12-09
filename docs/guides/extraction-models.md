@@ -238,8 +238,7 @@ the OCR read from one cache):
 - No field counts as a loss in any of the four groups, the reference fields
   included. On the benchmark's 300 born-digital papers the pass rate is 0.977
   for the previous revision and 0.990 for the current one.
-- On main the corresponding author is often missing with either revision. With
-  the ORCID iD and corresponding-author fix that is not merged yet (pull request
+- With the ORCID iD and corresponding-author fix (merged in 0.9.3, pull request
   292), and the models served by vLLM outside bibr with the registry's flags,
   the current revision found the corresponding author in 0.911 of papers
   against 0.835, affiliations scored 0.914 against 0.899 and the pass rate
