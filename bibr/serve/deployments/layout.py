@@ -94,6 +94,7 @@ class LayoutDetector(BaseLayoutDetector):
         # requests' pages into fuller padded batches. See bibr/serve/batching.py.
         from concurrent.futures import ThreadPoolExecutor
 
+        self._cpu_dp = self._runtime == "onnx" and self._device.type == "cpu"
         self._gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="layout-gpu")
         self._batcher = self._build_batcher()
 
@@ -197,5 +198,36 @@ class LayoutDetector(BaseLayoutDetector):
             return []
 
         import asyncio
+
+        if (
+            getattr(self, "_cpu_dp", False)
+            and effective_layout_batch_size(self._settings, "cpu") == 1
+        ):
+            from bibr.utils.onnx_providers import (
+                cpu_data_parallel_workers,
+                get_cpu_inference_pool,
+            )
+
+            workers = cpu_data_parallel_workers(cap=6)
+            if workers > 1:
+                for img in images:
+                    if hasattr(img, "load"):
+                        img.load()
+                pool = get_cpu_inference_pool()
+                sem = getattr(self, "_cpu_dp_sem", None)
+                if (
+                    sem is None
+                    or getattr(self, "_cpu_dp_loop", None) is not asyncio.get_running_loop()
+                ):
+                    sem = asyncio.Semaphore(workers)
+                    self._cpu_dp_sem = sem
+                    self._cpu_dp_loop = asyncio.get_running_loop()
+                loop = asyncio.get_running_loop()
+
+                async def _run_page(img):
+                    async with sem:
+                        return await loop.run_in_executor(pool, self._detect_single_cpu_dp, img)
+
+                return await asyncio.gather(*(_run_page(img) for img in images))
 
         return await asyncio.gather(*(self._batcher.submit(img) for img in images))

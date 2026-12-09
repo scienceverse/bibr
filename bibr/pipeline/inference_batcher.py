@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -27,6 +28,8 @@ class InferenceBatcher(Generic[T, R]):
         max_batch_size: int,
         timeout_ms: float,
         name: str,
+        *,
+        executor: Executor | None = None,
     ) -> None:
         if max_batch_size < 1:
             raise ValueError("max_batch_size must be >= 1")
@@ -36,6 +39,7 @@ class InferenceBatcher(Generic[T, R]):
         self._max_batch_size = max_batch_size
         self._timeout_seconds = timeout_ms / 1000.0
         self._name = name
+        self._executor = executor
         self._queue: asyncio.Queue[_Entry[T, R] | object] = asyncio.Queue()
         self._collector: asyncio.Task[None] | None = None
         self._pending: set[asyncio.Future[R]] = set()
@@ -132,7 +136,9 @@ class InferenceBatcher(Generic[T, R]):
             # override scope (bibr.utils.model_overrides). A model's failure reaches
             # every caller as an exception on its future, below, and each caller
             # records it in its own chunk.
-            results = await loop.run_in_executor(None, self._fn, [entry.item for entry in active])
+            results = await loop.run_in_executor(
+                self._executor, self._fn, [entry.item for entry in active]
+            )
             if len(results) != len(active):
                 raise RuntimeError(
                     f"inference batcher {self._name!r} returned {len(results)} results "

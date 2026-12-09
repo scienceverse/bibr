@@ -505,7 +505,7 @@ def test_create_session_opens_on_cpu_when_the_cuda_session_is_out_of_memory(
     ]
     expected = {
         "log_severity_level": 3,
-        "intra_op_num_threads": onnx_providers.available_cpu_count(),
+        "intra_op_num_threads": onnx_providers.cpu_session_threads(),
         "inter_op_num_threads": 1,
         "config:session.intra_op.allow_spinning": "0",
     }
@@ -635,10 +635,14 @@ def test_available_cpu_count_without_affinity_support(monkeypatch):
     assert onnx_providers.available_cpu_count() == 8
 
 
-def test_cpu_session_threads_prefers_the_explicit_setting(monkeypatch):
-    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 6)
-    assert onnx_providers.cpu_session_threads(0) == 6
+def test_cpu_session_threads_caps_default_and_prefers_explicit_setting(monkeypatch):
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 1)
+    assert onnx_providers.cpu_session_threads(0) == 1
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 8)
+    assert onnx_providers.cpu_session_threads(0) == 4
     assert onnx_providers.cpu_session_threads(3) == 3
+    assert onnx_providers.cpu_data_parallel_workers(2, cap=6) == 4
+    assert onnx_providers.cpu_data_parallel_workers(4, cap=6) == 2
 
 
 class _Options:
@@ -650,7 +654,7 @@ class _Options:
 
 
 def test_apply_cpu_threading_sizes_the_pool_and_stops_spinning(monkeypatch):
-    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 4)
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 8)
     monkeypatch.setattr(onnx_providers, "_onnx_thread_settings", lambda: (0, False))
     options = _Options()
     onnx_providers.apply_cpu_threading(options)
@@ -714,7 +718,7 @@ def test_cpu_session_gets_the_thread_settings_and_cuda_session_does_not():
     mock_ort, recorded = _cpu_only_ort_with_recording_options()
     with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
         onnx_providers.create_session("model.onnx", device="cpu", model_name="layout")
-    assert recorded["intra_op_num_threads"] == onnx_providers.available_cpu_count()
+    assert recorded["intra_op_num_threads"] == onnx_providers.cpu_session_threads()
     assert recorded["config:session.intra_op.allow_spinning"] == "0"
 
 
@@ -750,3 +754,95 @@ def test_cpu_ort_session_options_carry_the_thread_settings(monkeypatch):
     assert isinstance(options, ort.SessionOptions)
     assert options.intra_op_num_threads == 3
     assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+
+
+def test_open_ort_session_caches_and_reloads_preoptimized_cpu_graph(monkeypatch, tmp_path):
+    """First CPU open writes an atomic pre-optimized graph; second loads with ORT_DISABLE_ALL."""
+    cache_dir = tmp_path / "ort_cache"
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(cache_dir))
+    monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
+
+    model_path = tmp_path / "tiny.onnx"
+    model_path.write_bytes(b"fake-onnx-model")
+
+    calls: list[dict] = []
+
+    class _FakeLevel:
+        ORT_DISABLE_ALL = 0
+        ORT_ENABLE_ALL = 99
+
+    class _FakeOptions:
+        graph_optimization_level = _FakeLevel.ORT_ENABLE_ALL
+        optimized_model_filepath = ""
+
+    class _FakeOrt:
+        __version__ = "1.99.0"
+        GraphOptimizationLevel = _FakeLevel
+
+        @staticmethod
+        def InferenceSession(path, sess_options=None, providers=None):
+            calls.append(
+                {
+                    "path": path,
+                    "level": sess_options.graph_optimization_level,
+                    "opt_out": sess_options.optimized_model_filepath,
+                }
+            )
+            if sess_options.optimized_model_filepath:
+                from pathlib import Path
+
+                Path(sess_options.optimized_model_filepath).write_bytes(b"optimized-graph")
+            return MagicMock()
+
+    # 1. Cache miss: opens original model, populates cache atomically.
+    opts1 = _FakeOptions()
+    onnx_providers.open_ort_session(_FakeOrt, model_path, opts1, ["CPUExecutionProvider"])
+    assert calls[0]["path"] == str(model_path)
+    assert calls[0]["opt_out"].endswith(".tmp.onnx")
+    cached_files = list(cache_dir.glob("*.onnx"))
+    assert len(cached_files) == 1
+    assert cached_files[0].read_bytes() == b"optimized-graph"
+
+    # 2. Cache hit: opens cached file directly with ORT_DISABLE_ALL.
+    opts2 = _FakeOptions()
+    onnx_providers.open_ort_session(_FakeOrt, model_path, opts2, ["CPUExecutionProvider"])
+    assert calls[1]["path"] == str(cached_files[0])
+    assert calls[1]["level"] == _FakeLevel.ORT_DISABLE_ALL
+
+
+def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "ort_cache"
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(cache_dir))
+    monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
+
+    model_path = tmp_path / "tiny.onnx"
+    model_path.write_bytes(b"fake-onnx-model")
+
+    class _FakeLevel:
+        ORT_DISABLE_ALL = 0
+        ORT_ENABLE_ALL = 99
+
+    class _FakeOptions:
+        graph_optimization_level = _FakeLevel.ORT_ENABLE_ALL
+        optimized_model_filepath = ""
+
+    class _FakeOrt:
+        __version__ = "1.99.0"
+        GraphOptimizationLevel = _FakeLevel
+
+        @staticmethod
+        def InferenceSession(path, sess_options=None, providers=None):
+            if str(cache_dir) in path:
+                raise RuntimeError("corrupt cache")
+            return "recovered"
+
+    cached = onnx_providers._graph_cache_path(model_path, ["CPUExecutionProvider"], _FakeOrt)
+    assert cached is not None
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(b"corrupt")
+
+    opts = _FakeOptions()
+    sess = onnx_providers.open_ort_session(_FakeOrt, model_path, opts, ["CPUExecutionProvider"])
+    assert sess == "recovered"
+    assert not cached.exists()
+    assert opts.graph_optimization_level == _FakeLevel.ORT_ENABLE_ALL

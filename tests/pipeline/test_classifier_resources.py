@@ -124,7 +124,8 @@ async def test_start_loads_once_and_batches_both_models():
         assert len(section.calls) == 1
         assert resources.status()["paper"].state is ClassifierState.READY
         assert resources.status()["section"].state is ClassifierState.READY
-        assert [load[0] for load in loads] == ["paper", "section"]
+        assert {load[0] for load in loads} == {"paper", "section"}
+        assert len(loads) == 2
     finally:
         await resources.close()
 

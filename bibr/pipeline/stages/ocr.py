@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
-from bibr.ocr.image_utils import pil_to_bytes
 from bibr.ocr.normalization import normalize_ocr_output
 from bibr.ocr.otsl import check_otsl_completeness
 from bibr.ocr.profiles import (
@@ -664,13 +663,19 @@ async def _ocr_page_regions_impl(
         page_img.load()
 
     def _encode_figure(fig_bbox) -> str:
+        import io
+
         try:
             from bibr.ocr.image_processing import crop_image_region
 
             fig_crop = crop_image_region(page_img, fig_bbox)
         except Exception:
             fig_crop = page_img
-        return base64.b64encode(pil_to_bytes(fig_crop)).decode()
+        with io.BytesIO() as buf:
+            fig_crop.save(buf, format="JPEG")
+            return base64.b64encode(buf.getbuffer()).decode("ascii")
+
+    figure_encode_tasks: list[tuple[int, list]] = []
 
     for i, region in enumerate(regions):
         if i in dropped_formulas:
@@ -684,19 +689,18 @@ async def _ocr_page_regions_impl(
         slot_map[i] = slot_idx
 
         if task_type == "skip":
-            # Image/chart regions: optionally crop and base64-encode the figure image
-            image_b64 = None
-            if emit_figures:
-                fig_bbox = region.get("bbox_2d", [0, 0, 1000, 1000])
-                image_b64 = await asyncio.to_thread(_encode_figure, fig_bbox)
+            # Image/chart regions: optionally crop and base64-encode concurrently
             region_list.append(
                 OcrRegionResult.from_layout_region(
                     region,
                     slot_idx=slot_idx,
                     content="",
-                    image_b64=image_b64,
+                    image_b64=None,
                 ).to_dict()
             )
+            if emit_figures:
+                fig_bbox = region.get("bbox_2d", [0, 0, 1000, 1000])
+                figure_encode_tasks.append((slot_idx, fig_bbox))
             continue
 
         # --- Text-layer backend: a region with no usable text-layer text
@@ -773,14 +777,32 @@ async def _ocr_page_regions_impl(
                 return result
             return retried if ocr_corruption_count(retried) < corruption else result
 
+        _offload_crop = getattr(page_img, "width", 0) * getattr(page_img, "height", 0) >= 1_000_000
+
         async def _run_ocr(bbox, prompt):
             if ocr_sem is not None:
                 async with ocr_sem:
-                    return await _ocr_with_corruption_retry(_crop(bbox), prompt)
-            return await _ocr_with_corruption_retry(_crop(bbox), prompt)
+                    cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
+                    return await _ocr_with_corruption_retry(cropped, prompt)
+            cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
+            return await _ocr_with_corruption_retry(cropped, prompt)
 
         ocr_coros = [_run_ocr(bbox, prompt) for _, _, bbox, _, prompt in ocr_tasks]
-        ocr_results = await asyncio.gather(*ocr_coros, return_exceptions=True)
+        if figure_encode_tasks:
+            fig_coros = [
+                asyncio.to_thread(_encode_figure, fig_bbox) for _, fig_bbox in figure_encode_tasks
+            ]
+            ocr_results, fig_results = await asyncio.gather(
+                asyncio.gather(*ocr_coros, return_exceptions=True),
+                asyncio.gather(*fig_coros),
+            )
+            for (fig_slot, _), b64_str in zip(figure_encode_tasks, fig_results, strict=True):
+                slot_dict = region_list[fig_slot]
+                if slot_dict is not None:
+                    slot_dict["image_b64"] = b64_str
+            figure_encode_tasks.clear()
+        else:
+            ocr_results = await asyncio.gather(*ocr_coros, return_exceptions=True)
 
         # Fill pre-allocated slots in their original positions
         from bibr.exceptions import BibrError
@@ -912,6 +934,15 @@ async def _ocr_page_regions_impl(
                     warning_sink(ProcessingWarning(WarningCode.OCR_TEXT_LAYER_FALLBACK, message))
                 if layer_fallback_sink is not None:
                     layer_fallback_sink(page_idx)
+
+    if figure_encode_tasks:
+        fig_results = await asyncio.gather(
+            *(asyncio.to_thread(_encode_figure, fig_bbox) for _, fig_bbox in figure_encode_tasks)
+        )
+        for (fig_slot, _), b64_str in zip(figure_encode_tasks, fig_results, strict=True):
+            slot_dict = region_list[fig_slot]
+            if slot_dict is not None:
+                slot_dict["image_b64"] = b64_str
 
     # All slots are filled by this point — `None` placeholders only exist
     # mid-loop while OCR is in flight.

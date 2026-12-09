@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -113,6 +114,7 @@ class ClassifierResources:
         self._start_lock = asyncio.Lock()
         self._started = False
         self._closed = False
+        self._executor: ThreadPoolExecutor | None = None
         self._paper = _ManagedClassifier(
             name="paper",
             model_id=settings.ml.paper_classifier_model_id,
@@ -156,12 +158,17 @@ class ClassifierResources:
             # model loaded on that device comes off the budget of the next.
             placed = 0
             # Explicitly placed models go first so the automatic pick budgets for them.
-            for resource in sorted(
-                (self._paper, self._section), key=lambda r: r.explicit_device is None
-            ):
-                await self._start_one(resource, placed_vram_bytes=placed)
-                if resource.model is not None and _on_measured_device(resource.status.device):
-                    placed += resource.estimated_peak_bytes
+            ordered = sorted((self._paper, self._section), key=lambda r: r.explicit_device is None)
+            all_cpu = not self._cuda_available and all(
+                r.explicit_device in (None, "cpu") for r in ordered
+            )
+            if all_cpu:
+                await asyncio.gather(*(self._start_one(r, placed_vram_bytes=0) for r in ordered))
+            else:
+                for resource in ordered:
+                    await self._start_one(resource, placed_vram_bytes=placed)
+                    if resource.model is not None and _on_measured_device(resource.status.device):
+                        placed += resource.estimated_peak_bytes
             self._started = True
         self._note_use()
 
@@ -219,6 +226,9 @@ class ClassifierResources:
                     resource.batcher = None
                 resource.model = None
                 resource.status = ClassifierStatus(ClassifierState.CLOSED, resource.status.device)
+            if self._executor is not None:
+                self._executor.shutdown(wait=False)
+                self._executor = None
 
     async def _start_one(self, resource: _ManagedClassifier, *, placed_vram_bytes: int) -> None:
         if not resource.model_id:
@@ -257,11 +267,18 @@ class ClassifierResources:
             return
         peak_vram = _peak_vram_bytes(device)
         resource.status = ClassifierStatus(ClassifierState.READY, device, peak_vram_bytes=peak_vram)
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="classifier-infer"
+            )
+        # CPU sessions do not gain throughput from idling to coalesce single items.
+        timeout_ms = 0.0 if device == "cpu" else resource.batch_timeout_ms
         resource.batcher = InferenceBatcher(
             lambda items, model=resource.model: _locked_forward(model, items),
             resource.batch_size,
-            resource.batch_timeout_ms,
+            timeout_ms,
             f"{resource.name}-classifier",
+            executor=self._executor,
         )
 
 
@@ -272,6 +289,8 @@ _MODEL_SETTINGS = {
 
 
 def _locked_load(loader, model_id: str, revision: str, device: str):
+    if device == "cpu":
+        return loader(model_id, revision, device)
     with LOCAL_INFERENCE_LOCK:
         return loader(model_id, revision, device)
 
