@@ -96,6 +96,45 @@ class SentenceSegmenter(BaseSentenceSegmenter):
             return []
         import asyncio
 
+        # On a real CPU ORT session (no injected test batcher), run directly
+        # across the shared data-parallel CPU inference pool instead of
+        # funneling concurrent requests through a single-worker GPU thread.
+        has_real_ort = (
+            getattr(getattr(getattr(self, "model", None), "model", None), "ort_session", None)
+            is not None
+        )
+        if (
+            getattr(self, "_cpu_session", False)
+            and getattr(self, "_batcher", None) is None
+            and has_real_ort
+            and self._sub_batch_size() == 1
+        ):
+            from bibr.utils.onnx_providers import (
+                cpu_data_parallel_workers,
+                get_cpu_inference_pool,
+            )
+
+            workers = cpu_data_parallel_workers(cap=6)
+            if workers > 1:
+                loop = asyncio.get_running_loop()
+                pool = get_cpu_inference_pool()
+                sem = getattr(self, "_cpu_dp_sem", None)
+                if sem is None or getattr(self, "_cpu_dp_loop", None) is not loop:
+                    sem = asyncio.Semaphore(workers)
+                    self._cpu_dp_sem = sem
+                    self._cpu_dp_loop = loop
+                order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+
+                async def _run_one(text: str) -> list[str]:
+                    async with sem:
+                        return (await loop.run_in_executor(pool, self._split_many, [text]))[0]
+
+                sorted_results = await asyncio.gather(*(_run_one(texts[i]) for i in order))
+                out: list[list[str]] = [[] for _ in texts]
+                for idx, res in zip(order, sorted_results, strict=True):
+                    out[idx] = res
+                return out
+
         batcher = self._get_batcher()
         if len(texts) <= 1:
             return [await batcher.submit(texts[0])]

@@ -167,13 +167,52 @@ class OnnxRefParser:
         step = max(1, batch_size if on_gpu else min(batch_size, 8))
         from contextlib import nullcontext
 
-        from bibr.utils.onnx_providers import defer_arena_shrink
+        from bibr.utils.onnx_providers import (
+            cpu_data_parallel_workers,
+            defer_arena_shrink,
+            get_cpu_inference_pool,
+        )
 
         truncated = 0
-        for start in range(0, len(slots), step):
-            chunk_slots = slots[start : start + step]
+        chunks = [slots[start : start + step] for start in range(0, len(slots), step)]
+        if not on_gpu and len(chunks) > 1:
+            workers = min(len(chunks) - 1, cpu_data_parallel_workers(cap=4))
+            if workers > 1:
+                pool = get_cpu_inference_pool()
+
+                def _run_chunk_deferred(
+                    chunk_slots: list[int],
+                ) -> tuple[list[int], list[tuple[dict[str, str | int], int]]]:
+                    texts = [strip_lone_surrogates(ref_texts[i]) for i in chunk_slots]
+                    with defer_arena_shrink(self.session):
+                        return chunk_slots, self._parse_chunk(texts)
+
+                # Run all non-final chunks concurrently with deferred arena shrink,
+                # then run the final chunk once so ORT shrinks the arena cleanly.
+                parallel_chunks = chunks[:-1]
+                for start in range(0, len(parallel_chunks), workers):
+                    wave = parallel_chunks[start : start + workers]
+                    futs = [pool.submit(_run_chunk_deferred, cs) for cs in wave]
+                    for fut in futs:
+                        chunk_slots, parsed = fut.result()
+                        for slot, (result, cut) in zip(chunk_slots, parsed, strict=True):
+                            results[slot] = result
+                            truncated += cut
+                last_slots = chunks[-1]
+                last_texts = [strip_lone_surrogates(ref_texts[i]) for i in last_slots]
+                for slot, (result, cut) in zip(
+                    last_slots, self._parse_chunk(last_texts), strict=True
+                ):
+                    results[slot] = result
+                    truncated += cut
+                self.last_truncated_count = truncated
+                if truncated:
+                    logger.debug("NER parser truncated %d of %d references", truncated, len(slots))
+                return results
+
+        for idx, chunk_slots in enumerate(chunks):
             texts = [strip_lone_surrogates(ref_texts[i]) for i in chunk_slots]
-            is_last = start + step >= len(slots)
+            is_last = idx == len(chunks) - 1
             shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self.session)
             with shrink_ctx:
                 # A GPU out-of-memory failure halves the chunk and finally parses
