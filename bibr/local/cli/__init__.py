@@ -17,6 +17,7 @@ consumed elsewhere in ``bibr`` (and by the test suite) under the historical
 import argparse
 import asyncio
 import contextlib
+import importlib
 import logging
 import os
 import signal
@@ -26,59 +27,78 @@ import warnings
 from typing import NoReturn
 
 from bibr.exceptions import BibrError, ConfigurationError
-from bibr.local.cli import ui
-from bibr.local.cli.doctor import (
-    _check_device,
-    _check_llm_local_backend,
-    _check_ocr_backend,
-    _check_onnx_runtime,
-    _check_ref_strategies,
-    _opencv_unavailable_reason,
-    _probe_ocr_url,
-    _run_doctor,
-)
-from bibr.local.cli.dry_run import (
-    _dry_run_blockers,
-    _dry_run_cloud_credential_blocker,
-    _print_dry_run_plan,
-)
-from bibr.local.cli.inputs import (
-    _collect_files,
-    _find_stem_collisions,
-    _prepare_output_path,
-    _resolve_single_output_path,
-    _suffix_for_stdin_payload,
-    _zip_payload_suffix,
-)
-from bibr.local.cli.parser import (
-    _EXAMPLES,
-    _build_parser,
-    _get_version,
-    _safe_version,
-    normalize_ocr_backend,
-)
-from bibr.local.cli.presets import _run_preset
-from bibr.local.cli.process import (
-    ChunkProcessor,
-    _as_count,
-    _format_validation_line,
-    _hint_for_file_error,
-    _print_validation_line,
-    _run_process,
-    _validation_counts,
-    _write_chunk_results,
-    _write_stdout_json,
-)
-from bibr.local.cli.run_config import (
-    ResolvedRunConfig,
-    _apply_runtime_settings,
-    _managed_llm_model,
-    _managed_llm_weight_repo,
-    _preflight_local_backend,
-    _resolve_llm_backend,
-    resolve_run_config,
-)
-from bibr.utils.pages import parse_pages as _parse_pages
+
+# Lazy re-exports: importing ``bibr.local.cli`` (e.g. ``bibr --version`` or
+# ``bibr --help``) no longer pulls ``rich``, ``doctor``, ``dry_run``,
+# ``process``, ``run_config`` or ``presets`` until a symbol is actually accessed.
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "ui": ("bibr.local.cli.ui", ""),
+    "_check_device": ("bibr.local.cli.doctor", "_check_device"),
+    "_check_llm_local_backend": ("bibr.local.cli.doctor", "_check_llm_local_backend"),
+    "_check_ocr_backend": ("bibr.local.cli.doctor", "_check_ocr_backend"),
+    "_check_onnx_runtime": ("bibr.local.cli.doctor", "_check_onnx_runtime"),
+    "_check_ref_strategies": ("bibr.local.cli.doctor", "_check_ref_strategies"),
+    "_opencv_unavailable_reason": ("bibr.local.cli.doctor", "_opencv_unavailable_reason"),
+    "_probe_ocr_url": ("bibr.local.cli.doctor", "_probe_ocr_url"),
+    "_run_doctor": ("bibr.local.cli.doctor", "_run_doctor"),
+    "_dry_run_blockers": ("bibr.local.cli.dry_run", "_dry_run_blockers"),
+    "_dry_run_cloud_credential_blocker": (
+        "bibr.local.cli.dry_run",
+        "_dry_run_cloud_credential_blocker",
+    ),
+    "_print_dry_run_plan": ("bibr.local.cli.dry_run", "_print_dry_run_plan"),
+    "_collect_files": ("bibr.local.cli.inputs", "_collect_files"),
+    "_find_stem_collisions": ("bibr.local.cli.inputs", "_find_stem_collisions"),
+    "_prepare_output_path": ("bibr.local.cli.inputs", "_prepare_output_path"),
+    "_resolve_single_output_path": ("bibr.local.cli.inputs", "_resolve_single_output_path"),
+    "_suffix_for_stdin_payload": ("bibr.local.cli.inputs", "_suffix_for_stdin_payload"),
+    "_zip_payload_suffix": ("bibr.local.cli.inputs", "_zip_payload_suffix"),
+    "_EXAMPLES": ("bibr.local.cli.parser", "_EXAMPLES"),
+    "_build_parser": ("bibr.local.cli.parser", "_build_parser"),
+    "_get_version": ("bibr.local.cli.parser", "_get_version"),
+    "_safe_version": ("bibr.local.cli.parser", "_safe_version"),
+    "normalize_ocr_backend": ("bibr.local.cli.parser", "normalize_ocr_backend"),
+    "_run_preset": ("bibr.local.cli.presets", "_run_preset"),
+    "ChunkProcessor": ("bibr.local.cli.process", "ChunkProcessor"),
+    "_as_count": ("bibr.local.cli.process", "_as_count"),
+    "_format_validation_line": ("bibr.local.cli.process", "_format_validation_line"),
+    "_hint_for_file_error": ("bibr.local.cli.process", "_hint_for_file_error"),
+    "_print_validation_line": ("bibr.local.cli.process", "_print_validation_line"),
+    "_run_process": ("bibr.local.cli.process", "_run_process"),
+    "_validation_counts": ("bibr.local.cli.process", "_validation_counts"),
+    "_write_chunk_results": ("bibr.local.cli.process", "_write_chunk_results"),
+    "_write_stdout_json": ("bibr.local.cli.process", "_write_stdout_json"),
+    "ResolvedRunConfig": ("bibr.local.cli.run_config", "ResolvedRunConfig"),
+    "_apply_runtime_settings": ("bibr.local.cli.run_config", "_apply_runtime_settings"),
+    "_managed_llm_model": ("bibr.local.cli.run_config", "_managed_llm_model"),
+    "_managed_llm_weight_repo": ("bibr.local.cli.run_config", "_managed_llm_weight_repo"),
+    "_preflight_local_backend": ("bibr.local.cli.run_config", "_preflight_local_backend"),
+    "_resolve_llm_backend": ("bibr.local.cli.run_config", "_resolve_llm_backend"),
+    "resolve_run_config": ("bibr.local.cli.run_config", "resolve_run_config"),
+    "_parse_pages": ("bibr.utils.pages", "parse_pages"),
+}
+
+
+def __getattr__(name: str):
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    mod = importlib.import_module(mod_name)
+    val = getattr(mod, attr_name) if attr_name else mod
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+
+
+def _resolve(name: str):
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
+
 
 __all__ = [
     "BibrError",
@@ -180,15 +200,16 @@ class _QuietFormatter(logging.Formatter):
         super().__init__("%(message)s")
 
     def format(self, record: logging.LogRecord) -> str:
+        ui_mod = _resolve("ui")
         if record.levelno >= logging.ERROR:
-            glyph = ui.FAIL
+            glyph = ui_mod.FAIL
         elif record.levelno >= logging.WARNING:
-            glyph = ui.WARN
+            glyph = ui_mod.WARN
         else:
-            glyph = ui.SEP
+            glyph = ui_mod.SEP
         # The message only: a traceback logged beside it (``exc_info``) is for
         # ``-v``, and the command reports the failure itself in one line.
-        return f"{ui.INDENT}{glyph} {record.getMessage()}"
+        return f"{ui_mod.INDENT}{glyph} {record.getMessage()}"
 
 
 class _DropFilter(logging.Filter):
@@ -287,7 +308,7 @@ def _print_error(message: str) -> None:
     """Print a fatal CLI error as a styled one-liner on stderr."""
     from rich.console import Console
 
-    ui.error(Console(stderr=True), message)
+    _resolve("ui").error(Console(stderr=True), message)
 
 
 def _suppress_progress_bars_if_not_tty() -> None:
@@ -407,10 +428,22 @@ def main():
         sys.exit(141 if os.name == "posix" else 1)
 
 
+def _configure_output_streams_fast() -> None:
+    """Keep status glyphs from aborting commands without eagerly importing rich."""
+    ui_mod = globals().get("ui")
+    if ui_mod is not None:
+        ui_mod.configure_output_streams()
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(errors="backslashreplace")
+
+
 def _main():
-    ui.configure_output_streams()
+    _configure_output_streams_fast()
     _suppress_progress_bars_if_not_tty()
-    parser = _build_parser()
+    parser = _resolve("_build_parser")()
 
     # For delegated subcommands (setup, serve, demo), we need to intercept
     # before argparse consumes their flags. Check sys.argv manually.
@@ -454,7 +487,7 @@ def _main():
     try:
         if args.command == "chew":
             try:
-                asyncio.run(_run_process(args))
+                asyncio.run(_resolve("_run_process")(args))
             except KeyboardInterrupt:
                 # Ctrl-C, or a SIGTERM/SIGHUP turned into one (which keeps its
                 # own exit status): one line, not asyncio's chained tracebacks.
@@ -488,7 +521,7 @@ def _main():
                 _print_error(str(e))
                 sys.exit(1)
         elif args.command == "doctor":
-            _run_doctor()
+            _resolve("_run_doctor")()
         elif args.command == "ref-model":
             from pathlib import Path
 
@@ -540,7 +573,7 @@ def _main():
                 if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
                     preset_parser = action.choices.get("preset")
                     break
-            _run_preset(args, parser=preset_parser)
+            _resolve("_run_preset")(args, parser=preset_parser)
         elif args.command == "config":
             # Pull the config subparser out of argparse's tree so ``bibr config``
             # (no subcommand) can render its help via the standard argparse path

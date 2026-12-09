@@ -167,30 +167,40 @@ class OnnxSectionClassifierModel:
                 key=lambda i: len(contexts[i].heading) + min(len(contexts[i].body), 1500),
             )
             ordered = [contexts[i] for i in order]
+        from contextlib import nullcontext
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
         results: list[SectionPrediction] = []
         for start in range(0, n, batch_step):
             chunk = ordered[start : start + batch_step]
-            # A GPU out-of-memory failure halves the chunk and finally runs a
-            # single header on the CPU, instead of failing the whole paper's
-            # headers over to the alias/LLM tier. A CPU session's failure is
-            # raised as before.
-            results.extend(
-                split_on_gpu_oom(
-                    chunk,
-                    lambda part: self._forward_chunk(part, max_length),
-                    label="Section classifier",
-                    run_on_cpu=(
-                        (
-                            lambda one: self._forward_chunk(
-                                one, max_length, session=self._session_on_cpu()
+            is_last = start + batch_step >= n
+            # Defer ORT arena shrinkage until the final chunk so multi-chunk
+            # inference does not tear down and reallocate the CPU/GPU arena on
+            # every micro-batch.
+            shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self.session)
+            with shrink_ctx:
+                # A GPU out-of-memory failure halves the chunk and finally runs a
+                # single header on the CPU, instead of failing the whole paper's
+                # headers over to the alias/LLM tier. A CPU session's failure is
+                # raised as before.
+                results.extend(
+                    split_on_gpu_oom(
+                        chunk,
+                        lambda part: self._forward_chunk(part, max_length),
+                        label="Section classifier",
+                        run_on_cpu=(
+                            (
+                                lambda one: self._forward_chunk(
+                                    one, max_length, session=self._session_on_cpu()
+                                )
                             )
-                        )
-                        if on_gpu
-                        else None
-                    ),
-                    on_gpu=on_gpu,
+                            if on_gpu
+                            else None
+                        ),
+                        on_gpu=on_gpu,
+                    )
                 )
-            )
         if order is None:
             return results
         restored: list[SectionPrediction] = [results[0]] * n

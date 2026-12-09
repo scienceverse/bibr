@@ -338,14 +338,14 @@ def _cell_text(lines: list[str]) -> str:
     return _dehyphenate_word_linewraps(_resolve_stx_marks("\n".join(lines))).replace("\n", " ")
 
 
-def build_table_html(chars: Sequence[Glyph], aspect: float | None = None) -> str | None:
-    """Plain HTML for the table the chars form, or None when they hold no text.
+def build_table_grid(
+    chars: Sequence[Glyph], aspect: float | None = None
+) -> tuple[str, list[list[str]]] | None:
+    """Plain HTML and 2D cell grid for the table the chars form, or None when empty.
 
-    *chars* are the region's chars in text-layer order, whitespace included,
-    in layout space. *aspect* is the rendered page's height over its width
-    (A4 when not given). Every row becomes a ``<tr>`` of ``<td>`` cells; no
-    row is promoted to a header, so the table parser decides that as it does
-    for OCR output.
+    Returning both the serialized HTML (kept verbatim for ``table[].html``) and
+    the cell grid lets ``parse_media`` construct the ``DataFrame`` directly
+    without round-tripping through an HTML parser.
     """
     visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
     if not visible:
@@ -364,6 +364,7 @@ def build_table_html(chars: Sequence[Glyph], aspect: float | None = None) -> str
     lines = _lines(_words(chars, height, width), height)
     bounds = _column_bounds(lines, width)
     out = ["<table>"]
+    grid: list[list[str]] = []
     for row_lines in _table_rows(lines, bounds, height):
         cells: list[list[str]] = [[] for _ in range(len(bounds) + 1)]
         for line in row_lines:
@@ -376,8 +377,23 @@ def build_table_html(chars: Sequence[Glyph], aspect: float | None = None) -> str
                     parts.setdefault(_column(word.x_centre, bounds), []).append(word.text)
             for column, words in parts.items():
                 cells[column].append(" ".join(words))
+        row_texts = [_cell_text(cell) if cell else "" for cell in cells]
+        grid.append(row_texts)
         out.append("<tr>")
-        out.extend(f"<td>{html.escape(_cell_text(cell)) if cell else ''}</td>" for cell in cells)
+        out.extend(f"<td>{html.escape(text)}</td>" for text in row_texts)
         out.append("</tr>")
     out.append("</table>")
-    return "".join(out)
+    return "".join(out), grid
+
+
+def build_table_html(chars: Sequence[Glyph], aspect: float | None = None) -> str | None:
+    """Plain HTML for the table the chars form, or None when they hold no text.
+
+    *chars* are the region's chars in text-layer order, whitespace included,
+    in layout space. *aspect* is the rendered page's height over its width
+    (A4 when not given). Every row becomes a ``<tr>`` of ``<td>`` cells; no
+    row is promoted to a header, so the table parser decides that as it does
+    for OCR output.
+    """
+    rebuilt = build_table_grid(chars, aspect=aspect)
+    return None if rebuilt is None else rebuilt[0]

@@ -165,26 +165,33 @@ class OnnxRefParser:
         slots.sort(key=lambda i: len(ref_texts[i]))
         on_gpu = getattr(self, "device", None) == "cuda"
         step = max(1, batch_size if on_gpu else min(batch_size, 8))
+        from contextlib import nullcontext
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
         truncated = 0
         for start in range(0, len(slots), step):
             chunk_slots = slots[start : start + step]
             texts = [strip_lone_surrogates(ref_texts[i]) for i in chunk_slots]
-            # A GPU out-of-memory failure halves the chunk and finally parses
-            # a single reference on the CPU: it used to fail the whole
-            # paper's reference extraction, which then shipped without its
-            # references (or, when it raised further up, failed the paper).
-            # A CPU session's failure is raised as before.
-            parsed = split_on_gpu_oom(
-                texts,
-                self._parse_chunk,
-                label="NER reference parser",
-                run_on_cpu=(
-                    (lambda one: self._parse_chunk(one, session=self._session_on_cpu()))
-                    if on_gpu
-                    else None
-                ),
-                on_gpu=on_gpu,
-            )
+            is_last = start + step >= len(slots)
+            shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self.session)
+            with shrink_ctx:
+                # A GPU out-of-memory failure halves the chunk and finally parses
+                # a single reference on the CPU: it used to fail the whole
+                # paper's reference extraction, which then shipped without its
+                # references (or, when it raised further up, failed the paper).
+                # A CPU session's failure is raised as before.
+                parsed = split_on_gpu_oom(
+                    texts,
+                    self._parse_chunk,
+                    label="NER reference parser",
+                    run_on_cpu=(
+                        (lambda one: self._parse_chunk(one, session=self._session_on_cpu()))
+                        if on_gpu
+                        else None
+                    ),
+                    on_gpu=on_gpu,
+                )
             for slot, (result, cut) in zip(chunk_slots, parsed, strict=True):
                 results[slot] = result
                 truncated += cut

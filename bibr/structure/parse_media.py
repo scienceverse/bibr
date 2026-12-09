@@ -206,7 +206,14 @@ class MediaHandlersMixin:
         )
         return caption_id
 
-    def _handle_table(self, content: str, page_number: int, bbox: list | None = None) -> None:
+    def _handle_table(
+        self,
+        content: str,
+        page_number: int,
+        bbox: list | None = None,
+        *,
+        preparsed_rows: list[list[str]] | None = None,
+    ) -> None:
         """Parse a table (HTML or markdown) into a PaperTable."""
         text = content.strip()
         if not text:
@@ -221,8 +228,20 @@ class MediaHandlersMixin:
         # ``Unnamed: 0_level_0`` / ``class="dataframe"`` noise. The DataFrame is
         # still used for the flattened ``contents`` grid.
         source_html: str | None = None
-        if text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
-            html_parser = resolved_html_parser(getattr(self, "_settings", None))
+        if preparsed_rows:
+            from bibr.structure.html_table import _frame as _table_frame
+
+            df = self._promote_unnamed_table_header(_table_frame([], preparsed_rows, []))
+            source_html = text if text.lstrip().startswith(("<table", "<TABLE")) else None
+        elif text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
+            settings = getattr(self, "_settings", None)
+            pipeline_opts = getattr(settings, "pipeline", None)
+            explicit_parser = (
+                "html_parser" in getattr(pipeline_opts, "model_fields_set", ())
+                if pipeline_opts is not None
+                else False
+            )
+            html_parser = resolved_html_parser(settings) if explicit_parser else "lxml"
             parse_kwargs = {"parser": html_parser} if html_parser != "html5lib" else {}
             df = self._parse_html_table(text, **parse_kwargs)
             source_html = text
@@ -2309,7 +2328,27 @@ class MediaHandlersMixin:
         )
 
     @staticmethod
-    def _parse_html_table(html: str, *, parser: HtmlParserName = "html5lib") -> pd.DataFrame | None:
+    def _promote_unnamed_table_header(df: pd.DataFrame | None) -> pd.DataFrame | None:
+        if df is None:
+            return None
+        # When OCR/rebuilt HTML lacks <th> tags, the columns are numbered
+        # (0, 1, 2, …). Promote the first data row to headers — even when it is
+        # the only row. A one-row region without <th> is usually a publisher
+        # label or masthead box ("Supplementary material"), not a data table,
+        # and downstream evidence (notably DOI source-identity) relies on it
+        # dropping rather than surviving as a one-row table — so a promotion
+        # that leaves zero rows is unparseable, not header-only.
+        if len(df) > 0 and all(isinstance(c, (int, float)) for c in df.columns):
+            df.columns = [str(v) for v in df.iloc[0]]
+            df = df.iloc[1:].reset_index(drop=True)
+            if len(df) == 0:
+                return None
+        return df
+
+    @classmethod
+    def _parse_html_table(
+        cls, html: str, *, parser: HtmlParserName = "html5lib"
+    ) -> pd.DataFrame | None:
         """Parse an HTML ``<table>`` string into a DataFrame.
 
         Handles the ``<tr>/<td>/<th>`` markup returned by the OCR engine with
@@ -2317,22 +2356,7 @@ class MediaHandlersMixin:
         the text as printed.  Returns ``None`` on any parse failure.
         """
         try:
-            df = html_table_frame(html, parser=parser)
-            if df is not None:
-                # When OCR HTML lacks <th> tags, the columns are numbered
-                # (0, 1, 2, …).  Promote the first data row to headers — even
-                # when it is the only row. A one-row region without <th> is
-                # usually a publisher label or masthead box ("Supplementary
-                # material"), not a data table, and downstream evidence
-                # (notably DOI source-identity) relies on it dropping rather
-                # than surviving as a one-row table — so a promotion that
-                # leaves zero rows is unparseable, not header-only.
-                if len(df) > 0 and all(isinstance(c, (int, float)) for c in df.columns):
-                    df.columns = [str(v) for v in df.iloc[0]]
-                    df = df.iloc[1:].reset_index(drop=True)
-                    if len(df) == 0:
-                        return None
-                return df
+            return cls._promote_unnamed_table_header(html_table_frame(html, parser=parser))
         except Exception:
             logger.debug("HTML table parse failed, falling back to markdown parser")
         return None
