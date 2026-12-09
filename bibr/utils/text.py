@@ -391,17 +391,18 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
     """
     links: list[TextLink] = []
     raw_ends: set[int] = set()
-    for match in URL_RE.finditer(text):
-        raw = match.group(0)
-        raw_ends.add(match.end())
-        cuts = [m.start() for m in _GLUED_URL_RE.finditer(raw) if m.start() > 0]
-        for lo, hi in zip([0, *cuts], [*cuts, len(raw)], strict=True):
-            # Trim trailing prose delimiters the regex over-captures (sentence
-            # punctuation, an unbalanced ')'); keeps balanced DOI parens.
-            url = clean_extracted_url(raw[lo:hi])
-            if url:
-                start = match.start() + lo
-                links.append(TextLink(start, start + len(url), url, None))
+    if "://" in text or ("." in text and ("w" in text or "W" in text) and "www." in text.lower()):
+        for match in URL_RE.finditer(text):
+            raw = match.group(0)
+            raw_ends.add(match.end())
+            cuts = [m.start() for m in _GLUED_URL_RE.finditer(raw) if m.start() > 0]
+            for lo, hi in zip([0, *cuts], [*cuts, len(raw)], strict=True):
+                # Trim trailing prose delimiters the regex over-captures (sentence
+                # punctuation, an unbalanced ')'); keeps balanced DOI parens.
+                url = clean_extracted_url(raw[lo:hi])
+                if url:
+                    start = match.start() + lo
+                    links.append(TextLink(start, start + len(url), url, None))
     if not bare:
         return links
 
@@ -409,32 +410,37 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
         return any(start < link.end and link.start < end for link in links)
 
     schemed = len(links)
-    for match in _SCHEMELESS_URL_RE.finditer(text):
-        start = match.start()
-        if not _is_linkable_host(match.group(1), match.group(2)):
-            continue
-        # Straight after a URL that a line wrap cut short ("https://www.exam-
-        # ple.com/data"), this is the rest of that URL and not a second link.
-        if start and text[start - 1].isspace() and start - 1 in raw_ends:
-            continue
-        printed = clean_extracted_url(match.group(0))
-        path = printed[len(match.group(1)) :]
-        if not any(ch.isalnum() for ch in path) or overlaps(start, start + len(printed)):
-            continue
-        links.append(TextLink(start, start + len(printed), "https://" + printed, printed))
+    has_dot_and_slash = "." in text and "/" in text
+    if has_dot_and_slash:
+        for match in _SCHEMELESS_URL_RE.finditer(text):
+            start = match.start()
+            if not _is_linkable_host(match.group(1), match.group(2)):
+                continue
+            # Straight after a URL that a line wrap cut short ("https://www.exam-
+            # ple.com/data"), this is the rest of that URL and not a second link.
+            if start and text[start - 1].isspace() and start - 1 in raw_ends:
+                continue
+            printed = clean_extracted_url(match.group(0))
+            path = printed[len(match.group(1)) :]
+            if not any(ch.isalnum() for ch in path) or overlaps(start, start + len(printed)):
+                continue
+            links.append(TextLink(start, start + len(printed), "https://" + printed, printed))
 
-    for match in _BARE_DOI_IN_TEXT_RE.finditer(text):
-        start = match.start(1)
-        funder = _FUNDER_DOI_RE.match(match.group(1))
-        if funder:
-            printed = funder.group(0)
-        else:
-            # No DOI ends on "/": one printed there separates it from what follows.
-            printed = clean_extracted_url(match.group(1).rstrip("/")).rstrip("/")
-        doi = normalize_doi(printed.translate(DOI_HYPHENS))
-        if doi is None or overlaps(start, start + len(printed)):
-            continue
-        links.append(TextLink(start, start + len(printed), "https://doi.org/" + doi, printed))
+        if "10." in text:
+            for match in _BARE_DOI_IN_TEXT_RE.finditer(text):
+                start = match.start(1)
+                funder = _FUNDER_DOI_RE.match(match.group(1))
+                if funder:
+                    printed = funder.group(0)
+                else:
+                    # No DOI ends on "/": one printed there separates it from what follows.
+                    printed = clean_extracted_url(match.group(1).rstrip("/")).rstrip("/")
+                doi = normalize_doi(printed.translate(DOI_HYPHENS))
+                if doi is None or overlaps(start, start + len(printed)):
+                    continue
+                links.append(
+                    TextLink(start, start + len(printed), "https://doi.org/" + doi, printed)
+                )
 
     if len(links) > schemed:
         links.sort(key=lambda link: link.start)

@@ -1263,20 +1263,30 @@ def fix_ocr_artifacts(
     """
     ref_shapes = reference is not False
     text = normalize_unicode(text)
-    text = _resolve_stx_marks(text)
+    if "\x02" in text:
+        text = _resolve_stx_marks(text)
     text = CONTROL_CHAR_RE.sub("", text)
-    for artifact, replacement in _OCR_ARTIFACT_MAP.items():
-        text = text.replace(artifact, replacement)
-    text = _bridge_url_linewraps(text)
-    text = _bridge_doi_url_crlf_wraps(text, ref_shapes, links)
-    # Wraps bridged above can bring a hyphen wrap into a URL that began on an earlier line.
-    text = _bridge_url_linewraps(text)
-    text = _bridge_doi_midword_wraps(text, ref_shapes)
-    text = _bridge_doi_dot_wraps(text, ref_shapes)
-    text = _bridge_doi_slash_space(text)
-    text = _bridge_doi_space_wraps(text)
-    text = _bridge_alphanumeric_linewraps(text)
-    return normalize_unicode(_dehyphenate_word_linewraps(text))
+    if not text.isascii():
+        for artifact, replacement in _OCR_ARTIFACT_MAP.items():
+            if artifact in text:
+                text = text.replace(artifact, replacement)
+    if "\n" in text or "\r" in text:
+        text = _bridge_url_linewraps(text)
+        text = _bridge_doi_url_crlf_wraps(text, ref_shapes, links)
+        # Wraps bridged above can bring a hyphen wrap into a URL that began on an earlier line.
+        text = _bridge_url_linewraps(text)
+        text = _bridge_doi_midword_wraps(text, ref_shapes)
+        text = _bridge_doi_dot_wraps(text, ref_shapes)
+        text = _bridge_doi_slash_space(text)
+        text = _bridge_doi_space_wraps(text)
+        text = _bridge_alphanumeric_linewraps(text)
+        dehyph = _dehyphenate_word_linewraps(text)
+        return normalize_unicode(dehyph) if dehyph != text else text
+    if "10." in text:
+        text = _bridge_doi_dot_wraps(text, ref_shapes)
+        text = _bridge_doi_slash_space(text)
+        text = _bridge_doi_space_wraps(text)
+    return text
 
 
 def strip_markdown_fences(text: str) -> str:

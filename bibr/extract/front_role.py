@@ -172,16 +172,33 @@ class FrontRoleClassifier:
         *,
         first_page_index: int = 0,
         regions: list[FrontRegion] | None = None,
+        scope_for_pipeline: bool = False,
     ) -> FrontRolePredictions:
-        """Score every text region; keys are ``(page_number, index)``."""
+        """Score text regions; keys are ``(page_number, index)``.
+
+        When *scope_for_pipeline* is ``True``, restricts scoring to regions the
+        pipeline actually consults: the first 5 pages (``front_matter.py``,
+        covering repository cover pages + multi-page front matter) plus
+        ``paragraph_title`` / ``doc_title`` headings on any page
+        (``ref_locator.py``). Skips 80–95% of regex + 3,509-tree GBM work on
+        multi-page papers while keeping every queried score bit-identical.
+        """
         if regions is None:
             regions = build_front_regions(pages, first_page_index=first_page_index)
-        feats = region_features(regions)
-        keep = [
-            (region, feat)
-            for region, feat in zip(regions, feats, strict=True)
-            if (region.label or "") not in NON_TEXT_LABELS
-        ]
+        if scope_for_pipeline:
+            title_labels = ("paragraph_title", "doc_title")
+            include_indices = {
+                i
+                for i, region in enumerate(regions)
+                if (region.label or "") not in NON_TEXT_LABELS
+                and ((region.page - first_page_index + 1) <= 5 or region.label in title_labels)
+            }
+        else:
+            include_indices = {
+                i for i, region in enumerate(regions) if (region.label or "") not in NON_TEXT_LABELS
+            }
+        feats = region_features(regions, include_indices=include_indices)
+        keep = [(regions[i], feats[i]) for i in range(len(regions)) if i in include_indices]
         scores = self._score_rows([feat for _, feat in keep])
         keyed = {
             (region.page - first_page_index + 1, region.index): score

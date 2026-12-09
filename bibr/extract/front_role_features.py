@@ -147,6 +147,9 @@ class FrontRegion:
         )
 
 
+_AND_RE = re.compile(r"\band\b|&", re.IGNORECASE)
+
+
 def _ratio(count: int, total: int) -> float:
     return count / total if total else 0.0
 
@@ -166,7 +169,7 @@ def _text_features(text: str) -> dict:
         "digit_ratio": _ratio(sum(c.isdigit() for c in text), len(text)),
         "comma_per_token": _ratio(text.count(","), len(tokens)),
         "n_semicolons": text.count(";"),
-        "n_ands": len(re.findall(r"\band\b|&", text, re.IGNORECASE)),
+        "n_ands": len(_AND_RE.findall(text)),
         "n_marks": len(_MARK.findall(text)),
         "ends_period": text.rstrip().endswith("."),
         "has_email": bool(_EMAIL.search(text)),
@@ -184,8 +187,16 @@ def _text_features(text: str) -> dict:
     }
 
 
-def region_features(regions: list[FrontRegion]) -> list[dict]:
-    """Feature dicts for one paper's front-matter regions, in reading order."""
+def region_features(
+    regions: list[FrontRegion], *, include_indices: set[int] | None = None
+) -> list[dict]:
+    """Feature dicts for one paper's front-matter regions, in reading order.
+
+    When *include_indices* is given, page-level context (``page_max_font``,
+    ``page_count``, ``pos``, ``prev``) is still computed over all *regions* for
+    exact parity, while expensive regex text features are computed only for
+    indices in *include_indices* (unselected slots get empty dicts).
+    """
 
     page_max_font: dict[int, float] = {}
     page_count: dict[int, int] = {}
@@ -197,10 +208,13 @@ def region_features(regions: list[FrontRegion]) -> list[dict]:
     seen: dict[int, int] = {}
     feats: list[dict] = []
     for i, r in enumerate(regions):
-        prev = regions[i - 1] if i > 0 else None
-        same_page = prev is not None and prev.page == r.page
         pos = seen.get(r.page, 0)
         seen[r.page] = pos + 1
+        if include_indices is not None and i not in include_indices:
+            feats.append({})
+            continue
+        prev = regions[i - 1] if i > 0 else None
+        same_page = prev is not None and prev.page == r.page
         font = float(r.font_size) if r.font_size else 0.0
         prev_font = float(prev.font_size) if (prev and prev.font_size) else 0.0
         max_font = page_max_font.get(r.page, 0.0)
