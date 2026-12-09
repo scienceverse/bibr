@@ -68,7 +68,11 @@ from bibr.structure.floats_normalize import (
     remap_caption_receipt,
 )
 from bibr.structure.footnote_buffer import FootnoteBuffer, printed_marker
-from bibr.structure.parse_headings import HeadingHandlersMixin
+from bibr.structure.parse_headings import (
+    _FRONT_ABSTRACT_HEADING_ALIASES,
+    HeadingHandlersMixin,
+    _hint_alias_key,
+)
 from bibr.structure.parse_media import MediaHandlersMixin
 from bibr.structure.parse_text import TextHandlersMixin
 from bibr.structure.text_repair import (
@@ -220,6 +224,30 @@ _MARGIN_FURNITURE_RE = re.compile(
     r"|keywords?:|journal of|proceedings of"
 )
 _MARGIN_FOOTNOTE_MARK_RE = re.compile(r"(?:\d{1,2}|[*\u2020\u2021\u00a7\u00b6])\s*(?=[A-Z\u201c])")
+
+# An author note printed inside the abstract's column (Springer's Adis
+# journals): it opens with an initialled name, "L. Amezcua" or
+# "A. A. Tahami Monfared (\u2709) \u00b7 Q. Zhang", and gives an address.
+_AUTHOR_NOTE_NAME = r"[A-Z]\.(?:\s?-?[A-Z]\.)*\s+[A-Z][\w'\u2019-]+(?:\s+[A-Z][\w'\u2019-]+){0,2}"
+_AUTHOR_NOTE_LEAD_RE = re.compile(rf"{_AUTHOR_NOTE_NAME}\b")
+_AUTHOR_NAME_ONLY_RE = re.compile(rf"{_AUTHOR_NOTE_NAME}")
+_AUTHOR_NOTE_EVIDENCE_RE = re.compile(
+    r"\u2709|\(&\)|e-?mail|@|\b(?:universit\w*|universida\w*|institut\w*|department|"
+    r"d[ée]partement|facult\w*|school|college|hospital|h[ôo]pital|cent(?:re|er)|centro|"
+    r"laborator\w*|clinic\w*|inc|ltd|llc|gmbh|corporation)\b",
+    re.IGNORECASE,
+)
+# A lettered heading ("A. Background", "B. Methods") is not a name.
+_LETTERED_HEADING_RE = re.compile(
+    r"[A-Z]\.\s+(?:background|introduction|objectives?|aims?|purpose|methods?|"
+    r"materials|design|setting|participants|results?|findings|discussion|conclusions?|"
+    r"interpretation|limitations|funding|keywords?)\b",
+    re.IGNORECASE,
+)
+# Springer prints its supplementary-material note in the same column.
+_SUPPLEMENT_NOTE_RE = re.compile(
+    r"supplementary information\b.{0,80}\bonline version\b", re.IGNORECASE
+)
 _MARGIN_WORD_RE = re.compile(r"[^\W\d_]{2,}")
 
 
@@ -506,6 +534,46 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
     def _first_page_number(self) -> int:
         """1-based page number of the first processed page."""
         return self._first_page_index + 1
+
+    def _is_abstract_author_note(self, label: str, content: str, page_number: int) -> bool:
+        """Is this region an author note printed inside the abstract's column?
+
+        Springer's Adis journals print each author's address, and a
+        supplementary-material note, in the same column as a structured
+        abstract, between its parts. PP-DocLayoutV3 boxes them as footnotes;
+        PP-DocLayoutV4 labels the addresses ``text`` and the bare names
+        ``paragraph_title``, so the addresses were read as abstract and a name
+        opened a section that took the rest of the abstract with it. Only
+        while the abstract is the current section, on its first two pages.
+        """
+        if label not in {"text", "paragraph_title"}:
+            return False
+        if page_number > self._first_page_number + 1:
+            return False
+        current = next(
+            (s for s in reversed(self.sections) if s.section_id == self._current_section_id),
+            None,
+        )
+        if current is None or current.level == 0:
+            return False
+        is_abstract = current.section_id == self._hint_section_lookup.get("abstract") or (
+            _hint_alias_key(current.header) in _FRONT_ABSTRACT_HEADING_ALIASES
+        )
+        if not is_abstract:
+            return False
+        text = " ".join(content.split())
+        if label == "paragraph_title":
+            return bool(_AUTHOR_NAME_ONLY_RE.fullmatch(text)) and not _LETTERED_HEADING_RE.match(
+                text
+            )
+        if _SUPPLEMENT_NOTE_RE.match(text):
+            return True
+        return (
+            len(text) <= 400
+            and bool(_AUTHOR_NOTE_LEAD_RE.match(text))
+            and not _LETTERED_HEADING_RE.match(text)
+            and bool(_AUTHOR_NOTE_EVIDENCE_RE.search(text))
+        )
 
     def _is_front_page(self, page_number: int) -> bool:
         """Is ``page_number`` the first page this parse actually saw?
@@ -1456,6 +1524,12 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
 
             if treatment == "abandon":
                 continue
+            if treatment in {"content", "heading"} and self._is_abstract_author_note(
+                effective_label, content, page_number
+            ):
+                # V3 boxes these notes as footnotes; V4 calls them text or a
+                # heading, which filed them into the abstract or split it.
+                treatment = "footnote"
 
             # Text read from the PDF text layer is not OCR output: the late
             # cleanup leaves its prose alone (``PaperSentence.from_ocr``).

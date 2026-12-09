@@ -114,6 +114,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     abstract paragraphs (an offline check of the rule). V3 is unchanged. The
     OCR cache key includes the setting.
 
+### Fixed — author notes and key-message boxes read as abstract
+
+- Springer's Adis journals print each author's address, and a
+  supplementary-material note, in the abstract's column between its parts.
+  PP-DocLayoutV3 boxes them as footnotes; PP-DocLayoutV4 labels the addresses
+  as text and the bare names ("L. Amezcua") as headings, so the addresses
+  were read as abstract and a name opened a section that took the rest of the
+  abstract with it. While the abstract is the current section, on its first
+  two pages, a name-led address (with an institution, an e-mail or a ✉ / (&)
+  mark), a bare initialled name and the supplementary-material note are now
+  footnotes, as with V3. A lettered heading ("A. Background") is not a name.
+- A point of a BMJ key-messages box ("What this study adds") that the layout
+  model labels abstract stays in the box's section instead of being appended
+  to the abstract.
+
 ### Fixed — an abstract cut short by the publisher sidebar printed beside it
 
 - PLOS and PeerJ print a sidebar (OPEN ACCESS, Citation, Editor, Received,

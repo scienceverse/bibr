@@ -107,6 +107,15 @@ _REFERENCE_ENTRY_SIGNAL_RE = re.compile(
     r"(?<!\d)(?:1[5-9]\d\d|20\d\d)(?!\d)|\bet al\b|\bdoi\b", re.IGNORECASE
 )
 _HINT_ALIAS_PUNCT_RE = re.compile(r"[^\w\s]")
+# The headings of a key-messages box printed beside the abstract (BMJ "What is
+# already known on this topic", "What this study adds"; "Key points").
+_KEY_MESSAGE_HEADING_RE = re.compile(
+    r"(?:what (?:is|was) already known|what (?:this|the) (?:study|paper|article) adds"
+    r"|how (?:this|the) study might affect|key (?:summary )?points|key messages|key findings"
+    r"|research in context|evidence before this study|added value of this study"
+    r"|implications of all the available evidence)\b",
+    re.IGNORECASE,
+)
 # A printed "Reference" heading names the reference list, but the singular is
 # no section alias: as a substring alias it would type "Reference group" or
 # "Frame of reference" as references.
@@ -693,6 +702,16 @@ class HeadingHandlersMixin:
         # Create an implicit section if we haven't already for this label group;
         # otherwise restore _current_section_id so subsequent regions stay in
         # the correct section (e.g. references spanning multiple pages).
+        if hint_name == "Abstract" and self._in_key_message_box():
+            # A key-messages box beside the abstract: PP-DocLayoutV4 labels a
+            # point in it abstract, and filing that under the abstract
+            # appended the box to it. It stays in the box's section.
+            text = content.strip()
+            if text:
+                self._handle_content(
+                    text, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
+                )
+            return
         if hint_name and hint_name in self._created_hint_sections:
             last_page = self._hint_section_last_page.get(hint_name.lower())
             if hint_name == "Abstract" and last_page is not None and page_number > last_page + 1:
@@ -793,6 +812,19 @@ class HeadingHandlersMixin:
                 self._handle_content(
                     text, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
                 )
+
+    def _in_key_message_box(self) -> bool:
+        """Is the current section a key-messages box (its printed heading)?"""
+        current = next(
+            (s for s in reversed(self.sections) if s.section_id == self._current_section_id),
+            None,
+        )
+        return (
+            current is not None
+            and current.level > 0
+            and not current.header_is_synthetic
+            and bool(_KEY_MESSAGE_HEADING_RE.match(" ".join(current.header.split())))
+        )
 
     def _printed_reference_heading_positions(self) -> list[int]:
         """Reading-order positions of the printed references headings.
