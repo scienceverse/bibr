@@ -33,20 +33,19 @@ from bibr.validation import (
 log = logging.getLogger(__name__)
 
 # NuExtract3 template-DSL type tokens occasionally echoed back as field values.
-# Import the canonical frozenset; duplicate defensively if the import breaks.
-try:
-    from bibr.schemas import _PLACEHOLDER_TOKENS as _SENTINEL_TOKENS
-except Exception:  # pragma: no cover - defensive fallback
-    _SENTINEL_TOKENS = frozenset(
-        {"verbatim-string", "string", "integer", "number", "boolean", "date-time", "date"}
-    )
+# Kept inline so importing validation does not pull bibr.schemas / numpy / config.
+_SENTINEL_TOKENS = frozenset(
+    {"verbatim-string", "string", "integer", "number", "boolean", "date-time", "date"}
+)
 
 _GENERIC_TITLES = frozenset({"phd dissertation", "dissertation", "untitled", "article", "thesis"})
 
 # Bare panel marker, e.g. "(a)" or "b)".
 _PANEL_RE = re.compile(r"^\(?[a-z]\)$")
-# Appendix-like headers: a single leading capital + separator, or "Appendix".
-_APPENDIX_LETTER_RE = re.compile(r"^([A-Z])[\s.:]")
+# Appendix-like headers: a single leading capital followed by punctuation (e.g.
+# "A. Extra Proofs", "B: Details"), excluding "I." (common Roman section I) and
+# bare "A " (English article, e.g. "A Brief History"), or the word "Appendix".
+_APPENDIX_LETTER_RE = re.compile(r"^[A-HJ-Z][.:]")
 _APPENDIX_WORD_RE = re.compile(r"^Appendix", re.IGNORECASE)
 
 # Statement anchors → the metadata field that should carry the parsed statement.
@@ -230,6 +229,10 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
     funding_ids = {f.get("funding_id") for f in _as_list(payload, "funding") if isinstance(f, dict)}
     figure_ids = {f.get("figure_id") for f in _as_list(payload, "figure") if isinstance(f, dict)}
     table_ids = {t.get("table_id") for t in _as_list(payload, "table") if isinstance(t, dict)}
+    contributor_ids = {
+        c.get("contributor_id") for c in _as_list(payload, "contributor") if isinstance(c, dict)
+    }
+    review_ids = {r.get("review_id") for r in _as_list(payload, "review") if isinstance(r, dict)}
     targets = {
         "bib": {b.get("bib_id") for b in _as_list(payload, "bib") if isinstance(b, dict)},
         "figure": figure_ids,
@@ -258,14 +261,26 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
         if sid is not None and sid not in section_ids:
             dangling += 1
     # Rows that point at their printed text: reference entries, captions,
-    # footnotes, links and expressions.
-    for key in ("bib", "figure", "table", "footnote", "url", "eq"):
+    # footnotes, supplementary-file captions, links and expressions.
+    for key in ("bib", "figure", "table", "footnote", "supplement", "url", "eq"):
         for row in _as_list(payload, key):
             if not isinstance(row, dict):
                 continue
             tid = row.get("text_id")
             if tid is not None and tid not in text_ids:
                 dangling += 1
+    for row in _as_list(payload, "review"):
+        if not isinstance(row, dict):
+            continue
+        cids = row.get("contributor_ids")
+        if isinstance(cids, list):
+            dangling += sum(1 for cid in cids if cid not in contributor_ids)
+    for row in _as_list(payload, "review_text"):
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("review_id")
+        if rid is not None and rid not in review_ids:
+            dangling += 1
     # A link printed in a table cell points at its table.
     for row in _as_list(payload, "url"):
         if isinstance(row, dict):
@@ -357,6 +372,11 @@ def _check_duplicate_pk(payload: dict) -> list[ValidationIssue]:
         ("figure", "figure_id"),
         ("table", "table_id"),
         ("footnote", "footnote_id"),
+        ("supplement", "supplement_id"),
+        ("subject", "subject_id"),
+        ("contributor", "contributor_id"),
+        ("review", "review_id"),
+        ("review_text", "review_text_id"),
         ("url", "url_id"),
         ("xref", "xref_id"),
         ("eq", "eq_id"),
@@ -783,6 +803,15 @@ def _check_ref_count_mismatch(payload: dict) -> list[ValidationIssue]:
 
 def _check_statement_orphan(payload: dict) -> list[ValidationIssue]:
     metadata = _as_dict(payload, "metadata")
+    # Skip joining/casefolding the full paper text when every tracked statement
+    # field is already populated.
+    missing_anchors = [
+        (anchor, field_name)
+        for anchor, field_name in _STATEMENT_ANCHORS
+        if not _text(metadata.get(field_name))
+    ]
+    if not missing_anchors:
+        return []
     corpus = " ".join(
         t.get("text", "")
         for t in _as_list(payload, "text")
@@ -790,11 +819,7 @@ def _check_statement_orphan(payload: dict) -> list[ValidationIssue]:
     ).casefold()
     if not corpus:
         return []
-    orphans = [
-        anchor
-        for anchor, field_name in _STATEMENT_ANCHORS
-        if anchor in corpus and not _text(metadata.get(field_name))
-    ]
+    orphans = [anchor for anchor, _field_name in missing_anchors if anchor in corpus]
     if orphans:
         return [
             ValidationIssue(
@@ -802,6 +827,55 @@ def _check_statement_orphan(payload: dict) -> list[ValidationIssue]:
                 IssueSeverity.WARNING,
                 f"statement anchor(s) present in text but metadata field empty: {', '.join(orphans)}",
                 count=len(orphans),
+            )
+        ]
+    return []
+
+
+_INLINE_TAG_CHECK_RE = re.compile(r"<[^>]*>")
+_ALLOWED_INLINE_TAG_RE = re.compile(r"^</?(?:i|b|sub|sup)>$")
+
+
+def _inline_formatting_valid(plain: str, formatted: str) -> bool:
+    """Verify schema 12.6 inline markup: only <i>/<b>/<sub>/<sup> tags and
+    stripping tags + unescaping recovers *plain* exactly."""
+    from bibr.utils.inline_markup import plain_text
+
+    for m in _INLINE_TAG_CHECK_RE.finditer(formatted):
+        if not _ALLOWED_INLINE_TAG_RE.match(m.group(0)):
+            return False
+    return plain_text(formatted) == plain
+
+
+def _check_inline_formatting(payload: dict) -> list[ValidationIssue]:
+    bad = 0
+    metadata = _as_dict(payload, "metadata")
+    for plain_key, fmt_key in (("title", "title_formatted"), ("abstract", "abstract_formatted")):
+        fmt = metadata.get(fmt_key)
+        plain = metadata.get(plain_key)
+        if isinstance(fmt, str) and (
+            not isinstance(plain, str) or not _inline_formatting_valid(plain, fmt)
+        ):
+            bad += 1
+    for row in _as_list(payload, "text"):
+        if not isinstance(row, dict):
+            continue
+        fmt = row.get("formatted")
+        plain = row.get("text")
+        if not isinstance(fmt, str):
+            continue
+        # Display formulas store raw LaTeX in formatted while text is "[equation]".
+        if plain == "[equation]":
+            continue
+        if not isinstance(plain, str) or not _inline_formatting_valid(plain, fmt):
+            bad += 1
+    if bad:
+        return [
+            ValidationIssue(
+                "VAL_INLINE_FORMATTING",
+                IssueSeverity.WARNING,
+                f"{bad} formatted field(s) violate the 12.6 inline HTML subset or do not match plain text",
+                count=bad,
             )
         ]
     return []
@@ -816,6 +890,7 @@ _CHECKS = (
     _check_duplicate_pk,
     _check_empty_eq,
     _check_url_malformed,
+    _check_inline_formatting,
     _check_title_generic,
     _check_unicode_canonical,
     _check_abstract_missing,

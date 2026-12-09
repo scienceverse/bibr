@@ -63,7 +63,9 @@ __all__ = [
     "chew_many",
 ]
 
-# Table-shaped top-level keys of the v12.0 export schema.
+# Table-shaped top-level keys of the v12.x export schema (including the
+# omittable schema 12.6 publisher-XML tables; missing tables resolve as empty
+# Records so consumers do not need to special-case their absence).
 _TABLE_KEYS = (
     "author",
     "affiliation",
@@ -76,6 +78,11 @@ _TABLE_KEYS = (
     "figure",
     "table",
     "footnote",
+    "supplement",
+    "subject",
+    "contributor",
+    "review",
+    "review_text",
     "eq",
     "metadata_match",
     "affiliation_match",
@@ -86,6 +93,10 @@ _TABLE_KEYS = (
 # Column names a Records repr lists before it counts the rest.
 _REPR_COLUMNS = 8
 
+# Optional metadata keys omitted when absent in schema 12.6 (resolve to None
+# instead of raising AttributeError when omitted from ``data["metadata"]``).
+_OPTIONAL_METADATA_KEYS = frozenset(("title_formatted", "abstract_formatted", "article_type"))
+
 # Friendly attribute → schema key.
 _ALIASES = {
     "references": "bib",
@@ -93,6 +104,10 @@ _ALIASES = {
     "affiliations": "affiliation",
     "sections": "section",
     "footnotes": "footnote",
+    "supplements": "supplement",
+    "subjects": "subject",
+    "contributors": "contributor",
+    "reviews": "review",
     "figures": "figure",
     "tables": "table",
     "urls": "url",
@@ -295,6 +310,8 @@ class Result:
             block = data.get(container) or {}
             if key in block:
                 return block[key]
+        if key in _OPTIONAL_METADATA_KEYS:
+            return None
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def __dir__(self) -> list[str]:
@@ -304,6 +321,7 @@ class Result:
             set(super().__dir__())
             | set(_TABLE_KEYS)
             | set(_ALIASES)
+            | _OPTIONAL_METADATA_KEYS
             | set(self._data)
             | set(metadata)
             | set(source)

@@ -244,16 +244,20 @@ def _processing_note_lines(data: dict) -> list[str]:
 
 
 def _print_report(console, data: dict, source: str) -> None:
+    from rich.markup import escape
+
     metadata = data.get("metadata")
     if not isinstance(metadata, dict):
         metadata = {}
 
-    console.print(f"[bold]bibr inspect[/bold] — {source}\n")
+    console.print(f"[bold]bibr inspect[/bold] — {escape(source)}\n")
 
-    console.print(f"Title: {_scalar(metadata, 'title')}")
-    console.print(f"Authors: {_authors_line(data)}")
-    console.print(f"DOI: {_scalar(metadata, 'doi')}")
-    console.print(f"Paper type: {_scalar(metadata, 'paper_type')}")
+    console.print(f"Title: {_scalar(metadata, 'title')}", markup=False)
+    console.print(f"Authors: {_authors_line(data)}", markup=False)
+    console.print(f"DOI: {_scalar(metadata, 'doi')}", markup=False)
+    console.print(f"Paper type: {_scalar(metadata, 'paper_type')}", markup=False)
+    if metadata.get("article_type"):
+        console.print(f"Article type: {_scalar(metadata, 'article_type')}", markup=False)
     console.print()
 
     console.print(f"Sections: {_count_or_dash(data, 'section')}")
@@ -264,12 +268,24 @@ def _print_report(console, data: dict, source: str) -> None:
         f"Footnotes: {_count_or_dash(data, 'footnote')}   "
         f"Equations: {_count_or_dash(data, 'eq')}"
     )
+    pub_counts = [
+        f"{label}: {len(rows)}"
+        for key, label in (
+            ("supplement", "Supplements"),
+            ("subject", "Subjects"),
+            ("contributor", "Contributors"),
+            ("review", "Reviews"),
+        )
+        if isinstance((rows := data.get(key)), list) and rows
+    ]
+    if pub_counts:
+        console.print("   ".join(pub_counts), markup=False)
     console.print()
 
     console.print("[bold]References[/bold]")
-    console.print(f"  Bibliography entries: {_count_or_dash(data, 'bib')}")
-    console.print(f"  In-text citations: {_citation_coverage(data)}")
-    console.print(f"  Enrichment: {_enrichment_state(data)}")
+    console.print(f"  Bibliography entries: {_count_or_dash(data, 'bib')}", markup=False)
+    console.print(f"  In-text citations: {_citation_coverage(data)}", markup=False)
+    console.print(f"  Enrichment: {_enrichment_state(data)}", markup=False)
     console.print()
 
     console.print("[bold]Validation[/bold]")
@@ -284,7 +300,7 @@ def _print_report(console, data: dict, source: str) -> None:
 
     console.print("[bold]LLM usage[/bold]")
     for line in _llm_usage_lines(data):
-        console.print(line)
+        console.print(line, markup=False)
 
 
 def run_inspect(json_file: str) -> int:

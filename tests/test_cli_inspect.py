@@ -458,3 +458,19 @@ def test_inspecting_a_directory_is_a_one_line_error(tmp_path, capsys):
     assert "is a directory; name one export" in captured.err
     assert "Traceback" not in captured.err
     assert len(captured.err.strip().splitlines()) == 1
+
+
+def test_inspect_escapes_rich_markup_in_title_and_path(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    bracket_dir = tmp_path / "study_[/bold]_dir"
+    bracket_dir.mkdir(parents=True)
+    path = _write_export(
+        bracket_dir,
+        metadata={"title": "Study of [/i] and [red] brackets"},
+    )
+    assert run_inspect(str(path)) == 0
+    captured = capsys.readouterr()
+    assert "Study of [/i] and [red] brackets" in captured.out
+    assert "study_[/bold]_dir" in captured.out
+    assert captured.err == ""

@@ -3,12 +3,12 @@
 # Runs as an independent HTTP server with OpenAI-compatible API on port 8080.
 # The pipeline communicates with it over HTTP.
 #
-# Pinned to v0.5.13.post1 by digest for reproducible builds and Gemma 4 (26B-A4B)
+# Pinned to v0.5.23 by digest for reproducible builds and Gemma 4 (26B-A4B)
 # support for the shared-GPU LLM. The prior floating :dev tag pulled builds that
 # device-side-assert during GLM-OCR warmup. NEXTN/MTP speculative decoding is
 # disabled in entrypoint-ocr.sh because it asserts on GLM-OCR across recent sglang
-# (both :dev and v0.5.13.post1: gather-index-out-of-bounds in the EAGLE V2 draft
-# path); plain decoding is stable. Re-enable once upstream fixes GLM-OCR + NEXTN.
+# (both :dev and pinned releases such as v0.5.23: gather-index-out-of-bounds in
+# the EAGLE V2 draft path); plain decoding is stable. Re-enable once upstream fixes GLM-OCR + NEXTN.
 # ---------------------------------------------------------------------------
 
 FROM lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f

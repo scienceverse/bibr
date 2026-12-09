@@ -22,8 +22,8 @@ fi
 
 # NOTE: NEXTN/MTP speculative decoding (--speculative-algorithm NEXTN ...) is
 # DISABLED. It worked on the old (~April 2026) sglang but device-side-asserts
-# during GLM-OCR warmup on recent sglang — both the floating :dev tag and the
-# pinned v0.5.13.post1 (gather-index-out-of-bounds in the EAGLE V2 draft path).
+# during GLM-OCR warmup on recent sglang — both the floating :dev tag and
+# pinned releases such as v0.5.23 (gather-index-out-of-bounds in the EAGLE V2 draft path).
 # Plain decoding is stable; re-enable once upstream fixes GLM-OCR + NEXTN.
 exec python -m sglang.launch_server \
     --model zai-org/GLM-OCR \

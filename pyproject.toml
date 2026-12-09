@@ -237,6 +237,8 @@ environments = [
 # oracle). dnspython>=2.9.2: CVE-2026-128089 / GHSA-vvf4-9x63-8xvv (excessive
 # memory and CPU use). virtualenv>=21.14.13: CVE-2026-115586 /
 # GHSA-cx6f-vjhg-g3cc (unescaped --prompt in Bash PS1 activator).
+# filelock>=4.3.0: fixes 30 lock-file advisories in 4.2.10-4.2.12
+# (CVE-2026-144333..144405, e.g. StrictSoftFileLock / SoftFileLock).
 # soupsieve>=4.0: CVE-2026-126190 (descendant-combinator selectors take
 # polynomial time on deeply nested markup). bibr selects `thead tr` and the like
 # in tables of uploaded HTML, so this is runtime exposure. soupsieve 4 needs
@@ -266,6 +268,7 @@ constraint-dependencies = [
     "click>=8.3.3",
     "cryptography>=50.0.0",
     "dnspython>=2.9.2",
+    "filelock>=4.3.0",
     "h2>=4.4.1",
     "idna>=3.15",
     "mcp>=2.2.0,<3",
