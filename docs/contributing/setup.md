@@ -13,8 +13,8 @@ cd bibr
 uv sync --locked --extra all --all-groups
 ```
 
-`--extra all` selects the cloud + ML superset (`batch`, `cache`, `demo`,
-`mcp`, `torch`). The hardware-specific serving extras (`local`, `vllm`,
+`--extra all` selects the cloud + ML superset (`anthropic`, `batch`, `cache`,
+`demo`, `google`, `mcp`, `serve`, `torch`). The hardware-specific serving extras (`local`, `vllm`,
 `local-mlx`, `gpu`) are opt-in; `--all-extras` also resolves if you want
 every one, subject to their platform markers. `local` is an Apple Silicon
 serving extra; it does not install a universal in-process OCR engine. The

@@ -46,8 +46,10 @@ result.extraction["ocr"]["backend"]    # "text-layer"
 with a validated v12 `PaperExport` model available as `result.model`.
 Table-shaped keys (`author`, `affiliation`, `funding`, `text`, `section`,
 `url`, `bib`, `xref`, `figure`, `table`, `footnote`, `eq`, `metadata_match`,
-`affiliation_match`, `funding_match`, `bib_match`) come back as `Records`, a
-`list` of row dicts with a `.df` convenience property for pandas. Its
+`affiliation_match`, `funding_match`, `bib_match`, plus the optional 12.6
+publisher-XML tables `supplement`, `subject`, `contributor`, `review`, and
+`review_text`, which default to empty `Records` when absent) come back as
+`Records`, a `list` of row dicts with a `.df` convenience property for pandas. Its
 `repr()` is one line (the row count and the column names), and Jupyter shows
 the rows as a table:
 
@@ -60,8 +62,10 @@ result.model.metadata.title  # typed Pydantic model access
 
 The friendly aliases are `references` (`bib`), `authors` (`author`),
 `affiliations` (`affiliation`), `sections` (`section`), `footnotes`
-(`footnote`), `figures` (`figure`), `tables` (`table`), `urls` (`url`) and
-`equations` (`eq`). `result.text` is the sentence table, one row per sentence
+(`footnote`), `figures` (`figure`), `tables` (`table`), `urls` (`url`),
+`equations` (`eq`), `supplements` (`supplement`), `subjects` (`subject`),
+`contributors` (`contributor`), `reviews` (`review`), and `review_texts`
+(`review_text`). `result.text` is the sentence table, one row per sentence
 of the body, not the paper as one string. `metadata` fields (`title`, `doi`,
 …), `source` fields (`file_name`, `sha256`, `input_format`), and remaining
 top-level keys (`paper_id`, `extraction`, …) resolve as attributes too.
@@ -453,7 +457,7 @@ The equivalent per-call configuration is:
 result = bibr.chew_file(
     "paper.pdf",
     ocr="paddle-http",
-    ocr_url="http://localhost:8080/v1",
+    ocr_url="http://localhost:8080",
     ocr_model="my-paddle-model",
     ocr_profile="paddle",
 )

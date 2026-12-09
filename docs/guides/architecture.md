@@ -195,7 +195,7 @@ Post-parse pipeline runs after structure parsing:
 - **Section classification** -- three-tier cascade maps headers to canonical IMRaD categories: alias lookup table, then a trained classifier model, then LLM fallback (`section_classifier.py`; see [Classifiers](classifiers.md))
 - **Study hierarchy** -- regex markers such as Study 1 and Experiment A establish separate section scopes before classification (`section_tree.py`)
 - **Metadata extraction** -- selected front-matter rows ground title, authors, abstract, and publication fields. JATS and HTML/ePub can supply preparsed metadata, avoiding the core metadata LLM call
-- **Paper classification** -- the default MiniLM multitask model predicts paper type and OECD domains from title/abstract; confidence gates and LLM fallback are described in [Classifiers](classifiers.md)
+- **Paper classification** -- the default v2 `jhu-clsp/mmBERT-small` hierarchical multitask model (`scienceverse/bibr-paper-classifier`) predicts paper type and OECD L1/L2 domains from structured document context (title, page-1 banner, journal, keywords, structure stats, section headings, abstract, and opening excerpt); confidence gates and LLM fallback are described in [Classifiers](classifiers.md)
 - **Reference extraction** -- segmentation (default `geom`, a local geometry model, cascading through region anchors -> LLM -> CRF when geometry is absent or unconfident, then checked against a segmentation of the section's printed lines that pools the geometry model's line votes with numbering, author/year onsets, hanging indent, layout boxes and DOI links, and replaces a fallback, under-yielding or clearly weaker result) locates each reference; parsing (default `ner`, a local encoder-CRF model, with `llm` for opt-in batched LLM parsing) extracts structured fields
 - **Citation linking** -- 3-tier hybrid approach: numeric bracket/superscript citations, author-year citations, then LLM fallback (`citation_linker.py`)
 - **Equation extraction** -- regex + LLM fallback for statistical reporting decomposition (`equation_extractor.py`)
@@ -439,7 +439,7 @@ Public multipart bodies never cross that process boundary. The request flow is:
 ```
 POST /papers/extract
   -> API admission + explicit multipart bounds
-     (one file, eight unique options at most 64 bytes each)
+     (one file, ten unique options at most 64 bytes each)
   -> one multipart spool (at most 1 MiB in memory)
   -> owner-only disk file (50 MiB file limit; 51 MiB body envelope)
   -> leased UUID/size/SHA-256/options descriptor

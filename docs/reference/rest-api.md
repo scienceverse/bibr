@@ -250,7 +250,7 @@ Configure caching:
 | Variable | Description | Default |
 |---|---|---|
 | `CACHE_ENABLED` | Enable response caching when Redis is configured | `true` |
-| `REDIS_URL` | Redis connection URL | auto-generated |
+| `REDIS_URL` | Redis connection URL | (none) |
 | `REDIS_PASSWORD` | Redis password | (none) |
 | `CACHE_VERSION` | Cache key prefix version | auto-computed from source hash |
 | `CACHE_TTL_SECONDS` | Cache TTL (`0` = no expiry) | `86400` (24h) |
@@ -282,7 +282,6 @@ do not count the original extraction's LLM tokens as new usage.
 | `429` | Upload admission or async-job active cap reached |
 | `500` | Unexpected internal error, or a model setting of the server that names a model that cannot be loaded or keeps raising (`error_code: model_override_failed`; the server log names the setting). No retry helps, and `bibr batch --serve-url` stops on it |
 | `502` | Upstream service failed (OCR server, LLM API); an LLM failure carries `error_code` `llm_timeout` or `llm_failed` |
-| `503` | `/ready` reports an unavailable dependency or required classifier artifact |
+| `503` | `/ready` reports an unavailable dependency, unready inference worker, or missing required classifier artifact; or the job store is unreachable (`JOBS_STORE=redis`, upload dropped and nothing queued — retry later) |
 | `504` | The request ran out of `PIPELINE_TIMEOUT`, counted from when the worker took it up: waiting for an in-flight slot or for an identical extraction counts too |
-| `503` | Job store unreachable (`JOBS_STORE=redis`): the upload was dropped and nothing queued — retry later |
 | `507` | Insufficient temporary storage for the disk-backed upload spool |

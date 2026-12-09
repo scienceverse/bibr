@@ -6,6 +6,116 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed — paper classifier v2 (multilingual hierarchical model)
+
+- `scienceverse/bibr-paper-classifier` is updated to v2 (`a1d0b7f2`), a
+  multilingual hierarchical multitask classifier on `jhu-clsp/mmBERT-small`
+  (512-token context, task-specific multi-layer attention pooling, L1-conditioned
+  L2 head, and a 272 MB row-wise INT8-embedding ONNX bundle). It predicts all
+  8 canonical paper types (including `corrigendum`, `erratum`, and `retraction`),
+  all 6 OECD L1 domains, and all 36 L2 subdomains from structured document
+  context (`doc_context_v2`: title, page-1 article-type banner, journal,
+  keywords, bucketed document structure stats, section headings, abstract, and
+  opening body excerpt when the abstract is absent or short), while keeping
+  legacy `title_abstract_v1` bundles supported.
+- Added `ML_PAPER_CLASSIFIER_L1_MIN_CONFIDENCE` (default `0.0`) to optionally
+  gate OECD L1/L2 predictions below a minimum confidence threshold, and pinned
+  `Dockerfile.serve` to the v2 revision (with offline `mmBERT-small` /
+  `MiniLM` encoder configs and the 6 remaining default runtime models baked
+  into the image).
+
+### Changed — performance, schema 12.6 consumers, and dependencies
+
+- **Performance & memory:**
+  - Deduplicated and content-hash cached the 34.4 MB `mmBERT` `tokenizer.json`
+    shared by `paper_classifier_v2` and `ner_parser_v7` (saving ~1.3–1.65 s per
+    CLI run and ~150–250 MB RSS in `bibr serve` / `bibr batch`).
+  - Added `select=` field projection, HTTP/2, explicit connection limits, and
+    per-key singleflight coalescing to `CrossrefClient.prefetch_works_by_doi()`
+    (10–30× smaller bulk payloads and cache entries), plus HTTP/2 and limits on
+    `RorClient`.
+  - Shared `page_cache["char_styles"]` between PDF text-layer passes, skipped
+    char-style extraction on invisible scanner OCR layers, cached per-object
+    font metadata, pruned script-offset scans around font-size changes, and
+    switched `styled_text_in_box` to `_IndexedRecords._get_line_runs()`.
+  - Made `pandas`/`pyarrow`/`numpy` lazy on `bibr.export` / `Result`, lazy-loaded
+    `bibr.__version__` and `wordfreq`, cached `read_dotenv()` by file stat,
+    and switched Parquet `_Table` assembly to columnar `pa.Table.from_pydict`
+    (`import bibr` dropped to ~18 ms; warm fast-mode extraction on the sample
+    paper dropped from ~18.4 s to ~7.0 s).
+  - Length-sorted batches before `ServePipeline`'s `GpuBatcher`, added small
+    length-sorted CPU micro-batches for section classifier / NER / statement
+    tagger ONNX sessions, set `inter_op_num_threads=1` on CPU ORT sessions,
+    skipped synchronous segmenter warmup on local CPU runs, overlapped
+    `doc_layer` / `front_role` / `front_tagger` behind `segment_batch` in
+    `ParseSegmentStage`, added local-window alignment and ASCII fast-paths in
+    `StyleAligner` / `inline_markup`, and added a `str.find()` literal
+    fast-path and match memoization in `SpanLocator`.
+- **Schema 12.6 consumers:** Wired the 5 optional publisher-XML tables
+  (`supplement`, `subject`, `contributor`, `review`, `review_text`) and optional
+  metadata fields (`title_formatted`, `abstract_formatted`, `article_type`)
+  across `bibr.Result`, `write_tables()` / `bibr tables`, `export/validation.py`
+  (including PK/FK checks and `VAL_INLINE_FORMATTING` tag/plain-text validation),
+  `bibr inspect`, and MCP `_text_row` (`formatted`).
+- **Dependencies:** Added `filelock>=4.3.0` constraint (resolving 30 CVEs),
+  bumped safe non-major dependencies in `uv.lock`, and renewed the upstream
+  `vllm` / `setuptools<81.0.0` vulnerability exceptions in
+  `ci/vulnerability-exceptions.toml`.
+
+### Fixed
+
+- **Serve, batch, CLI & CI:** Checked `server.worker.ready` in `/ready`,
+  stopped latching transient Redis init errors off forever, and closed readiness
+  clients on lifespan shutdown; prevented `InferenceWorker.start()` from leaking
+  an orphaned worker process when `stop()` races with a restart; reaped expired
+  owner leases in `RedisJobStore.get()` so `bibr batch --serve-url` no longer
+  hangs on a crashed replica; fast-rejected oversized `Content-Length` headers
+  in `BodySizeLimit` and retrieved detached dispatch task exceptions; locked
+  `_SessionStores` weakref cleanup and exposed `ref_seg` in remote MCP;
+  tightened `_keyless_host()` against userinfo/path smuggling; escaped Rich
+  markup in `bibr inspect` and `bibr batch`; preserved `model_fields_set` in
+  `setup_wizard._reload_settings_in_place()` and demo preset restore; added
+  model-override validation, `REF_GEOM_TAGGER_MODEL_ID`, `"cached (...)"`
+  status matching, and `_hf_cache_root()` forwarding in `--dry-run`; preserved
+  already-completed outcomes in `RemoteExecutor._drain()`; respected
+  `CUDA_VISIBLE_DEVICES` in `_nvidia_vram_gb()`; caught `OSError` cleanly in
+  `bibr tables`; ported runner disk cleanup and Trivy `timeout: 20m` to
+  `.github/workflows/docker.yml`.
+- **Classifier v2 & inline formatting:** Fixed `RegionSummary.content` banner
+  lookup, banner false positives on IMRaD headings, synthetic float/footnote
+  pollution in `Headings:` / `Excerpt:`, inflated PDF `n_refs`, non-positive/NaN
+  temperature guards, `oecd_confidence` clearing on L1 gate, and v2 ONNX export
+  manifest parity; preserved digit-led scientific notation (`$10^{-3}$`,
+  `$2^n$`) in OCR markup and text consolidation; matched `plain_text(styled)` in
+  `PDFParser._styled_for_text`; improved `title_formatted` / `abstract_formatted`
+  fallbacks across PDF/HTML/DOCX; fixed `StyleAligner` cursor-respecting window
+  alignment and soft-hyphen tag splitting; narrowed `_ITALIC_NAME_RE` and
+  preserved XML comment/PI `.tail` text.
+- **Extraction, native parsers & providers:** Stopped splitting `"Experiments"`
+  headings into `"Experiment s"`; enabled non-ASCII surname initials and
+  pre-1900 narrative citations; fixed `RefLocator` Fallback 2 swallowing
+  Fallbacks 3–5; prioritized proceedings/preprint/thesis/report/chapter in
+  `_infer_bibtype`; hardened `normalize_doi` (`doi: `, `urn:doi:`, Unicode
+  hyphens, balanced `)`), ORCID/email harvesters (left-of-name icons,
+  checksum-invalid overwrite, mid-line `pg` false positives, French prose after
+  ccTLD), CRediT shared-surname/diacritic author matching, and lone-surrogate
+  guards in ONNX taggers; fixed JATS `colspan`+`rowspan`, graphical abstract
+  precedence, `<corresp>` emails, structured `<string-name>`, and case-insensitive
+  `ORCID`/`DOI` attrs; deduplicated HTML meta families, rejected non-DOI
+  `dc.identifier`, fixed HTML comment anchor offsets, and filtered internal /
+  `mailto:` links in HTML and DOCX (`<w:noBreakHyphen/>` preserved); omitted
+  `temperature` for real OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5*`);
+  clamped `thinking_budget` for `gemini-2.5-pro`/`gemini-3-pro`/`gemini-3.1-pro`;
+  updated `LLM_BATCH_MODEL` default to `claude-haiku-5-5` with `LLM_API_KEY`
+  fallback and nested `ErrorResponse` unpacking; handled Crossref consortium
+  `"name"` and `"given": null` authors; stopped retrying non-retryable LLM
+  errors; dropped hallucinated out-of-range/empty LLM equations; propagated
+  `CancelledError` across `gather(..., return_exceptions=True)`; fixed
+  `VAL_APPENDIX_NESTING` false positives on `"I. Introduction"` / `"A Brief
+  History"`, `Table S1` & Roman-numeral validation in `caption_matcher`,
+  semicolon/abbreviation keyword splitting, and length-mismatched digit elision
+  in `_printed_last_page`.
+
 ### Added — inline formatting in the export, schema 12.6 (additive)
 
 - Italics, bold, subscripts and superscripts are kept. A `text[]` row that has

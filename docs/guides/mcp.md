@@ -243,8 +243,8 @@ Three differences from the stdio server:
 - **`chew_paper` takes an upload, not a path** — `filename` plus base64
   `content_base64`, because client paths don't exist on the server (and the
   server never reads its own filesystem for clients). Per-call options match
-  `POST /papers/extract`: `start_page`/`end_page`, `refs`, `consolidate`,
-  and `crossref` (`true`/`false`; omit to follow the server's
+  `POST /papers/extract`: `start_page`/`end_page`, `refs`, `ref_seg`,
+  `consolidate`, `mode`, and `crossref` (`true`/`false`; omit to follow the server's
   `CROSSREF_ENRICH`, which is off by default).
   Both MCP and REST use zero-based, inclusive page indices (`0` is the first page).
   `chew_url` avoids the upload entirely: the server downloads a public
