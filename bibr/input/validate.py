@@ -167,7 +167,7 @@ _DOCX_MAX_COMPRESSION_RATIO = 100
 
 
 def _check_html_corruption(
-    file_content: bytes, *, html_parser: str = "html5lib"
+    file_content: bytes, *, html_parser: str = "lxml"
 ) -> tuple[bool, object | None]:
     """Check HTML content and return a reusable parsed DOM when valid."""
     try:
@@ -390,7 +390,7 @@ def validate_input_file(
     file_content: bytes,
     file_hash: str | None = None,
     *,
-    html_parser: str = "html5lib",
+    html_parser: str = "lxml",
 ) -> InputFile:
     """Validate an input file and return a fully populated InputFile.
 

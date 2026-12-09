@@ -2430,10 +2430,10 @@ class PipelineOptions(_BibrSettings):
         "model title (multilingual front matter). Experimental; validate on representative inputs.",
     )
     html_parser: Literal["html5lib", "lxml"] = Field(
-        "html5lib",
+        "lxml",
         description="HTML parser backend for native HTML/ePub documents and OCR HTML tables: "
-        '"html5lib" (default, spec-compliant HTML5 parser) or "lxml" (faster C libxml2 parser; '
-        "~2x faster on HTML articles and ~20x faster on OCR HTML tables).",
+        '"lxml" (default, fast C libxml2 parser; ~5-20x faster than html5lib) or "html5lib" '
+        "(pure-Python spec-compliant HTML5 parser).",
     )
     # There is deliberately no workers-per-device setting: bibr serve pins one
     # inference worker (see bibr/serve/app.py). Concurrency comes from the

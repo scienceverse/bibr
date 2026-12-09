@@ -120,19 +120,30 @@ class CrossrefEnricher:
         )
         enrich_started_at = time.monotonic()
 
-        async def _identity() -> EnrichmentReport | None:
+        async def _identity(
+            shared_resolver=None, shared_healthy: bool | None = None
+        ) -> EnrichmentReport | None:
             if not meta.doi:
                 return None
-            report = await enrich_paper_identity(meta, settings=self._settings)
+            id_kwargs: dict = {"settings": self._settings}
+            if shared_resolver is not None:
+                id_kwargs["resolver_client"] = shared_resolver
+                id_kwargs["resolver_healthy"] = shared_healthy
+            try:
+                report = await enrich_paper_identity(meta, **id_kwargs)
+            except TypeError:
+                report = await enrich_paper_identity(meta, settings=self._settings)
             return report if isinstance(report, EnrichmentReport) else EnrichmentReport(attempted=1)
 
-        async def _references() -> EnrichmentReport | None:
+        async def _references(resolved_prefetch=None) -> EnrichmentReport | None:
             if not meta.references:
                 if prefetch_handle is not None:
                     await prefetch_handle.discard()
                 return None
             kwargs: dict = {"settings": self._settings}
-            if prefetch_handle is not None:
+            if resolved_prefetch is not None:
+                kwargs["prefetch"] = resolved_prefetch
+            elif prefetch_handle is not None:
                 # Inside the timeout budget: a timed-out wait cancels the
                 # prefetch along with the rest of the enrichment.
                 prefetch = await self._await_prefetch(fs, prefetch_handle, enrich_started_at)
@@ -157,12 +168,32 @@ class CrossrefEnricher:
             )
 
         async def _run() -> list[EnrichmentReport]:
+            # When the background prefetch already opened & health-checked a
+            # ResolverClient (and finished or is ready), share it with
+            # ``enrich_paper_identity`` to avoid a duplicate client + RTT.
+            prefetched = None
+            shared_resolver = None
+            shared_healthy = None
+            if (
+                meta.doi
+                and meta.references
+                and prefetch_handle is not None
+                and getattr(prefetch_handle, "done", lambda: False)()
+            ):
+                prefetched = await self._await_prefetch(fs, prefetch_handle, enrich_started_at)
+                if prefetched is not None and prefetched.resolver_client is not None:
+                    shared_resolver = prefetched.resolver_client
+                    shared_healthy = prefetched.resolver_healthy
             # The self-DOI lookup writes only ``meta.match`` and the reference
             # fan-out only each ``ref.match``; they share nothing but the
             # Crossref rate limiter, so the paper's own lookup no longer delays
             # the references by a round-trip. Both finish before a failure is
             # raised, so neither is left running unowned; a timeout cancels both.
-            results = await asyncio.gather(_identity(), _references(), return_exceptions=True)
+            results = await asyncio.gather(
+                _identity(shared_resolver, shared_healthy),
+                _references(prefetched),
+                return_exceptions=True,
+            )
             for result in results:
                 if isinstance(result, BaseException):
                     raise result

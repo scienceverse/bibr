@@ -1734,6 +1734,7 @@ async def post_parse(
     usage_key = new_usage_context_key(file_hash)
     terminal_processing_error: ProcessingError | None = None
     stmt_task: asyncio.Task | None = None
+    cite_task: asyncio.Task | None = None
     with usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
@@ -1775,18 +1776,31 @@ async def post_parse(
                 on_references_ready=on_references_ready,
                 memory_mode=memory_mode,
             )
-            # Start the statement tagger's CPU ONNX forward pass now, so it
-            # overlaps the printed-citation read, the title decision and the
-            # integrity rules below. Not earlier: content_blocks(contents)
-            # skips REFERENCES sections, and reference extraction retypes
-            # sections to and from REFERENCES (RefLocator), so a snapshot taken
-            # while it runs depends on thread timing. From here to the await
-            # below nothing changes a section's type or a sentence's text.
+            # Start the statement tagger's CPU ONNX forward pass and inline
+            # citation linking now, so both overlap the printed-citation read,
+            # the title decision and the integrity rules below. Not earlier:
+            # content_blocks(contents) skips REFERENCES sections, and reference
+            # extraction retypes sections to and from REFERENCES (RefLocator),
+            # so a snapshot taken while it runs depends on thread timing.
+            # ``cite_task`` is awaited before ``apply_statement_tagger`` because
+            # the tagger can retype or split sections.
+            cite_issues: list[ValidationIssue] = []
             if effective_settings.ml.statement_tagger_model_id and not no_llm:
                 from bibr.statement_tagger.pipeline import predict_statement_tags
 
                 stmt_task = asyncio.create_task(
                     asyncio.to_thread(predict_statement_tags, contents, effective_settings)
+                )
+            if not no_llm:
+                cite_task = asyncio.create_task(
+                    _link_citations(
+                        contents,
+                        paper_metadata,
+                        file_hash,
+                        llm_client,
+                        rule_tier3=effective_settings.CITATION_RULE_TIER3,
+                        validation_issue_sink=cite_issues,
+                    )
                 )
             # The paper's own printed citation, parsed now with the reference
             # parser that just parsed its reference list (it may be unloaded
@@ -1887,6 +1901,12 @@ async def post_parse(
                     (author.given, author.family) for author in paper_metadata.authors
                 ),
             )
+            # Citation linking must finish before ``apply_statement_tagger`` can
+            # mutate ``contents.sections`` and before late text cleaning strips
+            # superscript markers.
+            if cite_task is not None:
+                await cite_task
+                cite_task = None
             if stmt_task is not None:
                 # The statement tagger: its statements join the resolution
                 # (bibr/statement_tagger/pipeline.py). Null, nothing loads; a
@@ -1906,18 +1926,8 @@ async def post_parse(
                         precomputed=precomputed,
                     )
 
-            # Citation linking must see the raw superscript/LaTeX patterns.
-            # Structured integrity is intentionally sequenced later because it
-            # must render selected IDs after final text cleaning.
-            if not no_llm:
-                await _link_citations(
-                    contents,
-                    paper_metadata,
-                    file_hash,
-                    llm_client,
-                    rule_tier3=effective_settings.CITATION_RULE_TIER3,
-                    validation_issue_sink=metadata_issues,
-                )
+            if cite_issues:
+                metadata_issues.extend(cite_issues)
 
             # The abstract and keywords are decided here (extracted values,
             # section and doc-info fallbacks) — the export layer serializes
@@ -1990,10 +2000,12 @@ async def post_parse(
             terminal_processing_error = exc
             raise
         finally:
-            if stmt_task is not None and not stmt_task.done():
-                stmt_task.cancel()
+            pending = [t for t in (stmt_task, cite_task) if t is not None and not t.done()]
+            for t in pending:
+                t.cancel()
+            if pending:
                 try:
-                    await asyncio.gather(stmt_task, return_exceptions=True)
+                    await asyncio.gather(*pending, return_exceptions=True)
                 except asyncio.CancelledError:
                     pass
             # Post-parse failed (or was cancelled) after the reference task

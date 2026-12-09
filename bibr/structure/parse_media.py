@@ -229,20 +229,23 @@ class MediaHandlersMixin:
         # still used for the flattened ``contents`` grid.
         source_html: str | None = None
         if preparsed_rows:
-            from bibr.structure.html_table import _frame as _table_frame
-
-            df = self._promote_unnamed_table_header(_table_frame([], preparsed_rows, []))
+            # Build the header-promoted DataFrame directly in one shot (mirrors
+            # ``_promote_unnamed_table_header(_table_frame([], preparsed_rows, []))``:
+            # a 1-row region without <th> drops rather than becoming header-only).
+            width = max((len(row) for row in preparsed_rows), default=0)
+            if len(preparsed_rows) < 2 or width == 0:
+                df = None
+            else:
+                padded = [
+                    row if len(row) == width else row + [""] * (width - len(row))
+                    for row in preparsed_rows
+                ]
+                df = pd.DataFrame(padded[1:], columns=[str(v) for v in padded[0]], dtype=str)
             source_html = text if text.lstrip().startswith(("<table", "<TABLE")) else None
         elif text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
             settings = getattr(self, "_settings", None)
-            pipeline_opts = getattr(settings, "pipeline", None)
-            explicit_parser = (
-                "html_parser" in getattr(pipeline_opts, "model_fields_set", ())
-                if pipeline_opts is not None
-                else False
-            )
-            html_parser = resolved_html_parser(settings) if explicit_parser else "lxml"
-            parse_kwargs = {"parser": html_parser} if html_parser != "html5lib" else {}
+            html_parser = resolved_html_parser(settings)
+            parse_kwargs = {"parser": html_parser} if html_parser != "lxml" else {}
             df = self._parse_html_table(text, **parse_kwargs)
             source_html = text
             if df is None or len(df.columns) == 0:
@@ -2347,7 +2350,7 @@ class MediaHandlersMixin:
 
     @classmethod
     def _parse_html_table(
-        cls, html: str, *, parser: HtmlParserName = "html5lib"
+        cls, html: str, *, parser: HtmlParserName = "lxml"
     ) -> pd.DataFrame | None:
         """Parse an HTML ``<table>`` string into a DataFrame.
 
