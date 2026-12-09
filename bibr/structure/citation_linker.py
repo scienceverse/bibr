@@ -901,6 +901,7 @@ def strip_citation_superscripts(
     sentences,
     sections,
     receipt: CitationLinkingReceipt | None = None,
+    xrefs: list | None = None,
 ) -> CitationLinkingReceipt | None:
     """Remove superscript citation markers from body text in-place.
 
@@ -949,6 +950,12 @@ def strip_citation_superscripts(
             )
     if not removed_by_text:
         return receipt
+    if xrefs:
+        for xref in xrefs:
+            if xref.text_id in removed_by_text and xref.start is not None and xref.end is not None:
+                removed, removed_before = removed_by_text[xref.text_id]
+                xref.start = _offset_after_removal(xref.start, removed, removed_before)
+                xref.end = _offset_after_removal(xref.end, removed, removed_before)
     candidates = []
     for candidate in receipt.candidates:
         if candidate.text_id in removed_by_text:
@@ -1016,6 +1023,47 @@ def reanchor_citation_receipt(
                 candidates[index] = replace(candidates[index], start=start, end=end)
                 moved = True
     return replace(receipt, candidates=tuple(candidates)) if moved else receipt
+
+
+def reanchor_xrefs(xrefs: list, texts: dict[int, str]) -> None:
+    """Move ``PaperXref`` start/end offsets in-place onto cleaned *texts*.
+
+    Mirrors :func:`reanchor_citation_receipt` for ``contents.xrefs`` so spans
+    survive ``finalize_text()`` without falling back to a naive sentence-wide
+    substring search (which can misplace a flattened superscript ``"1"`` onto
+    ``"12 mice"``).
+    """
+    by_text: dict[int, list] = {}
+    for xref in xrefs:
+        if xref.start is None or xref.end is None:
+            continue
+        if xref.start == xref.end:
+            continue  # deliberately stripped marker — keep empty span
+        by_text.setdefault(xref.text_id, []).append(xref)
+    for text_id, group in by_text.items():
+        text = texts.get(text_id)
+        if text is None:
+            continue
+        group.sort(key=lambda x: (x.start, x.end))
+        pseudo = [
+            CitationCandidate(
+                text_id=text_id,
+                start=x.start,
+                end=x.end,
+                raw=x.contents or "",
+                style=x.tier or "numeric",
+                bib_ids=(),
+                evidence=(),
+                confidence=1.0,
+                accepted=True,
+                rejection_reasons=(),
+            )
+            for x in group
+        ]
+        spans = _reanchored_spans(text, pseudo)
+        for xref, (start, end) in zip(group, spans, strict=True):
+            xref.start = start
+            xref.end = end
 
 
 def _reanchored_spans(text: str, candidates: list[CitationCandidate]) -> list[tuple[int, int]]:

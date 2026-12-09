@@ -75,17 +75,17 @@ def _caesar(line: str, shift: int = 3) -> str:
 def _sample_paper_layout() -> list[list[dict]]:
     return [
         [
-            _region("doc_title", [170, 70, 830, 118]),
-            _region("text", [370, 128, 630, 148]),
-            _region("paragraph_title", [98, 185, 185, 200]),
-            _region("abstract", [98, 206, 902, 316]),
-            _region("figure_title", [98, 573, 450, 590]),
-            _region("table", [240, 595, 815, 698], task="table"),
-            _region("image", [100, 700, 200, 710], task="skip"),
+            _region("doc_title", [170, 70, 830, 124]),
+            _region("text", [370, 132, 630, 152]),
+            _region("paragraph_title", [98, 202, 185, 220]),
+            _region("abstract", [98, 222, 902, 315]),
+            _region("figure_title", [98, 595, 450, 612]),
+            _region("table", [240, 616, 815, 725], task="table"),
+            _region("image", [100, 730, 200, 740], task="skip"),
         ],
         [
-            _region("paragraph_title", [98, 118, 210, 133]),
-            _region("reference", [98, 140, 902, 455]),
+            _region("paragraph_title", [98, 214, 210, 232]),
+            _region("reference", [98, 234, 902, 560]),
         ],
     ]
 

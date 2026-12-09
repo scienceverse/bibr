@@ -37,29 +37,37 @@ AFFILIATION = "Department of Synthetic Studies, Institute for Fictional Research
 
 ABSTRACT = (
     "We introduce the Coefficient of Rodential Efficiency (CRE), a fully synthetic "
-    "benchmark statistic invented for software-testing purposes. Using a simulated "
-    "sample of burrowing-agent trajectories, we compute CRE across four experimental "
-    "groups and compare it to a null baseline. CRE separates the groups with a "
-    "reported effect size of d = 0.82. No real animals, participants, or data were "
-    "involved: every figure in this document is fabricated to exercise a document "
-    "processing pipeline. We conclude that the synthetic benchmark behaves as designed."
+    "benchmark statistic invented for software-testing purposes. Using simulated "
+    "burrowing-agent trajectories across four experimental groups, CRE separates the "
+    "groups with a reported effect size of d = 0.82. No real animals, participants, "
+    "or data were involved: every figure in this document is fabricated to exercise "
+    "a document-processing pipeline."
 )
 
 INTRO_PARAGRAPHS = [
     "Benchmark documents are useful for exercising a text-extraction pipeline end to "
-    "end without depending on copyrighted material. This paper is one such document: "
-    "a compact, invented paper with a title, two invented authors, an abstract, a "
-    "methods section containing one table, a results section, a discussion section, "
-    "and a bibliography of ten invented references.",
+    "end without depending on copyrighted material [1, 2]. Earlier work established "
+    "that compact, self-contained placeholder papers reliably test layout detection, "
+    "reading-order reconstruction, and reference parsing across software releases [3, 7]. "
+    "This paper is one such document: a compact, invented paper with a title, two "
+    "invented authors, an abstract, a methods section containing one table, a results "
+    "section, a discussion section, and a bibliography of ten invented references.",
     "None of the content below describes a real study. The Coefficient of Rodential "
     "Efficiency (CRE) is a placeholder statistic chosen only so that the document "
-    "reads like a scientific paper to layout and text-extraction software.",
+    "reads like a scientific paper to layout and text-extraction software [4, 5]. "
+    "Following standard naming conventions for synthetic authorship and deterministic "
+    "PDF fixtures [8, 9], every number, identifier, and citation in this document is "
+    "fabricated and freely redistributable [10].",
 ]
 
 METHODS_PARAGRAPH = (
     "We simulated four groups (A, B, C, and control) with twelve synthetic "
-    "observations per group. Table 1 reports the simulated sample characteristics "
-    "used to derive the Coefficient of Rodential Efficiency for each group."
+    "observations per group using the burrowing-agent procedure described by "
+    "Marmot [2] and the synthetic benchmark specification of Vole and Capybarov [1]. "
+    "Each simulated trajectory was summarized by a single scalar CRE score, and "
+    "group-level aggregates were organized into a standard four-column layout "
+    "following tabular stress-test guidelines [6]. Table 1 reports the simulated "
+    "sample characteristics used to derive CRE for each experimental condition."
 )
 
 TABLE_HEADER = ["Group", "N", "Mean CRE", "SD"]
@@ -74,18 +82,24 @@ RESULTS_PARAGRAPH = (
     "Simulated group A showed the highest mean CRE (M = 0.91, SD = 0.14), followed by "
     "group B (M = 0.77, SD = 0.18) and group C (M = 0.69, SD = 0.21). The control "
     "group produced the lowest mean CRE (M = 0.42, SD = 0.16). A one-way comparison "
-    "across the four simulated groups yielded an overall effect size of d = 0.82, "
-    "consistent with the synthetic generating process used to produce this benchmark."
+    "across the four simulated groups yielded an overall effect size of d = 0.82 "
+    "(t(44) = 3.14, p = 0.003), consistent with the synthetic generating process "
+    "reported in earlier benchmark suites [4, 10]. Pairwise contrasts between the "
+    "active groups and control followed the monotonic ordering predicted by the "
+    "simulation parameters [2, 6]."
 )
 
 DISCUSSION_PARAGRAPH = (
     "These simulated results behave exactly as the generating script intended, which "
     "is the only claim this document makes. Because every number above was drawn from "
     "a fixed synthetic process rather than measured, no scientific conclusion should "
-    "be drawn from them. The value of this document is purely instrumental: it gives "
-    "a document-processing pipeline a small, redistributable, two-page PDF containing "
-    "the structural elements (title, authors, abstract, sections, a table, and a "
-    "reference list) that such a pipeline is expected to parse."
+    "be drawn from them [5, 8]. Deterministic regeneration ensures that automated "
+    "test suites can verify layout parsing, section hierarchy, table extraction, and "
+    "citation linking across platforms without external downloads [3, 9]. The value "
+    "of this document is purely instrumental: it gives a document-processing pipeline "
+    "a compact, redistributable, two-page PDF carrying all structural elements "
+    "(title, authors, abstract, sections, in-text citations, a table, and a "
+    "reference list) that such a pipeline is expected to parse [1, 7]."
 )
 
 REFERENCES = [
@@ -126,32 +140,33 @@ def build_pdf() -> FPDF:
     pdf.add_page()
 
     pdf.set_font("Helvetica", style="B", size=16)
-    pdf.multi_cell(0, 8, TITLE, new_x="LMARGIN", new_y="NEXT", align="C")
-    pdf.ln(2)
+    pdf.multi_cell(0, 7.5, TITLE, new_x="LMARGIN", new_y="NEXT", align="C")
+    pdf.ln(4)
 
     pdf.set_font("Helvetica", style="", size=11)
     pdf.multi_cell(0, 6, AUTHORS, new_x="LMARGIN", new_y="NEXT", align="C")
-    pdf.set_font("Helvetica", style="I", size=10)
-    pdf.multi_cell(0, 6, AFFILIATION, new_x="LMARGIN", new_y="NEXT", align="C")
     pdf.ln(4)
+    pdf.set_font("Helvetica", style="I", size=9.5)
+    pdf.multi_cell(0, 5.5, AFFILIATION, new_x="LMARGIN", new_y="NEXT", align="C")
+    pdf.ln(5)
 
     pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(0, 7, "Abstract", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", style="", size=10)
-    pdf.multi_cell(0, 5.5, ABSTRACT, new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(3)
+    pdf.cell(0, 6.5, "Abstract", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", style="", size=9.5)
+    pdf.multi_cell(0, 4.8, ABSTRACT, new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(2.5)
 
     pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(0, 7, "1. Introduction", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", style="", size=10)
+    pdf.cell(0, 6.5, "1. Introduction", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", style="", size=9.5)
     for para in INTRO_PARAGRAPHS:
-        pdf.multi_cell(0, 5.5, para, new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 4.8, para, new_x="LMARGIN", new_y="NEXT")
         pdf.ln(1)
 
     pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(0, 7, "2. Methods", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", style="", size=10)
-    pdf.multi_cell(0, 5.5, METHODS_PARAGRAPH, new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6.5, "2. Methods", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", style="", size=9.5)
+    pdf.multi_cell(0, 4.8, METHODS_PARAGRAPH, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
     pdf.set_font("Helvetica", style="I", size=9)
@@ -172,26 +187,27 @@ def build_pdf() -> FPDF:
             row = table.row()
             for item in row_data:
                 row.cell(item)
+    pdf.ln(2.5)
+
+    pdf.set_font("Helvetica", style="B", size=12)
+    pdf.cell(0, 6.5, "3. Results", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", style="", size=9.5)
+    pdf.multi_cell(0, 4.8, RESULTS_PARAGRAPH, new_x="LMARGIN", new_y="NEXT")
+
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", style="B", size=12)
+    pdf.cell(0, 6.5, "4. Discussion", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", style="", size=9.5)
+    pdf.multi_cell(0, 4.8, DISCUSSION_PARAGRAPH, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
     pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(0, 7, "3. Results", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", style="", size=10)
-    pdf.multi_cell(0, 5.5, RESULTS_PARAGRAPH, new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(3)
-
-    pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(0, 7, "4. Discussion", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", style="", size=10)
-    pdf.multi_cell(0, 5.5, DISCUSSION_PARAGRAPH, new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(3)
-
-    pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(0, 7, "References", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6.5, "References", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", style="", size=9)
     for i, ref in enumerate(REFERENCES, start=1):
-        pdf.multi_cell(0, 5, f"[{i}] {ref}", new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(0.5)
+        pdf.multi_cell(0, 4.8, f"[{i}] {ref}", new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(0.6)
 
     return pdf
 

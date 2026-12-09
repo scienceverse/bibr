@@ -435,8 +435,9 @@ def test_processing_notes_section_lists_every_entry_including_routine_ones(tmp_p
 
     section = out.split("Processing notes", 1)[1].split("LLM usage", 1)[0]
     # The run summary leaves LLM_SKIPPED out as routine; inspect is the full record.
-    assert "· fast mode: no LLM call  [LLM_SKIPPED]" in section
+    assert "· fast mode: no LLM call  [LLM_SKIPPED]  (routine)" in section
     assert "· references read by the fallback parser  [REF_FALLBACK]" in section
+    assert "[REF_FALLBACK]  (routine)" not in section
 
 
 def test_processing_notes_section_says_none_when_there_are_none(tmp_path, capsys):

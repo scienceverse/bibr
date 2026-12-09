@@ -48,6 +48,39 @@ def test_a_footnote_reference_is_never_located():
     assert xref_span(locator, texts, foot) is None
 
 
+def test_stripped_and_flattened_superscript_xrefs_never_anchor_onto_ordinary_numbers():
+    from bibr.paper_contents import PaperXref
+    from bibr.structure.citation_linker import reanchor_xrefs
+
+    # Empty recorded span (from strip_citation_superscripts) returns None, never hits "12".
+    texts = {1: "We tested 12 mice and saw effects."}
+    locator = SpanLocator(texts, shared=True)
+    stripped = SimpleNamespace(text_id=1, contents="1", start=22, end=22, xref_type="bib")
+    assert xref_span(locator, texts, stripped) is None
+
+    # Flattened superscript "1" re-anchors onto "effects1", not the "1" inside "12 mice".
+    final = {1: "We tested 12 mice and saw effects1."}
+    xref = PaperXref(
+        xref_id=1,
+        xref_type="bib",
+        contents="1",
+        text_id=1,
+        start=38,  # shifted from pre-finalize text
+        end=39,
+        tier="flattened-superscript",
+    )
+    reanchor_xrefs([xref], final)
+    assert (xref.start, xref.end) == (33, 34)
+    assert final[1][xref.start : xref.end] == "1"
+
+    # Even with no recorded span, flattened-superscript never falls back to "12 mice".
+    locator2 = SpanLocator(texts, shared=True)
+    unrecorded = SimpleNamespace(
+        text_id=1, contents="1", start=None, end=None, xref_type="bib", tier="flattened-superscript"
+    )
+    assert xref_span(locator2, texts, unrecorded) is None
+
+
 def test_unlocatable_items_stay_null():
     texts = {1: "[equation]"}
     locator = SpanLocator(texts, shared=True)

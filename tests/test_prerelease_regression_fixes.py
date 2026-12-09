@@ -524,3 +524,72 @@ async def test_redis_job_store_get_reaps_expired_lease():
         assert got.error and got.error.get("error_code") == "job_lost"
     finally:
         await harness.close()
+
+
+def test_script_style_handles_90_and_180_degree_rotated_glyphs():
+    import math
+
+    from bibr.ocr.char_styles import _script_style
+    from bibr.utils.inline_markup import SUB, SUP
+
+    # 90° CCW rotated text (reads upwards along +y; superscript is to the left = -x)
+    # glyph tuple: (cx, cy, style, size, char_idx, right, alnum)
+    glyphs_90 = [
+        (100.0, 100.0, 0, 10.0, 0, 105.0, True),  # host "H" at (100, 100)
+        (95.0, 106.0, 0, 6.0, 1, 98.0, True),  # sup "2" shifted -x (rise = +5)
+        (104.0, 106.0, 0, 6.0, 2, 107.0, True),  # sub "2" shifted +x (rise = -4)
+    ]
+    origins_90 = {0: (100.0, 100.0), 1: (95.0, 106.0), 2: (104.0, 106.0)}
+    assert _script_style(glyphs_90, 1, origins_90.get, lambda _: math.pi / 2) == SUP
+    assert _script_style(glyphs_90, 2, origins_90.get, lambda _: math.pi / 2) == SUB
+
+    # 180° inverted text (reads right-to-left along -x; superscript is down = -y)
+    glyphs_180 = [
+        (100.0, 100.0, 0, 10.0, 0, 105.0, True),
+        (93.0, 95.0, 0, 6.0, 1, 96.0, True),  # rise = -(95 - 100) = +5 → SUP
+        (93.0, 103.5, 0, 6.0, 2, 96.0, True),  # rise = -(103.5 - 100) = -3.5 → SUB
+    ]
+    origins_180 = {0: (100.0, 100.0), 1: (93.0, 95.0), 2: (93.0, 103.5)}
+    assert _script_style(glyphs_180, 1, origins_180.get, lambda _: math.pi) == SUP
+    assert _script_style(glyphs_180, 2, origins_180.get, lambda _: math.pi) == SUB
+
+
+def test_export_arxiv_id_reads_first_processed_or_pageless_page(tmp_path):
+    from bibr.export.json_export import export_paper_to_json
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import PaperContents, PaperSection, PaperSentence
+
+    for page_num in (5, None):
+        contents = PaperContents(
+            sentences=[
+                PaperSentence(
+                    text_id=1,
+                    text="arXiv:2401.12345v2 [cs.CL] 22 Jan 2024",
+                    section_id=1,
+                    paragraph_id=1,
+                    page_number=page_num,
+                )
+            ],
+            sections=[PaperSection(section_id=1, header="Intro", level=1, parent_section_id=0)],
+            tables=[],
+            links=[],
+            sections_text={1: "arXiv:2401.12345v2 [cs.CL] 22 Jan 2024"},
+        )
+        f = tmp_path / "p.pdf"
+        f.write_bytes(b"%PDF-1.4")
+        paper = Paper(
+            input_file=InputFile(
+                path=f,
+                file_hash="b" * 16,
+                sha256="b" * 64,
+                input_format=InputFormat(
+                    file_extension=".pdf", detected_mime_type="application/pdf", file_type="pdf"
+                ),
+            ),
+            contents=contents,
+            metadata=PaperMetadata(doi="", title="Test"),
+        )
+        payload = export_paper_to_json(paper)
+        assert payload["metadata"]["arxiv"] == "2401.12345"

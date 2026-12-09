@@ -1945,20 +1945,26 @@ async def post_parse(
                     contents.sentences,
                     contents.sections,
                     contents.citation_receipt,
+                    xrefs=contents.xrefs,
                 )
 
             # Late text cleaning now precedes integrity rendering. Candidate
             # acceptance and provenance were frozen above; only their selected
             # text IDs are rendered from the cleaned sentence objects here.
             await asyncio.to_thread(contents.finalize_text)
+            final_texts = {sent.text_id: sent.text for sent in contents.sentences}
             if contents.citation_receipt is not None:
                 from bibr.structure.citation_linker import reanchor_citation_receipt
 
                 # The receipt's offsets index the sentences as cleaned.
                 contents.citation_receipt = reanchor_citation_receipt(
                     contents.citation_receipt,
-                    {sent.text_id: sent.text for sent in contents.sentences},
+                    final_texts,
                 )
+            if contents.xrefs:
+                from bibr.structure.citation_linker import reanchor_xrefs
+
+                reanchor_xrefs(contents.xrefs, final_texts)
             apply_integrity_resolution(contents, paper_metadata, integrity_resolution)
             # The shadow comparison (legacy copy vs bounded selection) is a
             # development signal, not a problem with the paper: keep it out of

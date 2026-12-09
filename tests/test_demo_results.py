@@ -440,3 +440,27 @@ async def test_first_run_notice_hides_after_first_successful_paper(
     updates = await _run(handler, _paper(tmp_path))
     assert updates[notice].visible is False
     assert updates[notice].value == ""
+
+
+def test_demo_renders_inline_formatting_and_escapes_disallowed_html(export):
+    export["metadata"]["title"] = "Effect of H2O on p < 0.05"
+    export["metadata"]["title_formatted"] = (
+        "Effect of H<sub>2</sub>O on <i>p</i> &lt; 0.05<script>alert(1)</script>"
+    )
+    export["metadata"]["abstract"] = "We tested E. coli at 10^-3 M."
+    export["metadata"]["abstract_formatted"] = (
+        "We tested <i>E. coli</i> at 10<sup>-3</sup> M. <img src=x onerror=alert(1)>"
+    )
+    export["text"][0]["text"] = "Bold italic x^2."
+    export["text"][0]["formatted"] = "<b><i>Bold italic</i></b> x<sup>2</sup>."
+
+    parsed = local_app._parse_json_response(export)
+    card_html = local_app._build_paper_card_html(parsed)
+    text_html = local_app._build_text_html(parsed)
+
+    assert "Effect of H<sub>2</sub>O on <i>p</i> &lt; 0.05" in card_html
+    assert "<script>" not in card_html
+    assert "&lt;script&gt;" in card_html
+    assert "<i>E. coli</i> at 10<sup>-3</sup> M." in card_html
+    assert "<img " not in card_html
+    assert "<b><i>Bold italic</i></b> x<sup>2</sup>." in text_html

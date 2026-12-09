@@ -225,15 +225,30 @@ def xref_span(locator: SpanLocator, texts: dict[int, str], xref) -> Span | None:
     """
     contents = xref.contents or ""
     text = texts.get(xref.text_id)
+    rec_start = getattr(xref, "start", None)
+    rec_end = getattr(xref, "end", None)
+    if rec_start is not None and rec_end is not None and rec_start == rec_end:
+        # An empty recorded span means the marker was removed from the sentence
+        # text (e.g. stripped superscript citation) — do not guess a match.
+        return None
     if text is not None:
-        recorded = verified_span(
-            text, getattr(xref, "start", None), getattr(xref, "end", None), contents
-        )
+        recorded = verified_span(text, rec_start, rec_end, contents)
         if recorded is not None:
             return recorded
     if getattr(xref, "xref_type", None) == "foot":
         return None
     stripped = contents.strip()
+    if getattr(xref, "tier", None) == "flattened-superscript":
+        # Bare digits of a flattened superscript must only match word-glued
+        # superscript prints, never ordinary numbers like "12 mice".
+        if text is None or not stripped:
+            return None
+        from bibr.structure.citation_linker import FLATTENED_SUP_CITE_RE
+
+        for m in FLATTENED_SUP_CITE_RE.finditer(text):
+            if m.group(2) == stripped:
+                return m.span(2)
+        return None
     return locator.locate(
         xref.text_id,
         contents,

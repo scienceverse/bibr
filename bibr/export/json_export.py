@@ -1225,7 +1225,15 @@ def _export_paper_payload(
         if (tier := _in_vocabulary(_snake(x.tier), _XREF_TIERS, "xref tier"))
     ]
     license_url, license_spdx = license_ids(meta.license if meta else None)
-    first_page_texts = [row.text for row in text_data if row.page_number == 1]
+    first_page_num = min(
+        (row.page_number for row in text_data if row.page_number is not None),
+        default=None,
+    )
+    first_page_texts = (
+        [row.text for row in text_data if row.page_number == first_page_num]
+        if first_page_num is not None
+        else [row.text for row in text_data[:30]]
+    )
     paper_type = _in_vocabulary(
         _snake(meta.paper_type if meta else None), _PAPER_TYPES, "paper_type"
     )

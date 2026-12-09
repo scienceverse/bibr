@@ -396,6 +396,43 @@ def _flat(value: object) -> str:
     return _esc(" ".join(str(value).split()))
 
 
+def _inline_html(formatted: object, plain: object, *, flatten: bool = False) -> str:
+    """Render schema 12.6 inline markup safely, falling back to escaped plain text.
+
+    Re-parses and re-renders through ``bibr.utils.inline_markup`` so only the
+    four whitelisted inline tags (``<b>``, ``<i>``, ``<sub>``, ``<sup>``) can
+    ever appear as HTML; all other markup is escaped and tags are guaranteed
+    properly nested.
+    """
+    if isinstance(formatted, str) and formatted:
+        from bibr.utils.inline_markup import parse as parse_inline
+        from bibr.utils.inline_markup import render as render_inline
+
+        text, styles = parse_inline(formatted)
+        if flatten:
+            # Collapse whitespace runs while preserving per-character styles.
+            collapsed_chars: list[str] = []
+            collapsed_styles: list[int] = []
+            in_ws = False
+            for ch, st in zip(text, styles, strict=True):
+                if ch.isspace():
+                    if collapsed_chars and not in_ws:
+                        collapsed_chars.append(" ")
+                        collapsed_styles.append(st)
+                    in_ws = True
+                else:
+                    collapsed_chars.append(ch)
+                    collapsed_styles.append(st)
+                    in_ws = False
+            if collapsed_chars and collapsed_chars[-1] == " ":
+                collapsed_chars.pop()
+                collapsed_styles.pop()
+            text = "".join(collapsed_chars)
+            styles = collapsed_styles
+        return render_inline(text, styles)
+    return _flat(plain) if flatten else _esc(str(plain))
+
+
 def _doi_url(doi: str) -> str:
     """The doi.org link for a DOI; every character that could leave the path is encoded."""
     return "https://doi.org/" + quote(doi.strip(), safe="/")
@@ -464,7 +501,9 @@ def _build_paper_card_html(result: dict) -> str:
     """
     meta = result.get("metadata", {}) or {}
     parts = ['<div class="bibr-card">']
-    parts.append(f"<h2>{_flat(meta.get('title') or '(No title found)')}</h2>")
+    parts.append(
+        f"<h2>{_inline_html(meta.get('title_formatted'), meta.get('title') or '(No title found)', flatten=True)}</h2>"
+    )
 
     authors = result.get("authors", []) or []
     names = []
@@ -492,7 +531,7 @@ def _build_paper_card_html(result: dict) -> str:
 
     abstract = meta.get("abstract")
     if abstract:
-        text = _flat(abstract)
+        text = _inline_html(meta.get("abstract_formatted"), abstract, flatten=True)
         if len(abstract) > 900:
             # A checkbox and a label open the rest without any script.
             parts.append(
@@ -980,13 +1019,15 @@ def _build_text_html(result: dict) -> str:
 
         for _pid, sents in sorted(paragraphs.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
             caption = all(s.get("text_id") in caption_section for s in sents)
-            joined = "  ".join(_esc(s["text"]) for s in sents)
+            joined = "  ".join(_inline_html(s.get("formatted"), s["text"]) for s in sents)
             parts.append(f'<p class="bibr-caption">{joined}</p>' if caption else f"<p>{joined}</p>")
 
     note_rows = [sent for sent in sentences if sent.get("text_id") in notes]
     if note_rows:
         parts.append("<h4>Footnotes</h4>")
-        parts.extend(f"<p>{_esc(sent['text'])}</p>" for sent in note_rows)
+        parts.extend(
+            f"<p>{_inline_html(sent.get('formatted'), sent['text'])}</p>" for sent in note_rows
+        )
 
     return f'<div class="bibr-scroll">{chr(10).join(parts)}</div>'
 

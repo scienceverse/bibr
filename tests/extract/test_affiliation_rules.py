@@ -99,3 +99,36 @@ def test_a_single_name_gives_no_place():
         "city": None,
         "country": None,
     }
+
+
+def test_affiliation_rules_edge_cases():
+    # German "mit" must not trigger MIT as university
+    res_mit = parse_affiliation(
+        "Zentrum für Forschung mit Kindern, Universität Zürich, Zürich, Schweiz"
+    )
+    assert res_mit["institution"] == "Universität Zürich"
+    assert res_mit["city"] == "Zürich"
+    assert res_mit["country"] == "Schweiz"
+
+    # Abbreviations like "Univ. Tokyo" must not split into "Univ, Tokyo"
+    res_abbr = parse_affiliation("Dept. Physics, Univ. Tokyo, Tokyo, Japan")
+    assert res_abbr["institution"] == "Univ. Tokyo"
+    assert res_abbr["city"] == "Tokyo"
+    assert res_abbr["country"] == "Japan"
+
+    # US states must not be returned as city
+    res_state = parse_affiliation("University of Michigan, Michigan, USA")
+    assert res_state["institution"] == "University of Michigan"
+    assert res_state["city"] is None
+    assert res_state["country"] == "USA"
+
+    res_hosp = parse_affiliation("Henry Ford Hospital, Michigan, USA")
+    assert res_hosp["institution"] == "Henry Ford Hospital"
+    assert res_hosp["city"] is None
+    assert res_hosp["country"] == "USA"
+
+    # Lowercase "us" / "can" must not match as country codes
+    res_low = parse_affiliation("Center for Studies of us, Example University")
+    assert res_low["country"] is None
+    res_can = parse_affiliation("Research Group can, Example University")
+    assert res_can["country"] is None
