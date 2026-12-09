@@ -1435,7 +1435,12 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 # rows, so keep an unfinished prose carry-over alive across the
                 # table; the normal heading/section and continuation guards
                 # still prevent unrelated text from being joined.
-                self._handle_table(content, page_number, bbox)
+                self._handle_table(
+                    content,
+                    page_number,
+                    bbox,
+                    preparsed_rows=region.text_layer_table_rows,
+                )
 
             elif treatment == "table_caption":
                 self._handle_table_caption(content, bbox, page_number, from_ocr=from_ocr)

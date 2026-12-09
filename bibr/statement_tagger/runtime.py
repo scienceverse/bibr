@@ -378,10 +378,18 @@ class StatementTagger:
         order = np.argsort([len(c) + len(t) for c, t in pairs], kind="stable")
         on_gpu = getattr(self, "device", None) == "cuda"
         step = self.batch_size if on_gpu else max(1, min(self.batch_size, 8))
+        defer = getattr(self._session, "defer_shrink", None)
         for begin in range(0, len(order), step):
             idx = order[begin : begin + step]
             batch_pairs = [pairs[j] for j in idx]
-            if self._run_batch is not None:
+            is_last = begin + step >= len(order)
+            if not is_last and callable(defer):
+                with defer():
+                    if self._run_batch is not None:
+                        probs = self._run_batch(batch_pairs, self._forward)
+                    else:
+                        probs = self._forward(batch_pairs)
+            elif self._run_batch is not None:
                 probs = self._run_batch(batch_pairs, self._forward)
             else:
                 probs = self._forward(batch_pairs)

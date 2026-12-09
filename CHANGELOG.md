@@ -51,16 +51,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `ParseSegmentStage`, added local-window alignment and ASCII fast-paths in
     `StyleAligner` / `inline_markup`, and added a `str.find()` literal
     fast-path and match memoization in `SpanLocator`.
-- **Schema 12.6 consumers:** Wired the 5 optional publisher-XML tables
-  (`supplement`, `subject`, `contributor`, `review`, `review_text`) and optional
-  metadata fields (`title_formatted`, `abstract_formatted`, `article_type`)
-  across `bibr.Result`, `write_tables()` / `bibr tables`, `export/validation.py`
-  (including PK/FK checks and `VAL_INLINE_FORMATTING` tag/plain-text validation),
-  `bibr inspect`, and MCP `_text_row` (`formatted`).
-- **Dependencies:** Added `filelock>=4.3.0` constraint (resolving 30 CVEs),
-  bumped safe non-major dependencies in `uv.lock`, and renewed the upstream
-  `vllm` / `setuptools<81.0.0` vulnerability exceptions in
-  `ci/vulnerability-exceptions.toml`.
+  - Skipped the HTML round-trip for rebuilt text-layer tables (carrying the 2D
+    cell grid directly into `parse_media`) and defaulted OCR HTML table parsing
+    to `lxml` (when `PIPELINE_HTML_PARSER` is not explicitly overridden);
+    deferred per-micro-batch CPU/GPU ONNX arena shrinkage until the final
+    micro-batch of each document; sent pre-encoded compact JSON bytes across
+    `bibr serve`'s `multiprocessing.Pipe` (`PreEncodedJson`) to avoid pickling
+    and re-encoding nested export dicts on `POST /extract`; and made
+    `bibr.local.cli` lazy via PEP 562 `__getattr__` so `bibr --version` /
+    `--help` no longer imports `rich` or subcommands.
+- **Schema 12.6 JATS population & consumers:** Populated all 8 Schema 12.6
+  publisher-XML fields live from JATS XML (`metadata.article_type`,
+  `affiliation[].ror`, `funding[].funder_doi`, and the 5 omittable root tables
+  `supplement`, `subject`, `contributor`, `review`, `review_text`, omitted when
+  empty so non-publisher exports are unchanged), and wired Schema 12.6 fields
+  and inline formatting (`title_formatted`, `abstract_formatted`,
+  `text[].formatted`) across `bibr.Result`, `write_tables()` / `bibr tables`,
+  `export/validation.py` (including PK/FK checks and `VAL_INLINE_FORMATTING`),
+  `bibr inspect`, MCP `_text_row`, and the local Gradio demo app (with strict
+  whitelist sanitization).
+- **Dependencies, Docker & UX:** Added `filelock>=4.3.0` constraint (resolving
+  30 CVEs), bumped safe non-major dependencies in `uv.lock`, renewed the
+  upstream `vllm` / `setuptools<81.0.0` vulnerability exceptions in
+  `ci/vulnerability-exceptions.toml`, pinned base image digests in
+  `Dockerfile.serve` and `docker-compose.yml`, and upgraded `libc6`/`libc-bin`
+  in `Dockerfile.serve` (resolving Trivy `CVE-2026-136270`). Updated
+  `bibr/data/sample_paper.pdf` so `bibr chew --sample --fast --ocr text-layer
+  --no-crossref && bibr inspect` finishes with 0 errors, 0 warnings, and 100%
+  linked citations, and tagged routine notes (such as `LLM_SKIPPED`) with
+  `(routine)` in `bibr inspect`.
 
 ### Fixed
 
@@ -75,12 +94,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tightened `_keyless_host()` against userinfo/path smuggling; escaped Rich
   markup in `bibr inspect` and `bibr batch`; preserved `model_fields_set` in
   `setup_wizard._reload_settings_in_place()` and demo preset restore; added
-  model-override validation, `REF_GEOM_TAGGER_MODEL_ID`, `"cached (...)"`
-  status matching, and `_hf_cache_root()` forwarding in `--dry-run`; preserved
+  model-override validation, `REF_GEOM_TAGGER_MODEL_ID`, and `"cached (...)"`
+  status matching in `--dry-run`; preserved
   already-completed outcomes in `RemoteExecutor._drain()`; respected
   `CUDA_VISIBLE_DEVICES` in `_nvidia_vram_gb()`; caught `OSError` cleanly in
   `bibr tables`; ported runner disk cleanup and Trivy `timeout: 20m` to
-  `.github/workflows/docker.yml`.
+  `.github/workflows/docker.yml`; kept `statement_tagger/runtime.py`
+  self-contained (zero `bibr` imports); and fixed `test_field_decisions.py` and
+  `test_paper_classifier_v2.py` (`_ExportWrapper(model).eval()`) CI failures.
 - **Classifier v2 & inline formatting:** Fixed `RegionSummary.content` banner
   lookup, banner false positives on IMRaD headings, synthetic float/footnote
   pollution in `Headings:` / `Excerpt:`, inflated PDF `n_refs`, non-positive/NaN
@@ -115,6 +136,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   History"`, `Table S1` & Roman-numeral validation in `caption_matcher`,
   semicolon/abbreviation keyword splitting, and length-mismatched digit elision
   in `_printed_last_page`.
+- **Additional extraction, JATS & DOCX accuracy fixes:** Shifted `PaperXref`
+  offsets during `strip_citation_superscripts()`, re-anchored `PaperXref` spans
+  after `finalize_text()`, and guarded empty/flattened-superscript citation
+  spans against landing inside ordinary numbers (fixing 26/26 drifted xref
+  spans across the validation cohort); made PDF `_script_style()` rotation-aware
+  via `FPDFText_GetCharAngle`; hardened `affiliation_rules.py` against
+  lowercase `"mit"` / `"us"` / `"uk"` / `"can"` false positives, US states
+  captured as `city`, and `"Univ."` sentence stops; replaced hardcoded page `1`
+  with first processed page(s) (and pageless fallback) in `identity.py` and
+  `json_export.py`; fixed JATS appendix `<ref-list>` handling and split-paragraph
+  `styled_source` slicing; preserved DOCX `<m:oMath>` / `<w:noBreakHyphen/>` in
+  table cells and inline math, fixed above-figure caption pairing, and preserved
+  inline formatting on DOCX footnotes and endnotes.
 
 ### Added — inline formatting in the export, schema 12.6 (additive)
 
@@ -155,8 +189,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   Each is omitted when the input declares nothing (the new tables are the
   only root keys that may be absent), so a 12.5 export is still a valid 12.6
-  reader input and bibr's own exports are unchanged until a reader fills
-  them. Consumers treat a missing table as an empty one.
+  reader input and non-publisher exports are unchanged. The JATS native parser
+  populates all of them when present, and consumers treat a missing table as an
+  empty one.
 
 ## [0.9.3] - 2026-11-30
 

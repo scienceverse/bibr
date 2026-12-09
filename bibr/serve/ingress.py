@@ -635,6 +635,17 @@ def render_json_response(content: object, accept_encoding: str) -> Response:
     FastAPI and GZipMiddleware would otherwise spend on the event loop. The
     middleware passes a body that is already gzipped through untouched.
     """
+    from bibr.serve.worker import PreEncodedJson
+
+    if isinstance(content, PreEncodedJson):
+        body = content.data
+        if "gzip" not in accept_encoding or len(body) < GZIP_MIN_BYTES:
+            return Response(body, media_type="application/json")
+        return Response(
+            gzip.compress(body, compresslevel=GZIP_COMPRESSLEVEL),
+            media_type="application/json",
+            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        )
     try:
         # An export is plain JSON data, which renders to the same bytes without
         # jsonable_encoder's pure-Python copy (several times the encoding cost).
@@ -667,6 +678,7 @@ def register_extract_route(
         try:
             stored, options = await persist_multipart_request(request, store)
             descriptor = stored.to_descriptor(options)
+            descriptor["_raw_json"] = True
             request_id = getattr(request.state, "request_id", None)
             if request_id is not None:
                 # Link the worker-side extract record back to this request's

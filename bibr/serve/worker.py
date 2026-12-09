@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import logging
 import multiprocessing
 import multiprocessing.connection
@@ -61,6 +62,15 @@ _STOP_GRACE_SECONDS = 5.0
 
 class WorkerStartError(RuntimeError):
     """The inference worker exited or failed its setup before it was ready."""
+
+
+class PreEncodedJson:
+    """Compact UTF-8 JSON bytes already serialized in the worker process."""
+
+    __slots__ = ("data",)
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
 
 
 class InferenceWorker:
@@ -183,7 +193,9 @@ class InferenceWorker:
             self._pending[uid] = (loop, future, self._generation)
             requests = self._requests
         try:
-            message = ("request", uid, time.monotonic(), dict(descriptor))
+            payload_desc = dict(descriptor)
+            raw_json = bool(payload_desc.pop("_raw_json", False))
+            message = ("request", uid, time.monotonic(), payload_desc)
             try:
                 await asyncio.to_thread(self._send, requests, message)
             except (OSError, EOFError, ValueError):
@@ -195,6 +207,8 @@ class InferenceWorker:
         kind = reply[0]
         if kind == "ok":
             return reply[1]
+        if kind == "ok_json":
+            return PreEncodedJson(reply[1]) if raw_json else json.loads(reply[1])
         if kind == "http_error":
             raise HTTPException(status_code=reply[1], detail=reply[2])
         if kind == "worker_stopped":
@@ -390,7 +404,20 @@ async def _serve(api, requests, replies, timeout) -> None:
         try:
             decoded = await _call(api.decode_request, descriptor)
             predicted = await _call(api.predict, decoded)
-            answer: tuple = ("ok", await _call(api.encode_response, predicted))
+            encoded = await _call(api.encode_response, predicted)
+            if isinstance(encoded, dict):
+                try:
+                    raw_bytes = json.dumps(
+                        encoded,
+                        ensure_ascii=False,
+                        allow_nan=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                    answer: tuple = ("ok_json", raw_bytes)
+                except (TypeError, ValueError):
+                    answer = ("ok", encoded)
+            else:
+                answer = ("ok", encoded)
         except HTTPException as exc:
             answer = ("http_error", exc.status_code, exc.detail)
         except Exception:  # noqa: BLE001 - never reaches the client as text

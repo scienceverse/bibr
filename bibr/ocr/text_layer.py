@@ -724,7 +724,7 @@ def _fill_region(
         _is_native_text_usable,
         _normalized_bbox_to_pdf_points,
     )
-    from bibr.ocr.text_layer_tables import build_table_html
+    from bibr.ocr.text_layer_tables import build_table_grid
 
     label = str(region.get("label") or "")
     bbox = region.get("bbox_2d")
@@ -743,10 +743,12 @@ def _fill_region(
         if not _is_native_text_usable(text, min_printable_ratio):
             region["_native_gate"] = "usability"
             return "rejected"
-        table = build_table_html(chars, aspect=_page_aspect(page))
-        if table is None:
+        rebuilt = build_table_grid(chars, aspect=_page_aspect(page))
+        if rebuilt is None:
             return "empty"
+        table, table_rows = rebuilt
         region["content"] = table
+        region["_text_layer_table_rows"] = table_rows
         _accept(region)
         region["_text_layer_table"] = True
         region["_text_layer_kind"] = "table_rebuilt"

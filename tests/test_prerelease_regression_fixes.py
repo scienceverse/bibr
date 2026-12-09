@@ -593,3 +593,80 @@ def test_export_arxiv_id_reads_first_processed_or_pageless_page(tmp_path):
         )
         payload = export_paper_to_json(paper)
         assert payload["metadata"]["arxiv"] == "2401.12345"
+
+
+def test_defer_arena_shrink_suppresses_intermediate_chunks():
+    from bibr.utils.onnx_providers import _ArenaShrinkingSession, defer_arena_shrink
+
+    seen: list[object] = []
+
+    class _FakeSession:
+        def run(self, output_names, input_feed, run_options=None):
+            seen.append(run_options)
+            return ["ok"]
+
+    sentinel_opts = object()
+    wrapped = _ArenaShrinkingSession(_FakeSession(), sentinel_opts)
+    with defer_arena_shrink(wrapped):
+        wrapped.run(["y"], {"x": 1})
+    wrapped.run(["y"], {"x": 2})
+    assert seen == [None, sentinel_opts]
+
+
+def test_preparsed_text_layer_table_rows_skip_html_parser(monkeypatch):
+    from bibr.ocr.text_layer_tables import build_table_grid
+    from bibr.structure import parse_media
+    from bibr.structure.pdf_parser import PDFParser
+
+    def _boom(*_a, **_kw):
+        raise AssertionError("HTML parser should not be invoked when preparsed_rows is supplied")
+
+    monkeypatch.setattr(parse_media, "html_table_frame", _boom)
+
+    # Minimal 2x2 synthetic grid
+    chars = []
+    for r, row in enumerate((("Group", "Mean"), ("A", "0.91"))):
+        y0, y1 = 100.0 + r * 20.0, 110.0 + r * 20.0
+        for c, word in enumerate(row):
+            x = 100.0 + c * 200.0
+            for ch in word:
+                chars.append((ch, x, y0, x + 8.0, y1))
+                x += 8.5
+    rebuilt = build_table_grid(chars)
+    assert rebuilt is not None
+    html_str, grid = rebuilt
+
+    parser = PDFParser(
+        [
+            [
+                {
+                    "label": "table",
+                    "content": html_str,
+                    "_text_layer_table_rows": grid,
+                    "bbox_2d": [0, 0, 500, 500],
+                }
+            ]
+        ]
+    )
+    contents = parser.parse()
+    assert len(contents.tables) == 1
+    assert contents.tables[0].df.columns.tolist() == ["Group", "Mean"]
+    assert contents.tables[0].df.values.tolist() == [["A", "0.91"]]
+    assert contents.tables[0].tbl_html == html_str
+
+
+def test_lazy_cli_import_does_not_pull_rich():
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, bibr.local.cli; assert not any(m == 'rich' or m.startswith('rich.') for m in sys.modules); assert callable(bibr.local.cli._build_parser)",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

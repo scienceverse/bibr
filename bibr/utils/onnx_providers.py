@@ -372,20 +372,43 @@ _ARENA_SHRINKAGE = "memory.enable_memory_arena_shrinkage"
 
 
 class _ArenaShrinkingSession:
-    """A CUDA session whose every run frees the arena memory it no longer uses.
+    """A CUDA or CPU session whose runs free arena memory they no longer use.
 
     Everything but ``run`` passes through to the wrapped ``InferenceSession``.
+    Multi-chunk batch callers may wrap non-final chunks in
+    :func:`defer_arena_shrink` so the arena is shrunk once at batch end rather
+    than torn down and re-allocated on every micro-batch.
     """
 
     def __init__(self, session, run_options) -> None:
         self._session = session
         self._run_options = run_options
+        self._local = threading.local()
+
+    @contextlib.contextmanager
+    def defer_shrink(self):
+        depth = getattr(self._local, "defer", 0)
+        self._local.defer = depth + 1
+        try:
+            yield
+        finally:
+            self._local.defer = depth
 
     def run(self, output_names, input_feed, run_options=None):
-        return self._session.run(output_names, input_feed, run_options or self._run_options)
+        if run_options is not None:
+            return self._session.run(output_names, input_feed, run_options)
+        if getattr(self._local, "defer", 0) > 0:
+            return self._session.run(output_names, input_feed)
+        return self._session.run(output_names, input_feed, self._run_options)
 
     def __getattr__(self, name: str):
         return getattr(self._session, name)
+
+
+def defer_arena_shrink(session):
+    """Context manager suppressing per-run ORT arena shrinkage on non-final chunks."""
+    defer = getattr(session, "defer_shrink", None)
+    return defer() if callable(defer) else contextlib.nullcontext()
 
 
 def shrink_arena_after_runs(session, *, shrink_cpu_arena: bool = False):
