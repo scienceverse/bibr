@@ -81,6 +81,7 @@ _VALIDATION_SUBJECTS = (
     ("VAL_STATEMENT", "statements"),
     ("VAL_EMPTY_EQ", "equations"),
     ("VAL_URL", "links"),
+    ("VAL_INLINE_FORMATTING", "formatting"),
 )
 
 # Processing notes every run of a mode carries: saying so on each paper is noise.

@@ -368,7 +368,9 @@ def write_batch_tables(
             report = write_tables(itertools.chain([first], exports), tables_dir)
         except Exception as exc:  # noqa: BLE001 - tables are a derived convenience
             logger.warning("writing Parquet tables failed", exc_info=True)
-            ui.warn(console, f"Parquet tables not written: {exc}")
+            from rich.markup import escape
+
+            ui.warn(console, f"Parquet tables not written: {escape(str(exc))}")
             return
         names = sorted(path.name for path in report.files.values())
         try:
@@ -376,11 +378,13 @@ def write_batch_tables(
         except OSError:  # the next run just builds them again
             logger.warning("writing %s failed", stamp_path, exc_info=True)
     if other_major:
+        from rich.markup import escape
+
         name, version = other_major[0]
         ui.warn(
             console,
             f"{len(other_major)} export(s) of another schema major left out of the tables "
-            f"({name}: {version}); re-run them with --force to include them",
+            f"({escape(str(name))}: {escape(str(version))}); re-run them with --force to include them",
         )
     if report is not None:
         report_tables(console, report)
@@ -1154,30 +1158,38 @@ def _execute(
             if fell_back_on_override(entry):
                 fell_back.append(item.paper_id)
                 detail += f" {ui.SEP} fell back from an overridden model"
+            from rich.markup import escape
+
             console.print(
-                f"  [green]{ui.OK}[/green] [dim]\\[{done}/{total}][/dim] {item.paper_id}"
-                f"  [dim]{detail}[/dim]",
+                f"  [green]{ui.OK}[/green] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}"
+                f"  [dim]{escape(detail)}[/dim]",
                 soft_wrap=True,
             )
         elif outcome.error_code == MODEL_OVERRIDE_FAILED:
+            from rich.markup import escape
+
             # Not the paper's failure: the run stops, and the reason is printed once.
             n_not_finished += 1
             console.print(
-                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {item.paper_id}: "
+                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}: "
                 "not finished, the run stopped on a model override",
                 soft_wrap=True,
             )
         elif outcome.error_code == INTERRUPTED:
+            from rich.markup import escape
+
             n_interrupted += 1
             console.print(
-                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {item.paper_id}: interrupted",
+                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}: interrupted",
                 soft_wrap=True,
             )
         else:
+            from rich.markup import escape
+
             n_failed += 1
             console.print(
-                f"  [red]{ui.FAIL}[/red] [dim]\\[{done}/{total}][/dim] {item.paper_id}: "
-                f"{outcome.error_code} — {outcome.error or ''}",
+                f"  [red]{ui.FAIL}[/red] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}: "
+                f"{escape(str(outcome.error_code or ''))} — {escape(str(outcome.error or ''))}",
                 soft_wrap=True,
             )
 
@@ -1246,10 +1258,12 @@ def _execute(
             batch_size = _auto_batch_size(memory_mode)
 
         def on_chunk(index: int, total_chunks: int, chunk: Sequence[BatchItem]) -> None:
+            from rich.markup import escape
+
             if total_chunks > 1:
                 console.print(f"\n[bold]Chunk {index}/{total_chunks}[/bold]")
             for item in chunk:
-                console.print(f"  [dim]{item.path.name}[/dim]", soft_wrap=True)
+                console.print(f"  [dim]{escape(item.path.name)}[/dim]", soft_wrap=True)
                 # On the ledger before the chunk runs: a run killed outright
                 # (out of memory, a native crash) leaves no verdict to resume by.
                 ledger.start(item, context=context_holder["context"])
@@ -1331,12 +1345,14 @@ def _execute(
             )
         if fell_back:
             for line in _fell_back_lines(fell_back, ledger.fallbacks_in_a_row(entries)):
-                console.print(f"  {line}", soft_wrap=True)
+                console.print(f"  {line}", markup=False, soft_wrap=True)
         if capped:
-            console.print(f"  {override_capped_text(capped)}", soft_wrap=True)
+            console.print(f"  {override_capped_text(capped)}", markup=False, soft_wrap=True)
 
     if fatal:
-        ui.error(console, fatal)
+        from rich.markup import escape
+
+        ui.error(console, escape(fatal))
         return EXIT_USAGE
     if interrupted or reason == "stopped":
         return EXIT_INTERRUPTED

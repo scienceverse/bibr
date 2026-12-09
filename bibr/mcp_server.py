@@ -174,10 +174,14 @@ def _drop_empty(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _text_row(row: dict[str, Any]) -> dict[str, Any]:
-    return {
+    out = {
         key: row.get(key)
         for key in ("text_id", "text", "section_id", "paragraph_id", "page_number")
     }
+    formatted = row.get("formatted")
+    if formatted is not None:
+        out["formatted"] = formatted
+    return out
 
 
 def _summarize(paper_id: str, data: dict[str, Any], source: str) -> dict[str, Any]:

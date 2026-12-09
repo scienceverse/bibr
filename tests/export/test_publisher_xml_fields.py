@@ -126,3 +126,106 @@ def test_reader_accepts_a_12_5_export_without_the_new_keys():
     example["funding"][0].pop("funder_doi")
     assert not list(_validator(reader=True).iter_errors(example))
     PaperExportReader.model_validate(example)
+
+
+def test_result_exposes_12_6_tables_and_optional_metadata_fields():
+    from bibr.api import Records, Result
+
+    example = _example()
+    res = Result(example)
+    assert isinstance(res.supplement, Records) and len(res.supplements) == len(
+        example["supplement"]
+    )
+    assert isinstance(res.subject, Records) and len(res.subjects) == len(example["subject"])
+    assert isinstance(res.contributor, Records) and len(res.contributors) == len(
+        example["contributor"]
+    )
+    assert isinstance(res.review, Records) and len(res.reviews) == len(example["review"])
+    assert isinstance(res.review_text, Records) and len(res.review_text) == len(
+        example["review_text"]
+    )
+    assert res.article_type == "research-article"
+
+    # When omitted (e.g. a PDF or 12.5 export), missing tables resolve as empty
+    # Records and omitted optional metadata fields resolve as None.
+    stripped = _example()
+    for table in NEW_TABLES:
+        stripped.pop(table)
+    stripped["metadata"].pop("article_type", None)
+    stripped["metadata"].pop("title_formatted", None)
+    stripped["metadata"].pop("abstract_formatted", None)
+    res_empty = Result(stripped)
+    for table in NEW_TABLES:
+        val = getattr(res_empty, table)
+        assert isinstance(val, Records) and len(val) == 0
+    assert res_empty.article_type is None
+    assert res_empty.title_formatted is None
+    assert res_empty.abstract_formatted is None
+
+
+def test_write_tables_exports_all_five_12_6_tables(tmp_path):
+    import pyarrow.parquet as pq
+
+    from bibr.export.tables import write_tables
+
+    example = _example()
+    report = write_tables([example], tmp_path)
+    for table in NEW_TABLES:
+        assert table in report.files
+        rows = pq.read_table(tmp_path / f"{table}.parquet").to_pylist()
+        assert len(rows) == len(example[table])
+
+
+def test_validate_export_checks_12_6_keys_fks_and_inline_formatting():
+    import copy
+
+    from bibr.export.validation import validate_export
+
+    clean = _example()
+    codes_clean = {i.code for i in validate_export(clean)}
+    assert "VAL_DANGLING_REF" not in codes_clean
+    assert "VAL_DUPLICATE_PK" not in codes_clean
+    assert "VAL_INLINE_FORMATTING" not in codes_clean
+
+    # Duplicate PK in a 12.6 table
+    dup = copy.deepcopy(clean)
+    dup["subject"].append(dict(dup["subject"][0]))
+    assert "VAL_DUPLICATE_PK" in {i.code for i in validate_export(dup)}
+
+    # Dangling FK from review_text.review_id and review.contributor_ids
+    bad_rt = copy.deepcopy(clean)
+    bad_rt["review_text"][0]["review_id"] = 999
+    assert "VAL_DANGLING_REF" in {i.code for i in validate_export(bad_rt)}
+
+    bad_rev = copy.deepcopy(clean)
+    bad_rev["review"][0]["contributor_ids"] = [999]
+    assert "VAL_DANGLING_REF" in {i.code for i in validate_export(bad_rev)}
+
+    bad_supp = copy.deepcopy(clean)
+    bad_supp["supplement"][0]["text_id"] = 99999
+    assert "VAL_DANGLING_REF" in {i.code for i in validate_export(bad_supp)}
+
+    # Inline formatting invariant check (rejects disallowed tag or plain mismatch;
+    # ignores display equations with text == "[equation]")
+    bad_fmt = copy.deepcopy(clean)
+    bad_fmt["text"][0]["formatted"] = '<span class="x">' + bad_fmt["text"][0]["text"] + "</span>"
+    assert "VAL_INLINE_FORMATTING" in {i.code for i in validate_export(bad_fmt)}
+
+    bad_mismatch = copy.deepcopy(clean)
+    bad_mismatch["metadata"]["title_formatted"] = "<i>Different title</i>"
+    assert "VAL_INLINE_FORMATTING" in {i.code for i in validate_export(bad_mismatch)}
+
+    eq_ok = copy.deepcopy(clean)
+    eq_ok["text"][0]["text"] = "[equation]"
+    eq_ok["text"][0]["formatted"] = r"\alpha < \beta"
+    assert "VAL_INLINE_FORMATTING" not in {i.code for i in validate_export(eq_ok)}
+
+
+def test_mcp_text_row_keeps_formatted_when_present():
+    pytest.importorskip("mcp")
+    from bibr.mcp_server import _text_row
+
+    plain_row = {"text_id": 1, "text": "Hi", "section_id": 1, "paragraph_id": 1, "page_number": 1}
+    assert "formatted" not in _text_row(plain_row)
+    styled_row = {**plain_row, "formatted": "<i>Hi</i>"}
+    assert _text_row(styled_row)["formatted"] == "<i>Hi</i>"

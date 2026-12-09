@@ -10,7 +10,9 @@ prefixed with ``paper_id``, so a table covers the whole corpus and joins on
   ``producer_version`` / ``completed_at`` from ``extraction``;
 - one file per record table (``author``, ``affiliation``, ``funding``,
   ``text``, ``section``, ``url``, ``bib``, ``xref``, ``figure``, ``table``,
-  ``eq`` and the ``*_match`` tables), with the export's columns;
+  ``footnote``, ``supplement``, ``subject``, ``contributor``, ``review``,
+  ``review_text``, ``eq`` and the ``*_match`` tables), with the export's
+  columns;
 - ``extraction_*`` files for the tidy processing lists (page sizes, float
   parts, text regions, section classification, xref tiers, consolidation,
   validation issues, warnings).
@@ -60,6 +62,11 @@ TABLES: dict[str, tuple[tuple[str, ...], type[BaseModel]]] = {
     "figure": (("figure",), m.FigureExport),
     "table": (("table",), m.TableExport),
     "footnote": (("footnote",), m.FootnoteExport),
+    "supplement": (("supplement",), m.SupplementExport),
+    "subject": (("subject",), m.SubjectExport),
+    "contributor": (("contributor",), m.ContributorExport),
+    "review": (("review",), m.ReviewExport),
+    "review_text": (("review_text",), m.ReviewTextExport),
     "eq": (("eq",), m.EqExport),
     "metadata_match": (("metadata_match",), m.MetadataMatchExport),
     "affiliation_match": (("affiliation_match",), m.AffiliationMatchExport),
@@ -174,9 +181,14 @@ class _Table:
     path: Path
     columns: list[tuple[str, Converter]]
     schema: pa.Schema
-    rows: list[dict[str, Any]] = field(default_factory=list)
+    col_names: list[str] = field(default_factory=list)
+    col_data: dict[str, list[Any]] = field(default_factory=dict)
     writer: Any = None
     n_rows: int = 0
+
+    def __post_init__(self) -> None:
+        self.col_names = list(self.schema.names)
+        self.col_data = {col: [] for col in self.col_names}
 
     def flush(self) -> None:
         import pyarrow as pa
@@ -184,10 +196,12 @@ class _Table:
 
         if self.writer is None:
             self.writer = pq.ParquetWriter(self.path, self.schema)
-        if self.rows:
-            self.writer.write_table(pa.Table.from_pylist(self.rows, schema=self.schema))
-            self.n_rows += len(self.rows)
-            self.rows = []
+        batch_len = len(self.col_data[self.col_names[0]]) if self.col_names else 0
+        if batch_len:
+            self.writer.write_table(pa.Table.from_pydict(self.col_data, schema=self.schema))
+            self.n_rows += batch_len
+            for col in self.col_names:
+                self.col_data[col] = []
 
     def close(self) -> None:
         self.flush()
@@ -381,21 +395,21 @@ def write_tables(
                 )
             seen[paper_id] = label
             try:
-                paper.rows.append(
-                    {
-                        name: conv(_dig(data, path))
-                        for (name, conv), (_, path, _) in zip(
-                            paper.columns, _PAPER_COLUMNS, strict=True
-                        )
-                    }
-                )
+                paper_cols = paper.col_data
+                for (name, conv), (_, path, _) in zip(paper.columns, _PAPER_COLUMNS, strict=True):
+                    paper_cols[name].append(conv(_dig(data, path)))
                 for table in tables[1:]:
-                    for row in _dig(data, paths[table.name]) or []:
+                    rows_in = _dig(data, paths[table.name])
+                    if not rows_in:
+                        continue
+                    t_cols = table.col_data
+                    pid_col = t_cols["paper_id"]
+                    t_fields = table.columns
+                    for row in rows_in:
                         if isinstance(row, Mapping):
-                            table.rows.append(
-                                {"paper_id": paper_id}
-                                | {name: conv(row.get(name)) for name, conv in table.columns}
-                            )
+                            pid_col.append(paper_id)
+                            for name, conv in t_fields:
+                                t_cols[name].append(conv(row.get(name)))
             except Exception as exc:  # noqa: BLE001 — re-raised naming the paper
                 raise ValueError(f"{label} (paper_id {paper_id}): {exc}") from exc
             papers += 1
