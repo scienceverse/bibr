@@ -139,7 +139,7 @@ def run_tables(args: Any) -> int:
         warn_skipped(console, exc.skipped)
         ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         ui.error(console, escape(str(exc).splitlines()[0]))
         return 1
     report_tables(console, report)

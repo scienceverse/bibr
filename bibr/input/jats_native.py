@@ -1107,8 +1107,27 @@ class JatsParser:
                 self._detected_title = title
                 self._title_styled = styled_from_xml(title_el)
 
-        # Abstract (first <abstract>, excluding its heading title)
-        abstract_el = _first_child_or_desc(article_meta, "abstract")
+        # Abstract: prefer the main textual <abstract> over graphical/toc/teaser
+        # abstracts (common in Elsevier/MDPI/PMC JATS where graphical precedes text).
+        _NON_TEXT_ABSTRACT_TYPES = frozenset(
+            {"graphical", "toc", "teaser", "key-points", "precis", "short"}
+        )
+        all_abstracts = list(_iter_children(article_meta, "abstract"))
+        if not all_abstracts:
+            first_desc_abs = _first_desc(article_meta, "abstract")
+            if first_desc_abs is not None:
+                all_abstracts = [first_desc_abs]
+        abstract_el = None
+        for cand in all_abstracts:
+            atype = (_attr(cand, "abstract-type") or "").strip().lower()
+            if (
+                atype not in _NON_TEXT_ABSTRACT_TYPES
+                and collapse_ws(_flatten_excluding(cand, {"title"})).strip()
+            ):
+                abstract_el = cand
+                break
+        if abstract_el is None and all_abstracts:
+            abstract_el = all_abstracts[0]
         if abstract_el is not None:
             meta.abstract = collapse_ws(_flatten_excluding(abstract_el, {"title"})).strip()
             self._abstract_styled = styled_from_xml(
@@ -1125,8 +1144,9 @@ class JatsParser:
                         keywords.append(kw)
         meta.keywords = keywords
 
-        # Authors + affiliations
+        # Authors + affiliations + corresponding-author emails from <author-notes><corresp>
         self._aff_map = self._collect_affs(article_meta)
+        self._corresp_email_map = self._collect_corresp_emails(article_meta)
         meta.authors = self._parse_authors(article_meta)
 
         # Bibliographic self-identity
@@ -1211,6 +1231,22 @@ class JatsParser:
                 affs[aid] = self._aff_text(aff)
         return affs
 
+    @staticmethod
+    def _collect_corresp_emails(scope) -> dict[str, str]:
+        """Map ``<corresp id="...">`` to its first ``<email>`` text."""
+        emails: dict[str, str] = {}
+        for el in scope.iter():
+            if _ln(el) != "corresp":
+                continue
+            cid = _attr(el, "id")
+            if not cid:
+                continue
+            email_el = _first_desc(el, "email")
+            addr = _text(email_el) if email_el is not None else ""
+            if addr and "@" in addr:
+                emails[cid] = addr
+        return emails
+
     def _aff_text(self, aff) -> str:
         """Flattened ``<aff>`` text (label excluded), including id-less ones."""
         return collapse_ws(_flatten_excluding(aff, {"label"})).strip()
@@ -1266,7 +1302,10 @@ class JatsParser:
                     if email_el is None:
                         email_el = desc
                 elif dln == "contrib-id":
-                    if orcid is None and _attr(desc, "contrib-id-type") == "orcid":
+                    if (
+                        orcid is None
+                        and (_attr(desc, "contrib-id-type") or "").strip().lower() == "orcid"
+                    ):
                         orcid = canonicalize_orcid(_text(desc))
                 elif dln == "aff":
                     aff_els.append(desc)
@@ -1280,7 +1319,13 @@ class JatsParser:
             collab = None
             if name is not None:
                 if _ln(name) == "string-name":
-                    family = _text(name)
+                    sn_given = _text(_first_child(name, "given-names"))
+                    sn_surname = _text(_first_child(name, "surname"))
+                    if sn_surname or sn_given:
+                        given = sn_given
+                        family = sn_surname
+                    else:
+                        family = _text(name)
                 else:
                     given = _text(_first_child(name, "given-names"))
                     family = _text(_first_child(name, "surname"))
@@ -1318,6 +1363,11 @@ class JatsParser:
                 ref_type = (_attr(xref, "ref-type") or "").lower()
                 if ref_type == "corresp":
                     corresponding = True
+                    if not email:
+                        for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
+                            if found := self._corresp_email_map.get(rid):
+                                email = found
+                                break
                 elif ref_type == "aff":
                     # @rid is IDREFS: one author may cite several affs.
                     for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
@@ -1709,6 +1759,10 @@ class JatsParser:
                     rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
                     room = max_width - len(texts) - (len(row_els) - k - 1) - (len(above) - placed)
                     for _ in range(min(_span(c.get("colspan"), _MAX_COLSPAN), room)):
+                        while placed < len(above) and above[placed][0] <= index:
+                            take_open()
+                        if len(texts) >= max_width:
+                            break
                         texts.append(text)
                         if rowspan > 1:
                             still_open.append((index, text, rowspan - 1))
@@ -2042,20 +2096,25 @@ class JatsParser:
         title = _text(_first_desc(ec, "article-title")) or _text(_first_desc(ec, "chapter-title"))
         container = _text(_first_desc(ec, "source")) or None
 
+        from bibr.utils.text import normalize_doi
+
         doi = None
         for pid in ec.iter():
-            if _ln(pid) == "pub-id" and _attr(pid, "pub-id-type") == "doi":
-                doi = _text(pid) or None
+            if _ln(pid) == "pub-id" and (_attr(pid, "pub-id-type") or "").strip().lower() == "doi":
+                raw_doi = _text(pid) or None
+                doi = normalize_doi(raw_doi) or raw_doi
                 break
 
         url = None
         ext = _first_desc(ec, "ext-link")
         if ext is not None:
-            url = _attr(ext, "href") or _text(ext) or None
+            raw_href = _attr(ext, "href") or _text(ext) or ""
+            url = _normalize_ext_href(ext, raw_href)
         if url is None:
             uri = _first_desc(ec, "uri")
             if uri is not None:
-                url = _attr(uri, "href") or _text(uri) or None
+                raw_href = _attr(uri, "href") or _text(uri) or ""
+                url = _normalize_ext_href(uri, raw_href)
 
         pub_type = _attr(ec, "publication-type")
         bib_type: str | None = None
@@ -2110,6 +2169,15 @@ class JatsParser:
                 if surname:
                     names.append(f"{surname}, {given}" if given else surname)
             elif ln == "string-name":
+                surname = _text(_first_child(name, "surname"))
+                given = _text(_first_child(name, "given-names"))
+                if surname:
+                    names.append(f"{surname}, {given}" if given else surname)
+                else:
+                    value = _text(name)
+                    if value:
+                        names.append(value)
+            elif ln == "collab":
                 value = _text(name)
                 if value:
                     names.append(value)

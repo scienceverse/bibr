@@ -78,7 +78,16 @@ def _printed_last_page(raw: str, first: str, last: str) -> str | None:
     if _printed(raw, last):
         return last
     for cut in range(1, len(last)):
+        prefix = last[:cut]
         suffix = last[cut:]
+        if not first.startswith(prefix):
+            break
+        # Digit elision ("1267-89" for 1267-1289) is only valid when both page
+        # numbers have the same length; otherwise "12-8" would falsely match
+        # "12-128". Dropping a shared non-digit prefix ("S98-104" for S98-S104)
+        # remains allowed across length changes.
+        if prefix[-1].isdigit() and len(first) != len(last):
+            continue
         pattern = (
             r"(?<![0-9A-Za-z])"
             + re.escape(first)
@@ -86,7 +95,7 @@ def _printed_last_page(raw: str, first: str, last: str) -> str | None:
             + re.escape(suffix)
             + r"(?![0-9A-Za-z])"
         )
-        if last.startswith(first[: len(last) - len(suffix)]) and re.search(pattern, raw):
+        if re.search(pattern, raw):
             return suffix
     return None
 

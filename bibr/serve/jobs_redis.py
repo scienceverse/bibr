@@ -151,6 +151,32 @@ redis.call('SET', KEYS[3], '1', 'EX', ARGV[5])
 return {1, active + 1}
 """
 
+# KEYS[1] = active set, KEYS[2] = job hash, KEYS[3] = job lease, KEYS[4] = finished zset
+# ARGV[1] = job id, ARGV[2] = now (wall clock), ARGV[3] = finished-record TTL (s),
+# ARGV[4] = lost-job http_status, ARGV[5] = lost-job error JSON
+# Returns 1 if the active leased job had lost its lease and was marked failed, else 0.
+_REAP_LEASE_SCRIPT = """
+local active_set, job_key, lease_key, finished = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
+local job_id, now, ttl = ARGV[1], ARGV[2], ARGV[3]
+if redis.call('EXISTS', job_key) == 0 then
+  return 0
+end
+local status = redis.call('HGET', job_key, 'status')
+if status ~= 'queued' and status ~= 'running' then
+  return 0
+end
+if redis.call('HEXISTS', job_key, 'leased') ~= 1 or redis.call('EXISTS', lease_key) ~= 0 then
+  return 0
+end
+redis.call('SREM', active_set, job_id)
+redis.call('HSET', job_key,
+  'status', 'failed', 'finished_at', now,
+  'http_status', ARGV[4], 'error', ARGV[5], 'result_size', 0)
+redis.call('EXPIRE', job_key, ttl)
+redis.call('ZADD', finished, now, job_id)
+return 1
+"""
+
 # ARGV[1] = key prefix, ARGV[2] = lease TTL (s), ARGV[3..] = ids the replica holds.
 # Renews (or restores, after a blip) the lease of each job that is still active and
 # returns the ids that are not, which the replica stops renewing.
@@ -342,6 +368,7 @@ class RedisJobStore:
         self._running_script = self._redis.register_script(_RUNNING_SCRIPT)
         self._finish_script = self._redis.register_script(_FINISH_SCRIPT)
         self._renew_script = self._redis.register_script(_RENEW_SCRIPT)
+        self._reap_lease_script = self._redis.register_script(_REAP_LEASE_SCRIPT)
         # Jobs this replica created and has not let go of: the heartbeat renews
         # their leases.
         self._owned: set[str] = set()
@@ -543,18 +570,57 @@ class RedisJobStore:
             replica=self._replica_id,
         )
 
+    async def _reap_if_lease_lost(
+        self, job_id: str, job: Job, fields: dict, lease_exists: int
+    ) -> Job:
+        """Fail a leased active job whose owner lease has lapsed so pollers don't hang."""
+        if (
+            job.status in ("queued", "running")
+            and not lease_exists
+            and (b"leased" in fields or "leased" in fields)
+        ):
+            now = self._wall_clock()
+            ttl = max(1, int(Settings.jobs.ttl_seconds))
+            reaped = await self._bounded(
+                "reap expired lease",
+                self._reap_lease_script(
+                    keys=[
+                        self.active_key,
+                        self.job_key(job_id),
+                        self.lease_key(job_id),
+                        self.finished_key,
+                    ],
+                    args=[
+                        job_id,
+                        repr(now),
+                        ttl,
+                        str(LOST_HTTP_STATUS),
+                        json.dumps(LOST_ERROR, separators=(",", ":")),
+                    ],
+                ),
+            )
+            if int(reaped):
+                job.status = "failed"
+                job.finished_wall = now
+                job.http_status = LOST_HTTP_STATUS
+                job.error = dict(LOST_ERROR)
+                job.result_size_hint = 0
+        return job
+
     async def get(self, job_id: str, *, include_result: bool = True) -> Job | None:
         raw: bytes | None = None
+        pipe = self._redis.pipeline(transaction=False)
+        pipe.hgetall(self.job_key(job_id))
+        pipe.exists(self.lease_key(job_id))
         if include_result:
-            pipe = self._redis.pipeline(transaction=False)
-            pipe.hgetall(self.job_key(job_id))
             pipe.get(self.result_key(job_id))
-            fields, raw = await self._bounded("get", pipe.execute())
+            fields, lease_exists, raw = await self._bounded("get", pipe.execute())
         else:
-            fields = await self._bounded("get", self._redis.hgetall(self.job_key(job_id)))
+            fields, lease_exists = await self._bounded("get", pipe.execute())
         if not fields:
             return None
         job = self._job_from_fields(job_id, fields)
+        job = await self._reap_if_lease_lost(job_id, job, fields, int(lease_exists))
         if self._expired(job):
             return None
         if raw is not None:
@@ -575,11 +641,13 @@ class RedisJobStore:
         """
         pipe = self._redis.pipeline(transaction=False)
         pipe.hgetall(self.job_key(job_id))
+        pipe.exists(self.lease_key(job_id))
         pipe.get(self.result_key(job_id))
-        fields, raw = await self._bounded("get", pipe.execute())
+        fields, lease_exists, raw = await self._bounded("get", pipe.execute())
         if not fields:
             return None
         job = self._job_from_fields(job_id, fields)
+        job = await self._reap_if_lease_lost(job_id, job, fields, int(lease_exists))
         if self._expired(job):
             return None
         if raw is not None:

@@ -152,7 +152,9 @@ class OnnxFrontTagger:
 
     def _token_inputs(self, inp: TaggerInput) -> tuple[np.ndarray, list[list[int]], np.ndarray]:
         """``(token ids, words of each token, token feature rows)`` of ``inp``."""
-        encoding = self.tokenizer.encode(inp.text, add_special_tokens=False)
+        from bibr.utils.text import strip_lone_surrogates
+
+        encoding = self.tokenizer.encode(strip_lone_surrogates(inp.text), add_special_tokens=False)
         ids = np.asarray(encoding.ids, dtype=np.int64)
         words_of = _words_of_tokens(list(encoding.offsets), inp)
         feats = np.zeros((len(ids), len(FEATURE_KEYS)), dtype=np.float32)
@@ -232,6 +234,8 @@ class OnnxFrontTagger:
         if not inp.words:
             return [], []
         ids, words_of, feats = self._token_inputs(inp)
+        if not len(ids):
+            return ["O"] * len(inp.words), [0.0] * len(inp.words)
 
         emissions = np.zeros((len(ids), len(self.tags)), dtype=np.float32)
         depth = np.full(len(ids), -1, dtype=np.int64)

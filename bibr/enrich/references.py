@@ -359,39 +359,39 @@ async def enrich_references(
             crossref_client=crossref_client,
             resolver_client=resolver_client,
         )
-    crossref_client = prefetch.crossref_client
-    resolver_client = prefetch.resolver_client
-    resolver_authoritative = effective.resolver.authoritative
-    resolver_prefetch = prefetch.resolver_prefetch
-    if prefetch.resolver_prefetch_error is not None:
-        # The resolver was never asked about these references, so its empty
-        # answer is not a clean miss: an authoritative resolver would otherwise
-        # skip CrossRef for every one of them.
-        resolver_authoritative = False
-        for ref in references:
-            if _resolver_search_eligible(ref):
-                _record_terminal_failure(
-                    stats, ref, "resolver prefetch", prefetch.resolver_prefetch_error
-                )
-
-    semaphore = crossref_client.enrich_semaphore
-
-    async def _enrich_one(ref: PaperReference) -> None:
-        async with semaphore:
-            outcome = await _resolve_reference(
-                ref,
-                crossref_client,
-                resolver_client,
-                stats,
-                resolver_prefetch,
-                resolver_authoritative=resolver_authoritative,
-                settings=effective,
-            )
-            if outcome is not None:
-                source, match = outcome
-                ref.match[source] = match
-
     try:
+        crossref_client = prefetch.crossref_client
+        resolver_client = prefetch.resolver_client
+        resolver_authoritative = effective.resolver.authoritative
+        resolver_prefetch = prefetch.resolver_prefetch
+        if prefetch.resolver_prefetch_error is not None:
+            # The resolver was never asked about these references, so its empty
+            # answer is not a clean miss: an authoritative resolver would otherwise
+            # skip CrossRef for every one of them.
+            resolver_authoritative = False
+            for ref in references:
+                if _resolver_search_eligible(ref):
+                    _record_terminal_failure(
+                        stats, ref, "resolver prefetch", prefetch.resolver_prefetch_error
+                    )
+
+        semaphore = crossref_client.enrich_semaphore
+
+        async def _enrich_one(ref: PaperReference) -> None:
+            async with semaphore:
+                outcome = await _resolve_reference(
+                    ref,
+                    crossref_client,
+                    resolver_client,
+                    stats,
+                    resolver_prefetch,
+                    resolver_authoritative=resolver_authoritative,
+                    settings=effective,
+                )
+                if outcome is not None:
+                    source, match = outcome
+                    ref.match[source] = match
+
         results = await asyncio.gather(
             *[_enrich_one(ref) for ref in references], return_exceptions=True
         )
@@ -727,7 +727,7 @@ def _score_fingerprint(ref, cand: CrossrefWorkItem) -> float | None:
     """
     if not ref.authors:
         return None
-    cand_families = [a.family for a in cand.authors if a.family]
+    cand_families = [name for a in cand.authors if (name := a.family or a.literal)]
     # First author only. Accepting ANY co-author (what this used to do, despite
     # the docstring) makes the gate nearly free on a large collaboration: a
     # 200-author paper matches almost any reference that shares one name.
@@ -1304,7 +1304,7 @@ def _best_title_candidate(
         score = pre_score
         if ref_year and ref_year > 0 and cand.year and abs(ref_year - cand.year) > 2:
             score *= 0.5
-        cand_families = [a.family for a in cand.authors if a.family]
+        cand_families = [name for a in cand.authors if (name := a.family or a.literal)]
         if ref_authors and cand_families and not _families_overlap(ref_authors, cand_families):
             score *= 0.7
         if score > best_score:
@@ -1357,7 +1357,7 @@ def _build_match(cr_item: CrossrefWorkItem, score: float) -> ExternalMatch:
         author_list = [
             BibAuthor(
                 given=a.given,
-                family=a.family,
+                family=a.family or a.literal,
                 orcid=canonicalize_orcid(a.orcid),
                 affiliation=[
                     MatchOrganization(name=org.name, ror=org.ror) for org in a.affiliations
@@ -1365,14 +1365,16 @@ def _build_match(cr_item: CrossrefWorkItem, score: float) -> ExternalMatch:
                 or None,
             )
             for a in cr_item.authors
-            if a.family
+            if a.family or a.literal
         ]
         authors = author_list if author_list else None
 
     editors = None
     if cr_item.editors:
         editor_list = [
-            BibAuthor(given=e.given, family=e.family) for e in cr_item.editors if e.family
+            BibAuthor(given=e.given, family=e.family or e.literal)
+            for e in cr_item.editors
+            if e.family or e.literal
         ]
         editors = editor_list if editor_list else None
 
@@ -1632,7 +1634,7 @@ def _raw_candidate_score(raw: str, cand: _TitleCandidate | None) -> float | None
     years = {int(y) for y in _RAW_YEAR_RE.findall(raw)}
     if cand.year and years and not any(abs(cand.year - y) <= 1 for y in years):
         return None
-    first_family = cand.authors[0].family if cand.authors else None
+    first_family = (cand.authors[0].family or cand.authors[0].literal) if cand.authors else None
     pinned = _token_printed(folded_raw, first_family) or (
         _token_printed(folded_raw, cand.volume) and _token_printed(folded_raw, cand.first_page)
     )
@@ -1695,13 +1697,18 @@ async def _enrich_raw_strings(
 
     async def resolve(ref: PaperReference) -> None:
         raw = raw_strings[ref.bib_id]
-        async with semaphore:
-            candidates = await resolver_client.search(
-                _raw_query(raw),
-                ref.year,
-                settings.resolver.limit,
-                sources=settings.resolver.sources,
-            )
+        try:
+            async with semaphore:
+                candidates = await resolver_client.search(
+                    _raw_query(raw),
+                    ref.year,
+                    settings.resolver.limit,
+                    sources=settings.resolver.sources,
+                )
+        except Exception as exc:  # noqa: BLE001 — isolate per-ref failure so other hits survive
+            logger.debug("Resolver raw-string search failed for bib_id=%s: %s", ref.bib_id, exc)
+            _record_terminal_failure(stats, ref, "resolver raw-string search", exc)
+            return
         best = _best_raw_candidate(raw, candidates)
         if best == "ambiguous":
             stats.raw_ambiguous += 1

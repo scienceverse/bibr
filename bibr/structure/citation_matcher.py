@@ -406,9 +406,9 @@ _YEAR_PAREN_RE = re.compile(r"\(\s*(\d{4})([a-z])?\s*\)")
 # "(2010, p. 5)", "(2010a, 2010b)". Does NOT match "(Smith, 2010)" (author first).
 _YEAR_PAREN_OPEN_RE = re.compile(r"\(\s*(\d{4})([a-z])?(?=[\s;,:)])")
 # Additional year tokens inside the same paren (e.g. "2010b" in "(2010a, 2010b)").
-# Plausible publication years only (19xx/20xx) — avoids harvesting bogus
-# 4-digit numbers like sample sizes ("n=2500") inside a citation paren.
-_EXTRA_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})([a-z])?\b")
+# Plausible publication years (1500-2099) — covers classical citations like
+# Darwin (1859) while avoiding sample sizes ("n=2500") inside a citation paren.
+_EXTRA_YEAR_RE = re.compile(r"\b(1[5-9]\d{2}|20\d{2})([a-z])?\b")
 # A bare suffix after a suffixed year cites another work of that year: the "b"
 # of "2020a, b", "2020a,b", "2020a b", "2020b and c". Only where the letter ends
 # the citation or the list ("p. 5", "n = 12" and "a review" are not suffixes).
@@ -417,7 +417,8 @@ _SUFFIX_CONTINUATION_RE = re.compile(
 )
 _IN_PRESS_RE = re.compile(r"\b(" + IN_PRESS_LABEL + r")\b", re.IGNORECASE)
 _IN_PRESS_PAREN_RE = re.compile(r"\(\s*(" + IN_PRESS_LABEL + r")\s*\)", re.IGNORECASE)
-_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+(?=[A-Z])")
+_UPPER_LATIN_CLS = r"[A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F]"
+_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+(?=" + _UPPER_LATIN_CLS + ")")
 
 # Character class fragment covering Latin-extended letters plus all apostrophe variants.
 # NOTE: byte-identical to bibr.utils.text.NAME_CHAR_CLS. Unify with it in the
@@ -426,8 +427,8 @@ _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+(?=[A-Z])")
 _NAME_CHAR_CLS = "[a-zA-ZÀ-ɏ" + _APOS + r"\-]"
 
 _PARTICLES_PAT = "|".join(sorted(_NAME_PARTICLES, key=len, reverse=True))
-_CAPITALIZED_FAMILY_PAT = "[A-Z]" + _NAME_CHAR_CLS + "+"
-_APOSTROPHE_PARTICLE_FAMILY_PAT = "[dDlL][" + _APOS + "][A-Z]" + _NAME_CHAR_CLS + "*"
+_CAPITALIZED_FAMILY_PAT = _UPPER_LATIN_CLS + _NAME_CHAR_CLS + "+"
+_APOSTROPHE_PARTICLE_FAMILY_PAT = "[dDlL][" + _APOS + "]" + _UPPER_LATIN_CLS + _NAME_CHAR_CLS + "*"
 _FAMILY_HEAD_PAT = "(?:" + _CAPITALIZED_FAMILY_PAT + "|" + _APOSTROPHE_PARTICLE_FAMILY_PAT + ")"
 _FAMILY_PHRASE_PAT = (
     "(?:(?:\\b(?:"

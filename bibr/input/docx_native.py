@@ -1002,8 +1002,13 @@ class DocxParser:
         builder = StyledText()
         for run in _wrapped_runs(p):
             style = _run_style(run, self._styles)
-            for child in run.iterchildren(_W_T):
-                builder.add(child.text or "", style)
+            for child in run:
+                if child.tag == _W_T:
+                    builder.add(child.text or "", style)
+                elif child.tag in _RUN_SEPARATORS:
+                    builder.add(" ")
+                elif child.tag == f"{{{_NS['w']}}}noBreakHyphen":
+                    builder.add("-", style)
         return builder.markup()
 
     def _remember_paragraph_style(self, text: str, p) -> None:
@@ -1393,6 +1398,11 @@ class DocxParser:
                     styled_buf.add(run_child.text, run_style)
                     if extra_buf is not None:
                         extra_buf.append(run_child.text)
+                elif rt == f"{{{w}}}noBreakHyphen":
+                    text_buf.append("-")
+                    styled_buf.add("-", run_style)
+                    if extra_buf is not None:
+                        extra_buf.append("-")
                 elif rt in _RUN_SEPARATORS:
                     # A line break, tab or carriage return inside a run carries
                     # no text of its own, so dropping it fused the words on
@@ -1484,8 +1494,12 @@ class DocxParser:
             target_url: str | None = None
             if rel_id is not None:
                 rel = self._doc.part.rels.get(rel_id)
-                if rel is not None:
-                    target_url = getattr(rel, "target_ref", None) or getattr(rel, "target", None)
+                if rel is not None and getattr(rel, "is_external", True):
+                    raw_target = getattr(rel, "target_ref", None) or getattr(rel, "target", None)
+                    if isinstance(raw_target, str):
+                        low = raw_target.strip().lower()
+                        if low.startswith(("http://", "https://", "ftp://")):
+                            target_url = raw_target.strip()
             if not target_url or into_buf is not None:
                 # A link without a URL is paragraph text, and a link inside a
                 # link (Word never nests them) more of the outer link's text:

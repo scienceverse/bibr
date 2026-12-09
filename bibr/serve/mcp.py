@@ -54,6 +54,7 @@ import base64
 import binascii
 import io
 import json
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -178,45 +179,51 @@ class _SessionStores:
         )
         self._papers: OrderedDict[tuple[int, str], int] = OrderedDict()
         self.stored_bytes = 0
+        # Weakref callbacks can run during GC on worker threads; serialize
+        # mutations to the OrderedDicts and byte accounting.
+        self._lock = threading.RLock()
 
     def resolve(self, ctx: Context) -> _SessionPaperStore:
         client = ctx.session.client_params
         if client is None:
             raise ToolError("initialize a stateful MCP session before using paper tools")
         key = id(client)
-        existing = self._stores.get(key)
-        if existing is not None and existing[0]() is client:
-            self._stores.move_to_end(key)
-            return existing[1]
-        self._drop(key)
-        store = _SessionPaperStore(self, key)
-        self._stores[key] = (weakref.ref(client, lambda ref: self._drop(key, ref)), store)
-        while len(self._stores) > self._max_sessions:
-            self._drop(next(iter(self._stores)))
-        return store
+        with self._lock:
+            existing = self._stores.get(key)
+            if existing is not None and existing[0]() is client:
+                self._stores.move_to_end(key)
+                return existing[1]
+            self._drop(key)
+            store = _SessionPaperStore(self, key)
+            self._stores[key] = (weakref.ref(client, lambda ref: self._drop(key, ref)), store)
+            while len(self._stores) > self._max_sessions:
+                self._drop(next(iter(self._stores)))
+            return store
 
     def charge(self, store: _SessionPaperStore, paper_id: str, size: int) -> None:
         """Account a paper just added to *store*, then evict down to the budget."""
-        key = store._key
-        if self._stores.get(key, (None, None))[1] is not store:
-            return  # a store already dropped holds nothing the server keeps
-        # add() replaced a re-chewed paper or evicted the session's oldest.
-        kept = {paper for paper, _entry in store.items()}
-        for paper in [p for p in store.sizes if p == paper_id or p not in kept]:
-            self._release(store, paper)
-        store.sizes[paper_id] = size
-        self._papers[(key, paper_id)] = size
-        self.stored_bytes += size
-        # The paper just added stays even when it alone exceeds the budget.
-        while self.stored_bytes > self._max_bytes and len(self._papers) > 1:
-            old_key, old_paper = next(iter(self._papers))
-            old_store = self._stores[old_key][1]
-            old_store.discard(old_paper)
-            self._release(old_store, old_paper)
+        with self._lock:
+            key = store._key
+            if self._stores.get(key, (None, None))[1] is not store:
+                return  # a store already dropped holds nothing the server keeps
+            # add() replaced a re-chewed paper or evicted the session's oldest.
+            kept = {paper for paper, _entry in store.items()}
+            for paper in [p for p in store.sizes if p == paper_id or p not in kept]:
+                self._release(store, paper)
+            store.sizes[paper_id] = size
+            self._papers[(key, paper_id)] = size
+            self.stored_bytes += size
+            # The paper just added stays even when it alone exceeds the budget.
+            while self.stored_bytes > self._max_bytes and len(self._papers) > 1:
+                old_key, old_paper = next(iter(self._papers))
+                old_store = self._stores[old_key][1]
+                old_store.discard(old_paper)
+                self._release(old_store, old_paper)
 
     def touch(self, key: int, paper_id: str) -> None:
-        if (key, paper_id) in self._papers:
-            self._papers.move_to_end((key, paper_id))
+        with self._lock:
+            if (key, paper_id) in self._papers:
+                self._papers.move_to_end((key, paper_id))
 
     def _release(self, store: _SessionPaperStore, paper_id: str) -> None:
         store.sizes.pop(paper_id, None)
@@ -224,13 +231,14 @@ class _SessionStores:
 
     def _drop(self, key: int, ref: weakref.ReferenceType | None = None) -> None:
         """Forget session *key*'s store; a stale weakref callback is a no-op."""
-        existing = self._stores.get(key)
-        if existing is None or (ref is not None and existing[0] is not ref):
-            return
-        del self._stores[key]
-        store = existing[1]
-        for paper in list(store.sizes):
-            self._release(store, paper)
+        with self._lock:
+            existing = self._stores.get(key)
+            if existing is None or (ref is not None and existing[0] is not ref):
+                return
+            del self._stores[key]
+            store = existing[1]
+            for paper in list(store.sizes):
+                self._release(store, paper)
 
 
 async def _require_session_protocol(ctx, call_next):
@@ -294,11 +302,13 @@ def build_serve_mcp(
         consolidate: str | None,
         crossref: bool | None = None,
         mode: str | None = None,
+        ref_seg: str | None = None,
     ) -> dict[str, str]:
         raw_options = {
             "start_page": "" if start_page is None else str(start_page),
             "end_page": "" if end_page is None else str(end_page),
             "refs": refs or "",
+            "ref_seg": ref_seg or "",
             "consolidate": consolidate or "",
             # Tri-state like the form field: absent → "" → dropped → server default.
             "crossref": "" if crossref is None else ("true" if crossref else "false"),
@@ -381,6 +391,7 @@ def build_serve_mcp(
         consolidate: str | None = None,
         crossref: bool | None = None,
         mode: str | None = None,
+        ref_seg: str | None = None,
         *,
         ctx: Context,
     ) -> dict[str, Any]:
@@ -391,13 +402,16 @@ def build_serve_mcp(
         registered for the get_*/search_text tools under the returned
         paper_id. Optional per-call knobs match POST /papers/extract:
         start_page/end_page (0-indexed, inclusive — the first page is 0),
-        refs (ner|llm|llm-chunked|ref-llm|off), consolidate (fill|replace), and
+        refs (ner|llm|llm-chunked|ref-llm|off), ref_seg (geom|crf|region|llm),
+        consolidate (fill|replace), and
         crossref (true runs Crossref/resolver reference enrichment, false skips
         it; omit for the server default, which is off), and mode (fast makes no
         LLM call, full uses the server's LLM and is refused where it has none;
         omit for the server's own mode). Large papers can take minutes.
         """
-        options = _validated_options(start_page, end_page, refs, consolidate, crossref, mode)
+        options = _validated_options(
+            start_page, end_page, refs, consolidate, crossref, mode, ref_seg
+        )
         async with _admission_slots() as admission:
             if len(content_base64) > base64_envelope(upload_store.max_size):
                 max_mib = upload_store.max_size / 1024 / 1024
@@ -427,6 +441,7 @@ def build_serve_mcp(
             consolidate: str | None = None,
             crossref: bool | None = None,
             mode: str | None = None,
+            ref_seg: str | None = None,
             *,
             ctx: Context,
         ) -> dict[str, Any]:
@@ -440,7 +455,9 @@ def build_serve_mcp(
             this over chew_paper for anything you would otherwise download
             just to re-upload.
             """
-            options = _validated_options(start_page, end_page, refs, consolidate, crossref, mode)
+            options = _validated_options(
+                start_page, end_page, refs, consolidate, crossref, mode, ref_seg
+            )
             started = time.monotonic()
             async with _admission_slots() as admission:
                 try:

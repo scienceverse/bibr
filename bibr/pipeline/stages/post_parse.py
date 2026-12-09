@@ -1043,6 +1043,9 @@ async def _extract_metadata_and_equations(
 
     results = await asyncio.gather(meta_coro, eq_coro, return_exceptions=True)
     for result in results:
+        if isinstance(result, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+            raise result
+    for result in results:
         if isinstance(result, ProcessingError):
             raise result
     if isinstance(results[0], BaseException):
@@ -1383,9 +1386,13 @@ def _finalize_abstract_and_keywords(
         ]
         if kw_sentences:
             raw = kw_sentences[0].rstrip(" .;")
-            candidates = [k.strip() for k in raw.split(",") if k.strip()]
+            sep = ";" if ";" in raw else ("·" if "·" in raw else ("•" if "•" in raw else ","))
+            candidates = [k.strip() for k in raw.split(sep) if k.strip()]
             if 1 <= len(candidates) <= 15 and all(
-                len(k) <= 80 and "." not in k for k in candidates
+                len(k) <= 80
+                and len(k.split()) <= 10
+                and not re.search(r"[a-z]{2,}[.!?](?:\s|$)", k)
+                for k in candidates
             ):
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
 

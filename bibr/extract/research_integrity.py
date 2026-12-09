@@ -64,9 +64,18 @@ def _text_for_type(
     return "\n\n".join(parts) if parts else None
 
 
+def _fold_name(text: str) -> str:
+    """NFKD-strip combining diacritics and casefold for accent-insensitive matching."""
+    import unicodedata
+
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", text) if unicodedata.category(ch) != "Mn"
+    ).casefold()
+
+
 def _initials(name: str) -> str:
-    """Leading letter of each whitespace-separated token, uppercased."""
-    return "".join(tok[0] for tok in name.split() if tok).upper()
+    """Leading letter of each whitespace- or hyphen-separated token, folded and uppercased."""
+    return "".join(tok[0] for tok in re.split(r"[\s\-]+", _fold_name(name)) if tok).upper()
 
 
 def _author_initial_forms(author: PaperAuthor) -> set[str]:
@@ -81,25 +90,49 @@ def _author_initial_forms(author: PaperAuthor) -> set[str]:
 
 
 def _is_initials_token(token: str) -> bool:
-    """True for tokens that are purely initials (e.g. 'J.W.', 'JW', 'JMW')."""
-    core = re.sub(r"[.\s]", "", token)
+    """True for tokens that are purely initials (e.g. 'J.W.', 'JW', 'JMW', 'J.-W.S.', 'Ö.Y.')."""
+    core = re.sub(r"[.\s\-]", "", token)
     return 2 <= len(core) <= 4 and core.isalpha() and core.isupper()
 
 
 def _family_matches(token: str, author: PaperAuthor) -> bool:
     """The author's family name appears as a whole word in the printed token."""
-    family = author.family.strip()
+    family = _fold_name(author.family.strip())
     if not family:
         return False
-    return re.search(rf"\b{re.escape(family)}\b", token, re.IGNORECASE) is not None
+    return re.search(rf"\b{re.escape(family)}\b", _fold_name(token)) is not None
+
+
+def _disambiguate_shared_family(token: str, matches: list[PaperAuthor]) -> PaperAuthor | None:
+    """When several authors share a surname, disambiguate by given name or initial."""
+    folded_tok = _fold_name(token)
+    by_given = [
+        a
+        for a in matches
+        if (g := _fold_name((a.given or "").strip()).split())
+        and re.search(rf"\b{re.escape(g[0])}\b", folded_tok)
+    ]
+    if len(by_given) == 1:
+        return by_given[0]
+    tok_words = [w for w in re.split(r"[\s.,\-]+", folded_tok) if w]
+    by_init = [
+        a
+        for a in matches
+        if (g := _initials(a.given or ""))
+        and any(w[0].upper() == g[0] and w != _fold_name(a.family.strip()) for w in tok_words)
+    ]
+    if len(by_init) == 1:
+        return by_init[0]
+    return None
 
 
 def _match_author(token: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
     """Resolve a printed contribution token to a single author, or ``None``.
 
-    Conservative: an exact family-name match wins; failing that, an initials
-    match is tried only when the token is purely initials. A token that matches
-    more than one author (ambiguous) resolves to ``None`` and is dropped.
+    Conservative: an exact family-name match wins (disambiguated by given name
+    or initial when two authors share a surname); failing that, an initials
+    match is tried only when the token is purely initials. A token that still
+    matches more than one author (ambiguous) resolves to ``None`` and is dropped.
     """
     token = token.strip()
     if not token:
@@ -109,10 +142,10 @@ def _match_author(token: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
     if len(fam_matches) == 1:
         return fam_matches[0]
     if len(fam_matches) > 1:
-        return None  # ambiguous — drop
+        return _disambiguate_shared_family(token, fam_matches)
 
     if _is_initials_token(token):
-        target = re.sub(r"[^A-Za-z]", "", token).upper()
+        target = re.sub(r"[^A-Za-z]", "", _fold_name(token)).upper()
         init_matches = [a for a in authors if target in _author_initial_forms(a)]
         if len(init_matches) == 1:
             return init_matches[0]
@@ -341,17 +374,21 @@ async def extract_structured_integrity(
     # records it (the one-writer scan allows this call by name).
     if _apply_contributions(metadata.authors, result.contributions):
         record_transforms(metadata, "author", "contribution_roles")
-    apply_decision(
-        metadata,
-        decide_value(
-            "affiliations",
-            FieldCandidate(
+    built_affils = _build_affiliations(unique_affils, affil_author_ids, result.affiliations)
+    # Do not wipe already-extracted affiliations (e.g. from front_tagger) when
+    # an LLM research-integrity call returns no affiliations.
+    if built_affils or not metadata.affiliations:
+        apply_decision(
+            metadata,
+            decide_value(
                 "affiliations",
-                "llm",
-                _build_affiliations(unique_affils, affil_author_ids, result.affiliations),
+                FieldCandidate(
+                    "affiliations",
+                    "llm",
+                    built_affils,
+                ),
             ),
-        ),
-    )
+        )
 
 
 def _apply_funding_rules(metadata: PaperMetadata, funding_text: str) -> None:

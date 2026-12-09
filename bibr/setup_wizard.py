@@ -562,7 +562,9 @@ def _fast_mode_download_summary() -> str | None:
     pending = [status for status in statuses if status.startswith("will download")]
     if pending:
         return f"downloads {_download_total(pending)} on first use, once"
-    if statuses and all(status in ("cached", "available locally") for status in statuses):
+    if statuses and all(
+        status.startswith("cached") or status == "available locally" for status in statuses
+    ):
         return "bibr's models are already downloaded"
     return None
 
@@ -1397,8 +1399,10 @@ def _reload_settings_in_place() -> None:
     from bibr.config import GlobalSettings, Settings
 
     fresh = GlobalSettings()
+    target = Settings._get() if hasattr(Settings, "_get") else Settings
     for name in type(fresh).model_fields:
-        setattr(Settings, name, getattr(fresh, name))
+        setattr(target, name, getattr(fresh, name))
+    object.__setattr__(target, "__pydantic_fields_set__", set(fresh.model_fields_set))
 
 
 # ---------------------------------------------------------------------------

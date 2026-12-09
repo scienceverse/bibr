@@ -267,7 +267,11 @@ class ResolverClient:
                     raise_on_error=raise_on_error,
                 )
 
-        return list(await asyncio.gather(*(one(q) for q in queries), return_exceptions=True))
+        results = list(await asyncio.gather(*(one(q) for q in queries), return_exceptions=True))
+        for res in results:
+            if isinstance(res, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise res
+        return results
 
     async def lookup_doi(self, doi: str, *, raise_on_error: bool = False) -> dict | None:
         """GET /works/{doi} → candidate dict, or None on 404 / error.

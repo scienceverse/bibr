@@ -2326,6 +2326,8 @@ class LLMClient:
                 )
                 if is_last:
                     raise last_exc from None
+            except (LlmRejectedError, LlmInvalidOutputError, LlmTruncatedError):
+                raise
             except UpstreamServiceError as exc:
                 last_exc = exc
                 if is_last:
@@ -3650,7 +3652,8 @@ class LLMClient:
             sent_block = "\n".join(sent_lines)
 
             spec = PROMPTS["equations"]
-            sent_block = self._cap_input(sent_block, self._settings)
+            eq_max_tokens = _task_max_tokens(self._settings, self._settings.llm.equation_max_tokens)
+            sent_block = self._cap_input(sent_block, self._settings, max_tokens=eq_max_tokens)
             boundary = fence_boundary("equations", sent_block)
             prompt = spec.build_user(boundary=boundary, sent_block=sent_block)
 
@@ -3658,18 +3661,23 @@ class LLMClient:
                 spec.response_model,
                 [{"role": "user", "content": prompt}],
                 spec.system,
-                max_tokens=_task_max_tokens(self._settings, self._settings.llm.equation_max_tokens),
+                max_tokens=eq_max_tokens,
             )
 
             llm_eqs = result.equations
             paper_eqs = []
-            default_text_id = sentences[0][0] if sentences else 0
+            default_text_id = sentences[0][0] if sentences else None
             for eq in llm_eqs:
-                text_id = (
-                    text_id_map.get(eq.sentence_index, default_text_id)
-                    if eq.sentence_index is not None
-                    else default_text_id
-                )
+                if not (eq.lhs or "").strip() or not (eq.rhs or "").strip():
+                    continue
+                if eq.sentence_index is not None:
+                    text_id = text_id_map.get(eq.sentence_index)
+                    if text_id is None:
+                        continue
+                elif default_text_id is not None:
+                    text_id = default_text_id
+                else:
+                    continue
                 paper_eqs.append(
                     PaperEquation(
                         text_id=text_id,

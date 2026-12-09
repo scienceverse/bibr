@@ -855,7 +855,7 @@ class LlmOptions(_BibrSettings):
     )
 
     batch_model: str = Field(
-        "claude-haiku-4-5", description="Model name for the offline batch LLM layer."
+        "claude-haiku-5-5", description="Model name for the offline batch LLM layer."
     )
     batch_poll_interval_s: int = Field(
         60,

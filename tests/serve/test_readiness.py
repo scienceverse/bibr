@@ -117,3 +117,80 @@ def test_ready_names_a_malformed_models_body(monkeypatch):
     resp = client.get("/ready")
     assert resp.status_code == 503
     assert resp.json()["checks"]["ocr"] == "unhealthy (bad /v1/models body)"
+
+
+def test_ready_returns_503_when_worker_is_not_ready(monkeypatch):
+    """While the managed inference worker is restarting or dead, /ready must
+    fail closed with 503 so load balancers stop routing traffic here."""
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import bibr.serve.app as app_mod
+    from bibr.config import GlobalSettings
+
+    class _Server:
+        def __init__(self, ready: bool):
+            self.app = FastAPI()
+            self.worker = SimpleNamespace(ready=ready)
+
+    transport = _ocr_transport()
+
+    class _PinnedClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(transport=transport, timeout=5.0)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _PinnedClient)
+    server = _Server(ready=False)
+    app_mod._register_readiness_route(server, GlobalSettings())
+    client = TestClient(server.app)
+
+    resp = client.get("/ready")
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "not_ready"
+    assert resp.json()["checks"]["worker"] == "not_ready"
+
+    server.worker.ready = True
+    resp_ok = client.get("/ready")
+    assert resp_ok.status_code == 200
+    assert "worker" not in resp_ok.json()["checks"]
+
+
+def test_ready_retries_redis_cache_after_init_failure(monkeypatch):
+    """A transient failure initializing ResponseCache must report redis=error
+    and recover on a later probe rather than latching cache_inited forever."""
+    import bibr.cache as cache_mod
+    import bibr.serve.app as app_mod
+    from bibr.config import GlobalSettings
+
+    monkeypatch.setattr(app_mod, "_READINESS_PROBE_TTL_SECONDS", 0.0)
+
+    attempts = {"n": 0}
+
+    class _FakeRedis:
+        async def ping(self):
+            return True
+
+    class _FlakyCache:
+        def __init__(self, *args, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("redis dns transient failure")
+            self._redis = _FakeRedis()
+
+    monkeypatch.setattr(cache_mod, "ResponseCache", _FlakyCache)
+    settings = GlobalSettings()
+    settings.cache.enabled = True
+    settings.redis.url = "redis://localhost:6379/0"
+
+    client = _ready_client(monkeypatch, settings, _ocr_transport())
+    first = client.get("/ready")
+    assert first.status_code == 503
+    assert first.json()["checks"]["redis"] == "error"
+
+    second = client.get("/ready")
+    assert second.status_code == 200
+    assert second.json()["checks"]["redis"] == "ok"
+    assert attempts["n"] == 2

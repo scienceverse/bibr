@@ -25,6 +25,31 @@ _MODE_ALIASES = {
 }
 
 
+_OPENAI_REASONING_PREFIXES: tuple[str, ...] = ("o1", "o3", "o4", "gpt-5")
+
+
+def _rejects_temperature(model: str, effort: str | None) -> bool:
+    """Whether a real OpenAI model rejects explicit ``temperature`` values.
+
+    OpenAI's reasoning families (``o1``, ``o3``, ``o4``, ``gpt-5`` including
+    ``gpt-5-nano`` and ``gpt-5-mini``) answer ``temperature=0.0`` with HTTP 400.
+    Non-reasoning ``gpt-5-chat*`` aliases still accept ``temperature``, as do
+    ``gpt-5.1``/``gpt-5.2`` when reasoning is explicitly disabled (``none``).
+    """
+    m = (model or "").strip().lower()
+    if m.startswith("openai/"):
+        m = m[len("openai/") :]
+    if not m or m.startswith("gpt-5-chat"):
+        return False
+    is_reasoning = any(
+        m == prefix or m.startswith(f"{prefix}-") or m.startswith(f"{prefix}.")
+        for prefix in _OPENAI_REASONING_PREFIXES
+    )
+    if not is_reasoning:
+        return False
+    return not (m.startswith(("gpt-5.1", "gpt-5.2")) and (effort or "").strip().lower() == "none")
+
+
 def _resolve_instructor_mode(raw: str) -> instructor.Mode:
     """Resolve ``LLM_INSTRUCTOR_MODE`` to an instructor mode.
 
@@ -77,7 +102,16 @@ class OpenAIProvider:
         return bound_sdk_client(client, self._settings)
 
     def call_kwargs(self, reasoning_effort: str | None, max_tokens: int | None = None) -> dict:
-        kwargs: dict = {"temperature": self._settings.llm.temperature}
+        effort = (
+            reasoning_effort
+            if reasoning_effort is not None
+            else self._settings.llm.reasoning_effort
+        )
+        kwargs: dict = {}
+        if self._settings.llm.base_url or not _rejects_temperature(
+            self._settings.llm.model, effort
+        ):
+            kwargs["temperature"] = self._settings.llm.temperature
         if self._settings.llm.base_url and self._settings.llm.chat_template_kwargs:
             kwargs["extra_body"] = {
                 "chat_template_kwargs": copy.deepcopy(self._settings.llm.chat_template_kwargs)
@@ -102,11 +136,6 @@ class OpenAIProvider:
                 kwargs["max_tokens"] = cap
             else:
                 kwargs["max_completion_tokens"] = cap
-        effort = (
-            reasoning_effort
-            if reasoning_effort is not None
-            else self._settings.llm.reasoning_effort
-        )
         if effort:
             kwargs["reasoning_effort"] = effort
         return kwargs

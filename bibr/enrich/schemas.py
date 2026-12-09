@@ -148,6 +148,7 @@ class CrossrefAuthor(BaseModel):
 
     given: str = ""
     family: str = ""
+    literal: str = ""
     orcid: str | None = None
     sequence: str | None = None
     affiliations: list[CrossrefOrganization] = []
@@ -219,35 +220,39 @@ class CrossrefWorkItem(BaseModel):
     @classmethod
     def from_raw(cls, raw: dict) -> CrossrefWorkItem:
         """Parse a raw Crossref API work item dict into a typed model."""
-        titles = raw.get("title", [])
+        titles = raw.get("title") or []
         title = plain_text(titles[0]) if titles else None
 
-        containers = raw.get("container-title", [])
+        containers = raw.get("container-title") or []
         container_title = plain_text(containers[0]) if containers else None
 
         authors = [
             CrossrefAuthor(
-                given=a.get("given", ""),
-                family=a.get("family", ""),
+                given=a.get("given") or "",
+                family=a.get("family") or "",
+                literal=(a.get("name") or "").strip(),
                 orcid=a.get("ORCID"),
                 sequence=a.get("sequence"),
                 affiliations=_organizations(a.get("affiliation")),
             )
-            for a in raw.get("author", [])
+            for a in (raw.get("author") or [])
+            if isinstance(a, dict)
         ]
 
         editors = [
             CrossrefAuthor(
-                given=e.get("given", ""),
-                family=e.get("family", ""),
+                given=e.get("given") or "",
+                family=e.get("family") or "",
+                literal=(e.get("name") or "").strip(),
             )
-            for e in raw.get("editor", [])
+            for e in (raw.get("editor") or [])
+            if isinstance(e, dict)
         ]
 
         pub_year = None
         pub_date = None
-        issued = raw.get("issued", {})
-        date_parts = issued.get("date-parts", [[]])
+        issued = raw.get("issued") or {}
+        date_parts = issued.get("date-parts") or [[]]
         if date_parts and date_parts[0]:
             parts = date_parts[0]
             if parts and parts[0]:
