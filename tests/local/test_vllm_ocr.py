@@ -29,7 +29,7 @@ def test_uv_fallback_launches_pinned_paddle_vllm_command(monkeypatch):
     # Pin the interpreter so the expected command does not depend on the CI
     # matrix: on 3.14 the bootstrap adds ``--python 3.13`` (covered below).
     monkeypatch.setattr(vllm_ocr.sys, "version_info", (3, 13, 0, "final", 0))
-    _server, popen = _mk_server(vllm_installed=False, model="PaddlePaddle/PaddleOCR-VL-1.6")
+    _server, popen = _mk_server(vllm_installed=False, model="PaddlePaddle/PaddleOCR-VL-1.8")
 
     cmd = popen.call_args.args[0]
     assert cmd[:9] == [
@@ -43,18 +43,18 @@ def test_uv_fallback_launches_pinned_paddle_vllm_command(monkeypatch):
         "vllm",
         "serve",
     ]
-    assert cmd[9] == "PaddlePaddle/PaddleOCR-VL-1.6"
+    assert cmd[9] == "PaddlePaddle/PaddleOCR-VL-1.8"
     assert "--model" not in cmd
 
 
 def test_launch_command_uses_audited_paddle_runtime_settings(monkeypatch):
     monkeypatch.setattr(Settings.ocr, "paddle_vllm_extra_args", "--max-model-len 8192")
-    _server, popen = _mk_server(model="PaddlePaddle/PaddleOCR-VL-1.6", port=9123)
+    _server, popen = _mk_server(model="PaddlePaddle/PaddleOCR-VL-1.8", port=9123)
 
     cmd = popen.call_args.args[0]
     expected = {
-        "--revision": "66317acc4c9fc17bd154591ce650735cd2855f3e",
-        "--served-model-name": "paddle-ocr-vl-1.6",
+        "--revision": "ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
+        "--served-model-name": "paddle-ocr-vl-1.8",
         # PaddleOCR-VL's ~5 GB on the suite's 24 GB card, not 92% of it.
         "--gpu-memory-utilization": "0.21",
         "--max-model-len": "16384",
@@ -82,7 +82,7 @@ def test_launch_share_is_sized_from_the_card(monkeypatch):
         patch.object(vllm_ocr.VllmOcrServer, "_wait_until_ready"),
     ):
         popen.return_value = MagicMock()
-        vllm_ocr.VllmOcrServer(model="PaddlePaddle/PaddleOCR-VL-1.6", port=9123)
+        vllm_ocr.VllmOcrServer(model="PaddlePaddle/PaddleOCR-VL-1.8", port=9123)
 
     cmd = popen.call_args.args[0]
     assert cmd[cmd.index("--gpu-memory-utilization") + 1] == "0.16"
@@ -95,8 +95,8 @@ def test_readiness_requires_the_exact_served_alias(monkeypatch):
     process.poll.return_value = None
     server = vllm_ocr.VllmOcrServer.__new__(vllm_ocr.VllmOcrServer)
     server._settings = Settings
-    server._model = "PaddlePaddle/PaddleOCR-VL-1.6"
-    server._served_model = "paddle-ocr-vl-1.6"
+    server._model = "PaddlePaddle/PaddleOCR-VL-1.8"
+    server._served_model = "paddle-ocr-vl-1.8"
     server._port = 9123
     server._process = process
     server._stderr_fh = None
@@ -110,7 +110,7 @@ def test_readiness_requires_the_exact_served_alias(monkeypatch):
         MagicMock(
             side_effect=[
                 (200, "OK", b'{"data":[{"id":"wrong-alias"}]}'),
-                (200, "OK", b'{"data":[{"id":"paddle-ocr-vl-1.6"}]}'),
+                (200, "OK", b'{"data":[{"id":"paddle-ocr-vl-1.8"}]}'),
             ]
         ),
     )
@@ -197,14 +197,14 @@ def test_launch_refuses_without_a_suitable_gpu():
         patch.object(vllm_ocr.subprocess, "Popen") as popen,
     ):
         with pytest.raises(UpstreamServiceError, match="no NVIDIA GPU"):
-            vllm_ocr.VllmOcrServer(model="PaddlePaddle/PaddleOCR-VL-1.6")
+            vllm_ocr.VllmOcrServer(model="PaddlePaddle/PaddleOCR-VL-1.8")
     popen.assert_not_called()
 
 
 def test_uv_bootstrap_warns_with_the_install_remedy(caplog):
 
     with caplog.at_level("WARNING", logger="bibr.local.vllm_ocr"):
-        _mk_server(vllm_installed=False, model="PaddlePaddle/PaddleOCR-VL-1.6")
+        _mk_server(vllm_installed=False, model="PaddlePaddle/PaddleOCR-VL-1.8")
 
     messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any("uv sync --extra vllm" in m and "several GB" in m for m in messages)
@@ -214,7 +214,7 @@ def test_uv_bootstrap_pins_a_supported_interpreter_on_python_314(monkeypatch):
     from bibr.local import vllm_ocr
 
     monkeypatch.setattr(vllm_ocr.sys, "version_info", (3, 14, 0, "final", 0))
-    _server, popen = _mk_server(vllm_installed=False, model="PaddlePaddle/PaddleOCR-VL-1.6")
+    _server, popen = _mk_server(vllm_installed=False, model="PaddlePaddle/PaddleOCR-VL-1.8")
 
     cmd = popen.call_args.args[0]
     assert cmd[:11] == [
@@ -241,7 +241,7 @@ def test_startup_error_reports_tail_end(tmp_path):
     process.poll.return_value = 1
     server = vllm_ocr.VllmOcrServer.__new__(vllm_ocr.VllmOcrServer)
     server._settings = GlobalSettings()
-    server._model = "PaddlePaddle/PaddleOCR-VL-1.6"
+    server._model = "PaddlePaddle/PaddleOCR-VL-1.8"
     server._port = 9123
     server._process = process
     server._stderr_fh = None

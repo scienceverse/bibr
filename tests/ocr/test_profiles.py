@@ -69,8 +69,8 @@ def test_legacy_task_prompts_is_the_glm_profile_mapping():
 @pytest.mark.parametrize(
     ("backend", "model"),
     [
-        ("paddle-ocr-vl-1.6", ""),
-        ("paddle", "PaddlePaddle/PaddleOCR-VL-1.6"),
+        ("paddle-ocr-vl-1.8", ""),
+        ("paddle", "PaddlePaddle/PaddleOCR-VL-1.8"),
     ],
 )
 def test_resolve_ocr_profile_infers_paddle_from_backend_or_model(backend, model):
@@ -116,7 +116,7 @@ def test_paddle_http_url_runtime_identity_keeps_paddle_backend_and_alias():
     )
 
     assert identity.backend == "paddle-http"
-    assert identity.model == "paddle-ocr-vl-1.6"
+    assert identity.model == "paddle-ocr-vl-1.8"
     assert identity.profile == "paddle"
 
 
@@ -129,7 +129,7 @@ def test_paddle_vllm_runtime_identity_matches_its_served_client_alias():
     )
 
     assert identity.backend == "paddle-vllm"
-    assert identity.model == "paddle-ocr-vl-1.6"
+    assert identity.model == "paddle-ocr-vl-1.8"
     assert identity.profile == "paddle"
 
 
@@ -243,7 +243,7 @@ def test_resolve_ocr_profile_preserves_geometry():
     resolved = resolve_ocr_profile(
         explicit="paddle",
         backend="serve-http",
-        model="paddle-ocr-vl-1.6",
+        model="paddle-ocr-vl-1.8",
         max_tokens=256,
         temperature=0.5,
     )

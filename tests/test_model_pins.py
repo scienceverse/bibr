@@ -59,13 +59,14 @@ def test_serve_image_bakes_the_same_revisions(monkeypatch):
     assert f"ARG LAYOUT_MODEL_REVISION={s.layout.model_revision}" in dockerfile
 
 
-def test_serve_image_pins_the_torch_runtime():
-    """The classifier revisions now carry an onnx/ bundle too, and the serve image is
-    the torch one (it exists for torch.compile on layout). Leaving ML_RUNTIME unset
-    would let "auto" silently move serve onto ONNX Runtime the next time it is built."""
+def test_serve_image_pins_the_runtime_of_its_stack():
+    """The classifier revisions carry an onnx/ bundle too. The default serve image is
+    the ONNX one: the default layout model, PP-DocLayoutV4, needs transformers 5.25,
+    which the locked vllm keeps out of the torch stack. Leaving ML_RUNTIME unset
+    would let "auto" silently move a torch image onto ONNX Runtime."""
     dockerfile = Path("Dockerfile.serve").read_text()
-    # The default stack is the torch one; the runtime the image pins is the stack's.
-    assert "ARG ML_STACK=torch" in dockerfile
+    # The default stack is the ONNX one; the runtime the image pins is the stack's.
+    assert "ARG ML_STACK=onnx" in dockerfile
     assert "ENV ML_RUNTIME=${ML_STACK}" in dockerfile
     assert dockerfile.count("ignore_patterns=['onnx/*']") == 2
 

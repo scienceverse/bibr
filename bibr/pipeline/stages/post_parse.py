@@ -287,16 +287,22 @@ def _structured_abstract_labels(contents):
     Discussion. A run of at least two distinct labels right after a printed
     Abstract heading, each over a short text, closed by a Keywords heading, a
     numbered heading or an Introduction on the same or the next page, belongs
-    to the abstract. Sections between the labels that are not labels (a
-    sidebar) are skipped; an IMRaD-typed section that is not a label, or the
-    references, ends the scan. Returns ``(abstract, labels)`` or ``None``.
+    to the abstract; a label's text is counted on the page it starts on.
+    Sections between the labels that are not labels (a sidebar) are skipped;
+    an IMRaD-typed section that is not a label, or the references, ends the
+    scan. Returns ``(abstract, labels)`` or ``None``.
     """
     from bibr.paper_contents import CanonicalSection
 
     sections = [s for s in contents.sections if s.level > 0 and not s.synthetic_kind]
-    counts: dict[int, int] = {}
+    # Sentences per section and page: a label's text is counted on the page
+    # it starts on, so sidebar statements (Funding, Data availability) that
+    # the reading order files under the last label on the next page do not
+    # make a short abstract part look like a body section.
+    counts: dict[tuple[int, int | None], int] = {}
     for sentence in contents.sentences:
-        counts[sentence.section_id] = counts.get(sentence.section_id, 0) + 1
+        slot = (sentence.section_id, sentence.page_number)
+        counts[slot] = counts.get(slot, 0) + 1
     start = next(
         (
             i
@@ -325,7 +331,13 @@ def _structured_abstract_labels(contents):
             break
         if _STRUCTURED_ABSTRACT_LABEL_RE.fullmatch(header):
             key = header.casefold()
-            if key in seen or counts.get(section.section_id, 0) > _ABSTRACT_LABEL_MAX_SENTENCES:
+            if page is None:
+                count = sum(n for (sid, _), n in counts.items() if sid == section.section_id)
+            else:
+                count = counts.get((section.section_id, page), 0) + counts.get(
+                    (section.section_id, None), 0
+                )
+            if key in seen or count > _ABSTRACT_LABEL_MAX_SENTENCES:
                 break
             seen.add(key)
             labels.append(section)

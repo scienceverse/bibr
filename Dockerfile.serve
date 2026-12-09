@@ -11,11 +11,15 @@
 # ---------------------------------------------------------------------------
 
 ARG WITH_GPU=true
-# Which model runtime the image carries. "torch" (the default) is the full
-# PyTorch stack, which serve uses for torch.compile on layout; "onnx" ships
-# no torch at all and runs every model, layout and classifiers included, on
-# ONNX Runtime. This is also the ML_RUNTIME the image pins.
-ARG ML_STACK=torch
+# Which model runtime the image carries. "onnx" (the default) ships no torch
+# at all and runs every model, layout and classifiers included, on ONNX
+# Runtime. "torch" is the full PyTorch stack, which serve can use for
+# torch.compile on layout; it cannot run the default layout model,
+# PP-DocLayoutV4, which needs transformers 5.25 while the locked vllm 0.32.0
+# holds transformers below 5.20, so build it with the PP-DocLayoutV3
+# LAYOUT_MODEL_ID / LAYOUT_MODEL_REVISION build args (docs/guides/deployment.md).
+# This is also the ML_RUNTIME the image pins.
+ARG ML_STACK=onnx
 
 # ===========================================================================
 # Stage 1: builder — install Python, build venv, populate model wheels
@@ -201,8 +205,8 @@ USER bibr
 # Pinned to the checkpoint and commit bibr loads at runtime
 # (LayoutOptions.model_id / model_revision), so a hub push cannot change what
 # the image serves.
-ARG LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
-ARG LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e
+ARG LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV4_safetensors
+ARG LAYOUT_MODEL_REVISION=129c3f7aa406953441d56d443ac6883733d69f24
 ENV LAYOUT_MODEL_ID=${LAYOUT_MODEL_ID}
 ENV LAYOUT_MODEL_REVISION=${LAYOUT_MODEL_REVISION}
 # The torch stack bakes the layout checkpoint above; the ONNX stack has no
@@ -230,7 +234,7 @@ print('${LAYOUT_MODEL_ID} cached')"; \
 ENV ML_RUNTIME=${ML_STACK}
 
 ARG PAPER_CLASSIFIER_MODEL=scienceverse/bibr-paper-classifier
-ARG PAPER_CLASSIFIER_REVISION=600ef07f7e03a6d20e15da9bb28c6ed5b3eb45d3
+ARG PAPER_CLASSIFIER_REVISION=a1d0b7f239953f9ad8dc1971b750e56c00b6267f
 ARG SECTION_CLASSIFIER_MODEL=scienceverse/bibr-section-classifier
 ARG SECTION_CLASSIFIER_REVISION=cf7c2d8530f8b596ccb0a4c67c1db82537121100
 ENV ML_PAPER_CLASSIFIER_MODEL_ID=${PAPER_CLASSIFIER_MODEL} \

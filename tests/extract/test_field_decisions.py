@@ -47,6 +47,9 @@ _WRITERS = {"extract/field_decisions.py", "input/jats_native.py", "input/html_na
 # The same attribute names on objects that are not the paper's metadata.
 _OTHER_OBJECTS = {
     ("extract/ref_extractor.py", "ref.authors"),
+    # The paper classifier's input: its keywords are one string built from the
+    # decided list, not the list itself.
+    ("structure/paper_classifier_common.py", "inp.keywords"),
     # References parsed from the notes' citations.
     ("extract/footnote_citations.py", "ref.authors"),
     # The model's response, before any candidate is built from it.

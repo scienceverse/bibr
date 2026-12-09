@@ -851,6 +851,17 @@ _UNIT_EXPONENT_BASES = frozenset(
 )
 
 
+_PAREN_MATH_DELIM_RE = re.compile(r"(?<!\\)\\([()])")
+
+
+def _in_paren_math(text: str, pos: int) -> bool:
+    """Whether *pos* lies inside an open ``\\(`` … ``\\)`` inline-math span."""
+    depth = 0
+    for delim in _PAREN_MATH_DELIM_RE.finditer(text, 0, pos):
+        depth = 1 if delim.group(1) == "(" else 0
+    return depth == 1
+
+
 def _superscript_base(text: str, pos: int) -> str:
     """Return the run of letters ending at *pos*."""
     start = pos
@@ -883,12 +894,20 @@ def _is_citation_superscript(m: re.Match) -> str:
     # "Each plot measured cm in area."
     if "$" in text and len(_UNESCAPED_DOLLAR_RE.findall(text[:pos])) % 2 == 1:
         return str(m.group(0))
+    # PaddleOCR-VL writes inline math as ``\(…\)`` rather than ``$…$``: a
+    # scanned "χ²(8) = 33.8" arrives as ``\(\chi^{2}(8)=33.8\)``.
+    if "\\(" in text and _in_paren_math(text, pos):
+        return str(m.group(0))
     if text[pos - 1] == "}":
         # A braced base is LaTeX, not a word carrying a marker.
         return str(m.group(0))
     base = _superscript_base(text, pos)
     if not base:
         return ""
+    if pos - len(base) > 0 and text[pos - len(base) - 1] == "\\":
+        # A LaTeX command base (``\chi^{2}``, ``\eta^{2}``, ``\omega^{2}``) is
+        # notation; read as a word it lost the square of every χ² and η².
+        return str(m.group(0))
     # A Greek letter in the base marks a statistic (``\u03b7p^{2}``);
     # ``effective^{9}`` is an ordinary word followed by a citation marker.
     if _MATH_BASE_LETTER_RE.search(base):

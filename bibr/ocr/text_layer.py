@@ -900,6 +900,85 @@ def read_text_layer(
     return _finish_read(result)
 
 
+_WORD_RE = re.compile(r"\w+")
+
+
+def rebuild_runaway_tables(
+    pdf_bytes: bytes,
+    pages_regions: list[list[dict[str, Any]]],
+    page_indices: Sequence[int],
+    *,
+    min_printable_ratio: float = 0.85,
+) -> int:
+    """Rebuild from the text layer each table whose OCR ran into its token limit.
+
+    The vision model can loop on a repetitive table (a search strategy,
+    "…[All-on four systems[All-on four systems…") until the generation limit
+    cuts it off, and the rest of the table is never read. On a page with a
+    usable text layer the table is rebuilt from glyph positions instead, as
+    the text-layer backend reads it (:mod:`bibr.ocr.text_layer_tables`), when
+    that rebuild holds more words than the cut-off OCR. Mutates
+    *pages_regions* in place and returns how many tables were rebuilt.
+    """
+    import pypdfium2
+
+    from bibr.ocr.native_text import _is_native_text_usable
+    from bibr.ocr.text_layer_tables import build_table_html
+    from bibr.ocr.utils import pdfium_lock
+
+    todo = [
+        (slot, region)
+        for slot, regions in enumerate(pages_regions)
+        for region in regions
+        if region.get("label") == "table"
+        and region.get("_ocr_finish_reason") == "length"
+        and region.get("bbox_2d")
+        and len(region["bbox_2d"]) >= 4
+    ]
+    if not todo or not pdf_bytes:
+        return 0
+    rebuilt = 0
+    with pdfium_lock:
+        doc = pypdfium2.PdfDocument(pdf_bytes)
+    try:
+        pages: dict[int, _PageText] = {}
+        for slot, region in todo:
+            if slot >= len(page_indices):
+                continue
+            page_index = page_indices[slot]
+            if page_index not in pages:
+                with pdfium_lock:
+                    page = _load_page(doc, page_index, defer_lines=True)
+                page._materialize()
+                pages[page_index] = page
+            page = pages[page_index]
+            if page.ocr_layer or not page.chars:
+                continue
+            bbox = region["bbox_2d"]
+            probe = dict(region)
+            chars = _clean_table_chars(
+                [(ch, *box) for ch, box in page.chars if ch.isspace() or _centre_in(box, bbox)],
+                probe,
+            )
+            text = "".join(" " if g[0].isspace() else g[0] for g in chars)
+            if not _is_native_text_usable(text, min_printable_ratio):
+                continue
+            table = build_table_html(chars, aspect=_page_aspect(page))
+            if table is None:
+                continue
+            ocr_words = len(_WORD_RE.findall(re.sub(r"<[^>]+>", " ", region.get("content") or "")))
+            if len(_WORD_RE.findall(re.sub(r"<[^>]+>", " ", table))) <= ocr_words:
+                continue
+            region["content"] = table
+            region["_native_text_used"] = True
+            region["_text_layer_kind"] = "table_rebuilt"
+            rebuilt += 1
+    finally:
+        with pdfium_lock:
+            doc.close()
+    return rebuilt
+
+
 class TextLayerStream:
     """:func:`read_text_layer` done page by page inside ``inspect_pdf``'s own walk.
 

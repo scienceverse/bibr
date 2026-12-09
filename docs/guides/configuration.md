@@ -84,9 +84,9 @@ this machine can run.
 |---|---|
 | `text-layer` | Default in fast mode with no OCR setting; `--ocr text-layer` or `OCR_BACKEND=text-layer` on any run. Runs no model and needs no GPU. Reads born-digital PDFs only: a scanned page stays unread, and a file with fewer than half of its text regions readable stops with `scan_needs_ocr`. See [Known limitations](../limitations.md#the-text-layer-route-reads-born-digital-pdfs-only). |
 | `paddle` | Automatic selector, the default in full mode. Linux x86_64 with at least 8 GB detected NVIDIA VRAM: `paddle-vllm`, then `glm-llama`; otherwise `glm-llama`. Apple Silicon: `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`. Windows: `glm-llama`. |
-| `paddle-vllm` | Explicit managed PaddleOCR-VL-1.6 vLLM runtime on Linux/CUDA. |
-| `paddle-rapid-mlx` / `paddle-mlx-vlm` | Explicit PaddleOCR-VL-1.6 Apple-Silicon runtimes. Both use the quantized `olragon/PaddleOCR-VL-1.6-8bit` default. |
-| `paddle-http` | Explicit external Paddle server, addressed by the served alias `paddle-ocr-vl-1.6`. |
+| `paddle-vllm` | Explicit managed PaddleOCR-VL-1.8 vLLM runtime on Linux/CUDA. |
+| `paddle-rapid-mlx` / `paddle-mlx-vlm` | Explicit PaddleOCR-VL Apple-Silicon runtimes. Both use the quantized `olragon/PaddleOCR-VL-1.6-8bit` default: PaddleOCR-VL-1.8 has no MLX build yet, so Apple Silicon stays on 1.6. |
+| `paddle-http` | Explicit external Paddle server, addressed by the served alias `paddle-ocr-vl-1.8`. |
 | `glm-rapid-mlx`, `glm-llama`, `glm-http` | Explicit GLM-OCR compatibility choices. They are also the ordered startup fallback candidates for `paddle` where listed above. The older `glm-mlx` (vllm-mlx) backend is disabled and refuses to start; use `glm-rapid-mlx`. |
 | `gemini` / `openai` / `anthropic` | Vision-LLM OCR via a cloud provider — no local GPU needed, useful for a laptop or a low-resource box. Page images leave your machine. |
 
@@ -151,7 +151,7 @@ endpoint uses all three settings:
 
 ```bash
 OCR_BACKEND=paddle-http
-OCR_MODEL=paddle-ocr-vl-1.6
+OCR_MODEL=paddle-ocr-vl-1.8
 OCR_PROFILE=paddle
 OCR_BASE_URL=https://ocr.example.org
 ```
@@ -492,7 +492,7 @@ bibr chew paper.pdf --preset fast-gemini
 ## Local model runtime
 
 bibr runs all of its own models on your machine. Four of them (the
-PP-DocLayoutV3 layout detector, the section classifier, the paper classifier
+PP-DocLayoutV4 layout detector, the section classifier, the paper classifier
 and the encoder+CRF reference parser) have both an ONNX Runtime and a PyTorch
 implementation, and `ML_RUNTIME` picks which one loads; the default reference
 parser ships as an ONNX bundle alone
@@ -516,7 +516,7 @@ These bundles are published, so a core install needs no configuration (the front
 
 | Model | Repo | Pinned revision |
 |---|---|---|
-| Layout | `scienceverse/bibr-layout-onnx` | `2bcb16a6` |
+| Layout | `scienceverse/bibr-layout-onnx` | `4b2f0ed6` |
 | Section classifier | `scienceverse/bibr-section-classifier` | `cf7c2d85` |
 | Paper classifier | `scienceverse/bibr-paper-classifier` | `a1d0b7f2` |
 | Reference parser | `scienceverse/bibr-parser-v7-mmbert-small` | `1045dc08` |

@@ -68,16 +68,20 @@ from bibr.structure.floats_normalize import (
     remap_caption_receipt,
 )
 from bibr.structure.footnote_buffer import FootnoteBuffer, printed_marker
-from bibr.structure.parse_headings import HeadingHandlersMixin
+from bibr.structure.parse_headings import (
+    _FRONT_ABSTRACT_HEADING_ALIASES,
+    HeadingHandlersMixin,
+    _hint_alias_key,
+)
 from bibr.structure.parse_media import MediaHandlersMixin
 from bibr.structure.parse_text import TextHandlersMixin
 from bibr.structure.text_repair import (
     bbox_to_tuple,
     strip_markdown_emphasis,
 )
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import URL_RE, detect_xrefs
 from bibr.utils.inline_markup import join_styled
-from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, ocr_corruption_count
+from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, TextLink, ocr_corruption_count
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +207,55 @@ def _bbox_containment_fraction(inner: list | tuple | None, outer: list | tuple |
     return overlap / inner_area
 
 
+# Page-margin text (header/footer regions) that is paper text: statements the
+# layout model boxed at a column foot are matched by their printed lead-in.
+_MARGIN_STATEMENT_RE = re.compile(
+    r"(?i)(?:competing|conflicts?|declarations?) of interests?[.:]|competing interests?[.:]"
+    r"|supplementary (?:material|information|data)s?[.:]|funding(?: statement)?[.:]"
+    r"|financial support[.:]|data(?: and code)? availability(?: statement)?[.:]"
+    r"|acknowledge?ments?[.:]|author contributions?[.:]|ethical standards?[.:]"
+    r"|ethics statement[.:]|open practices statement[.:]|code availability[.:]"
+)
+_MARGIN_FURNITURE_RE = re.compile(
+    r"(?i)\u00a9|copyright|licen[cs]e|creative ?commons|all rights reserved|published online"
+    r"|downloaded from|terms of use|\bissn\b|\bvol(?:ume)?\.?\s*\d|\bpp?\.\s*\d"
+    r"|corresponding author|e-?mail|@|\bpage \d|\bdoi:|doi\.org/|open access"
+    r"|\b(?:received|accepted|published|revised)\b|citation:|cite this|\beditor|reviewed by"
+    r"|keywords?:|journal of|proceedings of"
+)
+_MARGIN_FOOTNOTE_MARK_RE = re.compile(r"(?:\d{1,2}|[*\u2020\u2021\u00a7\u00b6])\s*(?=[A-Z\u201c])")
+
+# An author note printed inside the abstract's column (Springer's Adis
+# journals): it opens with an initialled name, "L. Amezcua" or
+# "A. A. Tahami Monfared (\u2709) \u00b7 Q. Zhang", and gives an address.
+_AUTHOR_NOTE_NAME = r"[A-Z]\.(?:\s?-?[A-Z]\.)*\s+[A-Z][\w'\u2019-]+(?:\s+[A-Z][\w'\u2019-]+){0,2}"
+_AUTHOR_NOTE_LEAD_RE = re.compile(rf"{_AUTHOR_NOTE_NAME}\b")
+_AUTHOR_NAME_ONLY_RE = re.compile(rf"{_AUTHOR_NOTE_NAME}")
+_AUTHOR_NOTE_EVIDENCE_RE = re.compile(
+    r"\u2709|\(&\)|e-?mail|@|\b(?:universit\w*|universida\w*|institut\w*|department|"
+    r"d[ée]partement|facult\w*|school|college|hospital|h[ôo]pital|cent(?:re|er)|centro|"
+    r"laborator\w*|clinic\w*|inc|ltd|llc|gmbh|corporation)\b",
+    re.IGNORECASE,
+)
+# A lettered heading ("A. Background", "B. Methods") is not a name.
+_LETTERED_HEADING_RE = re.compile(
+    r"[A-Z]\.\s+(?:background|introduction|objectives?|aims?|purpose|methods?|"
+    r"materials|design|setting|participants|results?|findings|discussion|conclusions?|"
+    r"interpretation|limitations|funding|keywords?)\b",
+    re.IGNORECASE,
+)
+# Springer prints its supplementary-material note in the same column.
+_SUPPLEMENT_NOTE_RE = re.compile(
+    r"supplementary information\b.{0,80}\bonline version\b", re.IGNORECASE
+)
+_MARGIN_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+
+
+def _margin_key(text: str) -> str:
+    """Header/footer text with digits and spacing folded, for repeat detection."""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip().lower()
+
+
 class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
     """Parses glmocr ``json_result`` into a :class:`PaperContents` object.
 
@@ -311,6 +364,9 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         self.links: list[PaperURLLink] = []
         # section_id -> headed as the reference list (see _detect_urls).
         self._reference_list_sections: dict[int, bool] = {}
+        # The last sentence with a link, its last link, and that PaperURLLink
+        # (see TextHandlersMixin._detect_urls); None after a sentence with no link.
+        self._last_sentence_link: tuple[PaperSentence, TextLink, PaperURLLink] | None = None
         self.tables: list[PaperTable] = []
         # Pending footnotes: each record is (text, page_number,
         # body_section_id, deferred_text_index). Converted to sections +
@@ -405,6 +461,8 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         self._created_hint_sections: set[str] = set()
         # Lowercase header → section_id for fast hint section lookup
         self._hint_section_lookup: dict[str, int] = {}
+        # Lowercase hint name → last page a region was filed under that hint.
+        self._hint_section_last_page: dict[str, int] = {}
 
         # Section IDs created by section hints (Abstract, References, etc.)
         # These should not act as parents for heading-created sections.
@@ -476,6 +534,46 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
     def _first_page_number(self) -> int:
         """1-based page number of the first processed page."""
         return self._first_page_index + 1
+
+    def _is_abstract_author_note(self, label: str, content: str, page_number: int) -> bool:
+        """Is this region an author note printed inside the abstract's column?
+
+        Springer's Adis journals print each author's address, and a
+        supplementary-material note, in the same column as a structured
+        abstract, between its parts. PP-DocLayoutV3 boxes them as footnotes;
+        PP-DocLayoutV4 labels the addresses ``text`` and the bare names
+        ``paragraph_title``, so the addresses were read as abstract and a name
+        opened a section that took the rest of the abstract with it. Only
+        while the abstract is the current section, on its first two pages.
+        """
+        if label not in {"text", "paragraph_title"}:
+            return False
+        if page_number > self._first_page_number + 1:
+            return False
+        current = next(
+            (s for s in reversed(self.sections) if s.section_id == self._current_section_id),
+            None,
+        )
+        if current is None or current.level == 0:
+            return False
+        is_abstract = current.section_id == self._hint_section_lookup.get("abstract") or (
+            _hint_alias_key(current.header) in _FRONT_ABSTRACT_HEADING_ALIASES
+        )
+        if not is_abstract:
+            return False
+        text = " ".join(content.split())
+        if label == "paragraph_title":
+            return bool(_AUTHOR_NAME_ONLY_RE.fullmatch(text)) and not _LETTERED_HEADING_RE.match(
+                text
+            )
+        if _SUPPLEMENT_NOTE_RE.match(text):
+            return True
+        return (
+            len(text) <= 400
+            and bool(_AUTHOR_NOTE_LEAD_RE.match(text))
+            and not _LETTERED_HEADING_RE.match(text)
+            and bool(_AUTHOR_NOTE_EVIDENCE_RE.search(text))
+        )
 
     def _is_front_page(self, page_number: int) -> bool:
         """Is ``page_number`` the first page this parse actually saw?
@@ -624,6 +722,15 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             on_sentence=self._detect_urls,
         )
         self.sentences.extend(emitted)
+        if self._link_targets:
+            # Check the links against the PDF's own link annotations.
+            from bibr.structure.annotation_links import add_annotated_links, repair_links
+
+            targets = self._link_targets.uris
+            repair_links(self.links, targets, self._is_reference_list_section)
+            add_annotated_links(
+                self.links, self.sentences, targets, self._is_reference_list_section
+            )
 
         contents.sentences = self.sentences
         contents.links = self.links
@@ -1000,6 +1107,48 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 len(self._running_header_regions),
             )
 
+    def _repeated_margin_texts(self) -> frozenset[str]:
+        """Normalised header/footer texts printed on two or more pages."""
+        cached = getattr(self, "_repeated_margin_text_cache", None)
+        if cached is not None:
+            return cached
+        pages_of: dict[str, set[int]] = {}
+        for page_idx, regions in enumerate(self.json_result):
+            for region in regions:
+                label = (
+                    region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                )
+                if label in ("header", "footer") and region.content:
+                    pages_of.setdefault(_margin_key(region.content), set()).add(page_idx)
+        cached = frozenset(key for key, pages in pages_of.items() if len(pages) >= 2)
+        self._repeated_margin_text_cache = cached
+        return cached
+
+    def _is_rescued_page_margin_text(self, label: str, content: str) -> bool:
+        """Whether a ``header``/``footer`` region is paper text, not furniture.
+
+        The layout model boxes the last lines of a column as ``footer`` and the
+        first lines of a page as ``header``: a Competing-interests or
+        Supplementary-material statement at a column foot, a footnote, an
+        epigraph. Furniture repeats from page to page (running heads, journal
+        lines, DOIs, licences) or carries furniture words; a one-off sentence
+        does not.
+        """
+        text = " ".join(content.split())
+        if not text or _margin_key(text) in self._repeated_margin_texts():
+            return False
+        if _MARGIN_STATEMENT_RE.match(text):
+            return True
+        if _MARGIN_FURNITURE_RE.search(text):
+            return False
+        words = _MARGIN_WORD_RE.findall(text)
+        marker = _MARGIN_FOOTNOTE_MARK_RE.match(text)
+        if marker and (len(words) >= 6 or URL_RE.search(text)):
+            return True
+        if label == "header":
+            return len(words) >= 8 and text[0] in "\u201c\"'"
+        return len(words) >= 8 and text[0].isupper() and text[-1] in ".?!)\u201d"
+
     def _is_later_doc_title_furniture(
         self,
         page_idx: int,
@@ -1375,6 +1524,12 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
 
             if treatment == "abandon":
                 continue
+            if treatment in {"content", "heading"} and self._is_abstract_author_note(
+                effective_label, content, page_number
+            ):
+                # V3 boxes these notes as footnotes; V4 calls them text or a
+                # heading, which filed them into the abstract or split it.
+                treatment = "footnote"
 
             # Text read from the PDF text layer is not OCR output: the late
             # cleanup leaves its prose alone (``PaperSentence.from_ocr``).
@@ -1390,6 +1545,12 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 self._handle_structural("header", content)
                 continue
 
+            if treatment == "structural" and self._is_rescued_page_margin_text(
+                effective_label, content
+            ):
+                # A statement, footnote or epigraph the layout model boxed as
+                # page furniture: kept as a footnote so its text is not lost.
+                treatment = "footnote"
             if treatment == "structural":
                 self._handle_structural(effective_label, content)
                 continue

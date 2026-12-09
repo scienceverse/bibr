@@ -19,13 +19,14 @@ The mask head is not exported (bibr never reads the polygons; the HF polygon
 path is what needs OpenCV), so the graph outputs are ``logits``,
 ``pred_boxes`` and ``order_logits``.
 
-**PP-DocLayoutV4** — replicates ``PPDocLayoutV4ImageProcessor`` as of
-huggingface/transformers#48387 (head ``c831093b``, the revision this port was
-checked against):
+**PP-DocLayoutV4** — replicates ``PPDocLayoutV4ImageProcessor`` as released in
+transformers 5.26.0 (the revision this port is checked against; the weights
+are ``PaddlePaddle/PP-DocLayoutV4_safetensors``):
 
-- **preprocessing** — rescale to ``[0, 1]`` *first*, resize in float with the
-  same bicubic kernel (no rounding between the passes), and clip the bicubic
-  overshoot back to ``[0, 1]``;
+- **preprocessing** — bicubic resize in float32 on the 0–255 values (ATen's
+  float kernel, no rounding between the passes), then rounded half to even and
+  clipped back to the uint8 range, as ``cv2.resize`` saturates in PaddleX, and
+  rescaled by 1/255;
 - **postprocessing** — the box head regresses a quadrilateral
   (``[cx, cy, dx1, dy1, …, dx4, dy4]``, offsets shifted by +0.5) whose enclosing
   rectangle becomes ``boxes``; the reading order is decoded from two pairwise
@@ -34,7 +35,9 @@ checked against):
   :func:`decode_reading_order`, over the boxes that pass the threshold.
 
 The graph outputs are ``logits``, ``pred_boxes``, ``relative_order_logits``
-and ``successor_order_logits``. Either way the result dicts feed
+and ``successor_order_logits``, plus ``warp_params`` when the checkpoint has
+the page-geometry head (roll, quadrant confidence, shear, kx, ky per page;
+bibr carries it on the result dict and does not rectify). Either way the result dicts feed
 :meth:`bibr.layout_base.BaseLayoutDetector._postprocess` unchanged.
 """
 
@@ -64,6 +67,9 @@ _GRAPH_OUTPUTS: dict[str, tuple[str, ...]] = {
     PP_DOCLAYOUT_V3: ("logits", "pred_boxes", "order_logits"),
     PP_DOCLAYOUT_V4: ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits"),
 }
+# Page geometry of a PP-DocLayoutV4 checkpoint with the deformation head, per
+# page: rectifying roll (degrees), quadrant confidence, shear (degrees), kx, ky.
+_WARP_PARAMS = "warp_params"
 
 # PyTorch's bicubic coefficient (torch/csrc/api/... UpSampleBicubic2d: A = -0.75).
 _CUBIC_A = -0.75
@@ -307,7 +313,7 @@ def resize_bicubic_float(chw: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
     The float counterpart of :func:`resize_bicubic_no_antialias`: a float
     tensor runs ATen's float kernel, which neither rounds nor clamps, so the
     overshoot survives both passes. PP-DocLayoutV4's processor resizes the
-    rescaled float image and clips afterwards.
+    uint8 page this way and rounds and clips afterwards.
     """
     src = chw.astype(np.float32, copy=False)
     if chw.shape[1:] == (out_h, out_w):
@@ -389,22 +395,20 @@ def _resize_float_from_u8_hwc(
     hwc: np.ndarray,
     out_h: int,
     out_w: int,
-    factor: np.float32,
     *,
     parallel: bool = False,
 ) -> np.ndarray:
     """Cache-blocked V4 float bicubic directly from ``(H, W, C)`` uint8.
 
-    Rescales each 32-row block in L2 cache instead of materializing a 92 MB
+    Converts each 32-row block in L2 cache instead of materializing a 92 MB
     full-page float32 array, executing the exact same float32 ops in the exact
-    same order as ``resize_bicubic_float(chw.astype(float32) * factor)``.
+    same order as ``resize_bicubic_float(chw.astype(float32))``. The result is
+    on the 0–255 scale, unrounded and unclipped.
     """
     in_h, in_w, c = hwc.shape
     src = np.ascontiguousarray(hwc)
     if (in_h, in_w) == (out_h, out_w):
-        out = src.astype(np.float32)
-        out *= factor
-        return out
+        return src.astype(np.float32)
     ix, wx = _resize_plan(in_w, out_w, float_kernel=True)
     iy, wy = _resize_plan(in_h, out_h, float_kernel=True)
 
@@ -420,7 +424,6 @@ def _resize_float_from_u8_hwc(
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
             bh = hi - lo
             src_block = src[lo:hi].astype(np.float32)
-            src_block *= factor
             acc = acc_buf[:bh]
             term = term_buf[:bh]
             acc.fill(np.float32(0.0))
@@ -465,15 +468,15 @@ def preprocess_images(
     rescale_factor: float,
     image_mean: list[float],
     image_std: list[float],
-    rescale_before_resize: bool = False,
+    float_resize: bool = False,
 ) -> np.ndarray:
     """PIL images → ``(B, 3, H, W)`` float32 ``pixel_values``.
 
-    ``rescale_before_resize`` selects PP-DocLayoutV4's order (rescale, float
-    resize, clip to the rescaled uint8 range) over V3's (uint8 resize, then
-    rescale). V4's reference resizes uint8 with ``cv2.resize``, which rounds
-    once; resizing an integer tensor rounds twice, and the drift is enough to
-    permute the predicted reading order.
+    ``float_resize`` selects PP-DocLayoutV4's resize (both bicubic passes in
+    float32, then one rounding and a clip to the uint8 range) over V3's
+    (torchvision's integer resize, which rounds after each pass). V4 was
+    trained behind ``cv2.resize``, which rounds once; the second rounding
+    drifts enough to permute the predicted reading order.
     """
     out_h, out_w = size
     n = len(images)
@@ -483,7 +486,6 @@ def preprocess_images(
     mean = np.asarray(image_mean, dtype=np.float32)[:, None, None]
     std = np.asarray(image_std, dtype=np.float32)[:, None, None]
     factor = np.float32(rescale_factor)
-    upper = np.float32(255.0 * rescale_factor)
     # Parallelize across pages for multi-page batches, or across row blocks for a single page.
     batch_parallel = n > 1 and _RESIZE_THREADS > 1
     inner_parallel = not batch_parallel and _RESIZE_THREADS > 1
@@ -496,9 +498,11 @@ def preprocess_images(
 
     def _process_one(i: int) -> None:
         hwc = np.asarray(rgb_images[i], dtype=np.uint8)
-        if rescale_before_resize:
-            resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, factor, parallel=inner_parallel)
-            np.clip(resized, np.float32(0.0), upper, out=resized)
+        if float_resize:
+            resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, parallel=inner_parallel)
+            np.rint(resized, out=resized)  # half to even, as torch.round
+            np.clip(resized, np.float32(0.0), np.float32(255.0), out=resized)
+            resized *= factor
             chw = resized.transpose(2, 0, 1)
             batch[i] = (chw - mean) / std
         else:
@@ -606,85 +610,61 @@ def decode_detections(
 
 # -- PP-DocLayoutV4 ------------------------------------------------------------
 #
-# The graph helpers below replace the ``scipy.sparse.csgraph`` calls of the
+# The graph helpers below replace the ``scipy.sparse.csgraph`` call of the
 # reference processor with plain Python: pages keep tens of boxes, and scipy is
-# not a core dependency. Only the *partition* into components matters to the
-# decode (cycle removal compares component labels for equality; the undirected
-# components are numbered by their smallest node, as scipy numbers them), so the
-# results are identical.
+# not a core dependency. The undirected components are numbered by their
+# smallest node, as scipy numbers them, so the results are identical.
 
 
-def _strong_components(num_nodes: int, edges) -> list[int]:
-    """Strongly connected component label per node (iterative Tarjan)."""
-    graph: list[list[int]] = [[] for _ in range(num_nodes)]
-    for i, j in edges:
-        graph[i].append(j)
-    index = [-1] * num_nodes
-    low = [0] * num_nodes
-    labels = [-1] * num_nodes
-    on_stack = [False] * num_nodes
-    stack: list[int] = []
-    counter = 0
-    component = 0
+def _find_cycle(num_nodes: int, graph: list[list[int]]) -> list[int] | None:
+    """The first cycle a depth-first search meets, as the nodes along it.
+
+    Roots are tried by index and neighbours in edge insertion order, which is
+    the traversal of the reference's recursive search; this one keeps its own
+    stack so a long successor chain cannot hit the recursion limit.
+    """
+    visited = [False] * num_nodes
+    on_path = [False] * num_nodes
     for root in range(num_nodes):
-        if index[root] != -1:
+        if visited[root]:
             continue
-        work = [(root, 0)]
-        index[root] = low[root] = counter
-        counter += 1
-        stack.append(root)
-        on_stack[root] = True
-        while work:
-            node, child = work[-1]
-            if child < len(graph[node]):
-                work[-1] = (node, child + 1)
-                succ = graph[node][child]
-                if index[succ] == -1:
-                    index[succ] = low[succ] = counter
-                    counter += 1
-                    stack.append(succ)
-                    on_stack[succ] = True
-                    work.append((succ, 0))
-                elif on_stack[succ]:
-                    low[node] = min(low[node], index[succ])
-                continue
-            work.pop()
-            if work:
-                parent = work[-1][0]
-                low[parent] = min(low[parent], low[node])
-            if low[node] == index[node]:
-                while True:
-                    member = stack.pop()
-                    on_stack[member] = False
-                    labels[member] = component
-                    if member == node:
-                        break
-                component += 1
-    return labels
+        visited[root] = on_path[root] = True
+        path = [root]
+        pending = [iter(graph[root])]
+        while pending:
+            for neighbour in pending[-1]:
+                if not visited[neighbour]:
+                    visited[neighbour] = on_path[neighbour] = True
+                    path.append(neighbour)
+                    pending.append(iter(graph[neighbour]))
+                    break
+                if on_path[neighbour]:
+                    return path[path.index(neighbour) :]
+            else:
+                pending.pop()
+                on_path[path.pop()] = False
+    return None
 
 
 def _remove_cycles(num_nodes: int, edges: dict[tuple[int, int], float]) -> list[tuple[int, int]]:
-    """Drop the lowest-confidence edge of every cyclic component until the graph is a DAG.
+    """Drop the weakest edge of the first depth-first cycle until the graph is a DAG.
 
-    A strongly connected component of more than one node is exactly a set of
-    nodes on a common cycle, so every edge inside one is a cycle edge and
-    dropping the weakest always breaks at least one cycle.
+    This is PaddleX's rule, which the released processor follows. Taking the
+    weakest edge of a whole strongly connected component instead can remove a
+    different successor where cycles overlap. Confidence ties keep the first
+    edge along the cycle.
     """
     edges = dict(edges)
+    graph: list[list[int]] = [[] for _ in range(num_nodes)]
+    for i, j in edges:
+        graph[i].append(j)
     while True:
-        labels = _strong_components(num_nodes, edges)
-        weakest: dict[int, tuple[int, int]] = {}
-        for edge, confidence in edges.items():
-            component = labels[edge[0]]
-            if component != labels[edge[1]]:
-                continue
-            # Ties keep the first edge in insertion order (deterministic decode).
-            if component not in weakest or confidence < edges[weakest[component]]:
-                weakest[component] = edge
-        if not weakest:
+        cycle = _find_cycle(num_nodes, graph)
+        if cycle is None:
             return list(edges)
-        for edge in weakest.values():
-            del edges[edge]
+        weakest = min(zip(cycle, cycle[1:] + cycle[:1], strict=True), key=edges.__getitem__)
+        del edges[weakest]
+        graph[weakest[0]].remove(weakest[1])
 
 
 def _weak_components(num_nodes: int, edges) -> list[list[int]]:
@@ -826,6 +806,90 @@ def quad_corners(pred_boxes: np.ndarray) -> np.ndarray:
     return centers + offsets
 
 
+#: Labels a low-scoring PP-DocLayoutV4 detection may be rescued under: text a
+#: reader needs. Figures, tables, formulas and page furniture are not.
+RESCUE_LABELS: frozenset[str] = frozenset(
+    {"abstract", "text", "paragraph_title", "reference_content"}
+)
+
+#: Overlap with any kept box, as a share of either box's area, above which a
+#: low-scoring detection is a duplicate of it and is not rescued.
+RESCUE_MAX_OVERLAP = 0.2
+
+
+def _overlap_shares(box: np.ndarray, others: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Intersection of ``box`` with each of ``others`` as a share of each area."""
+    x1 = np.maximum(box[0], others[:, 0])
+    y1 = np.maximum(box[1], others[:, 1])
+    x2 = np.minimum(box[2], others[:, 2])
+    y2 = np.minimum(box[3], others[:, 3])
+    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+    own = max(float((box[2] - box[0]) * (box[3] - box[1])), 1e-9)
+    theirs = np.maximum((others[:, 2] - others[:, 0]) * (others[:, 3] - others[:, 1]), 1e-9)
+    return inter / own, inter / theirs
+
+
+def rescue_uncovered_text(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    queries: np.ndarray,
+    boxes: np.ndarray,
+    keep: np.ndarray,
+    *,
+    rescue_threshold: float,
+    id2label: dict[int, str],
+) -> np.ndarray:
+    """Rows of one page to keep although they score below the threshold.
+
+    PP-DocLayoutV4 sometimes scores a block of plain text far below the
+    threshold although nothing else covers it: the opening paragraph of a
+    structured abstract ("Background ...") came out at 0.13 to 0.25 as both
+    ``text`` and ``abstract`` on papers where V3 kept it, and the paragraph
+    was lost. A row is rescued when it scores at least ``rescue_threshold``,
+    has a label in :data:`RESCUE_LABELS`, and overlaps no kept box (nor a
+    box rescued before it) by more than :data:`RESCUE_MAX_OVERLAP` of either
+    box's area. One row per query: its ``abstract`` row when that scores at
+    least ``rescue_threshold`` (abstract assembly reads the label), else its
+    best text-like row.
+
+    ``scores``, ``labels`` and ``queries`` are one page's top-*k* rows,
+    ``boxes`` their ``xyxy`` boxes and ``keep`` the rows the threshold kept.
+    Returns a mask over the rows.
+    """
+    rescued = np.zeros(len(scores), dtype=bool)
+    candidates = np.flatnonzero(~keep & (scores >= rescue_threshold))
+    if len(candidates) == 0:
+        return rescued
+    kept_queries = set(queries[keep].tolist())
+    best: dict[int, int] = {}
+    for row in candidates.tolist():
+        label = id2label.get(int(labels[row]))
+        query = int(queries[row])
+        if label not in RESCUE_LABELS or query in kept_queries:
+            continue
+        current = best.get(query)
+        if (
+            current is None
+            or (label == "abstract") > (id2label.get(int(labels[current])) == "abstract")
+            or (
+                (label == "abstract") == (id2label.get(int(labels[current])) == "abstract")
+                and scores[row] > scores[current]
+            )
+        ):
+            best[query] = row
+    taken = [boxes[keep]] if keep.any() else []
+    for row in sorted(best.values(), key=lambda r: -float(scores[r])):
+        box = boxes[row]
+        if taken:
+            others = np.concatenate(taken)
+            own_share, their_share = _overlap_shares(box, others)
+            if (own_share > RESCUE_MAX_OVERLAP).any() or (their_share > RESCUE_MAX_OVERLAP).any():
+                continue
+        rescued[row] = True
+        taken.append(box[None, :])
+    return rescued
+
+
 def decode_detections_v4(
     logits: np.ndarray,
     pred_boxes: np.ndarray,
@@ -833,6 +897,9 @@ def decode_detections_v4(
     successor_order_logits: np.ndarray,
     orig_sizes: list[tuple[int, int]],
     threshold: float,
+    *,
+    rescue_threshold: float | None = None,
+    id2label: dict[int, str] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     """PP-DocLayoutV4 graph outputs → per-image ``{scores, labels, boxes, polygon_points, order_seq}``.
 
@@ -840,15 +907,41 @@ def decode_detections_v4(
     ``boxes`` is the ``xyxy`` rectangle enclosing each quad in original
     pixels, and rows are thresholded and sorted by the decoded reading order.
     A query kept under several labels shares one rank.
+
+    With ``rescue_threshold`` below ``threshold`` (and ``id2label``), the rows
+    :func:`rescue_uncovered_text` picks are kept too and ordered with the
+    rest; the result's ``rescued`` mask marks them.
     """
     scores, labels, queries = _top_detections(logits)
     corners = quad_corners(pred_boxes.astype(np.float32))
+    rescue = (
+        (float(rescue_threshold), id2label)
+        if rescue_threshold is not None and id2label is not None and rescue_threshold < threshold
+        else None
+    )
 
     results: list[dict[str, np.ndarray]] = []
     for b in range(len(orig_sizes)):
         height, width = orig_sizes[b]
         scale = np.asarray([width, height], dtype=np.float32)
         keep = scores[b] >= threshold
+        rescued = np.zeros_like(keep)
+        if rescue is not None:
+            rescue_at, rescue_labels = rescue
+            page_corners = corners[b][queries[b]] * scale
+            page_boxes = np.concatenate(
+                [page_corners.min(axis=-2), page_corners.max(axis=-2)], axis=-1
+            )
+            rescued = rescue_uncovered_text(
+                scores[b],
+                labels[b],
+                queries[b],
+                page_boxes,
+                keep,
+                rescue_threshold=rescue_at,
+                id2label=rescue_labels,
+            )
+            keep = keep | rescued
         b_queries = queries[b][keep]
         b_corners = corners[b][b_queries] * scale
         unique_queries, inverse = np.unique(b_queries, return_inverse=True)
@@ -869,6 +962,7 @@ def decode_detections_v4(
                 ),
                 "polygon_points": sorted_corners,
                 "order_seq": order_seq[sort_idx],
+                "rescued": rescued[keep][sort_idx],
             }
         )
     return results
@@ -891,6 +985,7 @@ class OnnxLayoutBackend:
         *,
         device: str | None = None,
         threshold: float,
+        rescue_threshold: float | None = None,
     ) -> None:
         from bibr.utils.onnx_providers import create_session
 
@@ -909,10 +1004,17 @@ class OnnxLayoutBackend:
         self.rescale_factor = float(pre.get("rescale_factor", 1.0 / 255.0))
         self.image_mean = [float(v) for v in pre.get("image_mean", [0.0, 0.0, 0.0])]
         self.image_std = [float(v) for v in pre.get("image_std", [1.0, 1.0, 1.0])]
-        self.rescale_before_resize = bool(
-            pre.get("rescale_before_resize", self.architecture == PP_DOCLAYOUT_V4)
-        )
+        if pre.get("rescale_before_resize"):
+            # Written by the export script before PP-DocLayoutV4's release, for
+            # a draft processor that resized the rescaled image without rounding.
+            raise ConfigurationError(
+                f"ONNX layout bundle {self.bundle_dir} was exported for a pre-release "
+                "PP-DocLayoutV4 processor; re-export it with scripts/export_onnx_layout.py."
+            )
+        self.float_resize = self.architecture == PP_DOCLAYOUT_V4
         self.threshold = threshold
+        # PP-DocLayoutV4 only: see rescue_uncovered_text.
+        self.rescue_threshold = rescue_threshold
         model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
         self._model_path = model_path
         self._cpu_session = None
@@ -936,6 +1038,9 @@ class OnnxLayoutBackend:
                     f"ONNX layout bundle {self.bundle_dir} lacks output {required!r} "
                     f"(has {sorted(outputs)})"
                 )
+        if self.architecture == PP_DOCLAYOUT_V4 and _WARP_PARAMS in outputs:
+            # Optional: only checkpoints with the page-geometry head export it.
+            self.output_names = (*self.output_names, _WARP_PARAMS)
         logger.info(
             "ONNX layout session ready (bundle=%s, model=%s, device=%s, input=%dx%d)",
             self.bundle_dir,
@@ -990,9 +1095,26 @@ class OnnxLayoutBackend:
             rescale_factor=self.rescale_factor,
             image_mean=self.image_mean,
             image_std=self.image_std,
-            rescale_before_resize=self.rescale_before_resize,
+            float_resize=self.float_resize,
         )
         outputs = self.forward(pixel_values, session=session)
         if self.architecture == PP_DOCLAYOUT_V4:
-            return decode_detections_v4(*outputs, orig_sizes, self.threshold)
+            id2label = self.manifest.get("id2label")
+            logits, pred_boxes, relative_order, successor_order = outputs[:4]
+            results = decode_detections_v4(
+                logits,
+                pred_boxes,
+                relative_order,
+                successor_order,
+                orig_sizes,
+                self.threshold,
+                rescue_threshold=self.rescue_threshold,
+                id2label=(
+                    {int(k): str(v) for k, v in id2label.items()} if id2label is not None else None
+                ),
+            )
+            if len(outputs) > 4:
+                for result, page_geometry in zip(results, outputs[4], strict=True):
+                    result[_WARP_PARAMS] = page_geometry
+            return results
         return decode_detections(*outputs, orig_sizes, self.threshold)

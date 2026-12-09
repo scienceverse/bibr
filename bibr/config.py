@@ -1008,14 +1008,14 @@ class OcrOptions(_BibrSettings):
         None, description="OCR generation temperature override for the resolved model profile."
     )
     paddle_model: str = Field(
-        "PaddlePaddle/PaddleOCR-VL-1.6", description="PaddleOCR-VL HuggingFace model id."
+        "PaddlePaddle/PaddleOCR-VL-1.8", description="PaddleOCR-VL HuggingFace model id."
     )
     paddle_revision: str = Field(
-        "66317acc4c9fc17bd154591ce650735cd2855f3e",
+        "ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
         description="Pinned revision for the PaddleOCR-VL HuggingFace model.",
     )
     paddle_served_model: str = Field(
-        "paddle-ocr-vl-1.6", description="Served model name expected from Paddle OCR HTTP servers."
+        "paddle-ocr-vl-1.8", description="Served model name expected from Paddle OCR HTTP servers."
     )
     paddle_vllm_port: int = Field(8774, description="Port for the managed Paddle vLLM OCR server.")
     paddle_vllm_startup_timeout: int = Field(
@@ -1384,16 +1384,17 @@ class LayoutOptions(_BibrSettings):
 
     model_config = _section("LAYOUT_")
 
-    # The torch checkpoint. PP-DocLayoutV4 (PaddlePaddle/PP-DocLayoutV4_safetensors)
-    # loads through the same Auto classes once transformers ships it; switch
-    # this, the revision and the ONNX pair below together, behind an eval gate.
+    # The torch checkpoint: PP-DocLayoutV4 (released 2026-12-03), which loads
+    # through the same Auto classes on transformers 5.25 or later. Keep this,
+    # the revision and the ONNX pair below on the same model. PP-DocLayoutV3 is
+    # PaddlePaddle/PP-DocLayoutV3_safetensors at 97d101e6db2642e162a1d05392d1b0231c91033e.
     model_id: str = Field(
-        "PaddlePaddle/PP-DocLayoutV3_safetensors",
+        "PaddlePaddle/PP-DocLayoutV4_safetensors",
         description="HF Hub repo id (or local directory) of the PP-DocLayout torch checkpoint "
         "(PP-DocLayoutV3 or PP-DocLayoutV4) used when layout runs on torch.",
     )
     model_revision: str = Field(
-        "97d101e6db2642e162a1d05392d1b0231c91033e",
+        "129c3f7aa406953441d56d443ac6883733d69f24",
         description="HF Hub revision (commit SHA or branch) of LAYOUT_MODEL_ID to load. Pinned "
         "so a hub push cannot change layout output; 'main' tracks the repo head.",
     )
@@ -1409,7 +1410,7 @@ class LayoutOptions(_BibrSettings):
         "layout model under onnx/. Null disables the ONNX runtime for layout.",
     )
     onnx_revision: str = Field(
-        "2bcb16a65f5128fd9e61ac6c503204721cf01ce0",
+        "4b2f0ed6ff146a92f59bace402c0666e636d80aa",
         description="HF Hub revision (commit SHA or branch) of LAYOUT_ONNX_MODEL_ID to load. "
         "Pinned to the export whose regions match the torch model exactly; 'main' tracks the head.",
     )
@@ -1435,6 +1436,16 @@ class LayoutOptions(_BibrSettings):
     )
     detection_threshold: float = Field(
         0.3, description="Minimum confidence score for a layout detection to be kept."
+    )
+    v4_text_rescue_threshold: float = Field(
+        0.15,
+        ge=0.0,
+        le=1.0,
+        description="PP-DocLayoutV4 only: a text, abstract, paragraph "
+        "title or reference entry detection scoring from this value up to "
+        "LAYOUT_DETECTION_THRESHOLD is kept when no kept region overlaps it. V4 scores the "
+        "opening paragraph of some structured abstracts below the threshold. A value at or "
+        "above LAYOUT_DETECTION_THRESHOLD turns it off.",
     )
     nms_iou_same: float = Field(
         0.6, description="Non-max-suppression IoU threshold for boxes of the same class."

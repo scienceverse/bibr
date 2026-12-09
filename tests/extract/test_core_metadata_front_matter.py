@@ -2280,3 +2280,81 @@ async def test_only_the_title_and_keywords_call_reads_the_keyword_footnote(monke
     )
     assert "Memory consolidation" not in call.kwargs["authors_text"]
     assert "Memory consolidation" not in call.kwargs["classification_text"]
+
+
+def test_block_context_moves_a_sidebar_out_of_the_abstract():
+    """PLOS: the reading order puts the sidebar between the abstract's parts,
+    and the metadata LLM ends the abstract at the first sidebar row."""
+    from bibr.extract.core_metadata import render_block_context
+
+    rows = [
+        ("Examining temperature and firearm violence", {"title"}),
+        ("Abstract", {"abstract", "heading"}),
+        ("Objective", {"abstract", "heading"}),
+        ("To examine four temperature metrics.", {"abstract"}),
+        ("OPEN ACCESS", {"heading"}),
+        ("Citation: Zhang H (2026) Examining temperature.", {"doi"}),
+        ("Editor: Keith Harris. Received: October 27, 2025", set()),
+        ("Method", {"abstract", "heading"}),
+        ("We analyzed daily incidents.", {"abstract"}),
+        ("Competing interests: The authors have declared none.", {"abstract"}),
+        ("Results", {"abstract", "heading"}),
+        ("Heat was the sole predictor.", {"abstract"}),
+        ("1. Introduction", {"heading"}),
+    ]
+    candidates = [
+        _candidate(f"c{i}", text, roles=frozenset(roles), text_ids=(i,))
+        for i, (text, roles) in enumerate(rows, start=1)
+    ]
+
+    context = render_block_context(_resolution(*candidates)).split("\n")
+
+    assert context == [
+        "Examining temperature and firearm violence",
+        "Abstract",
+        "Objective",
+        "To examine four temperature metrics.",
+        "Method",
+        "We analyzed daily incidents.",
+        "Results",
+        "Heat was the sole predictor.",
+        "OPEN ACCESS",
+        "Citation: Zhang H (2026) Examining temperature.",
+        "Editor: Keith Harris. Received: October 27, 2025",
+        "Competing interests: The authors have declared none.",
+        "1. Introduction",
+    ]
+    abstract_only = render_block_context(_resolution(*candidates), roles={"abstract"})
+    assert abstract_only.endswith(
+        "Heat was the sole predictor.\nCompeting interests: The authors have declared none."
+    )
+
+
+def test_block_context_sidebar_rows_need_their_label():
+    from bibr.extract.core_metadata import render_block_context
+
+    rows = [
+        ("A title", {"title"}),
+        ("Submitted 22 January 2026 Accepted 1 June 2026", {"doi"}),
+        ("Abstract text.", {"abstract"}),
+        ("More abstract text.", {"abstract"}),
+        ("Copyright 2026 Arslan et al.", {"abstract"}),
+        ("Published work shows a gap.", {"abstract"}),
+    ]
+    candidates = [
+        _candidate(f"c{i}", text, roles=frozenset(roles), text_ids=(i,))
+        for i, (text, roles) in enumerate(rows, start=1)
+    ]
+
+    context = render_block_context(_resolution(*candidates))
+
+    # "Copyright" sits between abstract rows, so it moves after the last one;
+    # "Published work" is prose, not a date line.
+    assert context.split("\n") == [
+        "A title",
+        "Submitted 22 January 2026 Accepted 1 June 2026",
+        "Abstract text.",
+        "More abstract text.",
+        "Published work shows a gap.",
+        "Copyright 2026 Arslan et al.",
+    ]

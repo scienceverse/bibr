@@ -29,9 +29,9 @@ def test_current_docs_describe_the_paddle_first_ocr_contract():
     content = "\n".join((root / path).read_text(encoding="utf-8") for path in docs)
 
     for required in (
-        "PaddleOCR-VL-1.6",
+        "PaddleOCR-VL-1.8",
         "OCR_PROFILE",
-        "paddle-ocr-vl-1.6",
+        "paddle-ocr-vl-1.8",
         "olragon/PaddleOCR-VL-1.6-8bit",
         "startup-only",
         "GLM fallback",
@@ -56,7 +56,7 @@ def test_automatic_paddle_examples_do_not_pin_fallback_overrides():
 
     configuration = (root / "docs/guides/configuration.md").read_text(encoding="utf-8")
     assert (
-        "OCR_BACKEND=paddle-http\nOCR_MODEL=paddle-ocr-vl-1.6\nOCR_PROFILE=paddle" in configuration
+        "OCR_BACKEND=paddle-http\nOCR_MODEL=paddle-ocr-vl-1.8\nOCR_PROFILE=paddle" in configuration
     )
 
 
@@ -73,5 +73,5 @@ def test_architecture_input_stage_describes_the_selected_paddle_first_runtime():
     ):
         assert obsolete not in architecture
 
-    assert "PP-DocLayoutV3 detects PDF regions" in architecture
+    assert "PP-DocLayoutV4 detects PDF regions" in architecture
     assert "selected OCR runtime" in architecture

@@ -1,11 +1,12 @@
 """PP-DocLayoutV4 postprocessing in numpy: quads, reading-order decode, reference parity.
 
 The reference is ``PPDocLayoutV4ImageProcessor.post_process_object_detection``
-from huggingface/transformers#48387. Until a transformers release ships it, the
-recorded fixture below is what pins bibr's port to it; the live comparison
-runs whenever the installed transformers has the class.
+as released in transformers 5.26.0. The recorded fixture below pins bibr's port
+to it on installs without the torch extra (the locked transformers predates
+PP-DocLayoutV4); the live comparison runs whenever the installed transformers
+has the released processor.
 
-Regenerate the fixture with a transformers that has PP-DocLayoutV4::
+Regenerate the fixture with transformers 5.26 or later::
 
     python tests/test_layout_v4_decode.py
 """
@@ -89,6 +90,28 @@ def test_a_cycle_loses_its_weakest_edge():
     assert ranks.tolist() == [0, 1, 2]
     successor[1, 2] = 0.1  # now 1 -> 2 is the weakest: 2, 0, 1
     assert decode_reading_order(np.zeros((3, 3), np.float32), successor).tolist() == [1, 2, 0]
+
+
+def test_overlapping_cycles_lose_the_weakest_edge_of_the_first_cycle_only():
+    """PaddleX's rule, not the weakest edge of the whole strongly connected component.
+
+    0 -> 1 -> 0 is the first cycle the search meets, and it loses 1 -> 0 (2.0).
+    That also opens 0 -> 2 -> 1 -> 0, so 2 -> 1 (1.0) survives and 2 is read
+    before 1. Dropping the weakest edge of the component {0, 1, 2} would take
+    2 -> 1 as well and leave 1 and 2 to the index tie-break.
+    """
+    successor = _no_edges(3)
+    successor[0, 1], successor[0, 2], successor[1, 0], successor[2, 1] = 3.0, 4.0, 2.0, 1.0
+    ranks = decode_reading_order(np.zeros((3, 3), np.float32), successor)
+    assert ranks.tolist() == [0, 2, 1]
+
+
+def test_a_long_successor_chain_does_not_hit_the_recursion_limit():
+    n = 2000
+    successor = _no_edges(n)
+    successor[np.arange(n - 1), np.arange(1, n)] = 2.0
+    successor[n - 1, 0] = 0.5  # closes the chain into one cycle; the weakest edge goes
+    assert decode_reading_order(np.zeros((n, n), np.float32), successor).tolist() == list(range(n))
 
 
 def test_components_follow_their_mean_relative_vote():
@@ -195,8 +218,9 @@ def test_decode_matches_the_live_reference():
     pytest.importorskip("torch")
     pytest.importorskip("scipy")
     proc_cls = getattr(transformers, "PPDocLayoutV4ImageProcessor", None)
-    if proc_cls is None:
-        pytest.skip("transformers without PPDocLayoutV4")
+    if proc_cls is None or not hasattr(proc_cls, "_find_cycle"):
+        # Before 5.26 the processor broke cycles by strongly connected component.
+        pytest.skip("transformers without the released PPDocLayoutV4 processor")
     from tests import onnx_fixtures as fx
 
     proc = proc_cls()
@@ -253,7 +277,7 @@ def _record() -> None:
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "reference": "PPDocLayoutV4ImageProcessor.post_process_object_detection from "
-        f"transformers {transformers.__version__} (huggingface/transformers#48387)",
+        f"transformers {transformers.__version__}",
         "inputs": "tests/test_layout_v4_decode.py::v4_case(seed)",
         "cases": cases,
     }
@@ -263,3 +287,146 @@ def _record() -> None:
 
 if __name__ == "__main__":
     _record()
+
+
+# ---------------------------------------------------------------------------
+# Rescue of uncovered low-scoring text (PP-DocLayoutV4)
+# ---------------------------------------------------------------------------
+
+_ABSTRACT, _IMAGE, _TEXT = 0, 14, 22
+
+
+def _logit(p: float) -> float:
+    return float(np.log(p / (1 - p)))
+
+
+def _quad(x1: float, y1: float, x2: float, y2: float) -> list[float]:
+    """V4 box parameters of an axis-aligned rectangle (normalised page units)."""
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    return [cx, cy, *[v for x, y in corners for v in (x - cx + 0.5, y - cy + 0.5)]]
+
+
+def _rescue_page(rows: dict[int, tuple[dict[int, float], tuple[float, float, float, float]]]):
+    """One page of 10 queries; ``rows`` maps a query to its label scores and box."""
+    queries = 10
+    logits = np.full((1, queries, 25), -9.0, dtype=np.float32)
+    boxes = np.tile(np.asarray(_quad(0.0, 0.0, 0.01, 0.01), np.float32), (1, queries, 1))
+    for query, (label_scores, box) in rows.items():
+        for label, p in label_scores.items():
+            logits[0, query, label] = _logit(p)
+        boxes[0, query] = _quad(*box)
+    return logits, boxes, np.zeros((1, queries, queries), np.float32), _no_edges(queries)[None]
+
+
+def _decode_rescue(rows, rescue_threshold=0.15):
+    logits, boxes, relative, successor = _rescue_page(rows)
+    (result,) = decode_detections_v4(
+        logits,
+        boxes,
+        relative,
+        successor,
+        [(1000, 1000)],
+        0.3,
+        rescue_threshold=rescue_threshold,
+        id2label=_CORRECT_ID2LABEL,
+    )
+    return result
+
+
+def test_an_uncovered_low_scoring_paragraph_is_rescued_as_abstract():
+    # The opening paragraph of a structured abstract, as V4 scored it on a
+    # Psychological Medicine paper: text 0.24, abstract 0.15, nothing else on it.
+    result = _decode_rescue(
+        {
+            0: ({_ABSTRACT: 0.95}, (0.1, 0.4, 0.9, 0.7)),
+            1: ({_TEXT: 0.24, _ABSTRACT: 0.16}, (0.1, 0.2, 0.9, 0.35)),
+        }
+    )
+
+    assert sorted(result["labels"].tolist()) == [_ABSTRACT, _ABSTRACT]
+    assert result["rescued"].tolist().count(True) == 1
+    rescued = int(np.flatnonzero(result["rescued"])[0])
+    np.testing.assert_allclose(result["boxes"][rescued], [100, 200, 900, 350], atol=1e-3)
+    assert result["scores"][rescued] == pytest.approx(0.16, abs=1e-4)
+
+
+def test_a_low_scoring_paragraph_keeps_its_best_text_label_without_an_abstract_score():
+    result = _decode_rescue(
+        {
+            0: ({_TEXT: 0.95}, (0.1, 0.4, 0.9, 0.7)),
+            1: ({_TEXT: 0.18, _ABSTRACT: 0.11}, (0.1, 0.2, 0.9, 0.35)),
+        }
+    )
+
+    assert result["rescued"].tolist().count(True) == 1
+    assert result["labels"][result["rescued"]].tolist() == [_TEXT]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Below the rescue threshold.
+        {1: ({_TEXT: 0.12}, (0.1, 0.2, 0.9, 0.35))},
+        # Not a text-like label.
+        {1: ({_IMAGE: 0.25}, (0.1, 0.2, 0.9, 0.35))},
+        # A duplicate of a kept box: most of it lies inside one.
+        {1: ({_TEXT: 0.25}, (0.15, 0.45, 0.85, 0.65))},
+        # A small box over part of a kept one is not new text either.
+        {1: ({_TEXT: 0.25}, (0.1, 0.65, 0.9, 0.8))},
+    ],
+)
+def test_low_scoring_rows_that_are_not_uncovered_text_stay_out(rows):
+    rows = {0: ({_TEXT: 0.95}, (0.1, 0.4, 0.9, 0.7)), **rows}
+
+    result = _decode_rescue(rows)
+
+    assert not result["rescued"].any()
+    assert result["labels"].tolist() == [_TEXT]
+
+
+def test_two_low_scoring_boxes_on_the_same_text_give_one_region():
+    result = _decode_rescue(
+        {
+            0: ({_TEXT: 0.95}, (0.1, 0.6, 0.9, 0.9)),
+            1: ({_TEXT: 0.25}, (0.1, 0.2, 0.9, 0.35)),
+            2: ({_TEXT: 0.2}, (0.1, 0.21, 0.9, 0.36)),
+        }
+    )
+
+    assert result["rescued"].tolist().count(True) == 1
+    assert result["scores"][result["rescued"]][0] == pytest.approx(0.25, abs=1e-4)
+
+
+def test_no_rescue_without_a_threshold_or_at_the_detection_threshold():
+    rows = {
+        0: ({_TEXT: 0.95}, (0.1, 0.4, 0.9, 0.7)),
+        1: ({_TEXT: 0.24}, (0.1, 0.2, 0.9, 0.35)),
+    }
+
+    for rescue_threshold in (None, 0.3):
+        result = _decode_rescue(rows, rescue_threshold=rescue_threshold)
+        assert result["labels"].tolist() == [_TEXT]
+        assert not result["rescued"].any()
+
+
+def test_postprocess_keeps_a_rescued_row_below_the_threshold():
+    from tests.test_layout_utils import _bare_detector
+
+    det = _bare_detector()
+    result = {
+        "scores": np.array([0.95, 0.16, 0.2]),
+        "labels": np.array([_ABSTRACT, _ABSTRACT, _TEXT]),
+        "boxes": np.array(
+            [[100, 400, 900, 700], [100, 200, 900, 350], [100, 750, 900, 800]], dtype=float
+        ),
+        "order_seq": np.array([1, 0, 2]),
+        "rescued": np.array([False, True, False]),
+    }
+
+    regions = det._postprocess(result, 1000, 1000)
+
+    assert [(r["label"], r["bbox_2d"][1]) for r in regions] == [
+        ("abstract", 200),
+        ("abstract", 400),
+    ]

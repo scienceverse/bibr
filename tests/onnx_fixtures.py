@@ -526,12 +526,13 @@ def fake_hf_outputs(logits, boxes, order):
 V4_OUTPUTS = ["logits", "pred_boxes", "relative_order_logits", "successor_order_logits"]
 
 
-def tiny_layout_v4_module(seed: int = 6):
+def tiny_layout_v4_module(seed: int = 6, *, geometry: bool = False):
     """Conv stand-in with PP-DocLayoutV4's output signature.
 
     Returns ``(logits (B,Q,C), pred_boxes (B,Q,10) quads in sigmoid space,
     relative_order_logits (B,Q,Q) antisymmetric, successor_order_logits (B,Q,Q)
-    with the head's -1e4 diagonal)``.
+    with the head's -1e4 diagonal)``, and with ``geometry`` a fifth output,
+    ``warp_params (B,5)``, as a checkpoint with the page-geometry head has.
     """
     import torch
     from torch import nn
@@ -544,6 +545,7 @@ def tiny_layout_v4_module(seed: int = 6):
             q, c = LAYOUT_QUERIES, LAYOUT_CLASSES
             self.fc = nn.Linear(4 * 16, q * (c + 10 + 2 * q))
             self.register_buffer("diagonal", torch.eye(q) * -1e4)
+            self.geometry = nn.Linear(4 * 16, 5) if geometry else None
 
         def forward(self, pixel_values):
             q, c = LAYOUT_QUERIES, LAYOUT_CLASSES
@@ -559,7 +561,9 @@ def tiny_layout_v4_module(seed: int = 6):
             relative = relative - relative.transpose(1, 2)
             start += q * q
             successor = out[:, start:].reshape(b, q, q) + self.diagonal
-            return logits, boxes, relative, successor
+            if self.geometry is None:
+                return logits, boxes, relative, successor
+            return logits, boxes, relative, successor, self.geometry(x)
 
     torch.manual_seed(seed)
     return TinyDetectorV4().eval()
@@ -571,13 +575,14 @@ def export_layout_v4_bundle(module, out: Path, *, manifest_extra: dict | None = 
     bundle = out / "onnx"
     bundle.mkdir(parents=True, exist_ok=True)
     example = torch.zeros((1, 3, LAYOUT_SIZE, LAYOUT_SIZE))
+    output_names = [*V4_OUTPUTS, "warp_params"] if module.geometry is not None else V4_OUTPUTS
     _export(
         module,
         (example,),
         bundle / "model.onnx",
         input_names=["pixel_values"],
-        output_names=V4_OUTPUTS,
-        dynamic_axes={name: {0: "batch"} for name in ["pixel_values", *V4_OUTPUTS]},
+        output_names=output_names,
+        dynamic_axes={name: {0: "batch"} for name in ["pixel_values", *output_names]},
     )
     _write_manifest(
         bundle,
@@ -589,7 +594,6 @@ def export_layout_v4_bundle(module, out: Path, *, manifest_extra: dict | None = 
                 "rescale_factor": 1 / 255,
                 "image_mean": [0, 0, 0],
                 "image_std": [1, 1, 1],
-                "rescale_before_resize": True,
             },
             "num_queries": LAYOUT_QUERIES,
             "num_labels": LAYOUT_CLASSES,
@@ -611,6 +615,7 @@ def fake_hf_v4_outputs(logits, boxes, relative, successor):
         pred_boxes=torch.as_tensor(boxes),
         relative_order_logits=torch.as_tensor(relative),
         successor_order_logits=torch.as_tensor(successor),
+        warp_params=None,
     )
 
 

@@ -188,6 +188,18 @@ _NON_AFFILIATION_FOOTNOTE_RE = re.compile(
     r"to whom correspondence|corresponding author|correspondence to|e-?mail\s*:)",
     re.IGNORECASE,
 )
+# A publisher sidebar item printed beside the abstract (PLOS, PeerJ): its
+# label opens the row. Dates need a digit or a month after the verb, so prose
+# that opens with "Published work" or "Accepted models" is not one.
+_SIDEBAR_STATEMENT_RE = re.compile(
+    r"(?:open\s+access\b|citation\s*:|(?:academic\s+|handling\s+)?editor\s*:"
+    r"|reviewed\s+by\s*:|(?:received|submitted|accepted|published)\s*:?\s*"
+    r"(?:\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+    r"|copyright\b|\u00a9|distributed\s+under\b|data\s+availability(?:\s+statement)?\s*:"
+    r"|funding\s*:|competing\s+interests?\s*:|conflicts?\s+of\s+interests?\s*:"
+    r"|corresponding\s+author|additional\s+information\s+and\s+declarations)",
+    re.IGNORECASE,
+)
 # Upper bound on the footnote text added to the author LLM's context.
 _FOOTNOTE_AFFILIATION_BUDGET = 2000
 _CORRESPONDENCE_BOILERPLATE_RE = re.compile(
@@ -271,6 +283,49 @@ def _selected_block_candidates(
     )
 
 
+def _is_sidebar_statement(text: str) -> bool:
+    """Whether a front-matter row is a publisher sidebar item, not prose."""
+    return bool(_SIDEBAR_STATEMENT_RE.match(text.strip()))
+
+
+def _abstract_without_sidebar_breaks(
+    candidates: tuple[FrontMatterCandidate, ...],
+) -> tuple[FrontMatterCandidate, ...]:
+    """Move sidebar items printed inside the abstract to just after it.
+
+    PLOS and PeerJ print a sidebar (Citation, Editor, Received, Funding,
+    Copyright, OPEN ACCESS) beside the abstract, and the layout model's
+    reading order can put it between two parts of the abstract. The metadata
+    LLM reads the first sidebar item as the end of the abstract and drops the
+    rest. Sidebar items between the first and the last abstract row are moved,
+    in order, to follow the last one; nothing else moves.
+    """
+    pieces = [
+        index
+        for index, candidate in enumerate(candidates)
+        if "abstract" in candidate.roles and not _is_sidebar_statement(candidate.raw_text)
+    ]
+    if len(pieces) < 2:
+        return candidates
+    first, last = pieces[0], pieces[-1]
+    inside = [
+        index
+        for index in range(first + 1, last)
+        if _is_sidebar_statement(candidates[index].raw_text)
+    ]
+    if not inside:
+        return candidates
+    moved = set(inside)
+    kept = [
+        candidate for index, candidate in enumerate(candidates[: last + 1]) if index not in moved
+    ]
+    return (
+        *kept,
+        *(candidates[index] for index in inside),
+        *candidates[last + 1 :],
+    )
+
+
 def render_block_context(
     resolution: FrontMatterResolution,
     *,
@@ -279,9 +334,10 @@ def render_block_context(
     """Render authoritative text from the selected front-matter block only."""
 
     wanted = frozenset(roles) if roles is not None else None
+    candidates = _abstract_without_sidebar_breaks(_selected_block_candidates(resolution))
     return "\n".join(
         candidate.raw_text.strip()
-        for candidate in _selected_block_candidates(resolution)
+        for candidate in candidates
         if candidate.raw_text.strip() and (wanted is None or not candidate.roles.isdisjoint(wanted))
     )
 

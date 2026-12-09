@@ -309,9 +309,9 @@ def test_ocr_options_default_to_paddle_profile_settings():
     assert ocr.profile is None
     assert ocr.generation_max_tokens is None
     assert ocr.generation_temperature is None
-    assert ocr.paddle_model == "PaddlePaddle/PaddleOCR-VL-1.6"
-    assert ocr.paddle_revision == "66317acc4c9fc17bd154591ce650735cd2855f3e"
-    assert ocr.paddle_served_model == "paddle-ocr-vl-1.6"
+    assert ocr.paddle_model == "PaddlePaddle/PaddleOCR-VL-1.8"
+    assert ocr.paddle_revision == "ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f"
+    assert ocr.paddle_served_model == "paddle-ocr-vl-1.8"
     assert ocr.paddle_vllm_port == 8774
     assert ocr.paddle_vllm_startup_timeout == 900
     assert ocr.paddle_vllm_extra_args == ""

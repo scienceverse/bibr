@@ -639,29 +639,41 @@ breaks.
 
 ## Layout model generation
 
-bibr ships with PP-DocLayoutV3 and can also run PP-DocLayoutV4, which keeps
-V3's 25 region labels but predicts a quadrilateral per region (bibr uses the
-rectangle enclosing it) and decodes reading order from a successor head as well
-as V3's relative-order head. V4 is not the default: PaddlePaddle has not yet
-published its weights (`PaddlePaddle/PP-DocLayoutV4_safetensors`), and the
-downstream layout rules were tuned on V3, so switching goes through the
-evaluation gate like any other model change.
+bibr's default layout model is PP-DocLayoutV4, and it can still run
+PP-DocLayoutV3. V4 keeps V3's 25 region labels but predicts a quadrilateral per
+region (bibr uses the rectangle enclosing it) and decodes reading order from a
+successor head as well as V3's relative-order head. PaddlePaddle released its
+weights on 3 December 2026 (`PaddlePaddle/PP-DocLayoutV4_safetensors`,
+Apache-2.0) as the layout model of PaddleOCR-VL-1.8. To run V3, set
+`LAYOUT_ONNX_REVISION=2bcb16a65f5128fd9e61ac6c503204721cf01ce0` (ONNX) or
+`LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors` with
+`LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e` (PyTorch).
 
 Each runtime selects the generation on its own:
 
 - **ONNX** (the default runtime): the bundle's `bibr_onnx.json` names the
   architecture it was exported from, and that picks the pre- and
-  post-processing. Point `LAYOUT_ONNX_MODEL_ID` / `LAYOUT_ONNX_REVISION` at a V4
-  export — `scripts/export_onnx_layout.py --model-id
-  PaddlePaddle/PP-DocLayoutV4_safetensors --revision <sha>` writes one and checks
-  it against transformers.
-- **PyTorch**: set `LAYOUT_MODEL_ID` and `LAYOUT_MODEL_REVISION` to the V4
-  checkpoint. This needs a transformers release that includes PP-DocLayoutV4.
+  post-processing. The default bundle is a V4 export;
+  `scripts/export_onnx_layout.py --model-id PaddlePaddle/PP-DocLayoutV4_safetensors
+  --revision <sha>` writes one and checks it against transformers (5.25 or later,
+  in the environment that runs the export; the bundle itself runs on the core
+  install).
+- **PyTorch**: `LAYOUT_MODEL_ID` and `LAYOUT_MODEL_REVISION` name the V4
+  checkpoint by default. It needs transformers 5.25 or later; bibr refuses an
+  older one, whose V4 preprocessing differs from the one the released weights
+  expect. The `vllm` extra holds transformers below 5.20, so an environment with
+  it runs V4 on ONNX, or V3 on PyTorch.
+
+The released checkpoint also predicts the page's geometry: its roll, shear and
+perspective. The export keeps that output (`warp_params`) in the bundle, but
+bibr does not rotate or rectify pages with it.
 
 Under the ONNX runtime `LAYOUT_MODEL_ID` and `LAYOUT_MODEL_REVISION` are not
 used, and bibr logs a warning when they name a different checkpoint than the
 bundle was exported from. bibr refuses a V4 bundle or checkpoint whose label
 list differs from the one it maps, or a V4 bundle that declares none, since
-every downstream rule keys on the label names. The OCR disk cache keys on all
+every downstream rule keys on the label names. It also refuses a V4 bundle
+exported before the release, which was preprocessed differently; export it
+again. The OCR disk cache keys on all
 four layout settings and on `ML_RUNTIME`, so switching either never replays
 cached regions of the other model.

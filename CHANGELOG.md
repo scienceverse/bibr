@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-07
+
 ### Added — inline formatting in the export, schema 12.6 (additive)
 
 - Italics, bold, subscripts and superscripts are kept. A `text[]` row that has
@@ -47,6 +49,319 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   only root keys that may be absent), so a 12.5 export is still a valid 12.6
   reader input and bibr's own exports are unchanged until a reader fills
   them. Consumers treat a missing table as an empty one.
+
+### Changed — the layout model is PP-DocLayoutV4
+
+- PDF regions are now detected with PP-DocLayoutV4
+  (`PaddlePaddle/PP-DocLayoutV4_safetensors` at `129c3f7`, Apache-2.0; its ONNX
+  export is in `scienceverse/bibr-layout-onnx`, pinned). It keeps V3's 25
+  region labels. Its layout step is 1.3 times as fast on the CPU and 1.7 times
+  on the GPU, with 2.4 GB less GPU memory; on 120 papers (JATS v1, in-sample)
+  text, paragraphs, links, statistics and references were as good as with V3,
+  and it reads pages turned by a quarter, which V3 does not. The fixes below
+  for its low-scoring abstract paragraphs and for sidebars inside the abstract
+  came out of that comparison.
+- The PyTorch runtime needs transformers 5.25 or later for V4. The `vllm`
+  extra still holds transformers below 5.20, so the serve image now builds the
+  ONNX stack by default; a torch-stack image needs the V3 build args (see the
+  deployment guide). To keep V3 anywhere, set `LAYOUT_ONNX_REVISION` to
+  `2bcb16a65f5128fd9e61ac6c503204721cf01ce0` and `LAYOUT_MODEL_ID` /
+  `LAYOUT_MODEL_REVISION` to `PaddlePaddle/PP-DocLayoutV3_safetensors` /
+  `97d101e6db2642e162a1d05392d1b0231c91033e`.
+
+### Changed — text recognition defaults to PaddleOCR-VL-1.8
+
+- The managed vLLM OCR server and the PaddleOCR-VL HTTP default move from
+  PaddleOCR-VL-1.6 to 1.8 (`PaddlePaddle/PaddleOCR-VL-1.8`, pinned; same
+  architecture, prompts and image size). On 90 simulated scans it reads at the
+  same speed as 1.6 and gets 3.5 points more table rows right (JATS v1,
+  in-sample). It sometimes repeats a fragment of a reference entry until the
+  token limit; the fixes below cut or re-read those answers. An HTTP server
+  must now serve the alias `paddle-ocr-vl-1.8`, or set
+  `OCR_PADDLE_SERVED_MODEL=paddle-ocr-vl-1.6` to keep 1.6. Apple Silicon keeps
+  `olragon/PaddleOCR-VL-1.6-8bit`: 1.8 has no MLX build yet.
+
+### Changed — PP-DocLayoutV4 support follows the released model
+
+- PaddlePaddle released PP-DocLayoutV4 on 3 December 2026 (Apache-2.0,
+  `PaddlePaddle/PP-DocLayoutV4_safetensors`). bibr's support for it was written
+  against a draft of the transformers code and now follows the released one
+  (transformers 5.25 and later); see the Model runtime guide, "Layout model
+  generation".
+  - Preprocessing: the ONNX runtime resizes the page in float32 and rounds it
+    once to the 0–255 grid before rescaling, as the released processor does.
+    The draft resized the rescaled image without rounding.
+  - Reading order: a cycle among the predicted successors loses the weakest
+    edge of the first cycle a depth-first search meets, which is PaddleX's
+    rule. The draft dropped the weakest edge of the whole strongly connected
+    component, which could order overlapping cycles differently. The new rule
+    also decodes a page of 300 densely linked boxes in under a second.
+  - The released checkpoint predicts page geometry (roll, shear, perspective).
+    `scripts/export_onnx_layout.py` exports it as a fifth output,
+    `warp_params`, and the ONNX backend carries it on each page's result. bibr
+    does not rotate or rectify pages with it.
+  - A V4 bundle exported before the release is refused; export it again. On
+    the PyTorch runtime a V4 checkpoint needs transformers 5.25 or later, and
+    bibr says so instead of running the older preprocessing.
+  - V4 scores the opening paragraph of some structured abstracts far below
+    the 0.3 threshold (0.13 to 0.25 as both text and abstract), and the
+    paragraph was lost where V3 kept it. With V4, a text, abstract, paragraph
+    title or reference entry detection scoring from
+    `LAYOUT_V4_TEXT_RESCUE_THRESHOLD` (0.15) up to the threshold is now kept
+    when it overlaps no kept region by more than a fifth of either box, under
+    its abstract label when that scores 0.15 or more. On 1,971 pages of 120
+    JATS v1 papers (in-sample) this keeps 4 extra regions, 3 of them the lost
+    abstract paragraphs (an offline check of the rule). V3 is unchanged. The
+    OCR cache key includes the setting.
+
+### Fixed — author notes and key-message boxes read as abstract
+
+- Springer's Adis journals print each author's address, and a
+  supplementary-material note, in the abstract's column between its parts.
+  PP-DocLayoutV3 boxes them as footnotes; PP-DocLayoutV4 labels the addresses
+  as text and the bare names ("L. Amezcua") as headings, so the addresses
+  were read as abstract and a name opened a section that took the rest of the
+  abstract with it. While the abstract is the current section, on its first
+  two pages, a name-led address (with an institution, an e-mail or a ✉ / (&)
+  mark), a bare initialled name and the supplementary-material note are now
+  footnotes, as with V3. A lettered heading ("A. Background") is not a name.
+- A point of a BMJ key-messages box ("What this study adds") that the layout
+  model labels abstract stays in the box's section instead of being appended
+  to the abstract.
+
+### Fixed — an abstract cut short by the publisher sidebar printed beside it
+
+- PLOS and PeerJ print a sidebar (OPEN ACCESS, Citation, Editor, Received,
+  Funding, Competing interests, Copyright) beside the abstract. When the
+  layout model's reading order puts it between two parts of the abstract,
+  the metadata LLM ended the abstract at the first sidebar row and dropped
+  the rest (PP-DocLayoutV4 did this on 2 of 120 test papers). The text the
+  LLM reads now has those rows after the abstract.
+- A structured abstract's labels (Background, Methods, Results, Conclusions)
+  are counted as the abstract's when each is short. Sidebar statements on
+  the next page filed under the last label made it look long, and the
+  abstract was left in the body; a label's text is now counted on the page
+  it starts on.
+
+### Fixed — a body paragraph labelled abstract pages after the abstract
+
+- Every region the layout model labelled abstract was filed under the
+  paper's Abstract section, on any page. PP-DocLayoutV4 labelled a body
+  paragraph on page 3 of a paper whose abstract is on page 1 that way, and
+  the paragraph was appended to the abstract. An abstract region now joins
+  the Abstract section only on the page of its last region or the page after
+  it (an abstract continued over a page break); further on it is read as
+  body text. PP-DocLayoutV3 does this too: on some papers a figure legend or
+  Results paragraph labelled abstract switched the section back to Abstract,
+  and the rest of that page (up to 120 sentences) was filed under it.
+
+### Fixed — an OCR answer that looped until the generation limit
+
+- An OCR model sometimes stops reading and repeats a fragment until the
+  request's token limit ends the answer: a digit inside a DOI
+  (`10.1038/s0000100000…`), an initial (`M. A. A. A. …`), a few words.
+  PaddleOCR-VL-1.8 does this on reference entries of scanned pages far more
+  often than 1.6 (28 text regions in two runs over 90 scanned papers, against
+  none). The existing repeat cleanup only looks at answers of 2,048 characters
+  or more and keeps one copy of the repeated unit, so a looped DOI or URL was
+  exported as a link. For a text region that the provider cut at the limit,
+  the OCR stage now drops the loop, together with the token it grew out of
+  when the loop sits inside one token, and keeps what was read before it. The
+  region's `OCR_OUTPUT_TRUNCATED` warning says how many repeated characters
+  were removed, and `raw_ocr_content` still holds the answer as returned.
+  Before that, the region is read once more in two halves, cut along the
+  emptiest row near its middle; the halves replace the answer when neither
+  loops or hits the limit. In reference lists the loop can start a few dozen
+  characters in and take the rest of the list with it: on the PaddleOCR-VL-1.8
+  regions that looped early, the halves recovered 0.86 to 0.88 of the gold
+  text, where a retry with a repetition or frequency penalty got 0.08 to 0.18
+  (JATS v1, in-sample). Answers that end normally, tables and formulas are not
+  touched. The OCR
+  normalizer versions move to `paddle-canonical-v2` and `glm-canonical-v3`,
+  so cached OCR results written before this change are not reused.
+
+### Fixed
+
+- A minus sign that a PDF's font draws with a glyph it leaves unmapped is kept.
+  Cambridge's fonts (Psychological Medicine) draw the minus that way, and pdfium
+  reports it as a control character, which bibr removed or which sent the
+  paragraph to OCR: "t(41) = −2.31" could come out as "t(41) = 2.31". A control
+  character whose glyph is a thin bar along its baseline is now read as "−",
+  measured along the baseline so that a turned table page counts too. On the
+  299 papers of the JATS text benchmark this changes 676 characters in 22
+  papers: 18 Cambridge papers, 3 Nature Communications papers (minus signs in
+  equations) and 1 Frontiers figure. In the Cambridge papers all 547 that are
+  followed by a number are a minus in the publisher's XML. Those 18 papers
+  report 98 negative statistics; their page text now holds all 98 exactly,
+  against 14 before, where bibr 0.9.3 kept 44 and `--fast` 10.
+- On scanned pages the square of χ², η² and ω² is kept. The OCR model writes
+  them as `\chi^{2}` inside `\(…\)` inline math, and the citation-marker
+  cleanup read the `^{2}` as a superscript citation after the word "chi" and
+  deleted it, so "χ²(8) = 33.8" came out as "χ(8) = 33.8". A superscript on a
+  LaTeX command, or inside `\(…\)`, is now kept as notation. On the 90
+  simulated scans of the JATS text benchmark this cost 165 of 312 such
+  statistics.
+- OCR'd inline maths reads as printed text. The `\(…\)` delimiters the OCR
+  model writes around inline maths are no longer left in the paper text, and
+  more of its LaTeX is read: `\le`, `\ge`, `\ne`, `\lt` and `\gt` become
+  ≤, ≥, ≠, < and > (they came out as "p le .05" and "plt .001"), spacing
+  and sizing commands (`\ `, `\,`, `\left(`) print a space or nothing,
+  escaped characters print themselves (`50\%`), `\frac{a}{b}` reads "a/b",
+  accents and fonts (`\hat{\beta}`, `\operatorname{logit}`) keep their
+  content, and `Cohen^{\prime}s` reads "Cohen's" instead of "Cohenprimes".
+  A Greek letter followed by a script (`\eta_p^2`) still reads "ηp2".
+- A short line of reported results that the layout model boxed as a display
+  equation is read as text, as longer ones already were. "p<.001; three-item
+  loneliness: B=-1.22, SE=0.20, t=-6.04," has too few words to read as prose,
+  so it was exported as "[equation]" and its three statistics were lost. A
+  formula region with two or more statistics set to a number (`B=-1.22`,
+  `t(41) = 2.3`, `p < .05`), separated by commas or semicolons, is now a
+  paragraph. An equation that sets a statistic to an expression stays an
+  equation.
+- A table the OCR model cut off is read from the text layer. The model can
+  loop on a repetitive table, such as a literature search strategy, until the
+  generation limit cuts it off, and the rest of the table is never read. On a
+  page with a usable text layer, such a table is now rebuilt from glyph
+  positions, as the text-layer backend reads tables. The rebuild is used only
+  when it holds more words than the cut-off OCR. On 3,500 non-holdout papers,
+  20 tables in 17 papers were cut off this way, holding 8,642 words.
+- A digit the OCR model misreads in a table is corrected from the text layer.
+  Tables always go to the vision model, even on a page with a good text layer,
+  and it now and then misreads a digit. In one Psychological Science table it
+  turned `t(111)` into `t(171)` four times. The native-text pass now keeps a
+  table region's layer text, and the table's numbers are lined up against it
+  in reading order. A number is corrected only when all of these hold:
+  - it sits opposite one layer number;
+  - the two differ in a single digit;
+  - the table has the OCR'd value more often than the layer does.
+  Structure, words and other numbers stay as the model read them. A number
+  inside LaTeX maths (`\(R^{2}\)`, `\beta_{01}`) is never changed: the text
+  layer breaks a subscript up, so it lines up with the wrong layer number.
+  Nor are digits inside a word: a chemical formula (`C4H10O3`) or an
+  accession number.
+- A link that a line wrap cut is joined with its rest. The text layer and OCR
+  join a paragraph's lines with a space, so a URL broken over two lines read as
+  a link that stops at the break: "https://whoequity-" for
+  "https://whoequity-heat-1.share.connect.posit.cloud/", "https://BioRender.com/"
+  for "https://BioRender.com/m3o0ecx", "https://doi.org/10.1016/j.cell" for a
+  DOI that goes on with ".2024.01.001". The next token is now joined on when
+  the break is plain from either side:
+  - the link ends on a character no link ends on ("-", "_", "=", "?", "&",
+    "#", "~");
+  - the link ends on "/" and the next token is a path piece: it holds a
+    URL-only character, is a lower-case id of letters and digits, a long
+    number, a file name, an ORCID iD after orcid.org, or a licence version;
+  - the link has a path and ends on "." and the next token goes on with the
+    path ("…/by/4." / "0/"), is an id or a file extension; after a doi.org link
+    it must make the DOI longer and still well formed ("…/j." / "visres.2006.11.002");
+  - a doi.org link whose DOI is incomplete takes the token that completes it;
+  - a host cut after a dot takes the rest of the host when a path follows it,
+    in any top-level domain ("https://ustat." / "mur.gov.it/", "https://nc3rs.org."
+    / "uk/"), and a bare "www." takes the next host ("www." / "R-project.org/").
+  A word of prose after a link stays apart ("https://example.org/ 2024 survey",
+  "…/j.cell. 2024 was", a DOI after a link that ends a sentence). On the 2,611
+  paragraphs with a link in the JATS text benchmark's answer key nothing
+  changes. With one line break put inside each of their 2,986 links, 2,645 are
+  found whole, against 847 before; most of the rest are answer-key links glued
+  to the next word.
+- Links are checked against the PDF's own link annotations. A link one or
+  two edits from exactly one annotated target on the same host takes that
+  target: the text layer or OCR misread it ("BioRender.com/raOoidx" for
+  ".../ra0oidx", "peerl.21463" for "peerj.21463", "watch?v=HlgQ…" for
+  "HIgQ…"). Two targets that differ only in digits are two links, not a
+  misreading. A target a sentence prints (spaces and invisible characters
+  left out) that no link covers is added, and a link cut short of a target
+  its sentence prints whole is completed. Neither runs in the reference
+  list or in tables. On the papers checked, 9 of 10 missed links and most
+  wrong ones had an annotation that named the right link. An annotation's
+  target is cleaned first: a NUL, ")" or ";" at its end is dropped, a DOI
+  given as the host or behind a second resolver becomes its doi.org link,
+  and "-", "." and letters are percent-decoded. A repair never lengthens a
+  link by more than one character, nor takes a percent-encoded target.
+- More links are found whole:
+  - A URL is read past the invisible characters some publishers put inside it
+    to let it wrap (zero-width space and joiners, word joiner, BOM, soft
+    hyphen), and its target leaves them out: "https://b​et​a.ukdataservice…" was
+    a link with zero-width spaces in it, and "www​.example​.de/Path" no link.
+  - A scheme the text layer spaced apart ("htt ps://", "h tt ps:/ /") is read
+    as the scheme, and a host cut before its first dot takes the next token
+    when that holds the domain ("https://o" / "sf.io/s28n7", "https://whoe" /
+    "quity-heat-1.share.connect.posit.cloud/").
+  - A URL the sentence splitter cut where a line wrap broke it on a "."
+    ("…https://doi.org/10.6084/m9.figshare." / "32196165 …") is joined with
+    the rest at the start of the next sentence of its section, also where a
+    page break split the paragraph there.
+  - A wrap after a "+" (a space in a query) is joined, and an OSF view-only
+    key shorter than its 32 hex digits takes the hex digits that complete it.
+  - A bare DOI cut after its prefix ("MICIU/AEI/10.13039/" / "501100011033")
+    is joined when the next token is a DOI suffix.
+  - A link ends at a ")" that closes no "(" of its own: it closes the bracket
+    the link was printed in ("(https://…/datasets/v2/)(17)." gave
+    "https://…/datasets/v2/)(17"). A tilde printed as a look-alike ("∼", "˜",
+    "～") is read as "~".
+  - A line wrap joined by a no-break or thin space is joined like one joined
+    by a plain space ("https://doi.org/10.\u00a01002/adfm.202402356" gave
+    "https://doi.org/10").
+  - A repository DOI that a wrap cut inside a word takes the rest that gives it
+    its repository's shape ("10.5281/zeno" / "do.18464089" for Zenodo, and
+    figshare, Dryad and OSF DOIs), and a URL ending in "doi:" takes the DOI on
+    the next line ("…/stash/dataset/doi:" / "10.5061/dryad.jp5382v").
+  - The cross-sentence join also completes a host cut after a dot
+    ("https://www." / "who.int/news-room/…").
+  - The next sentence or words are not joined on: a capitalised word or a
+    section number after a link that ends a sentence ("…/abc12. R was used",
+    "…/xge0001234. 2.2 Participants"), "and/or" or "n=200" after a "/", a
+    number shorter than 7 digits after a "/", and anything after a repository
+    DOI that is already whole. Across sentences, a link is only joined within
+    its paragraph or over a page break, and never in the reference list.
+  - A host papers name as where they deposited or registered something is a
+    link with no path ("preregistered at aspredicted.org", "osf.io",
+    "BioRender.com"); not the DOI, handle and short-link resolvers.
+  On the paragraphs of the JATS text benchmark's answer key this adds 4 links
+  (2 in the key, 2 bare-host mentions it leaves out) and joins 1 cut one.
+  With a space put at every position inside each key link, 26,802 of 88,805
+  breaks are read whole, against 12,641 before.
+- Links keep their own end. A citation number set against a link's closing
+  bracket ("(http://ctdbase.org/)40", "…scbdd.com/).37,38",
+  "https://postgis.net/[37]") was read as part of the link. And a host that a
+  line wrap cut after a dot ("https://www.omim." / "org/…",
+  "www.xenbase." / "org") was cut short, to "https://www.omim". The rest of a
+  host on the next line is now joined when it ends in a common top-level
+  domain and the URL so far has no path.
+- OCR'd table cells read the same way. A table's HTML was kept exactly as the
+  OCR model wrote it, so cells said `12.3 \(\pm\) 1.2`, `ME \(\rightarrow\) SA`
+  and `4.05\(^{***}\)`. They now say "12.3 ± 1.2", "ME → SA" and "4.05***", in
+  both the table HTML and its cell grid. Only cells with a backslash change.
+  A line break the model writes as a literal `\n` inside a cell reads as a
+  space, instead of gluing the lines ("flybase.orgCG3929").
+  A doubled script group (`0.169^{{***}}`) also reads "0.169***".
+  A `\lt` that becomes "<" is escaped, so it can't open a tag. On the 90
+  simulated scans of the JATS text benchmark, table HTML held about 6,900
+  `\(` spans.
+- Lines of running text that the layout model boxed as a display equation stay
+  text. Such a region was exported as "[equation]", so in one Psychological
+  Medicine paper three lines of results (68 words, 17 statistics) were lost. A
+  formula region, from the text layer or from OCR, with at least eight words
+  that make up at least 30% of its tokens and include two or more function
+  words ("the", "was", "however", ...) is now read as a paragraph. Equations
+  whose variables are spelled out stay equations.
+- Statements, footnotes and epigraphs that the layout model boxes as page
+  header or footer are kept. A Competing-interests or Supplementary-material
+  statement printed as the last lines of a column, a footnote at the foot or top
+  of a page and an epigraph at the top of a page were dropped as page furniture
+  (seen in Psychological Medicine, Journal of Cognition and Developmental
+  Science papers, one with a GitHub link). A header or footer region is now kept
+  as a footnote when it opens with a statement lead-in, opens with a footnote
+  mark, is a quotation (header) or a full sentence (footer), is printed on one
+  page only and carries no furniture words (licence, copyright, DOI, dates,
+  journal name).
+
+### Security
+
+- Added a transitive floor in `pyproject.toml` and refreshed `uv.lock` for
+  `filelock>=4.3.0` (thirty advisories against 4.2.10, `CVE-2026-144334`
+  through `CVE-2026-144405`: locks in a shared directory that another local
+  account can delay, break or redirect). The lock moves to filelock 4.3.3.
 
 ## [0.9.3] - 2026-11-30
 

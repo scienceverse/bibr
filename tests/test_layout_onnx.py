@@ -293,7 +293,7 @@ def layout_v4_bundle(tmp_path_factory):
 
 
 def test_float_bicubic_matches_torchvision_float_kernel():
-    """V4 resizes the *rescaled float* image: no rounding or clamping between passes."""
+    """V4 resizes in float: no rounding or clamping between the passes."""
     pytest.importorskip("torchvision")
     import torchvision.transforms.v2.functional as tvF
     from torchvision.transforms import InterpolationMode
@@ -335,27 +335,27 @@ def test_float_bicubic_matches_torchvision_on_a_real_page_size():
         np.testing.assert_allclose(resize_bicubic_float(img, 800, 800), ref, atol=5e-6)
 
 
-def test_v4_preprocess_clips_the_overshoot_to_the_unit_interval():
+def test_v4_preprocess_rounds_once_and_clips_the_overshoot():
     pages = fx.sample_pages()
-    ours = preprocess_images(
-        pages,
-        size=(64, 64),
-        rescale_factor=1 / 255,
-        image_mean=[0, 0, 0],
-        image_std=[1, 1, 1],
-        rescale_before_resize=True,
-    )
+    kwargs = {
+        "size": (64, 64),
+        "rescale_factor": 1 / 255,
+        "image_mean": [0, 0, 0],
+        "image_std": [1, 1, 1],
+    }
+    ours = preprocess_images(pages, float_resize=True, **kwargs)
     unclipped = [
-        resize_bicubic_float(np.asarray(p, dtype=np.float32).transpose(2, 0, 1) / 255, 64, 64)
+        resize_bicubic_float(np.asarray(p, dtype=np.float32).transpose(2, 0, 1), 64, 64)
         for p in pages
     ]
-    # The sharp bars ring past [0, 1]; the processor clips, it does not rescale.
-    assert min(u.min() for u in unclipped) < 0 or max(u.max() for u in unclipped) > 1
+    # The sharp bars ring past [0, 255]; the processor saturates, as cv2.resize does.
+    assert min(u.min() for u in unclipped) < 0 or max(u.max() for u in unclipped) > 255
     assert ours.min() >= 0.0 and ours.max() <= 1.0
     for got, raw in zip(ours, unclipped, strict=True):
-        np.testing.assert_allclose(got, np.clip(raw, 0, 1), atol=1e-6)
-    # V4 stays in float: unlike V3 it does not land on the uint8 grid.
-    assert not np.allclose(ours * 255, np.rint(ours * 255))
+        expected = np.clip(np.rint(raw), 0, 255).astype(np.float32) * np.float32(1 / 255)
+        np.testing.assert_array_equal(got, expected)
+    # One rounding after both passes; V3's integer resize rounds after each.
+    assert not np.array_equal(ours, preprocess_images(pages, **kwargs))
 
 
 def test_v4_preprocess_matches_hf_image_processor():
@@ -373,18 +373,21 @@ def test_v4_preprocess_matches_hf_image_processor():
         rescale_factor=1 / 255,
         image_mean=[0, 0, 0],
         image_std=[1, 1, 1],
-        rescale_before_resize=True,
+        float_resize=True,
     )
     assert hf.shape == ours.shape
-    # Float all the way: the only drift is the float32 tap weights.
-    np.testing.assert_allclose(ours, hf, atol=1e-5)
+    # Both round the float resize once. The float32 tap weights drift by a few
+    # 1e-4 grey levels, which can flip a pixel that lands on a half.
+    delta = np.abs(ours - hf)
+    assert delta.max() <= 1 / 255 + 1e-6
+    assert (delta > 1e-6).mean() < 1e-3
 
 
 def test_v4_backend_matches_torch_module_end_to_end(layout_v4_bundle):
     module, _out, bundle = layout_v4_bundle
     backend = OnnxLayoutBackend(bundle, device="cpu", threshold=0.3)
     assert backend.architecture == "PPDocLayoutV4ForObjectDetection"
-    assert backend.rescale_before_resize
+    assert backend.float_resize
     pages = fx.sample_pages()
     pixel_values = preprocess_images(
         pages,
@@ -392,7 +395,7 @@ def test_v4_backend_matches_torch_module_end_to_end(layout_v4_bundle):
         rescale_factor=1 / 255,
         image_mean=[0, 0, 0],
         image_std=[1, 1, 1],
-        rescale_before_resize=True,
+        float_resize=True,
     )
     with torch.no_grad():
         expected_raw = [x.numpy() for x in module(torch.from_numpy(pixel_values))]
@@ -409,6 +412,60 @@ def test_v4_backend_matches_torch_module_end_to_end(layout_v4_bundle):
         np.testing.assert_array_equal(e["labels"], g["labels"])
         np.testing.assert_array_equal(e["order_seq"], g["order_seq"])
         np.testing.assert_allclose(e["boxes"], g["boxes"], atol=1e-2)
+
+
+def test_v4_bundle_with_the_geometry_head_carries_warp_params(tmp_path):
+    """Optional fifth output: one (roll, confidence, shear, kx, ky) row per page."""
+    module = fx.tiny_layout_v4_module(geometry=True)
+    bundle = fx.export_layout_v4_bundle(module, tmp_path)
+    backend = OnnxLayoutBackend(bundle, device="cpu", threshold=0.3)
+    assert backend.output_names[-1] == "warp_params"
+    pages = fx.sample_pages()
+    results = backend.run(pages)
+    pixel_values = preprocess_images(
+        pages,
+        size=(64, 64),
+        rescale_factor=1 / 255,
+        image_mean=[0, 0, 0],
+        image_std=[1, 1, 1],
+        float_resize=True,
+    )
+    with torch.no_grad():
+        expected = module(torch.from_numpy(pixel_values))[4].numpy()
+    assert len(results) == len(pages)
+    for result, want in zip(results, expected, strict=True):
+        assert result["warp_params"].shape == (5,)
+        np.testing.assert_allclose(result["warp_params"], want, atol=1e-4)
+        # The detections are decoded from the first four outputs, as without the head.
+        assert len(result["labels"]) == len(result["order_seq"]) > 0
+
+
+def test_v4_bundle_without_the_geometry_head_has_no_warp_params(layout_v4_bundle):
+    _module, _out, bundle = layout_v4_bundle
+    backend = OnnxLayoutBackend(bundle, device="cpu", threshold=0.3)
+    assert "warp_params" not in backend.output_names
+    assert all("warp_params" not in result for result in backend.run(fx.sample_pages()))
+
+
+def test_pre_release_v4_bundle_is_refused(tmp_path):
+    """Exports made before the release resized the rescaled image without rounding."""
+    from bibr.exceptions import ConfigurationError
+
+    bundle = fx.export_layout_v4_bundle(
+        fx.tiny_layout_v4_module(),
+        tmp_path,
+        manifest_extra={
+            "preprocessing": {
+                "size": {"height": 64, "width": 64},
+                "rescale_factor": 1 / 255,
+                "image_mean": [0, 0, 0],
+                "image_std": [1, 1, 1],
+                "rescale_before_resize": True,
+            }
+        },
+    )
+    with pytest.raises(ConfigurationError, match="pre-release"):
+        OnnxLayoutBackend(bundle, device="cpu", threshold=0.3)
 
 
 def test_local_detector_runs_a_v4_bundle(layout_v4_bundle, monkeypatch):
@@ -479,12 +536,14 @@ def test_onnx_runtime_warns_when_layout_model_id_is_not_the_bundle_source(
     )
     monkeypatch.setenv("ML_RUNTIME", "onnx")
     monkeypatch.setenv("LAYOUT_ONNX_MODEL_ID", str(tmp_path))
+    monkeypatch.setenv("LAYOUT_MODEL_ID", "PaddlePaddle/PP-DocLayoutV3_safetensors")
     with caplog.at_level("WARNING", logger="bibr.layout_base"):
         LayoutDetector(device="cpu", settings=GlobalSettings()).unload()
     assert "LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors is not used" in caplog.text
 
+    # The default LAYOUT_MODEL_ID is the V4 checkpoint the bundle names.
     caplog.clear()
-    monkeypatch.setenv("LAYOUT_MODEL_ID", "PaddlePaddle/PP-DocLayoutV4_safetensors")
+    monkeypatch.delenv("LAYOUT_MODEL_ID")
     with caplog.at_level("WARNING", logger="bibr.layout_base"):
         LayoutDetector(device="cpu", settings=GlobalSettings()).unload()
     assert "is not used" not in caplog.text
@@ -500,6 +559,26 @@ def test_unknown_bundle_architecture_is_a_configuration_error(tmp_path):
     )
     with pytest.raises(ConfigurationError, match="PPDocLayoutV9"):
         OnnxLayoutBackend(bundle, device="cpu", threshold=0.3)
+
+
+def test_torch_runtime_refuses_v4_on_a_transformers_before_the_release(tmp_path, monkeypatch):
+    """Before 5.25 the processor preprocessed V4 pages differently from the released weights."""
+    transformers = pytest.importorskip("transformers")
+    proc_cls = getattr(transformers, "PPDocLayoutV4ImageProcessor", None)
+    if proc_cls is None or not hasattr(proc_cls, "_find_cycle"):
+        pytest.skip("transformers without the released PPDocLayoutV4 processor")
+    from bibr.config import GlobalSettings
+    from bibr.exceptions import ConfigurationError
+    from bibr.layout_utils import _CORRECT_ID2LABEL
+    from bibr.local.layout import LayoutDetector
+
+    labels = [_CORRECT_ID2LABEL[i] for i in range(len(_CORRECT_ID2LABEL))]
+    ckpt = fx.tiny_hf_v4_checkpoint(tmp_path / "v4", labels=labels)
+    monkeypatch.setenv("ML_RUNTIME", "torch")
+    monkeypatch.setenv("LAYOUT_MODEL_ID", str(ckpt))
+    monkeypatch.delattr(proc_cls, "_find_cycle")  # what an older release looks like
+    with pytest.raises(ConfigurationError, match=r"transformers 5\.25 or later"):
+        LayoutDetector(device="cpu", settings=GlobalSettings())
 
 
 def test_torch_runtime_decodes_a_v4_checkpoint_with_the_shared_decoder(tmp_path, monkeypatch):
@@ -531,17 +610,18 @@ def test_torch_runtime_decodes_a_v4_checkpoint_with_the_shared_decoder(tmp_path,
     regions = asyncio.run(det.detect_batch(pages))
     assert len(regions) == 2 and any(regions)
 
-    inputs = det._image_processor(images=pages, return_tensors="pt")
-    with torch.inference_mode():
-        out = det._model(**inputs)
-    raw = [
-        getattr(out, name).numpy()
-        for name in ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits")
-    ]
-    sizes = [(p.height, p.width) for p in pages]
-    expected = [
-        det._postprocess(r, w, h)
-        for r, (h, w) in zip(decode_detections_v4(*raw, sizes, det.threshold), sizes, strict=True)
-    ]
+    # One page per forward pass, as the detector runs on CPU: the random
+    # heads score near-ties that a different batch shape can reorder.
+    expected = []
+    for page in pages:
+        inputs = det._image_processor(images=[page], return_tensors="pt")
+        with torch.inference_mode():
+            out = det._model(**inputs)
+        raw = [
+            getattr(out, name).numpy()
+            for name in ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits")
+        ]
+        (result,) = decode_detections_v4(*raw, [(page.height, page.width)], det.threshold)
+        expected.append(det._postprocess(result, page.width, page.height))
     assert regions == expected
     det.unload()

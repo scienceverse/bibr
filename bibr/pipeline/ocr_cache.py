@@ -186,6 +186,7 @@ def _key(
         f"max_render_pixels={layout.max_render_pixels}",
         f"max_render_dimension={layout.max_render_dimension}",
         f"detection_threshold={layout.detection_threshold}",
+        f"v4_text_rescue_threshold={layout.v4_text_rescue_threshold}",
         f"nms_iou_same={layout.nms_iou_same}",
         f"nms_iou_diff={layout.nms_iou_diff}",
         f"large_image_area_landscape={layout.large_image_area_landscape}",
@@ -240,7 +241,7 @@ def _key(
         # every region in the bundle.
         #
         # ``identity.model`` does not cover this. For every served backend it
-        # is the *alias* ("paddle-ocr-vl-1.6"), which is what the vLLM server
+        # is the *alias* ("paddle-ocr-vl-1.8"), which is what the vLLM server
         # is launched with under `--served-model-name` while `--revision` takes
         # the pin below; the alias is unchanged by a re-pin.
         f"layout_model_id={layout.model_id}",

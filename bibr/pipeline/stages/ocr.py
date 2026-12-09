@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
+from bibr.ocr.backend import OcrText
 from bibr.ocr.image_utils import pil_to_bytes
 from bibr.ocr.normalization import normalize_ocr_output
 from bibr.ocr.otsl import check_otsl_completeness
@@ -25,6 +26,7 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
+from bibr.ocr.runaway import RunawayTrim, split_for_reread, trim_runaway_tail
 from bibr.ocr.types import OcrRegionResult
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error, redact_urls
@@ -773,13 +775,43 @@ async def _ocr_page_regions_impl(
                 return result
             return retried if ocr_corruption_count(retried) < corruption else result
 
-        async def _run_ocr(bbox, prompt):
+        def _looped(result) -> bool:
+            return (
+                getattr(result, "finish_reason", None) == "length"
+                and trim_runaway_tail(result) is not None
+            )
+
+        async def _read_region(cropped, prompt, task):
+            # A text answer that looped until the generation limit is read
+            # again in two halves; the halves replace it only when neither
+            # loops or hits the limit. Otherwise the loop is cut off below.
+            result = await _ocr_with_corruption_retry(cropped, prompt)
+            if task != "text" or not _looped(result):
+                return result
+            halves = split_for_reread(cropped)
+            if halves is None:
+                return result
+            parts = []
+            for half in halves:
+                try:
+                    part = await ocr_fn(half, prompt)
+                except Exception as e:
+                    logger.warning("[page %d] re-reading a looping region failed: %s", page_idx, e)
+                    return result
+                if getattr(part, "finish_reason", None) == "length" or trim_runaway_tail(part):
+                    return result
+                parts.append(str(part).strip())
+            reread = OcrText("\n".join(p for p in parts if p), finish_reason="stop")
+            reread.reread_in_halves = True  # type: ignore[attr-defined]
+            return reread
+
+        async def _run_ocr(bbox, prompt, task):
             if ocr_sem is not None:
                 async with ocr_sem:
-                    return await _ocr_with_corruption_retry(_crop(bbox), prompt)
-            return await _ocr_with_corruption_retry(_crop(bbox), prompt)
+                    return await _read_region(_crop(bbox), prompt, task)
+            return await _read_region(_crop(bbox), prompt, task)
 
-        ocr_coros = [_run_ocr(bbox, prompt) for _, _, bbox, _, prompt in ocr_tasks]
+        ocr_coros = [_run_ocr(bbox, prompt, task) for _, _, bbox, task, prompt in ocr_tasks]
         ocr_results = await asyncio.gather(*ocr_coros, return_exceptions=True)
 
         # Fill pre-allocated slots in their original positions
@@ -790,6 +822,7 @@ async def _ocr_page_regions_impl(
             content: str = ""
             raw_content: str | None = None
             finish_reason: str | None = None
+            runaway: RunawayTrim | None = None
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException) and (
@@ -840,17 +873,46 @@ async def _ocr_page_regions_impl(
                         logger.warning(warning.message)
                         if warning_sink is not None:
                             warning_sink(warning)
-                elif provider_finish_reason == "length":
+                elif getattr(result, "reread_in_halves", False):
                     warning = ProcessingWarning(
                         WarningCode.OCR_OUTPUT_TRUNCATED,
-                        "OCR output truncated at the generation limit "
+                        "OCR output repeated itself up to the generation limit; the region "
+                        "was read again in two halves "
                         f"(page {page_idx + 1}, region {orig_idx}, task {task_type})",
                     )
                     logger.warning(warning.message)
                     if warning_sink is not None:
                         warning_sink(warning)
+                elif provider_finish_reason == "length":
+                    # A text answer that looped until the limit: keep what
+                    # was read before the loop. The loop is not on the page,
+                    # and a looped DOI or URL would be exported as a link.
+                    runaway = trim_runaway_tail(result) if task_type == "text" else None
+                    where = f"page {page_idx + 1}, region {orig_idx}, task {task_type}"
+                    warning = ProcessingWarning(
+                        WarningCode.OCR_OUTPUT_TRUNCATED,
+                        "OCR output repeated itself up to the generation limit; "
+                        f"{runaway.removed_chars} repeated characters were removed ({where})"
+                        if runaway is not None
+                        else f"OCR output truncated at the generation limit ({where})",
+                    )
+                    logger.warning(warning.message)
+                    if warning_sink is not None:
+                        warning_sink(warning)
                 normalized = normalize_ocr_output(profile, task_type, result)
-                content = normalized.content
+                content = normalized.content if runaway is None else runaway.content
+                layer_table_text = region.get("_layer_table_text")
+                if task_type == "table" and layer_table_text and content:
+                    from bibr.ocr.table_layer_digits import correct_table_digits
+
+                    content, fixed = correct_table_digits(content, layer_table_text)
+                    if fixed:
+                        logger.info(
+                            "[page %d] region %d: %d table number(s) corrected from the text layer",
+                            page_idx + 1,
+                            orig_idx,
+                            fixed,
+                        )
                 raw_content = (
                     result
                     if region.get("_native_text_rejection_reason") is not None
@@ -1342,6 +1404,33 @@ class OcrStage:
                 logger.warning("%s: %s", fs.path.name, msg)
 
     @staticmethod
+    def _rebuild_runaway_tables(fs, pages: list[list[dict]]) -> None:
+        """Read a table whose OCR hit its token limit from the text layer instead.
+
+        Best-effort: the OCR'd table stands whenever the rebuild cannot run.
+        """
+        if not any(
+            region.get("_ocr_finish_reason") == "length" and region.get("label") == "table"
+            for regions in pages
+            for region in regions
+        ):
+            return
+        from bibr.ocr.text_layer import rebuild_runaway_tables
+
+        try:
+            pdf_bytes = fs.pdf_bytes or fs.caller_bytes or fs.path.read_bytes()
+            rebuilt = rebuild_runaway_tables(pdf_bytes, pages, fs.page_indices or [])
+        except Exception:  # noqa: BLE001 - the OCR'd table stands
+            logger.debug("Runaway-table rebuild failed for %s", fs.path.name, exc_info=True)
+            return
+        if rebuilt:
+            logger.info(
+                "%s: %d table(s) the OCR model cut off at its token limit read from the text layer",
+                fs.path.name,
+                rebuilt,
+            )
+
+    @staticmethod
     def _eligible_files(ctx) -> list:
         """Files still needing OCR: no native contents and no OCR regions yet.
 
@@ -1446,6 +1535,7 @@ class OcrStage:
                 return
 
             await self._apply_consensus(fs, ctx, clean_pages)
+            await asyncio.to_thread(self._rebuild_runaway_tables, fs, clean_pages)
 
             if layer_fallback_pages:
                 logger.warning(

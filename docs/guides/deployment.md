@@ -384,14 +384,14 @@ or it reads the text layer.
 `OCR_BASE_URL` is the server **root**: bibr appends `/v1/models` and
 `/v1/chat/completions` itself and probes `/health` at the root, so do not
 include a `/v1` suffix (a trailing `/v1` is stripped with a warning). For a
-PaddleOCR-VL-1.6 service behind an OpenAI-compatible endpoint, name the server
+PaddleOCR-VL-1.8 service behind an OpenAI-compatible endpoint, name the server
 family with `OCR_BACKEND=paddle-http`; that alone selects the Paddle served-model
 alias and profile, and `OCR_MODEL` / `OCR_PROFILE` override them:
 
 ```bash
 OCR_BACKEND=paddle-http
 OCR_BASE_URL=https://ocr.example.internal
-OCR_MODEL=paddle-ocr-vl-1.6   # optional under paddle-http
+OCR_MODEL=paddle-ocr-vl-1.8   # optional under paddle-http
 OCR_PROFILE=paddle            # optional under paddle-http
 ```
 
@@ -542,9 +542,14 @@ where `bibr-ocr` cannot run, choose one of two routes:
 - **An OCR server on another host**, set as `OCR_BASE_URL` (see the split
   deployment above).
 
-The image builds on the PyTorch stack by default. `--build-arg ML_STACK=onnx` builds
-it without PyTorch or the `ml` extra: every model, layout included, runs on ONNX
-Runtime, and the image pins `ML_RUNTIME=onnx`. Either stack bakes the front-matter
+The image builds on the ONNX stack by default: no PyTorch and no `ml` extra, every
+model, layout included, runs on ONNX Runtime, and the image pins `ML_RUNTIME=onnx`.
+`--build-arg ML_STACK=torch` builds the PyTorch stack, which can use torch.compile on
+layout, and pins `ML_RUNTIME=torch`. It cannot run the default layout model,
+PP-DocLayoutV4, until the locked transformers reaches 5.25 (the `vllm` extra holds
+it below 5.20), so build it with PP-DocLayoutV3:
+`--build-arg LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
+--build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which fast mode reads titles, authors and abstracts with.
 
 ### Environment variables
@@ -562,7 +567,7 @@ Set these in `.env` (run `bibr config example --full` or see the
 | `GROQ_API_KEY` | Groq API key (`groq` provider) | — |
 | `OCR_BACKEND` | Which family of server sits at `OCR_BASE_URL`: `paddle-http` (Paddle alias + profile defaults) or `glm-http` (GLM defaults); or `text-layer` for no OCR server at all. `bibr serve` otherwise proxies over HTTP; the local `paddle-*`/`glm-*` runtimes are `bibr chew` only | `paddle` (GLM defaults for `bibr serve`; set `paddle-http` for a Paddle endpoint) |
 | `OCR_BASE_URL` | External OCR server root URL, without a `/v1` suffix | `http://localhost:8080` (Compose: private `bibr-ocr`) |
-| `OCR_MODEL` | Served model name | `glm-ocr`; `paddle-ocr-vl-1.6` under `OCR_BACKEND=paddle-http` |
+| `OCR_MODEL` | Served model name | `glm-ocr`; `paddle-ocr-vl-1.8` under `OCR_BACKEND=paddle-http` |
 | `OCR_PROFILE` | `paddle` or `glm`; required for custom aliases | inferred for known names |
 | `OCR_API_KEY` | Bearer credential sent to a protected OCR server; Compose's `bibr-ocr` requires it when set | — |
 | `OCR_ALLOW_INSECURE_HTTP` | Permit non-loopback plain HTTP (private networks only) | `false` (Compose: `true`) |

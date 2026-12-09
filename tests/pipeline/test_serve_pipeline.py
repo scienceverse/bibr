@@ -87,7 +87,7 @@ def test_serve_ocr_defaults_follow_the_backend_family():
     assert serve_ocr_defaults(GlobalSettings(ocr={"backend": "paddle"})) == (None, None)
     assert serve_ocr_defaults(GlobalSettings(ocr={"backend": "glm-http"})) == (None, None)
     assert serve_ocr_defaults(GlobalSettings(ocr={"backend": "paddle-http"})) == (
-        "paddle-ocr-vl-1.6",
+        "paddle-ocr-vl-1.8",
         "paddle",
     )
     explicit = GlobalSettings(ocr={"backend": "paddle-http", "model": "my/alias", "profile": "glm"})
@@ -95,7 +95,7 @@ def test_serve_ocr_defaults_follow_the_backend_family():
     # An explicit paddle profile selects the Paddle family even when the
     # backend is not paddle-http (serve-http with OCR_PROFILE=paddle).
     assert serve_ocr_defaults(GlobalSettings(ocr={"profile": "paddle"})) == (
-        "paddle-ocr-vl-1.6",
+        "paddle-ocr-vl-1.8",
         "paddle",
     )
 
@@ -113,7 +113,7 @@ def test_serve_pipeline_requests_the_paddle_alias_under_paddle_http():
         ocr_breaker=MagicMock(),
         settings=GlobalSettings(ocr={"backend": "paddle-http"}),
     )
-    assert pl._config.ocr_model == "paddle-ocr-vl-1.6"
+    assert pl._config.ocr_model == "paddle-ocr-vl-1.8"
     assert pl._config.ocr_profile == "paddle"
 
 
