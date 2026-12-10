@@ -205,3 +205,13 @@ class TestAspectMetrics:
         assert res["country_f1"] == 1.0
         assert res["ror_exact_f1"] == 1.0
         assert res["author_affil_pair_f1"] == pytest.approx(2 / 3, abs=1e-3)
+
+    def test_affiliations_supports_gold_authors_aff_ids_direction(self):
+        gold_affs = [{"aff_id": 1, "text": "University of Zurich"}]
+        gold_authors = [{"author_id": 1, "family": "Noether", "aff_ids": [1]}]
+        pred_affs = [{"affiliation_id": 1, "text": "University of Zurich", "author_ids": [1]}]
+        pred_authors = [{"author_id": 1, "family": "Noether"}]
+        res = score_affiliations(
+            pred_affs, gold_affs, pred_authors=pred_authors, gold_authors=gold_authors
+        )
+        assert res["author_affil_pair_f1"] == 1.0

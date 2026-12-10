@@ -359,9 +359,7 @@ def score_statements(
         "presence_precision": m_prec,
         "presence_recall": m_rec,
         "presence_f1": m_f1,
-        "exact_presence_acc": (
-            round((all_tp + all_tn) / total_cells, 4) if total_cells else None
-        ),
+        "exact_presence_acc": (round((all_tp + all_tn) / total_cells, 4) if total_cells else None),
         "token_f1": round(sum(all_f1s) / len(all_f1s), 4) if all_f1s else None,
         "overrun_rate": round(sum(all_overruns) / len(all_overruns), 4) if all_overruns else None,
         "counts": {"tp": all_tp, "fp": all_fp, "fn": all_fn, "tn": all_tn},
@@ -409,11 +407,7 @@ def _stat_triple_key(eq: Mapping[str, Any]) -> tuple[str, ...] | None:
         except ValueError:
             return s.lower()
 
-    df_str = (
-        ",".join(_norm_num(x) for x in df)
-        if isinstance(df, (list, tuple))
-        else _norm_num(df)
-    )
+    df_str = ",".join(_norm_num(x) for x in df) if isinstance(df, (list, tuple)) else _norm_num(df)
     return (test, df_str, _norm_num(stat_val), _norm_num(p_val))
 
 
@@ -464,7 +458,9 @@ def score_equations(
                     scored.append((sim, gi, pi))
         matched = _greedy_match_pairs(scored)
         exact_hits = sum(1 for gi, pi in matched if p_forms[pi] == g_forms[gi])
-        ned_sum = sum(Levenshtein.normalized_similarity(p_forms[pi], g_forms[gi]) for gi, pi in matched)
+        ned_sum = sum(
+            Levenshtein.normalized_similarity(p_forms[pi], g_forms[gi]) for gi, pi in matched
+        )
         denom = max(len(p_forms), len(g_forms))
         formula_norm_match = round(exact_hits / denom, 4)
         formula_ned = round(ned_sum / denom, 4)
@@ -494,6 +490,44 @@ def _norm_affil(text: str) -> str:
     return _strip_punctuation(_normalize_nfkc_text(text))
 
 
+def _extract_author_affil_pairs(
+    affiliations: Sequence[Mapping[str, Any]],
+    authors: Sequence[Mapping[str, Any]],
+) -> set[tuple[str, str]]:
+    """Extract ``(normalized_family, normalized_affil)`` pairs from either linkage direction:
+    - Schema 12.6: ``affiliations[].author_ids`` -> ``authors[].author_id``
+    - Gold schema: ``authors[].aff_ids`` (or ``affiliation_ids``) -> ``affiliations[].aff_id`` / ``affiliation_id``
+    """
+    by_author_id = {
+        a.get("author_id"): _normalize_name(str(a.get("family") or a.get("literal") or ""))
+        for a in authors
+        if a.get("author_id") is not None
+    }
+    pairs: set[tuple[str, str]] = {
+        (by_author_id[aid], _norm_affil(str(aff.get("text") or "")))
+        for aff in affiliations
+        for aid in (aff.get("author_ids") or [])
+        if by_author_id.get(aid) and _norm_affil(str(aff.get("text") or ""))
+    }
+    if pairs:
+        return pairs
+    by_aff_id = {
+        (
+            aff.get("aff_id") if aff.get("aff_id") is not None else aff.get("affiliation_id")
+        ): _norm_affil(str(aff.get("text") or ""))
+        for aff in affiliations
+    }
+    for a in authors:
+        fam = _normalize_name(str(a.get("family") or a.get("literal") or ""))
+        if not fam:
+            continue
+        for aff_id in a.get("aff_ids") or a.get("affiliation_ids") or []:
+            txt = by_aff_id.get(aff_id)
+            if txt:
+                pairs.add((fam, txt))
+    return pairs
+
+
 def score_affiliations(
     pred_affiliations: Sequence[Mapping[str, Any]],
     gold_affiliations: Sequence[Mapping[str, Any]],
@@ -521,7 +555,9 @@ def score_affiliations(
     fragmentation_ratio = round(len(p_texts) / len(g_texts), 4) if g_texts else None
 
     # Bleed rate: predicted affiliation strings leaking emails or ORCIDs
-    raw_p = [str(a.get("text") or "") for a in pred_affiliations if str(a.get("text") or "").strip()]
+    raw_p = [
+        str(a.get("text") or "") for a in pred_affiliations if str(a.get("text") or "").strip()
+    ]
     bleed_hits = sum(
         1 for raw in raw_p if _EMAIL_IN_TEXT_RE.search(raw) or _ORCID_IN_TEXT_RE.search(raw)
     )
@@ -539,26 +575,8 @@ def score_affiliations(
     # Author-affiliation linkage F1 over (normalized_family, normalized_affiliation) pairs
     pair_f1: float | None = None
     if pred_authors is not None and gold_authors is not None:
-        p_by_id = {
-            a.get("author_id"): _normalize_name(str(a.get("family") or a.get("literal") or ""))
-            for a in pred_authors
-        }
-        g_by_id = {
-            a.get("author_id"): _normalize_name(str(a.get("family") or a.get("literal") or ""))
-            for a in gold_authors
-        }
-        p_pairs = {
-            (p_by_id[aid], _norm_affil(str(aff.get("text") or "")))
-            for aff in pred_affiliations
-            for aid in (aff.get("author_ids") or [])
-            if p_by_id.get(aid) and _norm_affil(str(aff.get("text") or ""))
-        }
-        g_pairs = {
-            (g_by_id[aid], _norm_affil(str(aff.get("text") or "")))
-            for aff in gold_affiliations
-            for aid in (aff.get("author_ids") or [])
-            if g_by_id.get(aid) and _norm_affil(str(aff.get("text") or ""))
-        }
+        p_pairs = _extract_author_affil_pairs(pred_affiliations, pred_authors)
+        g_pairs = _extract_author_affil_pairs(gold_affiliations, gold_authors)
         _, _, pair_f1 = _set_prf(p_pairs, g_pairs)
 
     return {
