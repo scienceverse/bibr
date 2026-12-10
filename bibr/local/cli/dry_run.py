@@ -55,12 +55,15 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "segment-any-text/sat-6l-sm": "0.45 GB",
     # ONNX layout detector (onnx/model.onnx).
     "scienceverse/bibr-layout-onnx": "0.13 GB",
-    # MiniLM two-head section classifier, ~22M params (bibr/config.py comment).
+    # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
+    # jhu-clsp/mmBERT-small two-head multilingual section classifier (v6 ONNX).
+    "scienceverse/bibr-section-classifier-v6-mmbert-small": "0.57 GB",
     # jhu-clsp/mmBERT-small hierarchical multitask paper classifier (onnx/model.onnx, ~272 MB).
     "scienceverse/bibr-paper-classifier": "0.3 GB",
     # Frozen GBM bundle (bibr-gbm/1: JSON manifest + .npz trees), a few MB.
     "scienceverse/bibr-front-role-v1": "6 MB",
+    "scienceverse/bibr-front-role-v2": "8 MB",
     # Front-matter tagger: encoder + CRF as one ONNX file (fast mode's title,
     # author and abstract reader).
     "scienceverse/bibr-front-tagger": "0.3 GB",
@@ -68,14 +71,18 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "scienceverse/bibr-geom-segmenter-v1": "1 MB",
     # Line-sequence tagger the geometry tier asks first (onnx/tagger.onnx).
     "scienceverse/bibr-ref-line-tagger-v1": "3 MB",
+    "scienceverse/bibr-ref-line-tagger-v2": "3 MB",
     # answerdotai/ModernBERT-base (~150M params) encoder + CRF head.
     "scienceverse/bibr-segmenter-v1": "300 MB",
     # jhu-clsp/mmBERT-small token tagger in the CRF segmenter's place (onnx/model.onnx).
     "scienceverse/bibr-ref-text-segmenter-v1": "0.3 GB",
+    "scienceverse/bibr-ref-text-segmenter-v2": "0.3 GB",
     # jhu-clsp/mmBERT-small encoder + CRF head as one ONNX file (onnx/model.onnx).
     "scienceverse/bibr-parser-v7-mmbert-small": "0.3 GB",
-    # Statement tagger: a MiniLM-size ONNX token classifier (onnx/model.onnx).
+    "scienceverse/bibr-parser-v8-mmbert-small": "0.3 GB",
+    # Statement tagger: ONNX paragraph classifier (v1 MiniLM 90 MB; v2 mmBERT-small INT8 150 MB).
     "scienceverse/bibr-statement-tagger-v1": "90 MB",
+    "scienceverse/bibr-statement-tagger-v2": "0.15 GB",
     # GLM-OCR weight repos — same figures as _OCR_BACKEND_DOWNLOAD_NOTES in
     # bibr/setup_wizard.py (bf16 ~2.7 GB, llama.cpp Q8_0 GGUF quant smaller).
     # Bare repo id — the ":Q8_0" quant suffix is stripped before lookup (see
