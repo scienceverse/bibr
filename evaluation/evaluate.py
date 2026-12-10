@@ -24,6 +24,7 @@ from bibr.validation import payload_validation
 from evaluation.section_metrics import (
     BODY_SECTION_TYPES,
     SCORED_TYPES,
+    SECTION_METRICS_VERSION,
     aggregate_by_type,
     build_drop_report_rows,
     score_section,
@@ -956,7 +957,9 @@ def save_section_results(
     ]
     gold_dir_list = [Path(d) for d in section_gold_dirs] if section_gold_dirs is not None else None
     output = {
+        "metric_family": "sections",
         "metrics_version": METRICS_VERSION,
+        "section_metrics_version": SECTION_METRICS_VERSION,
         "generated_at": (
             datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         ),
@@ -1947,6 +1950,7 @@ def save_results(
 
     output = {
         # --- provenance: what produced this artifact ---
+        "metric_family": "metadata",
         "metrics_version": METRICS_VERSION,
         "generated_at": (
             datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")

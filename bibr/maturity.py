@@ -95,7 +95,14 @@ def setting_maturity(env_name: str) -> FeatureMaturity:
 
 @dataclass(frozen=True)
 class CapabilitySpec:
-    """Declarative maturity + validation mapping for a user-facing bibr capability."""
+    """Declarative maturity + validation mapping for a user-facing bibr capability.
+
+    ``validation_module_id`` is the canonical ``bibr.*`` module ID owned by bibr
+    and consumed by ``bibr-validation/store/validation.toml`` and ScienceVerse
+    Platform. Extraction modes/arms (such as ``full`` vs ``fast``) live in
+    ``supported_systems`` (mapped to ``system`` in validation evidence), never
+    baked into the module ID.
+    """
 
     id: str
     title: str
@@ -103,6 +110,7 @@ class CapabilitySpec:
     validation_module_id: str | None
     simple_metrics: tuple[str, ...]
     advanced_metrics: tuple[str, ...]
+    supported_systems: tuple[str, ...] = ()
     notes: str = ""
 
     @property
@@ -116,6 +124,7 @@ class CapabilitySpec:
             "maturity": self.maturity.value,
             "public_surface": self.public_surface,
             "validation_module_id": self.validation_module_id,
+            "supported_systems": list(self.supported_systems),
             "simple_metrics": list(self.simple_metrics),
             "advanced_metrics": list(self.advanced_metrics),
             "notes": self.notes,
@@ -124,24 +133,28 @@ class CapabilitySpec:
 
 # Honest Alpha capability registry. Capabilities stay EXPERIMENTAL or BETA until
 # backed by current-build locked validation evidence exported into ScienceVerse Platform.
+# Canonical bibr.* validation module IDs are owned here; downstream registries
+# (bibr-validation and platform) assert parity against PUBLIC_VALIDATION_MODULE_IDS.
 CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
     CapabilitySpec(
-        id="metadata_full_mode",
-        title="Front-matter metadata (full mode)",
+        id="whole_paper",
+        title="Whole-paper extraction (born-digital PDFs)",
         maturity=FeatureMaturity.BETA,
-        validation_module_id="bibr.metadata.full",
+        validation_module_id="bibr.paper",
+        supported_systems=("full", "fast"),
         simple_metrics=("pass_rate", "title_exact_norm", "doi_match", "authors_exact_f1"),
-        advanced_metrics=("title_soft", "authors_fullname_f1", "abstract_rouge_l", "abstract_ned"),
-        notes="Primary benchmarked path; awaiting re-score on metrics_version=8.",
+        advanced_metrics=("title_soft", "authors_fullname_f1", "abstract_rouge_l", "ref_matching_f1"),
+        notes="Paper-level verdict across born-digital papers; full (LLM) and fast (no-LLM) arms are tracked via `system`.",
     ),
     CapabilitySpec(
-        id="metadata_fast_mode",
-        title="Front-matter metadata (fast / no-LLM mode)",
-        maturity=FeatureMaturity.EXPERIMENTAL,
-        validation_module_id="bibr.metadata.fast",
-        simple_metrics=("pass_rate", "title_exact_norm", "doi_match", "authors_exact_f1"),
-        advanced_metrics=("title_soft", "authors_fullname_f1", "abstract_rouge_l"),
-        notes="Default unconfigured Alpha mode; pending locked head-to-head validation.",
+        id="front_matter",
+        title="Front-matter metadata (title, DOI, authors, abstract)",
+        maturity=FeatureMaturity.BETA,
+        validation_module_id="bibr.front",
+        supported_systems=("full", "fast"),
+        simple_metrics=("title_exact_norm", "doi_match", "authors_exact_f1"),
+        advanced_metrics=("title_soft", "authors_fullname_f1", "abstract_rouge_l", "abstract_ned"),
+        notes="Full and fast (no-LLM) extraction arms are tracked separately via `system`; awaiting metrics_version=8 re-score.",
     ),
     CapabilitySpec(
         id="references_extraction",
@@ -207,7 +220,7 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
         id="citation_linking",
         title="In-text citation & figure/table cross-references",
         maturity=FeatureMaturity.EXPERIMENTAL,
-        validation_module_id="bibr.xrefs",
+        validation_module_id="bibr.xref",
         simple_metrics=("xref_bib_f1", "xref_target_acc", "xref_figure_f1", "xref_table_f1"),
         advanced_metrics=("xref_span_f1", "xref_unlinked_rate"),
         notes="Scorer ready (evaluation.aspect_metrics); pending JATS relation gold scoring.",
@@ -244,7 +257,7 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
         id="scanned_pdf_ocr",
         title="Scanned PDF OCR (PaddleOCR-VL / GLM-OCR / Cloud Vision)",
         maturity=FeatureMaturity.EXPERIMENTAL,
-        validation_module_id="bibr.ocr.scans",
+        validation_module_id="bibr.scans",
         simple_metrics=("pass_rate", "title_exact_norm", "ref_count_exact"),
         advanced_metrics=("abstract_ned", "ref_matching_f1", "layout_recall"),
         notes="Requires dedicated scanned-PDF cohort evaluation.",
@@ -253,7 +266,7 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
         id="non_pdf_inputs",
         title="Native DOCX, JATS XML, HTML, and ePub ingest",
         maturity=FeatureMaturity.EXPERIMENTAL,
-        validation_module_id="bibr.inputs.native",
+        validation_module_id="bibr.inputs",
         simple_metrics=("pass_rate", "title_exact_norm", "exact_shape_acc"),
         advanced_metrics=("ref_matching_f1", "teds", "unigram_recall"),
         notes="Contract-tested; awaiting dedicated multi-format gold accuracy runs.",
@@ -273,3 +286,15 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
 def public_capabilities() -> list[CapabilitySpec]:
     """Capabilities permitted on the public documentation/CLI surface."""
     return [cap for cap in CAPABILITY_REGISTRY if cap.public_surface]
+
+
+PUBLIC_VALIDATION_MODULE_IDS: tuple[str, ...] = tuple(
+    cap.validation_module_id
+    for cap in CAPABILITY_REGISTRY
+    if cap.public_surface and cap.validation_module_id is not None
+)
+
+
+def validation_module_ids() -> tuple[str, ...]:
+    """Canonical ``bibr.*`` validation module IDs owned by this package."""
+    return PUBLIC_VALIDATION_MODULE_IDS

@@ -215,3 +215,30 @@ class TestAspectMetrics:
             pred_affs, gold_affs, pred_authors=pred_authors, gold_authors=gold_authors
         )
         assert res["author_affil_pair_f1"] == 1.0
+
+    def test_per_family_metric_versions_are_stamped(self, tmp_path):
+        from evaluation.aspect_metrics import ASPECT_FAMILY_VERSIONS, ASPECT_METRICS_VERSION
+        from evaluation.section_metrics import SECTION_METRICS_VERSION
+        from evaluation.table_metrics import TABLE_METRICS_VERSION
+
+        assert TABLE_METRICS_VERSION >= 1
+        assert ASPECT_METRICS_VERSION >= 1
+        assert SECTION_METRICS_VERSION >= 8
+        assert set(ASPECT_FAMILY_VERSIONS) == {
+            "urls",
+            "xref",
+            "statements",
+            "equations",
+            "affiliations",
+        }
+
+        gold_dir = tmp_path / "gold"
+        pred_dir = tmp_path / "pred"
+        gold_dir.mkdir()
+        pred_dir.mkdir()
+        doc = {"table": [{"contents": [["A", "1"], ["B", "2"]], "header_rows": 1}]}
+        (gold_dir / "p1.json").write_text(json.dumps(doc), encoding="utf-8")
+        (pred_dir / "p1.json").write_text(json.dumps(doc), encoding="utf-8")
+        out = evaluate_table_exports(pred_dir, gold_dir)
+        assert out["metric_family"] == "tables"
+        assert out["table_metrics_version"] == TABLE_METRICS_VERSION

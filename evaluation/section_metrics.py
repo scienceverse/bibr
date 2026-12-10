@@ -50,6 +50,10 @@ BODY_SECTION_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# Per-family scorer version (aligned with evaluate.py metrics_version=8, but
+# independently bumpable without breaking metadata compare_runs).
+SECTION_METRICS_VERSION = 8
+
 # Per-type metrics reported for these canonical IMRaD types + abstract.
 SCORED_TYPES: tuple[str, ...] = ("abstract", "intro", "method", "results", "discussion")
 
@@ -57,6 +61,7 @@ SCORED_TYPES: tuple[str, ...] = ("abstract", "intro", "method", "results", "disc
 __all__ = [
     "BODY_SECTION_TYPES",
     "SCORED_TYPES",
+    "SECTION_METRICS_VERSION",
     "_SCRIPTIO_CONTINUA_RE",
     "_word_text",
     "aggregate_by_type",

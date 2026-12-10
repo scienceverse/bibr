@@ -33,6 +33,10 @@ from rapidfuzz.distance import Levenshtein
 from evaluation.stats import summarize_metric
 from evaluation.validation_metrics import _greedy_match_pairs
 
+# Independent per-family scorer version so table-scorer adjustments do not
+# invalidate metadata compare_runs comparisons.
+TABLE_METRICS_VERSION = 1
+
 # ---------------------------------------------------------------------------
 # Normalization & numeric / LaTeX residue detection
 # ---------------------------------------------------------------------------
@@ -759,6 +763,8 @@ def evaluate_table_exports(
         metric_summaries[key] = summarize_metric(vals, cluster_ids=cids)
 
     return {
+        "metric_family": "tables",
+        "table_metrics_version": TABLE_METRICS_VERSION,
         "papers_scored": len(per_paper),
         "papers_missing": len(missing_pred),
         "missing_ids": missing_pred,

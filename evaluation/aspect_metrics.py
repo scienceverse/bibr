@@ -29,6 +29,17 @@ from evaluation.validation_metrics import (
     tokenize,
 )
 
+# Per-family scorer versions so aspect scorer changes do not break metadata
+# compare_runs comparisons.
+ASPECT_METRICS_VERSION = 1
+ASPECT_FAMILY_VERSIONS: dict[str, int] = {
+    "urls": 1,
+    "xref": 1,
+    "statements": 1,
+    "equations": 1,
+    "affiliations": 1,
+}
+
 # ---------------------------------------------------------------------------
 # Shared PRF helper
 # ---------------------------------------------------------------------------
