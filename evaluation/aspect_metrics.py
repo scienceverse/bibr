@@ -143,15 +143,23 @@ def _span_iou(a_start: int, a_end: int, b_start: int, b_end: int) -> float:
 
 
 def _xref_kind(row: Mapping[str, Any]) -> str:
-    return str(row.get("target_type") or row.get("kind") or "bib").lower()
+    return str(row.get("xref_type") or row.get("target_type") or row.get("kind") or "bib").lower()
 
 
 def _xref_target(row: Mapping[str, Any]) -> str | None:
-    for key in ("target_id", "bib_id", "figure_id", "table_id"):
+    for key in ("target_id", "target", "bib_id", "figure_id", "table_id"):
         val = row.get(key)
         if val is not None and str(val).strip() != "":
             return str(val).strip()
     return None
+
+
+def _xref_surface(row: Mapping[str, Any]) -> str:
+    for key in ("contents", "marker", "text", "surface"):
+        val = row.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip().lower()
+    return ""
 
 
 def score_xrefs(
@@ -184,7 +192,7 @@ def score_xrefs(
         for gi, g in enumerate(golds):
             g_tid = g.get("text_id")
             g_start, g_end = g.get("start"), g.get("end")
-            g_surf = str(g.get("text") or g.get("surface") or "").strip().lower()
+            g_surf = _xref_surface(g)
             g_tgt = _xref_target(g)
             for pi, p in enumerate(preds):
                 p_tid = p.get("text_id")
@@ -202,7 +210,7 @@ def score_xrefs(
                     if iou >= min_span_iou:
                         sim = iou
                 else:
-                    p_surf = str(p.get("text") or p.get("surface") or "").strip().lower()
+                    p_surf = _xref_surface(p)
                     p_tgt = _xref_target(p)
                     if g_surf and p_surf and g_surf == p_surf:
                         sim = 1.0 if p_tgt == g_tgt else 0.7

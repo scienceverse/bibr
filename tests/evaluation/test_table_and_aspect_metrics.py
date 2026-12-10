@@ -242,3 +242,20 @@ class TestAspectMetrics:
         out = evaluate_table_exports(pred_dir, gold_dir)
         assert out["metric_family"] == "tables"
         assert out["table_metrics_version"] == TABLE_METRICS_VERSION
+
+    def test_score_xrefs_supports_schema12_xref_type_contents_and_gold_marker_target(self):
+        preds = [
+            {"xref_id": 1, "xref_type": "table", "target_id": 1, "contents": "Table 1"},
+            {"xref_id": 2, "xref_type": "figure", "target_id": 2, "contents": "Fig. 2"},
+            {"xref_id": 3, "xref_type": "bib", "target_id": 8, "contents": "Smith, 2020"},
+        ]
+        golds = [
+            {"xref_type": "table", "target": 1, "marker": "Table 1"},
+            {"xref_type": "figure", "target": 2, "marker": "Fig. 2"},
+            {"xref_type": "bib", "target": 8, "marker": "Smith, 2020"},
+        ]
+        res = score_xrefs(preds, golds)
+        assert res["xref_bib_f1"] == 1.0
+        assert res["xref_table_f1"] == 1.0
+        assert res["xref_figure_f1"] == 1.0
+        assert res["xref_target_acc"] == 1.0
