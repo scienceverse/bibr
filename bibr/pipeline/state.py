@@ -112,6 +112,11 @@ class FileState:
     # Native parser (DOCX, JATS-XML, HTML, or ePub) held across the handling stage →
     # ParseSegmentStage so the parser instance can be reused for segmentation.
     _native_parser: "DocxParser | JatsParser | HtmlParser | EpubParser | None" = None
+    # Optional companion PDF paired with a JATS XML input for multimodal fusion
+    # (page grounding, bounding boxes, figure crops, image-only table recovery,
+    # and XML-vs-PDF discrepancy checks).
+    companion_pdf_path: Path | None = None
+    companion_pdf_bytes: bytes | None = field(default=None, compare=False, repr=False)
 
     # Error tracking
     error: str | None = None
@@ -162,6 +167,7 @@ class FileState:
         # Native parser is held across its handling stage →
         # ParseSegmentStage so the parser can be reused; release after parse.
         self._native_parser = None
+        self.companion_pdf_bytes = None
 
     def free_layer_columns(self):
         """Free the document layer's glyph columns after the last stage that requires it.
@@ -211,6 +217,7 @@ class FileState:
             cancel_prefetch(self.paper)
         self.pdf_bytes = None
         self.caller_bytes = None
+        self.companion_pdf_bytes = None
         self.page_images = None
         self.page_indices = None
         self.layout_results = None

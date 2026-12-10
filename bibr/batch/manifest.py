@@ -54,6 +54,8 @@ class BatchItem:
     stem: str
     # The file's sha256 when :func:`assign_paper_ids` had to read it.
     sha256: str | None = field(default=None, compare=False, repr=False)
+    # Optional sibling PDF paired with a JATS .xml input for multimodal fusion.
+    companion_pdf: Path | None = field(default=None, compare=False)
 
     @property
     def disambiguated(self) -> bool:
