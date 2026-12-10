@@ -4104,47 +4104,26 @@ class CoreMetadataExtractor:
             )
             return pt, l1, l2, None, None
 
+        from bibr.structure.paper_classifier_common import apply_paper_classification_gates
+
         oecd_l1, l1_score, oecd_l2, l2_score, paper_type, pt_score = result
         self._paper_type_source = "classifier"
-        paper_type_confidence: float | None = pt_score
-        oecd_confidence: float | None = l1_score
-
-        # Optional OECD L1 confidence gate (default 0.0 = disabled); below the
-        # gate, abstain on both domain and subdomain.
-        l1_gate = float(self._settings.ml.paper_classifier_l1_min_confidence)
-        if oecd_l1 and l1_score < l1_gate:
-            oecd_l1 = ""
-            oecd_l2 = ""
-            oecd_confidence = None
-
-        # OECD L2 is the most ambiguous head; below the gate, emit null rather
-        # than a low-confidence subdomain (no LLM fallback for OECD labels).
-        l2_gate = float(self._settings.ml.paper_classifier_l2_min_confidence)
-        if oecd_l2 and l2_score < l2_gate:
-            oecd_l2 = ""
-
-        # The two heads are independent softmaxes over disjoint label spaces
-        # sharing one encoding — nothing ties the L2 argmax to the L1 argmax,
-        # so the pair can violate the taxonomy. Each L2 belongs to exactly one
-        # L1: backfill an empty L1 from it, and otherwise apply the same
-        # preference the gate above states — null beats a wrong subdomain.
-        if oecd_l2:
-            from bibr.structure.paper_classifier import OECD_L2_TO_L1
-
-            parent = OECD_L2_TO_L1.get(oecd_l2)
-            if parent is None:
-                oecd_l2 = ""
-            elif not oecd_l1:
-                oecd_l1 = parent
-            elif parent != oecd_l1:
-                logger.info(
-                    "classifier heads disagree: OECD L2 '%s' belongs to '%s', not '%s'; "
-                    "dropping the subdomain",
-                    oecd_l2,
-                    parent,
-                    oecd_l1,
-                )
-                oecd_l2 = ""
+        (
+            paper_type,
+            oecd_l1,
+            oecd_l2,
+            paper_type_confidence,
+            oecd_confidence,
+        ) = apply_paper_classification_gates(
+            oecd_l1,
+            l1_score,
+            oecd_l2,
+            l2_score,
+            paper_type,
+            pt_score,
+            l1_min_confidence=float(self._settings.ml.paper_classifier_l1_min_confidence),
+            l2_min_confidence=float(self._settings.ml.paper_classifier_l2_min_confidence),
+        )
 
         threshold = float(self._settings.ml.paper_classifier_min_confidence)
         if (

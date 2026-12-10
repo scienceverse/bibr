@@ -34,7 +34,7 @@ from bibr.structure.float_labels import (
     caption_label,
     normalize_label,
 )
-from bibr.structure.floats_normalize import _continuation_pieces
+from bibr.structure.floats_normalize import _continuation_pieces, _header_key
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
 from bibr.structure.text_repair import bbox_to_tuple
 from bibr.validation import IssueSeverity, ValidationIssue
@@ -1764,9 +1764,11 @@ class MediaHandlersMixin:
             current_candidate = base_candidate_by_identity.get(id(table))
             previous_label = self._table_label(previous.caption)
             current_label = self._table_label(table.caption)
-            compatible_columns = [str(item) for item in previous.df.columns] == [
-                str(item) for item in table.df.columns
-            ]
+            same_column_count = len(previous.df.columns) == len(table.df.columns)
+            previous_header_keys = [_header_key(item) for item in previous.df.columns]
+            current_header_keys = [_header_key(item) for item in table.df.columns]
+            same_headers = same_column_count and previous_header_keys == current_header_keys
+            has_named_headers = len(previous_header_keys) >= 2 and any(previous_header_keys)
             adjacent_page = (
                 previous.parts
                 and table.parts
@@ -1794,12 +1796,25 @@ class MediaHandlersMixin:
             )
             previous_bbox = previous.parts[-1].bbox if previous.parts else None
             current_bbox = table.parts[0].bbox if table.parts else None
-            page_edge_continuation = bool(
+            horizontally_aligned = self._tables_horizontally_aligned(previous_bbox, current_bbox)
+            strict_page_edge = bool(
                 previous_bbox is not None
                 and current_bbox is not None
                 and previous_bbox[3] >= 800
                 and current_bbox[1] <= 200
             )
+            # Journals with tall running headers/footers often end a page-bottom
+            # table above y=800 or begin the next page's continuation below
+            # y=200. When both parts share the same horizontal footprint and no
+            # intervening content ended the table run, allow that margin band.
+            relaxed_page_edge = bool(
+                previous_bbox is not None
+                and current_bbox is not None
+                and horizontally_aligned
+                and previous_bbox[3] >= 650
+                and current_bbox[1] <= 260
+            )
+            page_edge_continuation = strict_page_edge or relaxed_page_edge
             implicit_repeated_header = bool(
                 current_candidate is None
                 and previous_label is not None
@@ -1808,26 +1823,42 @@ class MediaHandlersMixin:
                 and page_edge_continuation
                 and no_new_table_label
             )
+            run_ended = self._ends_table_run(previous_last_source, current_source, candidates)
             uncaptioned_part = bool(
                 current_candidate is None
-                and previous_label is not None
-                and len(previous.df.columns) == len(table.df.columns)
+                and same_column_count
                 and (
-                    (adjacent_page and page_edge_continuation)
-                    or self._is_stacked_table_block(previous_bbox, current_bbox, previous, table)
+                    (
+                        previous_label is not None
+                        and (
+                            (adjacent_page and page_edge_continuation)
+                            or self._is_stacked_table_block(
+                                previous_bbox, current_bbox, previous, table
+                            )
+                        )
+                    )
+                    or (
+                        previous_label is None
+                        and adjacent_page
+                        and same_headers
+                        and has_named_headers
+                        and horizontally_aligned
+                        and page_edge_continuation
+                    )
                 )
-                and not self._ends_table_run(previous_last_source, current_source, candidates)
+                and not run_ended
             )
             if not (
                 no_heading_barrier
                 and (
                     (
                         adjacent_page
-                        and compatible_columns
                         and (
-                            same_explicit_label
-                            or continuation_of_previous
-                            or implicit_repeated_header
+                            (
+                                same_column_count
+                                and (same_explicit_label or continuation_of_previous)
+                            )
+                            or (same_headers and implicit_repeated_header)
                         )
                     )
                     or uncaptioned_part
@@ -1844,9 +1875,7 @@ class MediaHandlersMixin:
             frames = pending_frames.get(pid)
             if frames is None:
                 frames = pending_frames[pid] = [previous.df]
-            pieces = (
-                None if compatible_columns else _continuation_pieces(previous.df.columns, table.df)
-            )
+            pieces = _continuation_pieces(previous.df.columns, table.df)
             if pieces is not None:
                 frames.extend(pieces)
             else:
@@ -1881,6 +1910,22 @@ class MediaHandlersMixin:
             and candidate.caption_id in self._confirmed_table_caption_owners
         }
         return continuation_owners, fragment_owners, confirmed_owners
+
+    @staticmethod
+    def _tables_horizontally_aligned(
+        previous_bbox: tuple[float, float, float, float] | None,
+        current_bbox: tuple[float, float, float, float] | None,
+    ) -> bool:
+        """Whether two table pieces share at least half of the narrower piece's x-span."""
+        if previous_bbox is None or current_bbox is None:
+            return False
+        width = max(
+            0.0, min(previous_bbox[2], current_bbox[2]) - max(previous_bbox[0], current_bbox[0])
+        )
+        narrower = max(
+            1.0, min(previous_bbox[2] - previous_bbox[0], current_bbox[2] - current_bbox[0])
+        )
+        return width / narrower >= 0.5
 
     def _is_stacked_table_block(
         self,

@@ -127,6 +127,8 @@ class Pipeline:
         content: bytes | None = None,
         content_hash: str | None = None,
         config: RunConfig | None = None,
+        companion_pdf: str | Path | None = None,
+        companion_pdf_bytes: bytes | None = None,
     ) -> dict:
         """Process a single file through the full pipeline.
 
@@ -136,10 +138,17 @@ class Pipeline:
         ``config`` overrides ``self._config`` for this call only — used to set
         per-request fields like ``start_page`` / ``include_figures`` while
         sharing a single long-lived pipeline across requests.
+        ``companion_pdf`` / ``companion_pdf_bytes`` attaches a companion PDF to
+        a JATS XML input for multimodal fusion.
         """
         from bibr.pipeline.state import FileState
 
-        fs = FileState(path=Path(path), paper_id=paper_id)
+        fs = FileState(
+            path=Path(path),
+            paper_id=paper_id,
+            companion_pdf_path=Path(companion_pdf) if companion_pdf is not None else None,
+            companion_pdf_bytes=companion_pdf_bytes,
+        )
         if content is not None:
             fs.pdf_bytes = content
             fs.caller_bytes = content

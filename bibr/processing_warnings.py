@@ -115,6 +115,13 @@ class WarningCode(StrEnum):
     DOCX_FIGURES_DROPPED = "DOCX_FIGURES_DROPPED"
     DOCX_FIGURE_IMAGES_OMITTED = "DOCX_FIGURE_IMAGES_OMITTED"
     TABLE_CONTENTS_OMITTED = "TABLE_CONTENTS_OMITTED"
+    # JATS + PDF multimodal fusion
+    JATS_PDF_FUSION_FAILED = "JATS_PDF_FUSION_FAILED"
+    JATS_PDF_MISMATCH = "JATS_PDF_MISMATCH"
+    JATS_PDF_LOW_ALIGNMENT = "JATS_PDF_LOW_ALIGNMENT"
+    JATS_PDF_DISCREPANCY = "JATS_PDF_DISCREPANCY"
+    JATS_PDF_TABLE_RECOVERED = "JATS_PDF_TABLE_RECOVERED"
+    JATS_PDF_TABLE_IMAGE_ONLY = "JATS_PDF_TABLE_IMAGE_ONLY"
     # Model overrides
     MODEL_OVERRIDE_INFERENCE_FAILED = "MODEL_OVERRIDE_INFERENCE_FAILED"
 
@@ -303,6 +310,20 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "cell's text once per cell it covers) or its cells passed the table limits; it is kept "
     "without contents when its caption labels it (JATS: when it has a label or caption) and "
     "dropped otherwise.",
+    WarningCode.JATS_PDF_FUSION_FAILED: "The companion PDF supplied for JATS+PDF fusion could "
+    "not be read or aligned; the JATS extraction was kept without PDF grounding.",
+    WarningCode.JATS_PDF_MISMATCH: "The companion PDF's DOI or title does not match the JATS "
+    "XML; PDF grounding and float recovery were skipped to avoid mixing documents.",
+    WarningCode.JATS_PDF_LOW_ALIGNMENT: "Fewer than half of the JATS body sentences matched "
+    "the companion PDF's text layer (for example, a preprint paired with a revised publisher "
+    "XML, or a scanned PDF).",
+    WarningCode.JATS_PDF_DISCREPANCY: "A factual or statistical value (DOI, title, or reported "
+    "statistic) in the JATS XML disagreed with the grounded text in the companion PDF.",
+    WarningCode.JATS_PDF_TABLE_RECOVERED: "An image-only or empty JATS table was rebuilt from "
+    "the companion PDF's embedded text layer.",
+    WarningCode.JATS_PDF_TABLE_IMAGE_ONLY: "An image-only JATS table was located on the "
+    "companion PDF page, but the PDF had no text-layer glyphs inside the table region to "
+    "rebuild cells from.",
     WarningCode.MODEL_OVERRIDE_INFERENCE_FAILED: "A model set away from its shipped default "
     "(a model override) loaded but raised on this paper; the paper took that tier's error "
     "path, which is not always what a run without the override would do, so this export does "

@@ -2122,8 +2122,24 @@ class TestReferenceRowNotes:
             else "1 Smith J A study Nature 2001 Erratum in Nature 2002."
         )
         assert rows == [expected]
-        if tag != "element-citation":  # unstructured: the row is the exported string
-            assert p._contents.native_ref_strings == [expected]
+        assert p._contents.native_references is not None
+        assert len(p._contents.native_references) == 1
+        assert p._contents.native_references[0].title == "A study"
+
+    @pytest.mark.parametrize("note_first", [False, True])
+    def test_a_note_keeps_unstructured_mixed_citation_in_exported_string(self, note_first):
+        citation = "<mixed-citation>Smith J A study Nature 2001</mixed-citation>"
+        note = "<note><p>Erratum in Nature 2002.</p></note>"
+        body = note + citation if note_first else citation + note
+        p = _parse(_ref_list_xml(f'<ref id="r1"><label>1</label>{body}</ref>'))
+        rows = [e.text for e in p.assembler.entries if not e.needs_segmentation]
+        expected = (
+            "1 Erratum in Nature 2002. Smith J A study Nature 2001"
+            if note_first
+            else "1 Smith J A study Nature 2001 Erratum in Nature 2002."
+        )
+        assert rows == [expected]
+        assert p._contents.native_ref_strings == [expected]
 
     def test_a_nested_citation_is_read_ahead_of_the_note(self):
         xml = _ref_list_xml(
@@ -2271,3 +2287,442 @@ def test_split_paragraph_slices_styled_source_per_chunk():
     by_text = {s.text: s.styled_source for s in c.sentences}
     assert by_text["Before styled block."] == "Before <i>styled</i> block."
     assert by_text["After plain block."] is None
+
+
+# ---------------------------------------------------------------------------
+# Native JATS <xref> extraction + hybrid fallback linking
+# ---------------------------------------------------------------------------
+
+
+class TestNativeXrefs:
+    def test_resolves_bib_figure_table_footnote_sec_eq_and_supp_xrefs(self):
+        xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>Native Xrefs</article-title></title-group></article-meta></front>
+  <body>
+    <sec id="s1"><title>Introduction</title>
+      <p>See <xref ref-type="bibr" rid="r1 r2">Smith &amp; Lee, 2020</xref>, <xref ref-type="fig" rid="f1">Abb. 1</xref>, <xref ref-type="table" rid="t1">Tab. 1</xref>, <xref ref-type="fn" rid="fn1">*</xref>, <xref ref-type="sec" rid="s1">Section 1</xref>, <xref ref-type="disp-formula" rid="eq1">Eq. 1</xref>, and <xref ref-type="supplementary-material" rid="sup1">File S1</xref>.</p>
+      <disp-formula id="eq1"><tex-math>a = b</tex-math></disp-formula>
+      <fig id="f1"><label>Abb. 1</label><caption><p>Figure citing <xref ref-type="bibr" rid="r3">3</xref>.</p></caption><graphic/></fig>
+      <table-wrap id="t1"><label>Tab. 1</label><caption><p>Table one.</p></caption><table><tr><th>X</th></tr><tr><td>1</td></tr></table></table-wrap>
+      <supplementary-material id="sup1"><label>File S1</label></supplementary-material>
+    </sec>
+  </body>
+  <back>
+    <fn-group><fn id="fn1"><label>*</label><p>Note citing <xref ref-type="bibr" rid="r2">Lee</xref>.</p></fn></fn-group>
+    <ref-list>
+      <ref id="r1"><element-citation><article-title>First</article-title><year>2020</year></element-citation></ref>
+      <ref id="r2"><element-citation><article-title>Second</article-title><year>2020</year></element-citation></ref>
+      <ref id="r3"><element-citation><article-title>Third</article-title><year>2021</year></element-citation></ref>
+    </ref-list>
+  </back>
+</article>"""
+        c = _segment(_parse(xml))
+        sent_by_id = {s.text_id: s.text for s in c.sentences}
+
+        # Multi-rid bib xref + caption bib xref + footnote bib xref
+        bib_tuples = [(x.xref_id, x.contents, x.tier) for x in c.native_bib_xrefs]
+        assert (1, "Smith & Lee, 2020", "native") in bib_tuples
+        assert (2, "Smith & Lee, 2020", "native") in bib_tuples
+        assert (3, "3", "native") in bib_tuples
+        assert (2, "Lee", "native") in bib_tuples
+        for x in c.native_bib_xrefs:
+            assert x.start is not None and x.end is not None
+            assert sent_by_id[x.text_id][x.start : x.end] == x.contents
+
+        # Non-bib xrefs resolve to exact figure, table, footnote, sec, eq, supp
+        by_type = {x.xref_type: x for x in c.xrefs}
+        assert by_type["figure"].xref_id == 1
+        assert by_type["figure"].contents == "Abb. 1"
+        assert by_type["figure"].tier == "native"
+        assert by_type["table"].xref_id == 1
+        assert by_type["table"].contents == "Tab. 1"
+        assert by_type["section"].xref_id == 1
+        assert by_type["equation"].xref_id == 1
+        assert by_type["supplementary"].xref_id == 1
+        assert by_type["foot"].contents == "*"
+        assert sent_by_id[by_type["foot"].xref_id].startswith("* Note citing")
+        for x in c.xrefs:
+            assert x.start is not None and x.end is not None
+            assert sent_by_id[x.text_id][x.start : x.end] == x.contents
+
+    def test_hybrid_fallback_adds_untagged_and_rescues_dangling_rid_without_duplicates(self):
+        xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>Hybrid</article-title></title-group></article-meta></front>
+  <body><sec><title>Results</title>
+    <p>Figure <xref ref-type="fig" rid="f1">1a</xref> matches untagged Table 1 and broken <xref ref-type="fig" rid="missing">Figure 2</xref>.</p>
+    <fig id="f1"><label>Figure 1</label><caption><p>One.</p></caption><graphic/></fig>
+    <fig id="f2"><label>Figure 2</label><caption><p>Two.</p></caption><graphic/></fig>
+    <table-wrap id="t1"><label>Table 1</label><caption><p>Tab.</p></caption><table><tr><th>A</th></tr><tr><td>1</td></tr></table></table-wrap>
+  </sec></body>
+</article>"""
+        c = _segment(_parse(xml))
+        # Figure 1a comes from native without duplicating detect_xrefs's "Figure 1a";
+        # untagged Table 1 and dangling-rid Figure 2 are caught by detect_xrefs.
+        got = [(x.xref_type, x.xref_id, x.contents, x.tier) for x in c.xrefs]
+        assert ("figure", 1, "1a", "native") in got
+        assert ("table", 1, "Table 1", "label") in got
+        assert ("figure", 2, "Figure 2", "label") in got
+        assert len([x for x in c.xrefs if x.xref_type == "figure" and x.xref_id == 1]) == 1
+
+    @pytest.mark.asyncio
+    async def test_pmc4383902_links_all_17_references_with_exact_spans(self):
+        from bibr.clients.skipped import SkippedLlmClient
+        from bibr.config import snapshot_settings
+        from bibr.export.json_export import export_paper_to_json
+        from bibr.models import PaperReference
+        from bibr.pipeline.stages.post_parse import post_parse
+
+        c = _segment(_parse(EUROPEPMC_FIXTURE.read_bytes()))
+        # PMC4383902 uses <mixed-citation> (17 refs); in tests conftest pins
+        # REF_PARSE_STRATEGY=llm, so supply the 17 parsed stubs hermetically.
+        assert c.native_ref_strings is not None and len(c.native_ref_strings) == 17
+        c.native_references = [
+            PaperReference(
+                bib_id=i,
+                title=f"Reference {i}",
+                first_page=None,
+                volume=None,
+                authors=f"Author{i}, A.",
+                year=2014,
+                container=None,
+            )
+            for i in range(1, len(c.native_ref_strings) + 1)
+        ]
+        settings = snapshot_settings()
+        settings.EQUATION_EXTRACTION = False
+        paper = await post_parse(
+            c, "PMC4383902.xml", "pmc-hash", llm_client=SkippedLlmClient(), settings=settings
+        )
+        payload = export_paper_to_json(paper)
+
+        assert payload["extraction"]["validation"]["errors"] == 0
+        assert not any(
+            issue["code"].startswith("VAL_XREF")
+            for issue in payload["extraction"]["validation"]["issues"]
+        )
+        bib_xrefs = [x for x in payload["xref"] if x["xref_type"] == "bib"]
+        assert sorted({x["target_id"] for x in bib_xrefs}) == list(range(1, 18))
+        assert (
+            payload["extraction"]["diagnostics"]["citation_linking"]["unique_linked_bib_fraction"]
+            == 1.0
+        )
+        # Every xref span slices its exported sentence text verbatim
+        text_by_id = {row["text_id"]: row["text"] for row in payload["text"]}
+        for x in payload["xref"]:
+            assert x["start"] is not None and x["end"] is not None
+            assert text_by_id[x["text_id"]][x["start"] : x["end"]] == x["contents"]
+
+    @pytest.mark.asyncio
+    async def test_native_bib_range_bridges_untagged_intermediate_without_duplicating(self):
+        from unittest.mock import MagicMock
+
+        from bibr.config import snapshot_settings
+        from bibr.pipeline.stages.post_parse import post_parse
+
+        xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>Range</article-title></title-group></article-meta></front>
+  <body><sec><title>Intro</title>
+    <p>Prior studies [<xref ref-type="bibr" rid="r1">1</xref>-<xref ref-type="bibr" rid="r3">3</xref>] showed this, and also [4].</p>
+  </sec></body>
+  <back><ref-list>
+    <ref id="r1"><element-citation><article-title>One</article-title><year>2020</year></element-citation></ref>
+    <ref id="r2"><element-citation><article-title>Two</article-title><year>2021</year></element-citation></ref>
+    <ref id="r3"><element-citation><article-title>Three</article-title><year>2022</year></element-citation></ref>
+    <ref id="r4"><element-citation><article-title>Four</article-title><year>2023</year></element-citation></ref>
+  </ref-list></back>
+</article>"""
+        c = _segment(_parse(xml))
+        settings = snapshot_settings()
+        settings.EQUATION_EXTRACTION = False
+        paper = await post_parse(
+            c, "range.xml", "range-hash", llm_client=MagicMock(), settings=settings
+        )
+        bib_xrefs = [x for x in paper.contents.xrefs if x.xref_type == "bib"]
+        by_id = {x.xref_id: x for x in bib_xrefs}
+        assert sorted(by_id) == [1, 2, 3, 4]
+        assert by_id[1].tier == "native"
+        assert by_id[3].tier == "native"
+        assert by_id[2].tier == "numeric"
+        assert by_id[4].tier == "numeric"
+
+    @pytest.mark.asyncio
+    async def test_refs_off_emits_no_native_bib_xrefs(self):
+        from unittest.mock import MagicMock
+
+        from bibr.config import snapshot_settings
+        from bibr.pipeline.stages.post_parse import post_parse
+
+        c = _segment(_parse(EUROPEPMC_FIXTURE.read_bytes()))
+        settings = snapshot_settings()
+        settings.EQUATION_EXTRACTION = False
+        paper = await post_parse(
+            c,
+            "PMC4383902.xml",
+            "pmc-off",
+            llm_client=MagicMock(),
+            ref_parse_strategy="off",
+            settings=settings,
+        )
+        assert paper.metadata.references == []
+        assert [x for x in paper.contents.xrefs if x.xref_type == "bib"] == []
+        # Non-bib xrefs (figures/sections) are still kept
+        assert any(x.xref_type == "figure" for x in paper.contents.xrefs)
+
+
+# ---------------------------------------------------------------------------
+# Multi-publisher JATS dialect hardening
+# ---------------------------------------------------------------------------
+
+
+class TestPublisherJatsDialects:
+    def test_front_author_notes_credit_roles_subtitle_elocation_and_sec_types(self):
+        """PLOS / Frontiers / eLife / BMC front-matter statements, CRediT roles,
+        subtitle, elocation-id, disp-formula-group, ack title, and @sec-type."""
+        xml = b"""<?xml version="1.0"?>
+<article article-type="research-article">
+  <front><article-meta>
+    <title-group>
+      <article-title>Effects of <italic>Sleep</italic></article-title>
+      <subtitle>A Multi-Site Replication</subtitle>
+    </title-group>
+    <contrib-group>
+      <contrib contrib-type="author">
+        <name><surname>Vole</surname><given-names>Ada</given-names></name>
+        <role vocab="credit" vocab-term="conceptualization">Conceptualization</role>
+        <role vocab="credit" vocab-term="formal-analysis">Formal analysis</role>
+        <xref ref-type="author-notes" rid="cor1">*</xref>
+      </contrib>
+    </contrib-group>
+    <author-notes>
+      <fn id="cor1"><p>Correspondence to Ada Vole. Email: <email>ada@uni.edu</email></p></fn>
+      <fn fn-type="conflict"><p>The authors declare no competing interests.</p></fn>
+      <fn fn-type="con"><p>AV conceptualized and analyzed the study.</p></fn>
+      <fn fn-type="financial-disclosure"><p>Supported by Grant NWO-123.</p></fn>
+      <fn fn-type="ethics"><p>Approved by IRB #42.</p></fn>
+    </author-notes>
+    <elocation-id>e0123456</elocation-id>
+    <notes notes-type="data-availability"><p>Data are on OSF.</p></notes>
+    <notes notes-type="article-notes"><p>Received 2025-01-01.</p></notes>
+  </article-meta></front>
+  <body>
+    <sec sec-type="background"><title>Overview</title><p>Context.</p></sec>
+    <sec sec-type="results|discussion"><title>Findings</title>
+      <disp-formula-group>
+        <disp-formula id="eq1"><tex-math>a = 1</tex-math></disp-formula>
+        <disp-formula id="eq2"><tex-math>b = 2</tex-math></disp-formula>
+      </disp-formula-group>
+    </sec>
+    <sec sec-type="conclusions"><title>Summary</title><p>Done.</p></sec>
+  </body>
+  <back>
+    <ack><title>Danksagung</title><p>Vielen Dank.</p></ack>
+  </back>
+</article>"""
+        p = _parse(xml)
+        c = _segment(p)
+        meta = c.preparsed_metadata
+        assert meta.title == "Effects of Sleep: A Multi-Site Replication"
+        assert c.title_styled == "Effects of <i>Sleep</i>: A Multi-Site Replication"
+        assert meta.first_page == "e0123456"
+        assert len(meta.authors) == 1
+        assert meta.authors[0].corresponding is True
+        assert meta.authors[0].email == "ada@uni.edu"
+        assert meta.authors[0].role == ["Conceptualization", "Formal analysis"]
+
+        by_type = {s.section_type: s for s in c.sections if s.level > 0}
+        assert by_type[CanonicalSection.INTRODUCTION].header == "Overview"
+        assert by_type[CanonicalSection.RESULTS].header == "Findings"
+        assert by_type[CanonicalSection.DISCUSSION].header == "Summary"
+        assert by_type[CanonicalSection.COI].header == "Competing interests"
+        assert by_type[CanonicalSection.AUTHOR_CONTRIBUTIONS].header == "Author contributions"
+        assert by_type[CanonicalSection.FUNDING].header == "Financial disclosure"
+        assert by_type[CanonicalSection.ETHICS].header == "Ethics statement"
+        assert by_type[CanonicalSection.OPEN_DATA].header == "Data availability"
+        assert by_type[CanonicalSection.ACKNOWLEDGMENT].header == "Danksagung"
+        # History note (article-notes) must not pollute document sections
+        assert not any("Received 2025-01-01" in s.text for s in c.sentences)
+        # Both equations inside <disp-formula-group> are preserved as formula entries
+        assert [e.text for e in p.assembler.entries if e.is_formula] == ["a = 1", "b = 2"]
+        assert {"a = 1", "b = 2"}.issubset({s.text for s in c.sentences})
+
+    def test_pmc4383902_correspondence_author_note_recovers_email(self):
+        c = _parse(EUROPEPMC_FIXTURE.read_bytes())._contents
+        corresp = [a for a in c.preparsed_metadata.authors if a.corresponding]
+        assert len(corresp) == 1
+        assert corresp[0].email == "mcentyre@ebi.ac.uk"
+
+    def test_structured_mixed_citation_and_nlm_citation_parse_natively(self):
+        """MDPI / Springer / SAGE / SciELO dialect: field-tagged <mixed-citation>
+        and <nlm-citation> with <elocation-id> parse directly without NER."""
+        xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front>
+  <body><sec><title>Intro</title><p>Text.</p></sec></body>
+  <back><ref-list>
+    <ref id="r1"><mixed-citation publication-type="journal">
+      <person-group person-group-type="author">
+        <name><surname>Smith</surname><given-names>J</given-names></name>
+      </person-group>.
+      <article-title>Structured Mixed</article-title>.
+      <source>PLOS ONE</source>.
+      <year>2023</year>;<volume>18</volume>:<elocation-id>e0299111</elocation-id>.
+      <pub-id pub-id-type="doi">10.1371/journal.pone.0299111</pub-id>
+    </mixed-citation></ref>
+    <ref id="r2"><nlm-citation publication-type="data">
+      <person-group><collab>Open Lab</collab></person-group>
+      <data-title>Replication Dataset</data-title>
+      <source>OSF</source>
+      <year>2024</year>
+    </nlm-citation></ref>
+  </ref-list></back>
+</article>"""
+        c = _parse(xml)._contents
+        assert c.native_references is not None
+        assert c.native_ref_strings is None
+        assert len(c.native_references) == 2
+        r1, r2 = c.native_references
+        assert (r1.authors, r1.title, r1.container, r1.year, r1.first_page, r1.doi) == (
+            "Smith, J",
+            "Structured Mixed",
+            "PLOS ONE",
+            2023,
+            "e0299111",
+            "10.1371/journal.pone.0299111",
+        )
+        assert (r2.authors, r2.title, r2.container, r2.year, r2.bib_type) == (
+            "Open Lab",
+            "Replication Dataset",
+            "OSF",
+            2024,
+            "dataset",
+        )
+
+    def test_partially_tagged_mixed_citation_still_routes_to_strings(self):
+        """A <mixed-citation> that only tags author+year (leaving the title as
+        untagged prose) must NOT drop its title by taking the structured path."""
+        xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front>
+  <body><sec><title>Intro</title><p>Text.</p></sec></body>
+  <back><ref-list>
+    <ref id="r1"><mixed-citation>
+      <string-name>Smith, J.</string-name> (<year>2020</year>). Untagged title in prose.
+    </mixed-citation></ref>
+  </ref-list></back>
+</article>"""
+        c = _parse(xml)._contents
+        assert c.native_references is None
+        assert c.native_partial_references is None
+        assert c.native_ref_strings == ["Smith, J. (2020). Untagged title in prose."]
+
+    @pytest.mark.asyncio
+    async def test_hybrid_ref_list_parses_only_unstructured_entries_preserving_bib_ids(self):
+        """A bibliography mixing structured <element-citation> and plain-text
+        <mixed-citation> sends ONLY the unstructured entry to the parser and
+        preserves 1..N bib_ids so native <xref> targets stay aligned."""
+        from unittest.mock import MagicMock, patch
+
+        from bibr.config import snapshot_settings
+        from bibr.extract.ref_extractor import ReferenceExtractor
+        from bibr.models import PaperReference
+
+        xml = b"""<?xml version="1.0"?>
+<article>
+  <front><article-meta><title-group><article-title>Hybrid</article-title></title-group></article-meta></front>
+  <body><sec><title>Intro</title><p>See <xref ref-type="bibr" rid="r3">3</xref>.</p></sec></body>
+  <back><ref-list>
+    <ref id="r1"><element-citation><article-title>First Structured</article-title><year>2020</year></element-citation></ref>
+    <ref id="r2"><mixed-citation>King, D. (2021). Plain Unstructured Ref. Press.</mixed-citation></ref>
+    <ref id="r3"><element-citation><article-title>Third Structured</article-title><year>2022</year></element-citation></ref>
+  </ref-list></back>
+</article>"""
+        c = _segment(_parse(xml))
+        assert c.native_references is None
+        assert c.native_partial_references is not None
+        assert sorted(c.native_partial_references) == [1, 3]
+
+        parsed_inputs: list[list[str]] = []
+
+        async def fake_llm_parse(self, _ref_text, ref_strings):
+            parsed_inputs.append(list(ref_strings))
+            return [
+                PaperReference(
+                    bib_id=1,
+                    title="Plain Unstructured Ref",
+                    first_page=None,
+                    volume=None,
+                    authors="King, D.",
+                    year=2021,
+                    container="Press",
+                )
+            ]
+
+        import pandas as pd
+
+        settings = snapshot_settings()
+        ref_ext = ReferenceExtractor(
+            c, llm_client=MagicMock(), parse_strategy="llm", settings=settings
+        )
+        ref_df = pd.DataFrame({"text": c.native_ref_strings})
+        with patch.dict(
+            "bibr.extract.ref_extractor.REF_PARSE_STRATEGIES",
+            {"llm": fake_llm_parse},
+        ):
+            refs = await ref_ext.extract(ref_df)
+
+        # Only ref #2 was sent to the parser; refs #1 and #3 came straight from XML
+        assert parsed_inputs == [["King, D. (2021). Plain Unstructured Ref. Press."]]
+        assert [(r.bib_id, r.title, r.year) for r in refs] == [
+            (1, "First Structured", 2020),
+            (2, "Plain Unstructured Ref", 2021),
+            (3, "Third Structured", 2022),
+        ]
+        # Native <xref rid="r3"> still aligns with bib_id=3
+        assert [(x.xref_id, x.contents) for x in c.native_bib_xrefs] == [(3, "3")]
+
+    def test_cals_oasis_table_with_namest_nameend_and_morerows(self):
+        """Taylor & Francis / IEEE / older Wiley & Elsevier CALS tables."""
+        xml = b"""<?xml version="1.0"?>
+<article xmlns:oasis="http://www.niso.org/standards/z39-96/ns/oasis-exchange/table">
+  <front><article-meta><title-group><article-title>CALS</article-title></title-group></article-meta></front>
+  <body><sec><title>Results</title>
+    <table-wrap id="t1"><label>Table 1</label><caption><p>CALS outcomes.</p></caption>
+      <oasis:table>
+        <oasis:tgroup cols="3">
+          <oasis:colspec colnum="1" colname="c1"/>
+          <oasis:colspec colnum="2" colname="c2"/>
+          <oasis:colspec colnum="3" colname="c3"/>
+          <oasis:thead>
+            <oasis:row>
+              <oasis:entry>Group</oasis:entry>
+              <oasis:entry namest="c2" nameend="c3">Outcomes</oasis:entry>
+            </oasis:row>
+          </oasis:thead>
+          <oasis:tbody>
+            <oasis:row>
+              <oasis:entry morerows="1">Control</oasis:entry>
+              <oasis:entry>1.2</oasis:entry>
+              <oasis:entry>0.04</oasis:entry>
+            </oasis:row>
+            <oasis:row>
+              <oasis:entry>1.5</oasis:entry>
+              <oasis:entry>0.01</oasis:entry>
+            </oasis:row>
+          </oasis:tbody>
+        </oasis:tgroup>
+      </oasis:table>
+    </table-wrap>
+  </sec></body>
+</article>"""
+        c = _segment(_parse(xml))
+        assert len(c.tables) == 1
+        tbl = c.tables[0]
+        assert tbl.label == "1"
+        assert tbl.contents == [
+            ["Group", "Outcomes", "Outcomes"],
+            ["Control", "1.2", "0.04"],
+            ["Control", "1.5", "0.01"],
+        ]

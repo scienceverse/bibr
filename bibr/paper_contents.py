@@ -1197,6 +1197,17 @@ class PaperContents:
     # references heading (navigation, "Download BibTeX"), which the filter
     # still has to drop.
     native_ref_strings_authoritative: bool = False
+    # Per-position (1-based bib_id) structured references from a hybrid JATS
+    # ref-list where some <ref>s carry structured citation tags and others are
+    # plain text. ReferenceExtractor parses only the unstructured positions and
+    # merges them back with these pre-parsed entries in exact bib_id order.
+    native_partial_references: dict[int, PaperReference] | None = None
+    # Inline bibliography xrefs parsed directly from native markup (JATS <xref
+    # ref-type="bibr" rid="...">). Kept apart from ``xrefs`` until citation
+    # linking runs so ``--refs off`` and ``no_llm`` never emit dangling bib
+    # links, and so ``detect_bib_xrefs`` can seed from them and fill in any
+    # untagged citations without duplicating or contradicting native links.
+    native_bib_xrefs: list[PaperXref] = field(default_factory=list)
     # Internal diagnostics appended at the tail to preserve positional callers.
     reference_yield_receipt: ReferenceYieldReceipt | None = None
     reference_review_receipt: dict | None = field(default=None, kw_only=True)

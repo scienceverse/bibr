@@ -276,6 +276,7 @@ def extract_paper_classification_input(
     keywords: list[str] | None = None,
     journal: str | None = None,
     front_matter_resolution: FrontMatterResolution | None = None,
+    article_type: str | None = None,
 ) -> PaperClassificationInput:
     """Build a rich :class:`PaperClassificationInput` from already-parsed ``PaperContents``."""
     clean_title = _clean_str(title)
@@ -286,10 +287,22 @@ def extract_paper_classification_input(
     ]
     journal_str = _clean_str(journal)[:160] if isinstance(journal, str) else ""
 
+    raw_article_type = (
+        article_type
+        if isinstance(article_type, str) and article_type.strip()
+        else getattr(getattr(contents, "preparsed_metadata", None), "article_type", None)
+    )
+    native_banner = (
+        normalize_article_banner(raw_article_type.replace("-", " ").replace("_", " "))
+        if isinstance(raw_article_type, str) and raw_article_type.strip()
+        else ""
+    )
+
     if contents is None:
         return PaperClassificationInput(
             title=clean_title,
             abstract=clean_abstract,
+            banner=native_banner,
             journal=journal_str,
             keywords=kw_str,
         )
@@ -356,6 +369,8 @@ def extract_paper_classification_input(
             if isinstance(hdr, str) and (b := normalize_article_banner(hdr)):
                 banner = b
                 break
+    if not banner and native_banner:
+        banner = native_banner
 
     # 2. Ordered body section headings (up to 16 distinct non-empty real headings;
     #    skip synthetic float/footnote containers and the level-0 synthetic root).
@@ -568,6 +583,55 @@ def decode_paper_logits(
             )
         )
     return results
+
+
+def apply_paper_classification_gates(
+    oecd_l1: str,
+    l1_score: float,
+    oecd_l2: str,
+    l2_score: float,
+    paper_type: str,
+    pt_score: float,
+    *,
+    l1_min_confidence: float = 0.0,
+    l2_min_confidence: float = 0.5,
+) -> tuple[str, str, str, float | None, float | None]:
+    """Apply OECD L1/L2 confidence gates and parent-child taxonomy consistency.
+
+    Shared between the PDF core-metadata extractor and native-metadata
+    (JATS/HTML/ePub) post-parse classification so both paths enforce identical
+    confidence abstention and ``OECD_L2_TO_L1`` hierarchy checks.
+    """
+    paper_type_confidence: float | None = pt_score
+    oecd_confidence: float | None = l1_score
+
+    if oecd_l1 and l1_score < l1_min_confidence:
+        oecd_l1 = ""
+        oecd_l2 = ""
+        oecd_confidence = None
+
+    if oecd_l2 and l2_score < l2_min_confidence:
+        oecd_l2 = ""
+
+    if oecd_l2:
+        from bibr.structure.paper_classifier import OECD_L2_TO_L1
+
+        parent = OECD_L2_TO_L1.get(oecd_l2)
+        if parent is None:
+            oecd_l2 = ""
+        elif not oecd_l1:
+            oecd_l1 = parent
+        elif parent != oecd_l1:
+            logger.info(
+                "classifier heads disagree: OECD L2 '%s' belongs to '%s', not '%s'; "
+                "dropping the subdomain",
+                oecd_l2,
+                parent,
+                oecd_l1,
+            )
+            oecd_l2 = ""
+
+    return paper_type, oecd_l1, oecd_l2, paper_type_confidence, oecd_confidence
 
 
 def load_paper_classifier(

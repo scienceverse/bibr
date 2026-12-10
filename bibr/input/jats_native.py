@@ -57,6 +57,7 @@ from bibr.paper_contents import (
     PaperTable,
     PaperTablePart,
     PaperURLLink,
+    PaperXref,
 )
 from bibr.structure.assembler import DocumentAssembler
 from bibr.structure.float_labels import FloatKind, caption_label, label_element_label
@@ -133,6 +134,85 @@ _REVIEW_TYPE_MAP: dict[str, str] = {
     "acceptance-letter": "acceptance_letter",
     "acceptance_letter": "acceptance_letter",
 }
+
+# JATS <xref ref-type="..."> → bibr PaperXref.xref_type.
+_JATS_XREF_TYPE_MAP: dict[str, str] = {
+    "bibr": "bib",
+    "fig": "figure",
+    "figure": "figure",
+    "table": "table",
+    "table-wrap": "table",
+    "fn": "foot",
+    "table-fn": "foot",
+    "foot": "foot",
+    "supplementary-material": "supplementary",
+    "supplement": "supplementary",
+    "supp": "supplementary",
+    "disp-formula": "equation",
+    "formula": "equation",
+    "sec": "section",
+}
+_IGNORED_XREF_REF_TYPES: frozenset[str] = frozenset({"aff", "corresp", "author-notes", "contrib"})
+_FLOAT_OVERLAP_TYPES: frozenset[str] = frozenset({"figure", "table", "supplementary"})
+_XREF_NUM_RE = re.compile(r"\d+")
+
+
+def _xref_printed_number(text: str) -> int:
+    match = _XREF_NUM_RE.search(text)
+    return int(match.group()) if match else 0
+
+
+def _locate_xref_span(
+    sentence_text: str, local_offset: int, xref_text: str
+) -> tuple[int, int] | None:
+    """Return ``(start, end)`` of *xref_text* in *sentence_text* near *local_offset*."""
+    if not xref_text:
+        return None
+    length = len(xref_text)
+    if local_offset >= 0 and sentence_text[local_offset : local_offset + length] == xref_text:
+        return local_offset, local_offset + length
+    lo = max(0, local_offset - 4)
+    hi = min(len(sentence_text), max(0, local_offset) + length + 4)
+    pos = sentence_text.find(xref_text, lo, hi)
+    if pos >= 0:
+        return pos, pos + length
+    pos = sentence_text.find(xref_text)
+    if pos >= 0:
+        return pos, pos + length
+    return None
+
+
+def _leading_text(el) -> str | None:
+    if el.text:
+        return el.text
+    for child in el:
+        if child.text:
+            return child.text
+        break
+    return None
+
+
+def _resolve_xref_sentence(
+    candidates,
+    xref_text: str,
+    entry_text: str,
+    anchor_offset: int,
+    starts: list[int],
+):
+    """Pick the sentence and its index covering *anchor_offset* for an inline ``<xref>``."""
+    if not candidates:
+        return None, 0
+    if entry_text:
+        idx = max(bisect.bisect_right(starts, anchor_offset) - 1, 0)
+        picked = candidates[idx]
+        if not xref_text or xref_text in picked.text:
+            return picked, idx
+    if xref_text:
+        for idx, sent in enumerate(candidates):
+            if xref_text in sent.text:
+                return sent, idx
+    return None, 0
+
 
 # <kwd-group kwd-group-type="..."> values that belong in metadata.keywords rather than subject[].
 _AUTHOR_KWD_GROUP_TYPES: frozenset[str] = frozenset(
@@ -269,6 +349,56 @@ def _collect_refs(ref_list) -> list:
 
 _OTHER_CITATION_TAGS = ("element-citation", "nlm-citation", "citation")
 
+# Semantic field groups that prove a <mixed-citation> / <nlm-citation> /
+# <citation> is genuinely field-tagged (not bare prose or italic-only markup).
+_STRUCTURED_CIT_AUTHOR_TAGS = frozenset({"person-group", "name", "string-name", "collab"})
+_STRUCTURED_CIT_TITLE_TAGS = frozenset({"article-title", "chapter-title", "data-title"})
+_STRUCTURED_CIT_LOCATOR_TAGS = frozenset({"volume", "fpage", "elocation-id", "pub-id"})
+
+
+def _has_structured_citation_fields(el) -> bool:
+    """Whether *el* carries enough tagged JATS citation fields to parse natively.
+
+    Requires at least two distinct field groups (author, year, title, source,
+    locator) AND a tagged title or source — so partially tagged prose such as
+    ``<mixed-citation><string-name>Smith</string-name> (<year>2020</year>)
+    Untagged title text.</mixed-citation>`` still routes to the NER/LLM parser
+    instead of dropping its untagged title.
+    """
+    groups: set[str] = set()
+    for desc in el.iter():
+        if desc is el:
+            continue
+        ln = _ln(desc)
+        if ln in _STRUCTURED_CIT_AUTHOR_TAGS:
+            groups.add("author")
+        elif ln == "year":
+            groups.add("year")
+        elif ln in _STRUCTURED_CIT_TITLE_TAGS:
+            groups.add("title")
+        elif ln == "source":
+            groups.add("source")
+        elif ln in _STRUCTURED_CIT_LOCATOR_TAGS:
+            groups.add("locator")
+    return len(groups) >= 2 and ("title" in groups or "source" in groups)
+
+
+def _structured_citation_el(ref):
+    """Return the best field-tagged citation element inside *ref*, or ``None``.
+
+    Prefers ``<element-citation>`` (always structured in JATS), then falls back
+    to ``<nlm-citation>``, ``<mixed-citation>``, or ``<citation>`` when it
+    carries genuine tagged bibliographic sub-elements (MDPI, Springer, SAGE,
+    Taylor & Francis, SciELO, OJS dialects).
+    """
+    if (ec := _first_desc(ref, "element-citation")) is not None:
+        return ec
+    for tag in ("nlm-citation", "mixed-citation", "citation"):
+        cand = _first_desc(ref, tag)
+        if cand is not None and _has_structured_citation_fields(cand):
+            return cand
+    return None
+
 
 def _ref_ordered_text(ref) -> str:
     """Join a ``<ref>``'s citation and note texts in document order.
@@ -387,6 +517,7 @@ _P_BLOCKS = frozenset(
         "fig",
         "table-wrap",
         "disp-formula",
+        "disp-formula-group",
         "list",
         "list-item",
         "boxed-text",
@@ -473,18 +604,59 @@ def _citation_text(ec) -> str:
 # text under an UNKNOWN section the classifier can still re-type by header.
 _NOTES_TYPE_MAP = {
     "data-availability": CanonicalSection.OPEN_DATA,
+    "data-access": CanonicalSection.OPEN_DATA,
+    "open-data": CanonicalSection.OPEN_DATA,
     "coi-statement": CanonicalSection.COI,
+    "conflict": CanonicalSection.COI,
+    "conflict-of-interest": CanonicalSection.COI,
+    "competing-interest": CanonicalSection.COI,
+    "competing-interests": CanonicalSection.COI,
+    "declaration-of-interest": CanonicalSection.COI,
     "financial-disclosure": CanonicalSection.FUNDING,
+    "funding": CanonicalSection.FUNDING,
+    "funding-statement": CanonicalSection.FUNDING,
+    "supported-by": CanonicalSection.FUNDING,
+    "con": CanonicalSection.AUTHOR_CONTRIBUTIONS,
+    "author-contributions": CanonicalSection.AUTHOR_CONTRIBUTIONS,
+    "contribution": CanonicalSection.AUTHOR_CONTRIBUTIONS,
+    "contributions": CanonicalSection.AUTHOR_CONTRIBUTIONS,
+    "ethics": CanonicalSection.ETHICS,
+    "ethics-statement": CanonicalSection.ETHICS,
+    "ethical-approval": CanonicalSection.ETHICS,
+    "acknowledgments": CanonicalSection.ACKNOWLEDGMENT,
+    "acknowledgements": CanonicalSection.ACKNOWLEDGMENT,
+    "supplementary-material": CanonicalSection.ENDNOTE,
+    "supporting-information": CanonicalSection.ENDNOTE,
 }
 
-# Human headers for back-matter <notes> without a <title> (the raw
-# ``notes-type`` attribute would otherwise leak, e.g. 'data-availability').
+# Human headers for back-matter <notes> / front <author-notes><fn> without a
+# <title> (the raw ``notes-type`` / ``fn-type`` attribute would otherwise leak,
+# e.g. 'data-availability' or 'con').
 _NOTES_HEADER_MAP = {
     "data-availability": "Data availability",
+    "data-access": "Data availability",
+    "open-data": "Data availability",
     "coi-statement": "Competing interests",
+    "conflict": "Competing interests",
     "conflict-of-interest": "Competing interests",
     "competing-interest": "Competing interests",
+    "competing-interests": "Competing interests",
+    "declaration-of-interest": "Competing interests",
     "financial-disclosure": "Financial disclosure",
+    "funding": "Funding",
+    "funding-statement": "Funding",
+    "supported-by": "Funding",
+    "con": "Author contributions",
+    "author-contributions": "Author contributions",
+    "contribution": "Author contributions",
+    "contributions": "Author contributions",
+    "ethics": "Ethics statement",
+    "ethics-statement": "Ethics statement",
+    "ethical-approval": "Ethics statement",
+    "acknowledgments": "Acknowledgments",
+    "acknowledgements": "Acknowledgments",
+    "supplementary-material": "Supplementary material",
+    "supporting-information": "Supplementary material",
 }
 
 
@@ -678,7 +850,9 @@ class _Walker:
     accumulated.
     """
 
-    def __init__(self, exclude, on_block=None, on_link=None, boundaries=None, cut=()) -> None:
+    def __init__(
+        self, exclude, on_block=None, on_link=None, on_xref=None, boundaries=None, cut=()
+    ) -> None:
         self.reset()
         self.serials = itertools.count()
         self.exclude = exclude
@@ -687,6 +861,7 @@ class _Walker:
         self.cut = cut
         self.on_block = on_block
         self.on_link = on_link
+        self.on_xref = on_xref
         self.boundaries = _TEXT_BOUNDARY if boundaries is None else boundaries
 
     def run(self, el) -> str:
@@ -769,6 +944,9 @@ class _Walker:
                 pre = None
                 if self.on_link is not None and child_ln in ("ext-link", "uri"):
                     pre = self._pre_link()
+                pre_xref = None
+                if self.on_xref is not None and child_ln == "xref":
+                    pre_xref = self._pre_link()
                 if child_ln == "alternatives":
                     self._walk_alternative(child, in_math, serial)
                 elif child_ln == "tex-math":
@@ -791,6 +969,18 @@ class _Walker:
                                 url,
                                 link_text,
                                 _anchor_offset(*pre, child.text, link_text),
+                            )
+                if pre_xref is not None:
+                    xref_text = _text(child)
+                    if xref_text:
+                        ref_type = (_attr(child, "ref-type") or "").strip().lower()
+                        rids = tuple(dict.fromkeys((_attr(child, "rid") or "").split()))
+                        if rids or ref_type:
+                            self.on_xref(
+                                ref_type,
+                                rids,
+                                xref_text,
+                                _anchor_offset(*pre_xref, _leading_text(child), xref_text),
                             )
             if child.tail:
                 self._add(child.tail, in_math, None, serial)
@@ -876,6 +1066,7 @@ class JatsParser:
         self._metadata: PaperMetadata = PaperMetadata(doi="", title="")
         self._native_references: list[PaperReference] | None = None
         self._native_ref_strings: list[str] | None = None
+        self._native_partial_references: dict[int, PaperReference] | None = None
         # (text, printed <label>) of each back-matter <fn>.
         self._footnotes: list[tuple[str, str | None]] = []
         # Styled sources (bibr.utils.inline_markup) of footnote and caption
@@ -902,6 +1093,27 @@ class JatsParser:
         # resolved to text_ids in apply_segmentation like the HTML parser's
         # _pending_url_links.
         self._pending_url_links: list[tuple[str, str, int, int, int]] = []
+        # Inline <xref> anchors seen while walking paragraphs:
+        # (ref_type, rids, display text, deferred entry index, offset in entry).
+        self._pending_xrefs: list[tuple[str, tuple[str, ...], str, int, int]] = []
+        # Footnote xrefs resolved to sentences in apply_segmentation and
+        # materialized once footnote text_ids are created in create_content_sections:
+        # (sentence_text_id, start, end, display_text, footnote_index).
+        self._resolved_fn_xrefs: list[tuple[int, int | None, int | None, str, int]] = []
+        # Inline <xref>s captured inside figure/table captions and footnotes,
+        # materialized onto their caption/footnote sentences in create_content_sections.
+        self._fig_caption_xrefs: dict[int, list[tuple[str, tuple[str, ...], str, int]]] = {}
+        self._table_caption_xrefs: dict[int, list[tuple[str, tuple[str, ...], str, int]]] = {}
+        self._fn_body_xrefs: dict[int, list[tuple[str, tuple[str, ...], str, int]]] = {}
+        # XML @id → internal bibr object ids, populated during parse() so
+        # inline <xref rid="..."> links resolve deterministically.
+        self._ref_id_to_bib_id: dict[str, int] = {}
+        self._table_id_to_internal: dict[str, int] = {}
+        self._fig_id_to_internal: dict[str, int] = {}
+        self._fn_id_to_index: dict[str, int] = {}
+        self._sec_id_to_internal: dict[str, int] = {}
+        self._supp_xml_ids: set[str] = set()
+        self._formula_xml_ids: set[str] = set()
         # Reference accumulation across every <ref-list> (fix: a later list
         # must extend the bibliography, not replace it). Rows and structured
         # refs collect here with one continuous bib_id counter; the
@@ -909,6 +1121,7 @@ class JatsParser:
         # _finalize_references after the whole back matter is walked.
         self._ref_rows: list[str] = []
         self._ref_structured: list[PaperReference] = []
+        self._ref_structured_by_pos: dict[int, PaperReference] = {}
         self._ref_all_structured = True
         self._ref_next_id = 1
         # The table limits HTML input has, with one budget for the document.
@@ -965,6 +1178,8 @@ class JatsParser:
             self._metadata.article_type = article_type
         if body is not None:
             self._process_container(body, section_id=0, depth=0)
+        if front is not None:
+            self._parse_front_notes(front)
         if back is not None:
             self._parse_back(back)
         # Article-level <floats-group> holds figures/tables outside body/back;
@@ -994,6 +1209,7 @@ class JatsParser:
             native_references=self._native_references,
             native_ref_strings=self._native_ref_strings,
             native_ref_strings_authoritative=True,
+            native_partial_references=self._native_partial_references,
             processing_warnings=self._table_budget.warnings(),
             supplements=self.supplements,
             subjects=self.subjects,
@@ -1077,10 +1293,220 @@ class JatsParser:
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
-        contents.xrefs = detect_xrefs(self.sentences, self.tables, self.figures)
+        native_non_bib, native_bib = self._resolve_native_xrefs(
+            start_paragraph, by_paragraph, entry_starts
+        )
+        contents.native_bib_xrefs = native_bib
+        detected = detect_xrefs(self.sentences, self.tables, self.figures)
+        contents.xrefs = self._merge_non_bib_xrefs(native_non_bib, detected)
+
+    def _infer_xref_type(self, ref_type: str, rid: str) -> str | None:
+        if ref_type:
+            if ref_type in _IGNORED_XREF_REF_TYPES:
+                return None
+            return _JATS_XREF_TYPE_MAP.get(ref_type)
+        if rid in self._ref_id_to_bib_id:
+            return "bib"
+        if rid in self._fig_id_to_internal:
+            return "figure"
+        if rid in self._table_id_to_internal:
+            return "table"
+        if rid in self._fn_id_to_index:
+            return "foot"
+        if rid in self._supp_xml_ids:
+            return "supplementary"
+        if rid in self._formula_xml_ids:
+            return "equation"
+        if rid in self._sec_id_to_internal:
+            return "section"
+        return None
+
+    def _resolve_native_xrefs(
+        self,
+        start_paragraph: int,
+        by_paragraph: dict[int, list[PaperSentence]],
+        entry_starts: dict[int, list[int]],
+    ) -> tuple[list[PaperXref], list[PaperXref]]:
+        """Resolve captured inline ``<xref>`` elements against parsed XML ``@id`` maps."""
+        non_bib: list[PaperXref] = []
+        bib: list[PaperXref] = []
+        seen_bib: set[tuple[int, int]] = set()
+        self._resolved_fn_xrefs.clear()
+
+        for ref_type, rids, xref_text, deferred_index, anchor_offset in self._pending_xrefs:
+            if ref_type in _IGNORED_XREF_REF_TYPES:
+                continue
+            entry_para = start_paragraph + deferred_index + 1
+            candidates = by_paragraph.get(entry_para, [])
+            if not candidates:
+                continue
+            entry_text = (
+                self.assembler.entries[deferred_index].text
+                if 0 <= deferred_index < len(self.assembler.entries)
+                else ""
+            )
+            starts = entry_starts.get(deferred_index)
+            if starts is None:
+                starts = entry_starts[deferred_index] = _sentence_starts(candidates, entry_text)
+            sentence, sent_idx = _resolve_xref_sentence(
+                candidates, xref_text, entry_text, anchor_offset, starts
+            )
+            if sentence is None:
+                continue
+            local_offset = anchor_offset - starts[sent_idx]
+            self._emit_native_xrefs_for_sentence(
+                sentence,
+                [(ref_type, rids, xref_text, local_offset)],
+                non_bib,
+                bib,
+                seen_bib,
+            )
+        return non_bib, bib
+
+    @staticmethod
+    def _merge_non_bib_xrefs(native: list[PaperXref], detected: list[PaperXref]) -> list[PaperXref]:
+        """Keep authoritative native XML xrefs and append non-overlapping regex xrefs."""
+        if not native:
+            return detected
+        spans_by_sentence: dict[int, list[tuple[int, int, str]]] = {}
+        for xref in native:
+            if xref.start is not None and xref.end is not None and xref.start < xref.end:
+                spans_by_sentence.setdefault(xref.text_id, []).append(
+                    (xref.start, xref.end, xref.xref_type)
+                )
+        merged = list(native)
+        for xref in detected:
+            existing = spans_by_sentence.get(xref.text_id)
+            if existing and xref.start is not None and xref.end is not None:
+                overlaps = any(
+                    ns < xref.end
+                    and xref.start < ne
+                    and (
+                        ntype == xref.xref_type
+                        or (
+                            ntype in _FLOAT_OVERLAP_TYPES and xref.xref_type in _FLOAT_OVERLAP_TYPES
+                        )
+                    )
+                    for ns, ne, ntype in existing
+                )
+                if overlaps:
+                    continue
+            merged.append(xref)
+        return merged
+
+    def _emit_native_xrefs_for_sentence(
+        self,
+        sentence: PaperSentence,
+        captured: list[tuple[str, tuple[str, ...], str, int]],
+        non_bib: list[PaperXref],
+        bib: list[PaperXref],
+        seen_bib: set[tuple[int, int]],
+    ) -> None:
+        """Resolve captured ``<xref>`` items whose offsets are already local to *sentence*."""
+        for ref_type, rids, xref_text, local_offset in captured:
+            if ref_type in _IGNORED_XREF_REF_TYPES:
+                continue
+            span = _locate_xref_span(sentence.text, local_offset, xref_text)
+            start = span[0] if span is not None else None
+            end = span[1] if span is not None else None
+            for rid in rids or ("",):
+                mapped_type = self._infer_xref_type(ref_type, rid)
+                if mapped_type is None:
+                    continue
+                if mapped_type == "bib":
+                    bib_id = self._ref_id_to_bib_id.get(rid)
+                    if bib_id is not None and (sentence.text_id, bib_id) not in seen_bib:
+                        seen_bib.add((sentence.text_id, bib_id))
+                        bib.append(
+                            PaperXref(
+                                xref_id=bib_id,
+                                xref_type="bib",
+                                contents=xref_text,
+                                text_id=sentence.text_id,
+                                tier="native",
+                                start=start,
+                                end=end,
+                            )
+                        )
+                elif mapped_type == "figure":
+                    fig_id = self._fig_id_to_internal.get(rid)
+                    if fig_id is not None:
+                        non_bib.append(
+                            PaperXref(
+                                xref_id=fig_id,
+                                xref_type="figure",
+                                contents=xref_text,
+                                text_id=sentence.text_id,
+                                tier="native",
+                                start=start,
+                                end=end,
+                            )
+                        )
+                    elif rid in self._supp_xml_ids:
+                        non_bib.append(
+                            PaperXref(
+                                xref_id=_xref_printed_number(xref_text),
+                                xref_type="supplementary",
+                                contents=xref_text,
+                                text_id=sentence.text_id,
+                                tier="native",
+                                start=start,
+                                end=end,
+                            )
+                        )
+                elif mapped_type == "table":
+                    tbl_id = self._table_id_to_internal.get(rid)
+                    if tbl_id is not None:
+                        non_bib.append(
+                            PaperXref(
+                                xref_id=tbl_id,
+                                xref_type="table",
+                                contents=xref_text,
+                                text_id=sentence.text_id,
+                                tier="native",
+                                start=start,
+                                end=end,
+                            )
+                        )
+                    elif rid in self._supp_xml_ids:
+                        non_bib.append(
+                            PaperXref(
+                                xref_id=_xref_printed_number(xref_text),
+                                xref_type="supplementary",
+                                contents=xref_text,
+                                text_id=sentence.text_id,
+                                tier="native",
+                                start=start,
+                                end=end,
+                            )
+                        )
+                elif mapped_type == "foot":
+                    fn_idx = self._fn_id_to_index.get(rid)
+                    if fn_idx is not None:
+                        self._resolved_fn_xrefs.append(
+                            (sentence.text_id, start, end, xref_text, fn_idx)
+                        )
+                elif mapped_type in ("supplementary", "equation", "section"):
+                    non_bib.append(
+                        PaperXref(
+                            xref_id=_xref_printed_number(xref_text),
+                            xref_type=mapped_type,
+                            contents=xref_text,
+                            text_id=sentence.text_id,
+                            tier="native",
+                            start=start,
+                            end=end,
+                        )
+                    )
 
     def create_content_sections(self, contents: PaperContents) -> None:
         """Create dedicated sections for figures, tables, and footnotes (mirrors DOCX)."""
+        seen_bib: set[tuple[int, int]] = {
+            (x.text_id, x.xref_id) for x in contents.native_bib_xrefs if x.xref_type == "bib"
+        }
+        extra_non_bib: list[PaperXref] = []
+        extra_bib: list[PaperXref] = []
+
         for fig in self.figures:
             fig._body_section_id = fig.section_id
             self._section_counter += 1
@@ -1111,6 +1537,10 @@ class JatsParser:
                     # Met inside a <p>: the caption merged into the paragraph
                     # sentence, so its URLs were linked — keep that regex pass.
                     self._detect_urls(caption_sent)
+                if cap_xrefs := self._fig_caption_xrefs.get(fig.figure_id):
+                    self._emit_native_xrefs_for_sentence(
+                        caption_sent, cap_xrefs, extra_non_bib, extra_bib, seen_bib
+                    )
                 self._sentence_counter += 1
 
         for tbl in self.tables:
@@ -1142,9 +1572,15 @@ class JatsParser:
                 if tbl._in_paragraph:
                     # As for figures met inside a <p>.
                     self._detect_urls(caption_sent)
+                if cap_xrefs := self._table_caption_xrefs.get(tbl.table_id):
+                    self._emit_native_xrefs_for_sentence(
+                        caption_sent, cap_xrefs, extra_non_bib, extra_bib, seen_bib
+                    )
                 self._sentence_counter += 1
 
-        for footnote_num, (fn_text, fn_label) in enumerate(self._footnotes, start=1):
+        fn_text_ids: list[int] = []
+        for fn_idx, (fn_text, fn_label) in enumerate(self._footnotes):
+            footnote_num = fn_idx + 1
             self._section_counter += 1
             footnote_section_id = self._section_counter
             contents.sections.append(
@@ -1159,18 +1595,40 @@ class JatsParser:
                 )
             )
             self._paragraph_counter += 1
-            contents.sentences.append(
-                PaperSentence(
-                    text_id=self._sentence_counter,
-                    text=fn_text,
-                    section_id=footnote_section_id,
-                    paragraph_id=self._paragraph_counter,
-                    page_number=None,
-                    from_ocr=False,
-                    styled_source=self._footnote_styles.get(fn_text),
-                )
+            fn_text_id = self._sentence_counter
+            fn_text_ids.append(fn_text_id)
+            fn_sent = PaperSentence(
+                text_id=fn_text_id,
+                text=fn_text,
+                section_id=footnote_section_id,
+                paragraph_id=self._paragraph_counter,
+                page_number=None,
+                from_ocr=False,
+                styled_source=self._footnote_styles.get(fn_text),
             )
+            contents.sentences.append(fn_sent)
+            if fn_xrefs := self._fn_body_xrefs.get(fn_idx):
+                self._emit_native_xrefs_for_sentence(
+                    fn_sent, fn_xrefs, extra_non_bib, extra_bib, seen_bib
+                )
             self._sentence_counter += 1
+        if extra_non_bib:
+            contents.xrefs.extend(extra_non_bib)
+        if extra_bib:
+            contents.native_bib_xrefs.extend(extra_bib)
+        for sent_text_id, start, end, xref_text, fn_idx in self._resolved_fn_xrefs:
+            if 0 <= fn_idx < len(fn_text_ids):
+                contents.xrefs.append(
+                    PaperXref(
+                        xref_id=fn_text_ids[fn_idx],
+                        xref_type="foot",
+                        contents=xref_text,
+                        text_id=sent_text_id,
+                        tier="native",
+                        start=start,
+                        end=end,
+                    )
+                )
 
     # ------------------------------------------------------------------
     # Front matter → PaperMetadata
@@ -1210,12 +1668,25 @@ class JatsParser:
             found = _first_child(el, name)
             return found if found is not None else _first_desc(el, name)
 
-        # Title
+        # Title (+ optional <subtitle>)
         title_group = _first_child_or_desc(article_meta, "title-group")
         if title_group is not None:
             title_el = _first_child_or_desc(title_group, "article-title")
+            subtitle_el = _first_child(title_group, "subtitle")
             title = _text(title_el)
-            if title:
+            subtitle = _text(subtitle_el) if subtitle_el is not None else ""
+            if title and subtitle:
+                sep = " " if title[-1] in ":?!—–" else ": "
+                full_title = f"{title}{sep}{subtitle}"
+                meta.title = full_title
+                self._detected_title = full_title
+                t_styled = styled_from_xml(title_el)
+                s_styled = styled_from_xml(subtitle_el)
+                if t_styled or s_styled:
+                    self._title_styled = join_styled(
+                        [(title, t_styled), (subtitle, s_styled)], separator=sep
+                    )
+            elif title:
                 meta.title = title
                 self._detected_title = title
                 self._title_styled = styled_from_xml(title_el)
@@ -1296,7 +1767,11 @@ class JatsParser:
         # Bibliographic self-identity
         meta.volume = _text(_first_child_or_desc(article_meta, "volume")) or None
         meta.issue = _text(_first_child_or_desc(article_meta, "issue")) or None
-        meta.first_page = _text(_first_child_or_desc(article_meta, "fpage")) or None
+        meta.first_page = (
+            _text(_first_child_or_desc(article_meta, "fpage"))
+            or _text(_first_child_or_desc(article_meta, "elocation-id"))
+            or None
+        )
         meta.last_page = _text(_first_child_or_desc(article_meta, "lpage")) or None
         meta.published = self._pub_date(article_meta)
         meta.license = self._license(article_meta)
@@ -1616,6 +2091,8 @@ class JatsParser:
 
     def _record_supplement(self, el, start_entry: int, end_entry: int) -> None:
         """Record a ``<supplementary-material>`` element in ``self.supplements``."""
+        if supp_id := (_attr(el, "id") or "").strip():
+            self._supp_xml_ids.add(supp_id)
         label_el = _first_child(el, "label")
         label = _text(label_el) if label_el is not None else None
         caption_el = _first_child(el, "caption")
@@ -1781,19 +2258,67 @@ class JatsParser:
 
     @staticmethod
     def _collect_corresp_emails(scope) -> dict[str, str]:
-        """Map ``<corresp id="...">`` to its first ``<email>`` text."""
+        """Map ``<corresp id="...">`` (and correspondence ``<author-notes><fn id="...">``)
+        to its first ``<email>`` text."""
         emails: dict[str, str] = {}
         for el in scope.iter():
-            if _ln(el) != "corresp":
-                continue
-            cid = _attr(el, "id")
-            if not cid:
-                continue
-            email_el = _first_desc(el, "email")
-            addr = _text(email_el) if email_el is not None else ""
-            if addr and "@" in addr:
-                emails[cid] = addr
+            ln = _ln(el)
+            if ln == "corresp":
+                cid = _attr(el, "id")
+                if not cid:
+                    continue
+                email_el = _first_desc(el, "email")
+                addr = _text(email_el) if email_el is not None else ""
+                if addr and "@" in addr:
+                    emails[cid] = addr
+            elif ln == "author-notes":
+                for fn in _iter_children(el, "fn"):
+                    cid = _attr(fn, "id")
+                    if not cid or cid in emails:
+                        continue
+                    fn_type = (_attr(fn, "fn-type") or "").strip().lower()
+                    text_low = _text(fn).lower()
+                    if fn_type != "corresp" and "correspond" not in text_low:
+                        continue
+                    email_el = _first_desc(fn, "email")
+                    addr = _text(email_el) if email_el is not None else ""
+                    if addr and "@" in addr:
+                        emails[cid] = addr
         return emails
+
+    def _parse_front_notes(self, front) -> None:
+        """Emit recognized integrity/statement sections declared inside ``<front>``.
+
+        PLOS, Frontiers, eLife, BMC and Wiley routinely place competing-interest,
+        author-contribution, funding, ethics, and data-availability statements
+        inside ``<article-meta><author-notes><fn fn-type="...">`` or
+        ``<article-meta><notes notes-type="...">``. Only types mapped in
+        :data:`_NOTES_TYPE_MAP` are promoted so publication-history notes
+        (``notes-type="article-notes"``) and correspondence notes stay out of
+        the document sections.
+        """
+        article_meta = _first_desc(front, "article-meta")
+        if article_meta is None:
+            return
+        for child in article_meta:
+            ln = _ln(child)
+            if ln == "notes":
+                notes_type = (_attr(child, "notes-type") or "").strip().lower()
+                if sec_type := _NOTES_TYPE_MAP.get(notes_type):
+                    self._handle_back_section(
+                        child,
+                        sec_type,
+                        header_fallback=_notes_header_fallback(notes_type),
+                    )
+            elif ln == "author-notes":
+                for fn in _iter_children(child, "fn"):
+                    fn_type = (_attr(fn, "fn-type") or "").strip().lower()
+                    if sec_type := _NOTES_TYPE_MAP.get(fn_type):
+                        self._handle_back_section(
+                            fn,
+                            sec_type,
+                            header_fallback=_notes_header_fallback(fn_type),
+                        )
 
     def _aff_text(self, aff) -> str:
         """Flattened ``<aff>`` text (label excluded), including id-less ones."""
@@ -1821,7 +2346,9 @@ class JatsParser:
                         rids.update((_attr(xref, "rid") or "").split())
             return rids
 
-        _CONTRIB_FIELDS = frozenset({"name", "string-name", "email", "contrib-id", "aff", "xref"})
+        _CONTRIB_FIELDS = frozenset(
+            {"name", "string-name", "email", "contrib-id", "aff", "xref", "role"}
+        )
 
         def handle_contrib(
             contrib,
@@ -1838,6 +2365,7 @@ class JatsParser:
             orcid = None
             aff_els: list = []
             xref_els: list = []
+            role_els: list = []
             for desc in _iter_contrib_descs(contrib, _CONTRIB_FIELDS):
                 dln = _ln(desc)
                 if dln == "name":
@@ -1859,6 +2387,8 @@ class JatsParser:
                     aff_els.append(desc)
                 elif dln == "xref":
                     xref_els.append(desc)
+                elif dln == "role":
+                    role_els.append(desc)
 
             name = name_el if name_el is not None else string_name_el
             given = family = ""
@@ -1888,6 +2418,12 @@ class JatsParser:
                     roles = [ORGANIZATION_ROLE]
                     is_group = True
 
+            if not is_group:
+                for role_el in role_els:
+                    r = _text(role_el) or (_attr(role_el, "vocab-term") or "").strip()
+                    if r and r not in roles:
+                        roles.append(r)
+
             if not given and not family:
                 # No name of any kind — emitting the row would only produce a
                 # blank author (VAL_AUTHOR_BLANK) and shift every later id.
@@ -1916,6 +2452,13 @@ class JatsParser:
                             if found := self._corresp_email_map.get(rid):
                                 email = found
                                 break
+                elif ref_type in ("author-notes", "fn"):
+                    for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
+                        if found := self._corresp_email_map.get(rid):
+                            corresponding = True
+                            if not email:
+                                email = found
+                            break
                 elif ref_type == "aff":
                     # @rid is IDREFS: one author may cite several affs.
                     for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
@@ -2039,6 +2582,7 @@ class JatsParser:
             "list-item",
             "boxed-text",
             "disp-quote",
+            "disp-formula-group",
             "fig-group",
             "table-wrap-group",
             "floats-group",
@@ -2089,11 +2633,24 @@ class JatsParser:
     def _collect_footnotes(self, fn_group) -> None:
         """Keep each <fn>'s text, and its printed <label> apart, for the footnote rows."""
         for fn in _iter_children(fn_group, "fn"):
-            fn_text = _text(fn)
+            captured: list[tuple[str, tuple[str, ...], str, int]] = []
+            fn_text = collapse_ws(
+                _Walker(
+                    None,
+                    on_xref=lambda rt, rids, txt, off, buf=captured: buf.append(
+                        (rt, rids, txt, off)
+                    ),
+                ).run(fn)
+            ).strip()
             if fn_text:
                 label_el = next(_iter_children(fn, "label"), None)
                 label = _text(label_el) if label_el is not None else ""
+                fn_idx = len(self._footnotes)
                 self._footnotes.append((fn_text, label or None))
+                if captured:
+                    self._fn_body_xrefs[fn_idx] = captured
+                if fn_id := (_attr(fn, "id") or "").strip():
+                    self._fn_id_to_index.setdefault(fn_id, fn_idx)
                 if styled := styled_from_xml(fn):
                     self._footnote_styles[fn_text] = styled
 
@@ -2102,6 +2659,8 @@ class JatsParser:
         header = _text(title_el) if title_el is not None else ""
         self._section_counter += 1
         sid = self._section_counter
+        if sec_id := (_attr(sec, "id") or "").strip():
+            self._sec_id_to_internal.setdefault(sec_id, sid)
         self.sections.append(
             PaperSection(
                 section_id=sid,
@@ -2118,19 +2677,52 @@ class JatsParser:
     def _map_sec_type(sec) -> CanonicalSection:
         """Map a slam-dunk ``@sec-type`` to a canonical section; else UNKNOWN.
 
-        Only unambiguous IMRaD types are set — the shared section classifier
+        Only unambiguous IMRaD+ types are set — the shared section classifier
         (which keys on header text) handles everything else and will re-type
         these anyway; setting them is a defensive no-cost hint.
         """
-        st = (_attr(sec, "sec-type") or "").lower().replace("|", " ")
+        st = " ".join(
+            (_attr(sec, "sec-type") or "")
+            .lower()
+            .replace("|", " ")
+            .replace("-", " ")
+            .replace("_", " ")
+            .split()
+        )
         mapping = {
             "intro": CanonicalSection.INTRODUCTION,
             "introduction": CanonicalSection.INTRODUCTION,
+            "background": CanonicalSection.INTRODUCTION,
             "methods": CanonicalSection.METHODS,
+            "methodology": CanonicalSection.METHODS,
             "materials methods": CanonicalSection.METHODS,
             "materials and methods": CanonicalSection.METHODS,
+            "patients and methods": CanonicalSection.METHODS,
+            "subjects": CanonicalSection.METHODS,
             "results": CanonicalSection.RESULTS,
+            "findings": CanonicalSection.RESULTS,
+            "results discussion": CanonicalSection.RESULTS,
+            "results and discussion": CanonicalSection.RESULTS,
             "discussion": CanonicalSection.DISCUSSION,
+            "conclusion": CanonicalSection.DISCUSSION,
+            "conclusions": CanonicalSection.DISCUSSION,
+            "data availability": CanonicalSection.OPEN_DATA,
+            "data access": CanonicalSection.OPEN_DATA,
+            "coi statement": CanonicalSection.COI,
+            "conflict of interest": CanonicalSection.COI,
+            "competing interest": CanonicalSection.COI,
+            "competing interests": CanonicalSection.COI,
+            "ethics": CanonicalSection.ETHICS,
+            "ethics statement": CanonicalSection.ETHICS,
+            "ethical approval": CanonicalSection.ETHICS,
+            "funding": CanonicalSection.FUNDING,
+            "funding statement": CanonicalSection.FUNDING,
+            "financial disclosure": CanonicalSection.FUNDING,
+            "author contributions": CanonicalSection.AUTHOR_CONTRIBUTIONS,
+            "acknowledgments": CanonicalSection.ACKNOWLEDGMENT,
+            "acknowledgements": CanonicalSection.ACKNOWLEDGMENT,
+            "supplementary material": CanonicalSection.ENDNOTE,
+            "supporting information": CanonicalSection.ENDNOTE,
         }
         return mapping.get(st, CanonicalSection.UNKNOWN)
 
@@ -2146,6 +2738,7 @@ class JatsParser:
         # entry being accumulated, with the anchor's offset in that entry so
         # apply_segmentation can place it on the sentence covering it.
         links: list[tuple[str, str, int]] = []  # (url, display text, offset)
+        xrefs: list[tuple[str, tuple[str, ...], str, int]] = []  # (ref_type, rids, text, offset)
         styled = styled_from_xml(p, skip=_P_BLOCKS)
         styled_collapsed: tuple[str, list[int]] | None = None
         styled_cursor = 0
@@ -2174,6 +2767,8 @@ class JatsParser:
             walker.reset()
             segment_links = list(links)
             links.clear()
+            segment_xrefs = list(xrefs)
+            xrefs.clear()
             if not txt:
                 return
             entry_idx = self.assembler.append(
@@ -2181,6 +2776,8 @@ class JatsParser:
             )
             for url, link_text, offset in segment_links:
                 self._pending_url_links.append((url, link_text, section_id, entry_idx, offset))
+            for ref_type, rids, xref_text, offset in segment_xrefs:
+                self._pending_xrefs.append((ref_type, rids, xref_text, entry_idx, offset))
 
         def on_block(child) -> bool:
             if _ln(child) not in _P_BLOCKS:
@@ -2192,11 +2789,16 @@ class JatsParser:
         def on_link(url: str, link_text: str, offset: int) -> None:
             links.append((url, link_text, offset))
 
-        walker = _Walker(None, on_block=on_block, on_link=on_link)
+        def on_xref(ref_type: str, rids: tuple[str, ...], xref_text: str, offset: int) -> None:
+            xrefs.append((ref_type, rids, xref_text, offset))
+
+        walker = _Walker(None, on_block=on_block, on_link=on_link, on_xref=on_xref)
         walker.run(p)
         flush()
 
     def _handle_formula(self, formula, section_id: int) -> None:
+        if formula_id := (_attr(formula, "id") or "").strip():
+            self._formula_xml_ids.add(formula_id)
         math = _text(formula)
         if not math:
             return
@@ -2206,6 +2808,8 @@ class JatsParser:
         caption = self._caption_text(table_wrap)
         self._remember_caption_style(table_wrap, caption)
         table_els = [el for el in table_wrap.iter() if _ln(el) == "table"]
+        if not table_els:
+            table_els = [el for el in table_wrap.iter() if _ln(el) == "tgroup"]
         df = self._tables_to_df(table_els, self._table_budget)
         if df is not None:
             try:
@@ -2242,6 +2846,13 @@ class JatsParser:
             _in_paragraph=in_paragraph,
         )
         self.tables.append(record)
+        if cap_xrefs := self._caption_xrefs(table_wrap):
+            self._table_caption_xrefs[record.table_id] = cap_xrefs
+        if wrap_id := (_attr(table_wrap, "id") or "").strip():
+            self._table_id_to_internal.setdefault(wrap_id, record.table_id)
+        for tbl_el in table_els:
+            if tbl_id := (_attr(tbl_el, "id") or "").strip():
+                self._table_id_to_internal.setdefault(tbl_id, record.table_id)
         self._table_counter += 1
         # Table footnotes print under the table; keep their paragraphs rather
         # than dropping them with the grid.
@@ -2274,11 +2885,20 @@ class JatsParser:
         if budget is None:
             budget = TableBudget()
         tables = [el for el in table_els if el is not None]
-        # A <table> nested in another is read with it: reading it again
-        # repeated its rows once for each table around it. Only table
-        # ancestors are looked at, so the walk up stays in lxml.
+        # A <table>/<tgroup> nested in another is read with it: reading it again
+        # repeated its rows once for each table around it. Only table ancestors
+        # are looked at, so the walk up stays in lxml.
         listed = set(tables)
-        tables = [el for el in tables if not any(a in listed for a in el.iterancestors("{*}table"))]
+        tables = [
+            el
+            for el in tables
+            if not any(
+                a in listed
+                for a in itertools.chain(
+                    el.iterancestors("{*}table"), el.iterancestors("{*}tgroup")
+                )
+            )
+        ]
         if not tables:
             return None
 
@@ -2290,30 +2910,74 @@ class JatsParser:
             all_trs: list = []
             for table_el in tables:
                 all_trs.extend([tr for tr in table_el.iter() if _ln(tr) == "tr"])
+            cals_mode = False
+            if not all_trs:
+                # OASIS / CALS table model (<tgroup><thead/tbody><row><entry>),
+                # used by Taylor & Francis, IEEE, and older Wiley/Elsevier XML.
+                for table_el in tables:
+                    all_trs.extend([r for r in table_el.iter() if _ln(r) == "row"])
+                cals_mode = bool(all_trs)
             if not all_trs:
                 return None
 
-            # The table a row belongs to, for the rowspans that run down it:
-            # its parent, or that section's parent (<thead>, <tbody>).
-            owners = {
-                tr: parent if _ln(parent) == "table" else parent.getparent()
-                for tr in all_trs
-                for parent in (tr.getparent(),)
-            }
-            row_cells = [[c for c in tr if _ln(c) in ("td", "th")] for tr in all_trs]
+            # The table/tgroup a row belongs to, for the rowspans that run down
+            # it: its parent, or that section's parent (<thead>, <tbody>).
+            owners: dict[object, object] = {}
+            for tr in all_trs:
+                parent = tr.getparent()
+                if parent is not None and _ln(parent) in ("table", "tgroup"):
+                    owners[tr] = parent
+                else:
+                    owners[tr] = parent.getparent() if parent is not None else tr
+
+            colspec_maps: dict[object, dict[str, int]] = {}
+            if cals_mode:
+                for owner in set(owners.values()):
+                    if owner is None:
+                        continue
+                    cmap: dict[str, int] = {}
+                    seq = 0
+                    for child in owner:
+                        if _ln(child) != "colspec":
+                            continue
+                        seq += 1
+                        cname = (_attr(child, "colname") or "").strip()
+                        raw_num = (_attr(child, "colnum") or "").strip()
+                        cnum = int(raw_num) if raw_num.isdigit() and int(raw_num) > 0 else seq
+                        if cname:
+                            cmap[cname] = cnum
+                    colspec_maps[owner] = cmap
+
+            cell_tags = ("entry",) if cals_mode else ("td", "th")
+            row_cells = [[c for c in tr if _ln(c) in cell_tags] for tr in all_trs]
             max_width = max_table_width(
                 len(all_trs), sum(map(len, row_cells)), max(map(len, row_cells), default=0)
             )
             # The rowspans still open below each table's rows so far.
             pending: dict[object, list[tuple[int, str, int]]] = {}
+            cut_tags = ("table", "tgroup", "row") if cals_mode else ("table", "tr")
+
+            def _cals_spans(cell, owner) -> tuple[int, int]:
+                raw_more = (_attr(cell, "morerows") or "").strip()
+                rowspan = _span(str(int(raw_more) + 1), _MAX_ROWSPAN) if raw_more.isdigit() else 1
+                namest = (_attr(cell, "namest") or "").strip()
+                nameend = (_attr(cell, "nameend") or "").strip()
+                colspan = 1
+                if namest and nameend:
+                    cmap = colspec_maps.get(owner, {})
+                    s_col, e_col = cmap.get(namest), cmap.get(nameend)
+                    if s_col is not None and e_col is not None and e_col >= s_col:
+                        colspan = _span(str(e_col - s_col + 1), _MAX_COLSPAN)
+                return rowspan, colspan
 
             def cells(tr, row_els) -> list[str] | None:
-                # A nested table's rows, and a <tr> put straight in a cell, are
-                # rows of their own, so their text is left out of the cell
+                # A nested table's rows, and a <tr>/<row> put straight in a cell,
+                # are rows of their own, so their text is left out of the cell
                 # around them: every cell up the nesting repeated it, and
                 # walked it again. A cell spanning columns or rows repeats its
                 # text in every slot it covers, as the HTML tables do.
-                above = pending.get(owners[tr], [])
+                owner = owners[tr]
+                above = pending.get(owner, [])
                 if len(row_els) + len(above) > max_width:
                     return None
                 texts: list[str] = []
@@ -2332,10 +2996,14 @@ class JatsParser:
                 for k, c in enumerate(row_els):
                     while placed < len(above) and above[placed][0] <= index:
                         take_open()
-                    text = collapse_ws(_Walker(None, cut=("table", "tr")).run(c)).strip()
-                    rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
+                    text = collapse_ws(_Walker(None, cut=cut_tags).run(c)).strip()
+                    if cals_mode:
+                        rowspan, raw_colspan = _cals_spans(c, owner)
+                    else:
+                        rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
+                        raw_colspan = _span(c.get("colspan"), _MAX_COLSPAN)
                     room = max_width - len(texts) - (len(row_els) - k - 1) - (len(above) - placed)
-                    for _ in range(min(_span(c.get("colspan"), _MAX_COLSPAN), room)):
+                    for _ in range(min(raw_colspan, room)):
                         while placed < len(above) and above[placed][0] <= index:
                             take_open()
                         if len(texts) >= max_width:
@@ -2346,13 +3014,14 @@ class JatsParser:
                         index += 1
                 while placed < len(above):
                     take_open()
-                pending[owners[tr]] = still_open
+                pending[owner] = still_open
                 return texts
 
+            row_tag = "row" if cals_mode else "tr"
             thead = _first_desc(tables[0], "thead")
             header_tr = None
             if thead is not None:
-                header_tr = next((tr for tr in thead.iter() if _ln(tr) == "tr"), None)
+                header_tr = next((tr for tr in thead.iter() if _ln(tr) == row_tag), None)
             if header_tr is None:
                 header_tr = all_trs[0]
             # The table is measured as to_html renders it, row by row.
@@ -2414,6 +3083,10 @@ class JatsParser:
             _in_paragraph=in_paragraph,
         )
         self.figures.append(record)
+        if cap_xrefs := self._caption_xrefs(fig):
+            self._fig_caption_xrefs[record.figure_id] = cap_xrefs
+        if fig_id := (_attr(fig, "id") or "").strip():
+            self._fig_id_to_internal.setdefault(fig_id, record.figure_id)
         self._figure_counter += 1
 
     @staticmethod
@@ -2423,6 +3096,25 @@ class JatsParser:
         caption_el = _first_child(el, "caption")
         caption = _text(caption_el) if caption_el is not None else ""
         return " ".join(x for x in (label, caption) if x)
+
+    @staticmethod
+    def _caption_xrefs(el) -> list[tuple[str, tuple[str, ...], str, int]]:
+        """Capture inline ``<xref>`` elements inside a float's ``<caption>`` with caption-local offsets."""
+        caption_el = _first_child(el, "caption")
+        if caption_el is None:
+            return []
+        label = _text(_first_child(el, "label"))
+        captured: list[tuple[str, tuple[str, ...], str, int]] = []
+        caption = collapse_ws(
+            _Walker(
+                None,
+                on_xref=lambda rt, rids, txt, off: captured.append((rt, rids, txt, off)),
+            ).run(caption_el)
+        ).strip()
+        if not caption or not captured:
+            return []
+        shift = len(label) + 1 if label else 0
+        return [(rt, rids, txt, off + shift) for rt, rids, txt, off in captured]
 
     def _remember_caption_style(self, el, caption: str) -> None:
         """Keep the styled source of a fig/table-wrap's caption, by its text."""
@@ -2458,18 +3150,11 @@ class JatsParser:
         for child in back:
             ln = _ln(child)
             if ln == "ack":
-                self._section_counter += 1
-                sid = self._section_counter
-                self.sections.append(
-                    PaperSection(
-                        section_id=sid,
-                        header="Acknowledgments",
-                        level=1,
-                        parent_section_id=0,
-                        section_type=CanonicalSection.ACKNOWLEDGMENT,
-                    )
+                self._handle_back_section(
+                    child,
+                    CanonicalSection.ACKNOWLEDGMENT,
+                    header_fallback="Acknowledgments",
                 )
-                self._process_container(child, sid, 1)
             elif ln == "sec":
                 sid = self._handle_sec(child, 1, 0)
                 # Some producers nest the bibliography in a back <sec>;
@@ -2610,8 +3295,12 @@ class JatsParser:
         """Decide the structured-vs-strings invariant once, over every ref-list."""
         if self._ref_all_structured and self._ref_structured:
             self._native_references = self._ref_structured
+            self._native_partial_references = None
         elif self._ref_rows:
             self._native_ref_strings = self._ref_rows
+            self._native_partial_references = (
+                dict(self._ref_structured_by_pos) if self._ref_structured_by_pos else None
+            )
 
     def _handle_ref_list(self, ref_list, section_id: int | None = None) -> None:
         if section_id is None:
@@ -2637,19 +3326,22 @@ class JatsParser:
         for ref in self._collect_refs(ref_list):
             pos = self._ref_next_id
             self._ref_next_id += 1
-            element_citation = _first_desc(ref, "element-citation")
+            if ref_id := (_attr(ref, "id") or "").strip():
+                self._ref_id_to_bib_id.setdefault(ref_id, pos)
+            structured_el = _structured_citation_el(ref)
             ordered_text = _ref_ordered_text(ref)
             label_el = _first_child(ref, "label")
             label_text = _text(label_el) if label_el is not None else ""
-            if element_citation is not None:
-                structured = self._build_reference(element_citation, pos)
-                row = ordered_text or _citation_text(element_citation)
+            if structured_el is not None:
+                structured = self._build_reference(structured_el, pos)
+                row = ordered_text or _citation_text(structured_el)
                 if label_text:
                     row = f"{label_text} {row}".strip() if row else label_text
                 text = row or _text(ref)
                 self._ref_structured.append(structured)
+                self._ref_structured_by_pos[pos] = structured
             else:
-                # No element-citation: unstructured, whatever else is there.
+                # No structured citation element: plain-text reference.
                 # The whole-ref fallback keeps the printed label, as before.
                 text = ordered_text
                 if label_text and text:
@@ -2676,7 +3368,11 @@ class JatsParser:
                 except ValueError:
                     year = None
 
-        title = _text(_first_desc(ec, "article-title")) or _text(_first_desc(ec, "chapter-title"))
+        title = (
+            _text(_first_desc(ec, "article-title"))
+            or _text(_first_desc(ec, "chapter-title"))
+            or _text(_first_desc(ec, "data-title"))
+        )
         container = _text(_first_desc(ec, "source")) or None
 
         from bibr.utils.text import normalize_doi
@@ -2708,7 +3404,9 @@ class JatsParser:
         return PaperReference(
             bib_id=pos,
             title=title or "",
-            first_page=_text(_first_desc(ec, "fpage")) or None,
+            first_page=_text(_first_desc(ec, "fpage"))
+            or _text(_first_desc(ec, "elocation-id"))
+            or None,
             volume=_text(_first_desc(ec, "volume")) or None,
             authors=authors or None,
             year=year,

@@ -920,6 +920,144 @@ async def _resolve_preparsed_references(
     return paper_metadata
 
 
+async def _classify_preparsed_metadata(
+    contents,
+    paper_metadata,
+    file_hash: str,
+    *,
+    settings: GlobalSettings,
+    classifier_resources: ClassifierResources | None = None,
+) -> None:
+    """Run the local trained paper classifier on native-metadata inputs (JATS/HTML/ePub).
+
+    Native formats skip the core LLM extractor, so without this step their
+    ``paper_type``, ``oecd_l1``, and ``oecd_l2`` stay empty even though the
+    multilingual ``mmBERT-small`` classifier is already configured and loaded.
+    Runs locally with no LLM fallback or escalation, preserving the guarantee
+    that native front matter makes zero core LLM calls.
+    """
+    if not settings.ml.paper_classifier_model_id:
+        return
+    if paper_metadata.paper_type or paper_metadata.oecd_l1:
+        return
+
+    import inspect
+
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.extract.field_decisions import (
+        Classification,
+        FieldCandidate,
+        apply_decision,
+        decide_classification,
+    )
+    from bibr.structure import paper_classifier
+    from bibr.structure.paper_classifier_common import (
+        _build_input_text,
+        apply_paper_classification_gates,
+        extract_paper_classification_input,
+    )
+    from bibr.utils.model_overrides import note_inference_failure, note_inference_success
+
+    title = (paper_metadata.title or "").strip()
+    abstract = (paper_metadata.abstract or "").strip()
+    if not _build_input_text(title, abstract):
+        return
+
+    paper_input = extract_paper_classification_input(
+        contents,
+        title=title,
+        abstract=abstract,
+        keywords=tuple(paper_metadata.keywords),
+        journal=paper_metadata.journal,
+        article_type=getattr(paper_metadata, "article_type", None),
+    )
+
+    fn = paper_classifier.classify_paper_async
+    try:
+        params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        accepts_paper_input = has_var_kw or "paper_input" in params
+        accepts_resources = has_var_kw or "classifier_resources" in params
+        accepts_settings = has_var_kw or "settings" in params
+    except (TypeError, ValueError):
+        accepts_paper_input = accepts_resources = accepts_settings = False
+
+    result = None
+    degraded_reason: str | None = None
+    try:
+        kwargs: dict[str, object] = {}
+        if accepts_resources:
+            kwargs["classifier_resources"] = classifier_resources
+        if accepts_settings:
+            kwargs["settings"] = settings
+        if accepts_paper_input:
+            kwargs["paper_input"] = paper_input
+        result = await fn(title, abstract, **kwargs)
+    except (ProcessingError, ModelOverrideError):
+        raise
+    except Exception as exc:  # noqa: BLE001 — degrade cleanly like CoreMetadataExtractor
+        logger.warning("Trained paper classifier unavailable on native input: %s", exc)
+        degraded_reason = type(exc).__name__
+        override_warning = note_inference_failure(
+            settings, "ML_PAPER_CLASSIFIER_MODEL_ID", exc, paper=file_hash
+        )
+        if override_warning is not None:
+            contents.processing_warnings.append(
+                ProcessingWarning(WarningCode(override_warning.code), override_warning.message)
+            )
+    else:
+        note_inference_success(settings, "ML_PAPER_CLASSIFIER_MODEL_ID", paper=file_hash)
+
+    if result is None:
+        contents.processing_warnings.append(
+            ProcessingWarning(
+                WarningCode.PAPER_CLASSIFIER_DEGRADED,
+                (
+                    f"trained classifier raised {degraded_reason}"
+                    if degraded_reason
+                    else "trained classifier unavailable"
+                )
+                + "; native input has no LLM classification fallback",
+            )
+        )
+        contents.processing_warnings.append(
+            ProcessingWarning(
+                WarningCode.PAPER_CLASSIFICATION_FAILED,
+                "the trained classifier did not answer for native input",
+            )
+        )
+        return
+
+    oecd_l1, l1_score, oecd_l2, l2_score, paper_type, pt_score = result
+    (
+        paper_type,
+        oecd_l1,
+        oecd_l2,
+        paper_type_confidence,
+        oecd_confidence,
+    ) = apply_paper_classification_gates(
+        oecd_l1,
+        l1_score,
+        oecd_l2,
+        l2_score,
+        paper_type,
+        pt_score,
+        l1_min_confidence=float(settings.ml.paper_classifier_l1_min_confidence),
+        l2_min_confidence=float(settings.ml.paper_classifier_l2_min_confidence),
+    )
+
+    is_notice, notice_type = CoreMetadataExtractor._apply_correction_notice_guard(title)
+    notice = notice_type if is_notice else None
+    candidates = [
+        FieldCandidate(
+            "paper_type",
+            "classifier",
+            Classification(paper_type, paper_type_confidence, oecd_l1, oecd_l2, oecd_confidence),
+        )
+    ]
+    apply_decision(paper_metadata, decide_classification(candidates, notice=notice))
+
+
 async def _extract_metadata_and_equations(
     contents,
     file_hash: str,
@@ -975,17 +1113,29 @@ async def _extract_metadata_and_equations(
         return PaperMetadata(doi="", title="")
 
     if preparsed is not None:
-        meta_coro = _resolve_preparsed_references(
-            contents,
-            preparsed,
-            file_hash,
-            llm_client,
-            ref_seg_strategy,
-            ref_parse_strategy,
-            settings=effective_settings,
-            on_references_ready=on_references_ready,
-            memory_mode=memory_mode,
-        )
+
+        async def _resolve_preparsed():
+            resolved = await _resolve_preparsed_references(
+                contents,
+                preparsed,
+                file_hash,
+                llm_client,
+                ref_seg_strategy,
+                ref_parse_strategy,
+                settings=effective_settings,
+                on_references_ready=on_references_ready,
+                memory_mode=memory_mode,
+            )
+            await _classify_preparsed_metadata(
+                contents,
+                resolved,
+                file_hash,
+                settings=effective_settings,
+                classifier_resources=classifier_resources,
+            )
+            return resolved
+
+        meta_coro = _resolve_preparsed()
     else:
         extractor = MetadataExtractor(
             contents,
@@ -1169,21 +1319,22 @@ def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None
             paper_metadata,
             decide_value(name, incumbent_candidate(paper_metadata, name, source=source)),
         )
-    apply_decision(
-        paper_metadata,
-        FieldDecision(
-            "paper_type",
-            Classification(
-                paper_metadata.paper_type,
-                paper_metadata.paper_type_confidence,
-                paper_metadata.oecd_l1,
-                paper_metadata.oecd_l2,
-                paper_metadata.oecd_confidence,
+    if ledger is None or "paper_type" not in ledger:
+        apply_decision(
+            paper_metadata,
+            FieldDecision(
+                "paper_type",
+                Classification(
+                    paper_metadata.paper_type,
+                    paper_metadata.paper_type_confidence,
+                    paper_metadata.oecd_l1,
+                    paper_metadata.oecd_l2,
+                    paper_metadata.oecd_confidence,
+                ),
+                None,
+                "not_classified",
             ),
-            None,
-            "not_classified",
-        ),
-    )
+        )
 
 
 def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = False) -> None:
@@ -1452,6 +1603,7 @@ async def _link_citations(
     from bibr.structure.citation_linker import detect_bib_xrefs
 
     receipt_sink = []
+    native_bib = getattr(contents, "native_bib_xrefs", None) or None
     bib_xrefs = await detect_bib_xrefs(
         sentences=contents.sentences,
         sections=contents.sections,
@@ -1461,6 +1613,7 @@ async def _link_citations(
         receipt_sink=receipt_sink,
         references_from_notes=_references_from_notes(contents),
         rule_tier3=rule_tier3,
+        existing_bib_xrefs=native_bib,
     )
     contents.xrefs.extend(bib_xrefs)
     contents.citation_receipt = receipt_sink[0] if receipt_sink else None
