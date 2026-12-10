@@ -2192,7 +2192,9 @@ class ReferenceExtractor:
                     )
                 )
         logger.info(f"Segmented {len(ref_strings)} references")
-        if parse_strategy in ("ner", "ref-llm"):
+        if parse_strategy in ("ner", "ref-llm") and not (
+            self._authoritative_native_selected() and self.contents.native_partial_references
+        ):
             # The receipt keeps the segmentation's spans; only the parser
             # input gains the dash entries run on inside a segment, the
             # later works of a same-byline entry and the works of a numbered
@@ -2215,9 +2217,28 @@ class ReferenceExtractor:
                 self._stream_reason_flags.add("numbered_works_split")
                 logger.info("Split %d later work(s) out of numbered entries", later_works)
 
+        partial_native = (
+            self.contents.native_partial_references
+            if self._authoritative_native_selected()
+            and self.contents.native_partial_references
+            and len(ref_strings) == len(raw_ref_strings)
+            and not later_works
+            else None
+        )
+        parse_positions: list[int] | None = None
+        if partial_native is not None:
+            parse_positions = [
+                pos for pos in range(1, len(ref_strings) + 1) if pos not in partial_native
+            ]
+            parse_ref_strings = [ref_strings[pos - 1] for pos in parse_positions]
+        else:
+            parse_ref_strings = ref_strings
+
         parser = REF_PARSE_STRATEGIES.get(parse_strategy, REF_PARSE_STRATEGIES["llm"])
         later_refs: list[PaperReference] = []
-        if parse_strategy == "ref-llm" or (
+        if not parse_ref_strings:
+            parsed_subset: list[PaperReference] = []
+        elif parse_strategy == "ref-llm" or (
             parse_strategy == "ner"
             and self._settings.REF_NER_LLM_FALLBACK
             and self._settings.REF_LLM_BASE_URL
@@ -2225,25 +2246,46 @@ class ReferenceExtractor:
             and not self._llm_skipped
         ):
             aligned = (
-                await self._parse_references_ref_llm_aligned(ref_strings)
+                await self._parse_references_ref_llm_aligned(parse_ref_strings)
                 if parse_strategy == "ref-llm"
-                else await self._parse_references_ner_review_aligned(ref_strings)
+                else await self._parse_references_ner_review_aligned(parse_ref_strings)
             )
-            if link_dois is not None:
+            if link_dois is not None and partial_native is None:
                 self._fill_link_dois(aligned, link_dois)
             if later_works:
                 later_refs = [ref for ref in aligned[-later_works:] if ref is not None]
-            all_refs = _sequence_references([ref for ref in aligned if ref is not None])
+            parsed_subset = _sequence_references([ref for ref in aligned if ref is not None])
         elif later_works:
-            all_refs, later_refs = await asyncio.to_thread(
-                self._parse_references_ner_with_later_works, ref_strings, link_dois, later_works
+            parsed_subset, later_refs = await asyncio.to_thread(
+                self._parse_references_ner_with_later_works,
+                parse_ref_strings,
+                link_dois,
+                later_works,
             )
-        elif parse_strategy == "ner" and link_dois and any(link_dois):
-            all_refs = await asyncio.to_thread(
-                self._parse_references_ner_with_links, ref_strings, link_dois
+        elif parse_strategy == "ner" and link_dois and any(link_dois) and partial_native is None:
+            parsed_subset = await asyncio.to_thread(
+                self._parse_references_ner_with_links, parse_ref_strings, link_dois
             )
         else:
-            all_refs = await parser(self, ref_text, ref_strings)
+            subset_text = ref_text if partial_native is None else _build_ref_text(parse_ref_strings)
+            parsed_subset = await parser(self, subset_text, parse_ref_strings)
+
+        if partial_native is not None and parse_positions is not None:
+            # Merge pre-structured native entries with parsed unstructured
+            # entries in exact 1..N bib_id order so native <xref> targets stay
+            # aligned.
+            parsed_by_pos: dict[int, PaperReference] = {}
+            for idx, ref in enumerate(parsed_subset):
+                if idx < len(parse_positions):
+                    pos = parse_positions[idx]
+                    parsed_by_pos[pos] = ref.model_copy(update={"bib_id": pos})
+            all_refs = [
+                entry
+                for pos in range(1, len(ref_strings) + 1)
+                if (entry := partial_native.get(pos) or parsed_by_pos.get(pos)) is not None
+            ]
+        else:
+            all_refs = parsed_subset
 
         # Resolve the em-dash "same author as above" convention on the fully
         # ordered list — a cross-reference step every parse strategy shares.

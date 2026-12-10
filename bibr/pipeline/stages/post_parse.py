@@ -1603,6 +1603,7 @@ async def _link_citations(
     from bibr.structure.citation_linker import detect_bib_xrefs
 
     receipt_sink = []
+    native_bib = getattr(contents, "native_bib_xrefs", None) or None
     bib_xrefs = await detect_bib_xrefs(
         sentences=contents.sentences,
         sections=contents.sections,
@@ -1612,6 +1613,7 @@ async def _link_citations(
         receipt_sink=receipt_sink,
         references_from_notes=_references_from_notes(contents),
         rule_tier3=rule_tier3,
+        existing_bib_xrefs=native_bib,
     )
     contents.xrefs.extend(bib_xrefs)
     contents.citation_receipt = receipt_sink[0] if receipt_sink else None

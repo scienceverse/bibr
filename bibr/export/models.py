@@ -459,7 +459,14 @@ XrefTypeLiteral = Literal["bib", "table", "figure", "foot", "supplementary", "eq
 # The citation linker's tiers with ``-`` spelled ``_`` (see ``json_export``),
 # then how ``detect_xrefs`` resolved a figure or table xref.
 XrefTierLiteral = Literal[
-    "numeric", "paren_numeric", "flattened_superscript", "author_year", "llm", "label", "position"
+    "numeric",
+    "paren_numeric",
+    "flattened_superscript",
+    "author_year",
+    "llm",
+    "label",
+    "position",
+    "native",
 ]
 
 
@@ -1977,10 +1984,11 @@ class XrefTierExport(BaseModel):
 
     xref_id: Id = Field(description="xref[].xref_id.")
     tier: XrefTierLiteral = Field(
-        description="How the link was made: for a bib reference, the citation detector that "
-        "found it; for a figure or table reference, 'label' (matched against the printed "
-        "labels) or 'position' (no float of that kind has a label, so the printed number was "
-        "taken as a position)."
+        description="How the link was made: 'native' when declared directly by input markup "
+        "(such as JATS <xref>); for a detected bib reference, the citation detector that "
+        "found it; for a detected figure or table reference, 'label' (matched against the "
+        "printed labels) or 'position' (no float of that kind has a label, so the printed "
+        "number was taken as a position)."
     )
 
 
