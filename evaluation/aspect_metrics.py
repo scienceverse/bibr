@@ -142,23 +142,49 @@ def _span_iou(a_start: int, a_end: int, b_start: int, b_end: int) -> float:
     return inter / union if union > 0 else 0.0
 
 
+_FIG_TAB_PREFIX_RE = re.compile(
+    r"^(?:f\s*i\s*g\s*u\s*r\s*e|f\s*i\s*g|t\s*a\s*b\s*l\s*e|t\s*a\s*b)\.?\s*",
+    re.IGNORECASE,
+)
+_PANEL_SUFFIX_RE = re.compile(r"^(\d+)[a-z]$")
+
+
 def _xref_kind(row: Mapping[str, Any]) -> str:
     return str(row.get("xref_type") or row.get("target_type") or row.get("kind") or "bib").lower()
 
 
-def _xref_target(row: Mapping[str, Any]) -> str | None:
+def _xref_target(
+    row: Mapping[str, Any],
+    kind: str = "bib",
+    id_to_label: Mapping[str, str] | None = None,
+) -> str | None:
+    raw: str | None = None
     for key in ("target_id", "target", "bib_id", "figure_id", "table_id"):
         val = row.get(key)
         if val is not None and str(val).strip() != "":
-            return str(val).strip()
-    return None
+            raw = str(val).strip()
+            break
+    if raw is None:
+        return None
+    if id_to_label and raw in id_to_label:
+        raw = id_to_label[raw]
+    if kind in ("figure", "table"):
+        norm = _FIG_TAB_PREFIX_RE.sub("", raw).strip().rstrip(".").lower()
+        m = _PANEL_SUFFIX_RE.match(norm)
+        if m:
+            norm = m.group(1)
+        return norm or None
+    return raw
 
 
-def _xref_surface(row: Mapping[str, Any]) -> str:
+def _xref_surface(row: Mapping[str, Any], kind: str = "bib") -> str:
     for key in ("contents", "marker", "text", "surface"):
         val = row.get(key)
         if val is not None and str(val).strip():
-            return str(val).strip().lower()
+            s = str(val).strip().lower()
+            if kind in ("figure", "table"):
+                s = _FIG_TAB_PREFIX_RE.sub("", s).strip().rstrip(".")
+            return s
     return ""
 
 
@@ -167,16 +193,34 @@ def score_xrefs(
     gold_xrefs: Sequence[Mapping[str, Any]],
     *,
     min_span_iou: float = 0.5,
+    pred_figures: Sequence[Mapping[str, Any]] | None = None,
+    pred_tables: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Score in-text citations and figure/table cross-references.
 
     Matches xrefs per kind using character-offset span IoU (when ``text_id`` +
     ``start``/``end`` are present) or ``(text_id, target_id, surface)`` fallback.
+    When ``pred_figures`` / ``pred_tables`` are supplied (Schema 12.6), integer
+    ``target_id`` foreign keys are dereferenced through each object's ``label``
+    so ``target_id`` aligns with gold label strings like ``"Figure 2"``.
     """
+    label_maps: dict[str, dict[str, str]] = {
+        "figure": {
+            str(f["figure_id"]): str(f["label"])
+            for f in (pred_figures or [])
+            if f.get("figure_id") is not None and f.get("label")
+        },
+        "table": {
+            str(t["table_id"]): str(t["label"])
+            for t in (pred_tables or [])
+            if t.get("table_id") is not None and t.get("label")
+        },
+    }
 
     def _score_kind(kind: str) -> dict[str, Any]:
         preds = [r for r in pred_xrefs if _xref_kind(r) == kind]
         golds = [r for r in gold_xrefs if _xref_kind(r) == kind]
+        id_map = label_maps.get(kind)
         n_p, n_g = len(preds), len(golds)
         if n_p == 0 and n_g == 0:
             return {
@@ -192,13 +236,14 @@ def score_xrefs(
         for gi, g in enumerate(golds):
             g_tid = g.get("text_id")
             g_start, g_end = g.get("start"), g.get("end")
-            g_surf = _xref_surface(g)
-            g_tgt = _xref_target(g)
+            g_surf = _xref_surface(g, kind)
+            g_tgt = _xref_target(g, kind)
             for pi, p in enumerate(preds):
                 p_tid = p.get("text_id")
                 if g_tid is not None and p_tid is not None and p_tid != g_tid:
                     continue
                 p_start, p_end = p.get("start"), p.get("end")
+                p_tgt = _xref_target(p, kind, id_map)
                 sim = 0.0
                 if (
                     isinstance(g_start, int)
@@ -210,15 +255,14 @@ def score_xrefs(
                     if iou >= min_span_iou:
                         sim = iou
                 else:
-                    p_surf = _xref_surface(p)
-                    p_tgt = _xref_target(p)
+                    p_surf = _xref_surface(p, kind)
                     if g_surf and p_surf and g_surf == p_surf:
                         sim = 1.0 if p_tgt == g_tgt else 0.7
                     elif g_tgt is not None and p_tgt == g_tgt:
                         sim = 0.8
                 if sim > 0.0:
                     # Slight boost when target matches so ambiguous ties pick the linked hit.
-                    bonus = 0.05 if (_xref_target(p) == g_tgt and g_tgt is not None) else 0.0
+                    bonus = 0.05 if (p_tgt == g_tgt and g_tgt is not None) else 0.0
                     pairs_scored.append((sim + bonus, gi, pi))
 
         matched = _greedy_match_pairs(pairs_scored)
@@ -228,8 +272,8 @@ def score_xrefs(
         target_ok = 0
         unlinked = 0
         for gi, pi in matched:
-            g_tgt = _xref_target(golds[gi])
-            p_tgt = _xref_target(preds[pi])
+            g_tgt = _xref_target(golds[gi], kind)
+            p_tgt = _xref_target(preds[pi], kind, id_map)
             if g_tgt is None:
                 continue
             target_eval += 1

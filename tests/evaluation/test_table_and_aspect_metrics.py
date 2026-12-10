@@ -246,15 +246,20 @@ class TestAspectMetrics:
     def test_score_xrefs_supports_schema12_xref_type_contents_and_gold_marker_target(self):
         preds = [
             {"xref_id": 1, "xref_type": "table", "target_id": 1, "contents": "Table 1"},
-            {"xref_id": 2, "xref_type": "figure", "target_id": 2, "contents": "Fig. 2"},
+            {"xref_id": 2, "xref_type": "figure", "target_id": 3, "contents": "Figure 2A"},
             {"xref_id": 3, "xref_type": "bib", "target_id": 8, "contents": "Smith, 2020"},
         ]
         golds = [
-            {"xref_type": "table", "target": 1, "marker": "Table 1"},
-            {"xref_type": "figure", "target": 2, "marker": "Fig. 2"},
+            {"xref_type": "table", "target": "T a b l e 1.", "marker": "1"},
+            {"xref_type": "figure", "target": "FIGURE 2", "marker": "2A"},
             {"xref_type": "bib", "target": 8, "marker": "Smith, 2020"},
         ]
-        res = score_xrefs(preds, golds)
+        res = score_xrefs(
+            preds,
+            golds,
+            pred_figures=[{"figure_id": 1, "label": "1"}, {"figure_id": 3, "label": "2"}],
+            pred_tables=[{"table_id": 1, "label": "1"}],
+        )
         assert res["xref_bib_f1"] == 1.0
         assert res["xref_table_f1"] == 1.0
         assert res["xref_figure_f1"] == 1.0
