@@ -239,6 +239,7 @@ class _PageText:
     )
     # Vector horizontal/vertical ruling lines in 0..1000 layout space (for table rebuilding).
     ruling_lines: tuple[RulingLine, ...] = ()
+    links: Any = field(default=None, repr=False, compare=False)
     _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
@@ -383,11 +384,20 @@ def _load_page(
     and the test cannot tell it from that.
     """
     from bibr.ocr.native_text import _page_crop_box, _page_rotation, open_text_page
+    from bibr.ocr.pdf_links import page_uri_links
+    from bibr.utils.link_targets import LinkTargets
 
     page = doc[page_index]
     try:
         crop_box = _page_crop_box(page)
         rotation = _page_rotation(page)
+        page_links = None
+        try:
+            raw_links = page_uri_links(doc, page, page_index)
+            if raw_links:
+                page_links = LinkTargets(link.uri for link in raw_links)
+        except Exception:  # noqa: BLE001 - link targets are best-effort
+            page_links = None
         textpage = open_text_page(page)
         try:
             return _page_text(
@@ -399,6 +409,7 @@ def _load_page(
                 read_ocr_layer=read_ocr_layer,
                 defer_lines=defer_lines,
                 include_ruling_lines=include_ruling_lines,
+                links=page_links,
             )
         finally:
             textpage.close()
@@ -419,6 +430,7 @@ def _page_text(
     page_cache: dict[str, object] | None = None,
     defer_lines: bool = False,
     include_ruling_lines: bool = True,
+    links: Any = None,
 ) -> _PageText:
     """One page's text layer from its open text page (see :func:`_load_page`).
 
@@ -528,6 +540,7 @@ def _page_text(
             _raw_chars=chars,
             char_styles=char_styles,
             ruling_lines=ruling_lines,
+            links=links,
         )
 
     layout_chars, lines = _build_layout_chars_and_lines(chars, page_index, crop_box, rotation)
@@ -543,6 +556,7 @@ def _page_text(
         ocr_layer,
         char_styles=char_styles,
         ruling_lines=ruling_lines,
+        links=links,
     )
 
 
@@ -782,7 +796,7 @@ def _fill_region(
         read_box = _snapped_caption_box(page, bbox) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = fix_ocr_artifacts(text, reference=label in _REFERENCE_LABELS)
+        text = fix_ocr_artifacts(text, reference=label in _REFERENCE_LABELS, links=page.links)
     if not text.strip():
         return "empty"
     text, dropped, inside = _drop_private_use(text)
@@ -994,6 +1008,7 @@ class TextLayerStream:
         chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
         page_cache: dict[str, object] | None = None,
         copy_regions: bool = True,
+        links: Any = None,
     ) -> None:
         """Capture detached PDFium data for one page under the caller's PDFium lock.
 
@@ -1022,6 +1037,7 @@ class TextLayerStream:
                 page_cache=page_cache,
                 defer_lines=True,
                 include_ruling_lines=has_tables,
+                links=links,
             )
             stored_regions = deepcopy(regions) if copy_regions else regions
         except Exception:  # noqa: BLE001 - the caller reads the text layer again

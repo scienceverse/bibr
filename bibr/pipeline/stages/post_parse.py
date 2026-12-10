@@ -1384,8 +1384,16 @@ def _body_text_excluding_references(contents) -> str:
     return " ".join(s.text for s in contents.sentences if s.section_id not in ref_section_ids)
 
 
-def _abstract_suspicion_reasons(contents, abstract_text, selection) -> tuple[str, ...]:
+def _abstract_suspicion_reasons(
+    contents,
+    abstract_text,
+    selection,
+    *,
+    incumbent_source: str | None = None,
+    resolution=None,
+) -> tuple[str, ...]:
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.implicit_sections import _first_processed_page, _selected_body_anchor
     from bibr.validation import abstract_suspicion_reasons
 
     section_types = {section.section_id: section.section_type for section in contents.sections}
@@ -1395,14 +1403,44 @@ def _abstract_suspicion_reasons(contents, abstract_text, selection) -> tuple[str
         if section_type in {CanonicalSection.REFERENCES, CanonicalSection.ENDNOTE}
     }
     selected_ids = frozenset(selection.text_ids)
+    source_text = selection.text
     prose_sentences = [
         sentence
         for sentence in contents.sentences
         if sentence.section_id not in reference_ids and not sentence.is_display_formula
     ]
+    # When the abstract came verbatim from the front-matter tagger on a paper with
+    # an unheaded abstract (so select_abstract_span returned empty), ground against
+    # the selected block's pre-body front matter instead of an empty string. Body
+    # spillover and oversized (>2500 / >20%) abstracts are still caught.
+    if not source_text and incumbent_source == "front_tagger" and resolution is not None:
+        allowed_ids = frozenset(getattr(resolution, "allowed_text_ids", ()))
+        if allowed_ids:
+            body_anchor = _selected_body_anchor(contents, allowed_ids)
+            front_page = _first_processed_page(contents)
+            fm_sents = [
+                sentence
+                for sentence in prose_sentences
+                if sentence.text_id in allowed_ids
+                and (
+                    (body_anchor is not None and sentence.text_id < body_anchor)
+                    or (
+                        body_anchor is None
+                        and (
+                            front_page is None
+                            or sentence.page_number in {front_page, front_page + 1}
+                        )
+                    )
+                )
+            ]
+            if fm_sents:
+                selected_ids = frozenset(sentence.text_id for sentence in fm_sents)
+                source_text = " ".join(
+                    sentence.text.strip() for sentence in fm_sents if sentence.text.strip()
+                )
     return abstract_suspicion_reasons(
         abstract_text,
-        source_text=selection.text,
+        source_text=source_text,
         outside_texts=(
             sentence.text for sentence in prose_sentences if sentence.text_id not in selected_ids
         ),
@@ -1548,7 +1586,13 @@ def _finalize_abstract_and_keywords(
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
 
     if abstract_text and selection is not None and validation_issue_sink is not None:
-        reasons = _abstract_suspicion_reasons(contents, abstract_text, selection)
+        reasons = _abstract_suspicion_reasons(
+            contents,
+            abstract_text,
+            selection,
+            incumbent_source=abstract_incumbent.source if extracted_abstract else None,
+            resolution=resolution,
+        )
         if reasons:
             from bibr.validation import IssueSeverity, ValidationIssue
 

@@ -184,3 +184,23 @@ class TestFinalizeUsesTheUrlField:
         fields = {"doi": None, "url": "https://www.jstor.org/stable/1912352"}
         segment = "Smith, J. (2020). A paper. Journal, 1, 2. https://www.jstor.org/stable/1912352"
         assert _finalize_reference_fields(fields, segment)["doi"] is None
+
+    def test_emitted_doi_strips_render_suffixes_and_invisible_chars_and_rejects_leading_dot(self):
+        # NER-tagged DOI with Frontiers /full or Wiley /abstract suffix
+        f1 = {"doi": "10.3389/fpsyg.2020.481176/full."}
+        assert _finalize_reference_fields(f1, "")["doi"] == "10.3389/fpsyg.2020.481176"
+
+        f2 = {"doi": "10.1111/1467-6419.00056/abstract"}
+        assert _finalize_reference_fields(f2, "")["doi"] == "10.1111/1467-6419.00056"
+
+        # Zero-width wrap characters inside NER-tagged DOI
+        f3 = {"doi": "10.3389/\u200bf\u200b\u200bf\u200bgc.2021.756885"}
+        assert _finalize_reference_fields(f3, "")["doi"] == "10.3389/ffgc.2021.756885"
+
+        # Malformed leading dot after registrant slash rejected
+        f4 = {"doi": "10.3389/.2023.1140723/abstract"}
+        assert _finalize_reference_fields(f4, "")["doi"] is None
+
+        # SICI check character -# preserved intact
+        sici = "10.1002/(SICI)1097-4679(199901)55:1<1::AID-JCLP1>3.0.CO;2-#"
+        assert _finalize_reference_fields({"doi": sici}, "")["doi"] == sici

@@ -537,24 +537,65 @@ _TRANSLATOR_CREDIT_WINDOW = 8
 _BYLINE_SUFFIX_STOP_WORDS = _TRANSLATOR_CREDIT_WORDS | frozenset(
     {
         "abstract",
+        "academic",
+        "accepted",
         "affiliation",
+        "akademia",
+        "associate",
+        "author",
+        "authors",
+        "abteilung",
+        "citation",
         "college",
+        "copyright",
         "correspondence",
         "corresponding",
         "department",
         "doi",
+        "edited",
+        "editor",
+        "editors",
         "email",
+        "facultad",
+        "faculdade",
+        "faculte",
         "faculty",
-        "hospital",
-        "institute",
-        "laboratory",
+        "fakultat",
+        "forschungszentrum",
+        "gmbh",
+        "guest",
+        "handling",
         "health",
+        "hospital",
+        "institut",
+        "institute",
+        "instytut",
+        "katedra",
+        "klinik",
+        "klinikum",
+        "laboratory",
+        "lehrstuhl",
         "national",
         "nhs",
+        "online",
         "orcid",
+        "politechnika",
+        "published",
+        "received",
+        "reviewed",
+        "revised",
         "school",
         "service",
+        "submitted",
+        "universidad",
+        "universidade",
+        "universita",
+        "universitat",
+        "universite",
         "university",
+        "uniwersytet",
+        "wydzial",
+        "zentrum",
     }
 )
 _NAME_PUNCTUATION_TRANSLATION = str.maketrans(
@@ -645,12 +686,28 @@ def _drop_letter_marker(match: re.Match[str]) -> str:
     return "" if match.string[match.start(1) - 1].islower() else letter
 
 
+def _drop_attached_marker_list(match: re.Match[str]) -> str:
+    """Keep the surname's final letter when a single marker follows a comma ("Xiao Li,a").
+
+    Glued multi-letter superscript lists ("Yeea,b,c", "Tana,b,d,e") carry strictly
+    ascending single-letter markers and are stripped in full; otherwise the character
+    before the first comma is the surname's own final letter ("Li,a" -> "Li").
+    """
+    text = match.group(0)
+    letters = [ch for ch in text if ch.isalpha()]
+    if len(letters) >= 2 and all(a < b for a, b in zip(letters, letters[1:], strict=False)):
+        return ""
+    return text[0]
+
+
 def _strip_attached_markers(value: str) -> str:
     """Remove printed affiliation markers glued to a name by OCR/NFKC folding."""
 
     return _ATTACHED_MARKER_LETTER_RE.sub(
         _drop_letter_marker,
-        _ATTACHED_MARKER_DIGITS_RE.sub("", _ATTACHED_MARKER_LIST_RE.sub("", value)),
+        _ATTACHED_MARKER_DIGITS_RE.sub(
+            "", _ATTACHED_MARKER_LIST_RE.sub(_drop_attached_marker_list, value)
+        ),
     )
 
 
@@ -854,7 +911,12 @@ def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list
                 (
                     k
                     for k in range(2, len(tokens) - 1)
-                    if tokens[:k] in printed and tokens[k:] in printed
+                    if tokens[:k] in printed
+                    and tokens[k:] in printed
+                    # Never split a name wrapped between middle initials ("Angus I." / "G. Ramsay")
+                    # where the first half's last token would become a 1-letter initial surname.
+                    and len(tokens[k - 1]) >= 2
+                    and not words[k - 1].endswith(".")
                 ),
                 None,
             )
@@ -1192,7 +1254,7 @@ def _has_unmatched_author_evidence(
 # The new words match in lower or upper case only, so a capitalised given name
 # ("Dan", "En") is never taken for one.
 _BYLINE_CONJUNCTION_RE = re.compile(
-    r"\s*(?:;|&|\b(?i:and)\b|\b(?:et|en|und|og|och|dan|ET|EN|UND|OG|OCH)\b)\s*"
+    r"\s*(?:;|&|[•·⋅・|]|\b(?i:and)\b|\b(?:et|en|und|og|och|dan|ET|EN|UND|OG|OCH)\b)\s*"
 )
 # Spanish "y", Portuguese/Italian "e" and Catalan/Polish "i" also join one
 # person's two surnames ("Ramón y Cajal", "Puig i Cadafalch"). They split only

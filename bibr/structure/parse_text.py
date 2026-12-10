@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from bibr.input.consolidate_text import (
     DOI_URL_CONTEXT_RE,
     _dehyphenate_word_linewraps,
+    _wrap_joins,
     clean_formula_text,
     clean_text_content,
     strip_affiliation_markers,
@@ -213,23 +214,28 @@ class TextHandlersMixin:
             # Check if this continues the previous text (no terminal punct + lowercase start).
             same_page = self._carry_over.last_page == page_number
             same_section = self._carry_over.section_id == self._current_section_id
+            links = getattr(self, "_link_targets", None)
+            is_link_wrap = self._is_url_wrap_join(
+                self._carry_over.text, text
+            ) or self._links_span_regions(self._carry_over.text, text, links)
             crosses_barrier_ok = not self._carry_over.barrier or self._can_cross_barrier(
-                text, page_number
+                text, page_number, is_link_wrap=is_link_wrap
             )
             cross_page_continuation = (
                 not same_page
                 and same_section
-                and self._starts_with_lowercase(text)
-                and self._should_join(self._carry_over.text, text)
+                and (is_link_wrap or self._starts_with_lowercase(text))
+                and (is_link_wrap or self._should_join(self._carry_over.text, text))
                 and crosses_barrier_ok
             )
             same_page_join = (
-                same_page and self._should_join(self._carry_over.text, text) and crosses_barrier_ok
+                same_page
+                and (is_link_wrap or self._should_join(self._carry_over.text, text))
+                and crosses_barrier_ok
             )
             if same_page_join or cross_page_continuation:
-                prefix, joiner = self._join_parts(
-                    self._carry_over.text, text, getattr(self, "_link_targets", None)
-                )
+                prefix, joiner = self._join_parts(self._carry_over.text, text, links)
+                tail = text.lstrip() if joiner == "" else text
                 if not same_page and isinstance(self._carry_over.page, int):
                     # Record where this page's text starts so the flushed
                     # sentences are attributed to the page they were printed on
@@ -237,7 +243,7 @@ class TextHandlersMixin:
                     if not self._carry_over.page_spans:
                         self._carry_over.page_spans.append((0, self._carry_over.page))
                     self._carry_over.page_spans.append((len(prefix) + len(joiner), page_number))
-                self._carry_over.text = prefix + joiner + text
+                self._carry_over.text = prefix + joiner + tail
                 self._carry_over.provenance.append(prov)
                 self._carry_over.from_ocr = self._carry_over.from_ocr or from_ocr
                 # Advance the cursor to the page just appended. Left stale, a
@@ -415,7 +421,9 @@ class TextHandlersMixin:
         self._reference_list_sections[section_id] = is_reference_list
         return is_reference_list
 
-    def _can_cross_barrier(self, text: str, page_number: int) -> bool:
+    def _can_cross_barrier(
+        self, text: str, page_number: int, *, is_link_wrap: bool = False
+    ) -> bool:
         """Whether *text* may join a carry-over across a barrier region.
 
         A figure, footnote or heading-labelled region between the two rows
@@ -426,13 +434,17 @@ class TextHandlersMixin:
         of figures, the first text is often a continued figure legend): not
         after a bare trailing URL (a reference or masthead DOI), and not from
         a narrow region (a sidebar box or text inside a figure, not a body
-        column).
+        column). An explicit wrapped-URL continuation (*is_link_wrap*) may
+        cross a barrier on the same or next page even when the wrapped tail
+        starts with uppercase, digits, or URL punctuation.
         """
         carry = self._carry_over
-        if not self._starts_with_lowercase(text) or self._ends_with_bare_url(carry.text):
-            return False
         last_page = carry.last_page
         if isinstance(last_page, int) and page_number - last_page > 1:
+            return False
+        if is_link_wrap:
+            return True
+        if not self._starts_with_lowercase(text) or self._ends_with_bare_url(carry.text):
             return False
         last_bbox = carry.provenance[-1].bbox if carry.provenance else None
         return last_bbox is None or last_bbox[2] - last_bbox[0] >= _BARRIER_MIN_REGION_WIDTH
@@ -500,19 +512,45 @@ class TextHandlersMixin:
             core = reduced
         if not core:
             return True
+        if core[-1] in ".?:":
+            last_token = core.rsplit(None, 1)[-1]
+            if TextHandlersMixin._is_incomplete_url_token(last_token):
+                return False
         return core[-1] in ".!?:;)]"
+
+    @staticmethod
+    def _is_incomplete_url_token(token: str) -> bool:
+        """True when *token* ends at an incomplete URL break (``https:``, ``https://blog.``, ``.../download?``)."""
+        lower = token.lower()
+        if lower.endswith(("http:", "https:", "http:/", "https:/", "http://", "https://")):
+            return True
+        if not DOI_URL_CONTEXT_RE.search(token):
+            return False
+        if token[-1] in "-/?&_%":
+            return True
+        if token[-1] == "=":
+            # A query parameter ending on "key=" is incomplete; base64 padding ("id=MTkzOQ==") is not.
+            param = token.rsplit("?", 1)[-1].rsplit("&", 1)[-1]
+            if param.count("=") == 1:
+                return True
+        if token[-1] == ".":
+            # Host-separator dot before any path "/" (e.g. "https://blog.", "www.example.").
+            for prefix in ("https://", "http://", "www."):
+                idx = lower.rfind(prefix)
+                if idx >= 0 and "/" not in token[idx + len(prefix) :]:
+                    return True
+        return False
 
     @staticmethod
     def _ends_with_bare_url(text: str) -> bool:
         """True when the final token is a complete URL/DOI, not a wrap.
 
         A region ending ``...at https://osf.io/abc12`` ends its paragraph;
-        the next region starts a new one. A hyphenated wrap (``.../Lak-``)
-        never matches: the trailing hyphen is not a URL character the
-        joiner treats as complete.
+        the next region starts a new one. An incomplete URL wrap (``.../Lak-``,
+        ``https://blog.``, ``.../download?``) never matches.
         """
         token = text.rstrip().rsplit(None, 1)[-1] if text.strip() else ""
-        if not token or token.endswith("-"):
+        if not token or TextHandlersMixin._is_incomplete_url_token(token):
             return False
         if URL_RE.fullmatch(token):
             return True
@@ -551,6 +589,25 @@ class TextHandlersMixin:
         return next((char.islower() for char in text if char.isalpha()), False)
 
     @staticmethod
+    def _links_span_regions(prev_text: str, next_text: str, links: "LinkTargets | None") -> bool:
+        """True when a document link target runs straight across the region break."""
+        if not links:
+            return False
+        prev = prev_text.rstrip()
+        nxt = next_text.lstrip()
+        if not prev or not nxt:
+            return False
+        before = prev.rsplit(maxsplit=1)[-1]
+        after = nxt.split(maxsplit=1)[0]
+        rest = nxt[len(after) :]
+        ends = not rest or rest[0] in "\r\n"
+        if links.spans(before, after, line_ends=ends):
+            return True
+        return bool(
+            before[-1:] in _WRAP_HYPHENS and links.spans(before[:-1], after, line_ends=ends)
+        )
+
+    @staticmethod
     def _join_parts(
         prev_text: str, next_text: str, links: "LinkTargets | None" = None
     ) -> tuple[str, str]:
@@ -576,7 +633,7 @@ class TextHandlersMixin:
             if before[-1:] in _WRAP_HYPHENS and links.spans(before[:-1], after, line_ends=ends):
                 return prev[:-1], ""
         if TextHandlersMixin._is_url_wrap_join(prev_text, next_text):
-            return prev_text, ""
+            return prev, ""
         if prev[-1:] in _WRAP_HYPHENS and nxt[:1].isalpha():
             before = " ".join(prev[-_WRAP_CONTEXT_CHARS:].split())
             after = " ".join(nxt[:_WRAP_CONTEXT_CHARS].split())
@@ -589,31 +646,32 @@ class TextHandlersMixin:
 
     @staticmethod
     def _is_url_wrap_join(prev_text: str, next_text: str) -> bool:
-        """True when the region boundary falls inside a URL at a wrap hyphen.
+        """True when the region boundary falls inside a wrapped URL/DOI.
 
-        Mirrors the line-wrap bridge in ``consolidate_text`` (keep-hyphen
-        policy): the previous block's last token is URL/DOI context and the
-        hyphen sits at its end ("…/Lak-") or at the start of the next block
-        ("-ens/…", APA breaks URLs before punctuation).  A hyphen between
-        digits is always literal (bare ORCID iDs, year/page ranges).  Such
-        joins must not insert the space joiner — it would truncate the URL
-        at detection.
+        Handles both hyphenated wraps (``…/Lak-`` + ``ens``, ``Lak`` + ``-ens/…``,
+        digit-hyphen-digit) and non-hyphen wraps (``…/olapDiagBhvI`` + ``nfo.do``)
+        via :func:`~bibr.input.consolidate_text._wrap_joins`. Such joins must not
+        insert the space joiner — it would truncate the URL at detection.
         """
         prev = prev_text.rstrip()
         nxt = next_text.lstrip()
-        if not prev:
+        if not prev or not nxt:
             return False
         hyphen_at_prev_end = prev.endswith("-")
         hyphen_at_next_start = nxt.startswith("-") and len(nxt) > 1 and not nxt[1].isspace()
-        if not (hyphen_at_prev_end or hyphen_at_next_start):
-            return False
-        # Hyphen between digits across the boundary is always literal.
-        if hyphen_at_prev_end and prev[-2:-1].isdigit() and nxt[:1].isdigit():
-            return True
-        if hyphen_at_next_start and prev[-1:].isdigit() and nxt[1:2].isdigit():
-            return True
-        token_start = max(prev.rfind(" "), prev.rfind("\n"), prev.rfind("\t")) + 1
-        return bool(DOI_URL_CONTEXT_RE.search(prev[token_start:]))
+        if hyphen_at_prev_end or hyphen_at_next_start:
+            # Hyphen between digits across the boundary is always literal.
+            if hyphen_at_prev_end and prev[-2:-1].isdigit() and nxt[:1].isdigit():
+                return True
+            if hyphen_at_next_start and prev[-1:].isdigit() and nxt[1:2].isdigit():
+                return True
+            token_start = max(prev.rfind(" "), prev.rfind("\n"), prev.rfind("\t")) + 1
+            return bool(DOI_URL_CONTEXT_RE.search(prev[token_start:]))
+        left = prev.rsplit(maxsplit=1)[-1]
+        parts = nxt.split(maxsplit=2)
+        right = parts[0]
+        following = parts[1] if len(parts) > 1 else ""
+        return _wrap_joins(left, right, following, reference=False)
 
     @staticmethod
     def _is_bbox_nearby(

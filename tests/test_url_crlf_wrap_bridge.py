@@ -61,6 +61,40 @@ MUST_JOIN = [
     ("https://blog.\nopenai.com/better-language-models/", "https://blog.openai.com/"),
     ("https://blog.\r\nopenai.com/better-language-models/", "https://blog.openai.com/"),
     ("Visit www.example.\ncom/page for details.", "www.example.com/page"),
+    # trailing space before CRLF inside a wrapped URL
+    ("https://example.org/download? \r\nattachment=1", "https://example.org/download?attachment=1"),
+    # percent-encoding split across line wrap
+    (
+        "https://example.org/online%20pharmacies% \r\n20in%20europe.pdf",
+        "https://example.org/online%20pharmacies%20in%20europe.pdf",
+    ),
+    ("https://example.org/foo%2\r\n0bar.pdf", "https://example.org/foo%20bar.pdf"),
+    # leading query/fragment/underscore delimiters on the continuation line
+    (
+        "https://example.org/search?page=9&p\r\n=separate",
+        "https://example.org/search?page=9&p=separate",
+    ),
+    (
+        "https://example.org/search?text\r\n=&docid=195583",
+        "https://example.org/search?text=&docid=195583",
+    ),
+    (
+        "https://example.org/search?year_to=2021\r\n&local=en",
+        "https://example.org/search?year_to=2021&local=en",
+    ),
+    (
+        "https://example.org/files/October\r\n_2015_report.pdf",
+        "https://example.org/files/October_2015_report.pdf",
+    ),
+    (
+        "https://example.org/article\r\n?id=42",
+        "https://example.org/article?id=42",
+    ),
+    # multi-line opaque Google Docs / Drive ID wraps (digit->letter and mixed-case chunk)
+    (
+        "https://docs.google.com/document/d/1j4\r\nqSuDAiY54iFHVWgqyBteVSZi4zc796r\r\nhKZlhv\r\nMtGw/mobilebasic?urp=gmail_link",
+        "https://docs.google.com/document/d/1j4qSuDAiY54iFHVWgqyBteVSZi4zc796rhKZlhvMtGw/mobilebasic?urp=gmail_link",
+    ),
 ]
 
 # (input, substring that must NOT appear after bridging)
@@ -70,6 +104,10 @@ MUST_NOT_JOIN = [
     ("https://doi.org/10.1177/09567976231222288\r\nArticle reuse", "288Article"),
     # over-join: URL end -> lowercase prose (no URL structure in the continuation)
     ("https://osf.io/tnygr\r\nand the materials", "tnygrand"),
+    # over-join: URL end -> prose ampersand, numbered next reference, or publication year line
+    ("https://example.org/report\r\n& Smith (2024)", "report&"),
+    ("http://example.org/2479/\r\n2870\r\n8. D.A. Kosyu", "28708."),
+    ("DOI: 10.24425/jwld.2024.151557\r\n2024, No. 62 (VII–IX): 97–105", "1515572024"),
     # NOT this function's domain: DOI-body letter->letter (left -> handled by the
     # other bridge); must remain unjoined by THIS function.
     ("https://doi.org/10.1146/annurev\r\nclinpsy-032210-104544", "annurevclinpsy"),

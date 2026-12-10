@@ -571,3 +571,111 @@ def test_names_after_the_abstract_stay_when_they_repeat_no_author():
         ("FAMILY", "Roth"),
     )
     assert _names(inp, tags) == [("Ada", "Kell"), ("Bea", "Moss"), ("Ivo", "Marn"), ("Tea", "Roth")]
+
+
+def test_authors_never_merge_across_ampersand_mark_or_dot_separator():
+    # "1Oluyombo Olawale F. & 2Adeyemo, Felicia S."
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "1 Oluyombo Olawale F. & 2 Adeyemo, Felicia S."),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Oluyombo Olawale F."),
+        ("AUTHOR_MARK", "2"),
+        ("FAMILY", "Adeyemo"),
+        ("GIVEN", "Felicia S."),
+    )
+    assert _names(inp, tags) == [("Olawale F.", "Oluyombo"), ("Felicia S.", "Adeyemo")]
+
+    # Korean middle-dot separator (U+22C5) must split two authors rather than merging
+    inp_ko = tagger_input(("doc_title", _TITLE), ("text", "박정식⋅임형호"))
+    tags_ko = label(inp_ko, ("TITLE", _TITLE), ("GIVEN", "박정식"), ("FAMILY", "임형호"))
+    assert _names(inp_ko, tags_ko) == [("박정식", ""), ("", "임형호")]
+
+
+def test_single_letter_middle_initial_family_merges_into_given():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Amy Hunter, Angus I. G. Ramsay, Naomi J. Fulop"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Amy"),
+        ("FAMILY", "Hunter"),
+        ("GIVEN", "Angus"),
+        ("FAMILY", "I."),
+        ("GIVEN", "G."),
+        ("FAMILY", "Ramsay"),
+        ("GIVEN", "Naomi J."),
+        ("FAMILY", "Fulop"),
+    )
+    assert _names(inp, tags) == [
+        ("Amy", "Hunter"),
+        ("Angus I. G.", "Ramsay"),
+        ("Naomi J.", "Fulop"),
+    ]
+
+
+def test_affiliation_head_bleeding_onto_byline_end_is_trimmed():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Getaye Gizaw Chala Gelana Oda"),
+        ("text", "Bultum University"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Getaye Gizaw"),
+        ("FAMILY", "Chala"),
+        ("GIVEN", "Gelana Oda"),
+        ("AFFILIATION", "Bultum University"),
+    )
+    assert _names(inp, tags) == [("Getaye", "Gizaw"), ("Chala", "Gelana")]
+
+    # Same bleed when the PDF keeps the newline inside one region and tags "Oda" as B-FAMILY.
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Getaye Gizaw Chala Gelana\nOda Bultum University"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Getaye Gizaw Chala Gelana"),
+        ("FAMILY", "Oda"),
+        ("AFFILIATION", "Bultum University"),
+    )
+    assert _names(inp2, tags2) == [("Getaye", "Gizaw"), ("Chala", "Gelana")]
+
+
+def test_empty_authors_recover_collective_spaced_caps_and_above_title_honorifics():
+    # Collective author directly under doc_title even when tagger missed TITLE itself
+    inp1 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "BASE Medicine Task Force"),
+        ("abstract", _ABSTRACT),
+    )
+    tags1 = label(inp1, ("ABSTRACT", _ABSTRACT))
+    assert _names(inp1, tags1) == [("", "BASE Medicine Task Force")]
+
+    # Letter-spaced ALL-CAPS author directly under title
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JAN K O U M A R"),
+        ("abstract", _ABSTRACT),
+    )
+    tags2 = label(inp2, ("TITLE", _TITLE), ("ABSTRACT", _ABSTRACT))
+    assert _names(inp2, tags2) == [("JAN", "KOUMAR")]
+
+    # Honorific-prefixed authors printed ABOVE the title
+    inp3 = tagger_input(
+        ("text", "dr Bartosz Straszak, prof. UV\nStowarzyszenie Taktyków Kryminalistyki"),
+        ("text", "dr Paweł Łabuz\nPaństwowa Akademia Nauk Stosowanych"),
+        ("doc_title", _TITLE),
+        ("abstract", _ABSTRACT),
+    )
+    tags3 = label(inp3, ("TITLE", _TITLE), ("ABSTRACT", _ABSTRACT))
+    assert _names(inp3, tags3) == [("Bartosz", "Straszak"), ("Paweł", "Łabuz")]

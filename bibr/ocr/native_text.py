@@ -962,6 +962,9 @@ def _page_char_records(
     # Raised spaces waiting for the glyph after them: (record index, the
     # space's own centre, the centre of the glyph before it).
     raised: list[tuple[int, float, float]] = []
+    # Thin baseline underscores emitted at line start before any full-height glyph
+    # ("_2015_report.pdf"): (record index, left x, bottom y, top y) settled on the next glyph.
+    pending_underscores: list[tuple[int, float, float, float]] = []
     # Every non-whitespace glyph (record index, char, loose box) and the
     # record indexes of pdfium's generated line breaks, for the word-boundary
     # repair after the loop.
@@ -1023,6 +1026,8 @@ def _page_char_records(
         if ch in ("\n", "\r"):
             if raised:
                 _settle(None)
+            if pending_underscores:
+                pending_underscores.clear()
             if is_generated_fn(raw_handle, i) == 1:
                 generated_breaks.add(len(records))
             records.append((ch, 0.0, 0.0, True))
@@ -1074,8 +1079,41 @@ def _page_char_records(
                 spaces_waiting.clear()
             if raised:
                 _settle(box)
+            # A baseline-hugging underscore ('_') has a ~0.4pt-tall box whose vertical
+            # center sits BELOW the line baseline (e.g. "978-1-4614-6865-3_4"), so a tight
+            # layout box bottom drops it from DOIs and URLs. Raise it to the adjacent
+            # full-height glyph's vertical center, matching the flat-whitespace raise below.
+            flat_underscore = False
+            if ch == "_":
+                if line_glyph is not None:
+                    gl, gb, _gr, gt = line_glyph[1]
+                    gh = gt - gb
+                    if (
+                        gl <= cl
+                        and gh > 0.0
+                        and (ct - cb) < 0.25 * gh
+                        and gb - 0.5 * gh <= cb <= gb + 0.25 * gh
+                    ):
+                        center_y = (gb + gt) / 2.0
+                        flat_underscore = True
+                elif (ct - cb) < 1.5:
+                    pending_underscores.append((len(records), cl, cb, ct))
+                    flat_underscore = True
+            elif pending_underscores:
+                gh = ct - cb
+                if gh > 0.0:
+                    for u_idx, u_cl, u_cb, u_ct in pending_underscores:
+                        if (
+                            u_cl <= cl
+                            and (u_ct - u_cb) < 0.25 * gh
+                            and cb - 0.5 * gh <= u_cb <= cb + 0.25 * gh
+                        ):
+                            u_ch, u_x, _u_y, u_nl = records[u_idx]
+                            records[u_idx] = (u_ch, u_x, (cb + ct) / 2.0, u_nl)
+                pending_underscores.clear()
             is_ligature = ch in _LIGATURE_CHARS or (line_glyph is not None and line_glyph[1] == box)
-            line_glyph = (i, box, is_ligature)
+            if not flat_underscore:
+                line_glyph = (i, box, is_ligature)
             glyphs.append((len(records), ch, _loose(i)))
             glyph_boxes.append((ch, box))
         elif line_glyph is not None:
@@ -1889,6 +1927,7 @@ def _fill_page_regions_from_textpage(
     records: list[tuple[str, float, float, bool]] | None = None,
     page=None,
     page_cache: dict[str, object] | None = None,
+    links=None,
 ) -> None:
     """Pre-fill eligible regions' ``content`` from an already-open textpage.
 
@@ -1979,7 +2018,9 @@ def _fill_page_regions_from_textpage(
         # the control-character corruption gate, otherwise one benign marker
         # sends an entire, otherwise clean region through the vision model.
         if "\x02" in native_text:
-            native_text = fix_ocr_artifacts(native_text, reference=label in _REFERENCE_LABELS)
+            native_text = fix_ocr_artifacts(
+                native_text, reference=label in _REFERENCE_LABELS, links=links
+            )
         if label in _CITATION_CRITICAL_NATIVE_LABELS and any(
             unicodedata.category(ch) == "Co" for ch in native_text
         ):

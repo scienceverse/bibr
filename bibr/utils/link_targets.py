@@ -63,6 +63,27 @@ def _unescape(uri: str) -> str:
     return text
 
 
+# RFC 3986 structural/unreserved percent-escapes that PDF annotations often encode
+# while the visible page text prints them literally (e.g. ``%23:%7E:`` vs ``#:~:``),
+# while keeping ``%20`` / ``%2C`` intact so the decoded form stays whitespace-free.
+_STRUCTURAL_PCT_MAP: dict[str, str] = {
+    "%23": "#",
+    "%26": "&",
+    "%2f": "/",
+    "%3a": ":",
+    "%3d": "=",
+    "%3f": "?",
+    "%7e": "~",
+}
+_STRUCTURAL_PCT_RE = re.compile(r"%(?:23|26|2[Ff]|3[AaDdFf]|7[Ee])")
+
+
+def _unquote_structural(text: str) -> str:
+    if "%" not in text:
+        return text
+    return _STRUCTURAL_PCT_RE.sub(lambda m: _STRUCTURAL_PCT_MAP[m.group(0).lower()], text)
+
+
 def printed_forms(uri: str) -> set[str]:
     """The ways a page may print the link to *uri*, case folded.
 
@@ -75,7 +96,7 @@ def printed_forms(uri: str) -> set[str]:
     if not text or any(ch.isspace() for ch in text) or not _SCHEME_RE.match(text):
         return set()
     out: set[str] = set()
-    for variant in {text, unquote(text)}:
+    for variant in {text, _unquote_structural(text), unquote(text)}:
         rest = _SCHEME_RE.sub("", variant)
         hostless_www = rest[4:] if rest.lower().startswith("www.") else rest
         candidates = {variant, rest, hostless_www}

@@ -449,11 +449,22 @@ _DOI_URL_PATH_SUFFIX_RE = re.compile(
 )
 
 
-def _clean_url_doi_token(token: str) -> str | None:
+def _clean_url_doi_token(token: str | None) -> str | None:
     """Strip URL fragment/query, render suffixes, and %-encoding from *token*."""
-    token = token.split("#")[0].split("?")[0]
-    token = _DOI_URL_PATH_SUFFIX_RE.sub("", token)
-    return normalize_doi(unquote(token))
+    if not token or not isinstance(token, str):
+        return None
+    cleaned = token.strip()
+    # Strip URL #fragment unless it is a SICI check character ("...CO;2-#").
+    if "#" in cleaned and not cleaned.endswith("-#"):
+        cleaned = re.sub(r"(?<!-)#\S*$", "", cleaned)
+    # Strip URL ?key=val query before checking render-format path suffixes; leave
+    # non-query "?" (e.g. "10.1000/abc?def") intact.
+    cleaned = re.sub(r"\?[A-Za-z_][\w.%-]*(?:=|%3D).*$", "", cleaned, flags=re.DOTALL)
+    # Trim trailing prose punctuation before matching "$"-anchored format suffixes
+    # (so "10.3389/fpsyg.2020.481176/full." strips "/full").
+    cleaned = cleaned.rstrip(".,;:")
+    cleaned = _DOI_URL_PATH_SUFFIX_RE.sub("", cleaned)
+    return normalize_doi(unquote(cleaned))
 
 
 def _rescue_doi_from_segment(segment: str | None) -> str | None:
@@ -1394,7 +1405,7 @@ def _finalize_reference_fields(fields: dict[str, Any], segment: str | None) -> d
         if len(suffixes) == 1:
             fields["year_suffix"] = suffixes.pop()
     fields["doi"] = (
-        normalize_doi(fields.get("doi"))
+        _clean_url_doi_token(fields.get("doi"))
         or _rescue_doi_from_segment(segment)
         or _rescue_doi_from_url_field(fields.get("url"))
     )

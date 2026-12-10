@@ -40,6 +40,7 @@ from bibr.ocr.ref_geometry import (
 )
 from bibr.ocr.ref_patterns import _REF_HEADER_RE
 from bibr.ocr.utils import pdfium_lock
+from bibr.utils.link_targets import LinkTargets
 
 if TYPE_CHECKING:
     from bibr.document.harvest import LayerBuilder, RenderBudget
@@ -224,6 +225,23 @@ def inspect_pdf(
                     walk: list[tuple] | None = None
                     trace = records = page_chars = doi_printed = None
                     page_cache: dict[str, object] = {}
+                    page_links_raw: list[PdfUriLink] | None = None
+                    uri_links_failed = False
+                    page_link_targets: LinkTargets | None = None
+                    if (
+                        include_ref_geometry
+                        or collect_doi_page
+                        or fill_native_text
+                        or text_layer is not None
+                    ):
+                        try:
+                            page_links_raw = page_uri_links(doc, page, page_index)
+                            if page_links_raw:
+                                page_link_targets = LinkTargets(link.uri for link in page_links_raw)
+                        except Exception as exc:  # noqa: BLE001 - best-effort component
+                            uri_links_failed = True
+                            if include_ref_geometry:
+                                component_errors[f"uri_links:{page_index}"] = _error_text(exc)
                     if needs_text:
                         if layer_builder is None:
                             textpage = (
@@ -284,6 +302,7 @@ def inspect_pdf(
                                         records=records,
                                         page=page,
                                         page_cache=page_cache,
+                                        links=page_link_targets,
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
@@ -387,6 +406,7 @@ def inspect_pdf(
                                     chars=page_chars,
                                     page_cache=page_cache,
                                     copy_regions=False,
+                                    links=page_link_targets,
                                 )
                         finally:
                             textpage.close()
@@ -394,11 +414,14 @@ def inspect_pdf(
                         # Nothing else reads this page's text layer; the layer
                         # still does, through the same furniture strip.
                         _harvest_unread_page(layer_builder, page, page_index, crop_box, rotation)
-                    page_links_raw: list[PdfUriLink] | None = None
-                    uri_links_failed = False
                     if include_ref_geometry:
-                        try:
-                            page_links_raw = page_uri_links(doc, page, page_index)
+                        if page_links_raw is None and not uri_links_failed:
+                            try:
+                                page_links_raw = page_uri_links(doc, page, page_index)
+                            except Exception as exc:  # noqa: BLE001 - best-effort component
+                                uri_links_failed = True
+                                component_errors[f"uri_links:{page_index}"] = _error_text(exc)
+                        if page_links_raw is not None:
                             uri_links.extend(
                                 _uri_link_dicts(
                                     page_links_raw,
@@ -407,9 +430,6 @@ def inspect_pdf(
                                     rotation,
                                 )
                             )
-                        except Exception as exc:  # noqa: BLE001 - best-effort component
-                            uri_links_failed = True
-                            component_errors[f"uri_links:{page_index}"] = _error_text(exc)
                     if collect_doi_page and not doi_evidence_failed and doi_printed is not None:
                         if uri_links_failed:
                             doi_evidence_failed = True
