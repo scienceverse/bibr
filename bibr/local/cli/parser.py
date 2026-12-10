@@ -1064,7 +1064,12 @@ def _build_parser() -> argparse.ArgumentParser:
     config_example.add_argument(
         "--full",
         action="store_true",
-        help="Print every setting, grouped by section, commented out",
+        help="Print every public setting, grouped by section, commented out",
+    )
+    config_example.add_argument(
+        "--include-internal",
+        action="store_true",
+        help="With --full: also include internal and unimplemented research flags",
     )
 
     return parser

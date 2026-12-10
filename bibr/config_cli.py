@@ -308,20 +308,21 @@ def _comment_lines(text: str) -> list[str]:
     return [line.rstrip() for line in lines]
 
 
-def render_env_example(full: bool = False) -> str:
+def render_env_example(full: bool = False, *, include_internal: bool = False) -> str:
     """Render a ``.env`` template that is safe to save unchanged.
 
     ``full=False`` (default): the settings a new user is most likely to touch
     (see ``_MINIMAL_EXAMPLE_KEYS``), with descriptions. ``full=True``: every
-    known setting, grouped by section. Either way each setting is commented
-    out as ``# ENV_NAME=<default>`` with its description above, so the file
-    changes nothing until a line is uncommented — secret fields always
+    public setting, grouped by section (pass ``include_internal=True`` to also
+    include internal/unimplemented research knobs). Either way each setting is
+    commented out as ``# ENV_NAME=<default>`` with its description above, so
+    the file changes nothing until a line is uncommented — secret fields always
     default to ``None`` and render bare (``# LLM_API_KEY=``), never a fake
     placeholder value.
     """
-    docs = iter_setting_docs()
+    docs = iter_setting_docs(include_internal=include_internal)
     if not full:
-        by_name = {d.env_name: d for d in docs}
+        by_name = {d.env_name: d for d in iter_setting_docs(include_internal=True)}
         lines = [
             "# bibr .env — the settings most people touch.",
             "# Everything is commented out: with nothing set, bibr runs in fast mode",
@@ -344,7 +345,7 @@ def render_env_example(full: bool = False) -> str:
         by_section.setdefault(doc.section, []).append(doc)
     ordered = [s for s in by_section if s] + [s for s in by_section if not s]
     lines = [
-        "# bibr .env — every setting, commented out with its default.",
+        "# bibr .env — every public setting, commented out with its default.",
         "# Uncomment and edit the ones you need; unknown keys are ignored.",
         "",
     ]
@@ -489,10 +490,11 @@ def _cmd_set(args: argparse.Namespace, console) -> int:
 
 def _cmd_example(args: argparse.Namespace, console) -> int:
     full = getattr(args, "full", False)
+    include_internal = getattr(args, "include_internal", False)
     # Written as it is, not through the console: Rich folds long lines at the
     # terminal width, and ``bibr config example > .env`` must stay a valid file.
     del console
-    sys.stdout.write(render_env_example(full=full))
+    sys.stdout.write(render_env_example(full=full, include_internal=include_internal))
     return 0
 
 

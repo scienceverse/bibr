@@ -1,7 +1,31 @@
 # Scoring your own extractions
 
-This directory contains generic metadata, section, and validation metrics.
-It does not include reference corpora, predictions, or experiment runners.
+This directory contains generic, gold-free validation scorers and statistical
+comparators. It does not include reference corpora, predictions, or private
+experiment runners.
+
+Every scorer pairs **simple, human-explanatory metrics** (exact match rates,
+pass/fail counts `k/n`, win/loss/tie counts, truncation/residue rates) with
+**advanced structural and statistical metrics** (95% document-clustered
+bootstrap / exact Clopper-Pearson confidence intervals, McNemar tests, TEDS,
+GriTS, ROUGE-L, NED).
+
+## Modules
+
+- `evaluate.py` (`metrics_version: 8`): metadata, references, diagnostics, and
+  `--sections` text-recall runner with provenance digests and `--threshold` /
+  `--min-pass-rate` / `--max-missing-rate` quality gates.
+- `stats.py`: document-clustered bootstrap 95% CIs, exact Clopper-Pearson
+  bounds, Wilson CIs, paired bootstrap delta CIs, and exact McNemar p-values.
+- `compare_runs.py`: paired A/B comparator and `--fail-on-regression` release
+  gate with optional `--facets` subgroup slicing (`language`, `domain`,
+  `is_scan`, `input_format`) and Markdown/JSON reporting.
+- `table_metrics.py`: Schema 12.6 `table[]` scorer (detection F1, exact
+  row/col/shape/header accuracy, numeric cell F1, LaTeX residue rate, TEDS,
+  TEDS-Struct, GriTS-Top, GriTS-Con).
+- `aspect_metrics.py`: gold-free scorers for URLs, in-text citation/figure/table
+  cross-references, research-integrity statements, equations/statistical
+  triples, and structured author affiliations.
 
 From a development checkout, supply your own independently prepared gold JSON:
 
@@ -10,6 +34,11 @@ uv run python -m evaluation.evaluate \
   --results-dir /path/to/predictions \
   --gold-dirs /path/to/gold \
   --output /path/to/metrics.json
+
+# Paired A/B regression check against a recorded baseline:
+uv run python -m evaluation.compare_runs \
+  /path/to/baseline.json /path/to/candidate.json \
+  --fail-on-regression --markdown /path/to/diff.md
 ```
 
 See the [evaluation guide](../docs/contributing/evaluation.md) for the input

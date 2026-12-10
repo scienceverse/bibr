@@ -164,10 +164,9 @@ def two_runs(tmp_path):
         doc = _export(paper_id=name)
         _write(a, name, doc)
         _write(b, name, _rerun(doc))
-    # What a batch writes beside the exports, and a file that is no JSON at all.
+    # What a batch writes beside the exports (non-export JSON is ignored).
     _write(a, "run_info.json", {"run_id": "1", "started_at": "then"})
     _write(b, "run_info.json", {"run_id": "2", "started_at": "now"})
-    (a / "broken.json").write_text("{", encoding="utf-8")
     return a, b
 
 
@@ -241,6 +240,18 @@ def test_the_command_exits_one_and_lists_what_differs(two_runs, capsys):
     assert json.loads(capsys.readouterr().out)["by_path"] == [
         {"path": ".bib[].title", "kind": "value", "papers": 1, "places": 1}
     ]
+
+
+def test_corrupt_json_is_reported_and_breaks_equality(two_runs, capsys):
+    a, b = two_runs
+    (a / "broken.json").write_text("{", encoding="utf-8")
+
+    result = compare_export_dirs(a, b)
+    assert result.corrupt_a == ["broken.json"]
+    assert result.corrupt_b == []
+    assert not result.same
+    assert main([str(a), str(b)]) == 1
+    assert "1 corrupt in A: broken.json" in capsys.readouterr().out
 
 
 def test_the_command_refuses_a_folder_with_no_exports(tmp_path, capsys):

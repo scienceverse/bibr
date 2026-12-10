@@ -9,6 +9,7 @@ matching) and OmniDocBench (Normalized Edit Distance) best practices.
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from collections import Counter
@@ -18,14 +19,40 @@ from dataclasses import dataclass
 from rapidfuzz.distance import JaroWinkler, LCSseq, Levenshtein
 from rapidfuzz.fuzz import token_sort_ratio
 
+from bibr.utils.text import (
+    _DOI_EMBEDDED_URL_RE,
+    _DOI_SUPPLEMENT_PATH_RE,
+    _DOI_URL_PREFIXES,
+    _DOI_URL_QUERY_RE,
+    DOI_HYPHENS,
+    _strip_doi_trailing_junk,
+)
+
 # ---------------------------------------------------------------------------
-# Text normalization helpers
+# Text normalization & Unicode/CJK tokenization helpers
 # ---------------------------------------------------------------------------
+
+# Scripts written without inter-word spaces (Han, hiragana/katakana, Thai).
+# str.split() returns a single token for these however long the string is, so
+# both title containment and token-based metrics handle them explicitly.
+_SCRIPTIO_CONTINUA_RE = re.compile("[぀-ヿ㐀-䶿一-鿿豈-﫿฀-๿]")
+_CONTINUA_CLASS = _SCRIPTIO_CONTINUA_RE.pattern
+_CONTINUA_PIECE_RE = re.compile(rf"{_CONTINUA_CLASS}|(?:(?!{_CONTINUA_CLASS}).)+")
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_latin(char: str) -> bool:
+    return unicodedata.name(char, "").startswith("LATIN ")
 
 
 def _normalize_unicode(text: str) -> str:
     """NFKD normalize and strip combining characters (diacritics)."""
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def _normalize_nfkc_text(text: str) -> str:
+    """NFKC normalize (resolves ligatures like ﬁ -> fi), strip combining marks, casefold."""
+    return _normalize_unicode(unicodedata.normalize("NFKC", text)).casefold()
 
 
 def _strip_punctuation(text: str) -> str:
@@ -34,47 +61,98 @@ def _strip_punctuation(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _word_text(text: str) -> str:
+    r"""Casefolded NFKD text with every non-word character replaced by a space.
+
+    Word characters are those ``[\W_]`` does not match: letters and digits in
+    every script. Combining marks on Latin letters (and on anything that is not
+    a letter) are dropped, so "Méthode" reads "methode"; marks on letters of
+    other scripts stay in their word, since ``\W`` would otherwise split a
+    Devanagari word at every vowel sign. NFC then recomposes what is left.
+    """
+    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", text).casefold())
+    out: list[str] = []
+    keep_marks = False
+    for char in decomposed:
+        if char < "\x80":
+            keep_marks = False
+            out.append(char if char.isalnum() else " ")
+        elif unicodedata.category(char)[0] == "M":
+            if keep_marks:
+                out.append(char)
+        elif char.isalnum():
+            keep_marks = char.isalpha() and not _is_latin(char)
+            out.append(char)
+        else:
+            keep_marks = False
+            out.append(" ")
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def tokenize(text: str) -> list[str]:
+    r"""Casefold -> NFKD -> split on ``[\W_]+`` -> drop empties.
+
+    Letters survive in every script ("Straße" is one token, "strasse"), and
+    diacritics on Latin letters are stripped. Scripts written without spaces
+    between words (Han, kana, Thai) give one token per character, so recall and
+    ROUGE-L on them measure their text rather than whole sentences. Numbers are
+    kept (content); no stopword removal. Prediction and reference go through the
+    SAME tokenizer.
+    """
+    if not text:
+        return []
+    tokens: list[str] = []
+    for word in _word_text(text).split():
+        if _SCRIPTIO_CONTINUA_RE.search(word):
+            tokens.extend(_CONTINUA_PIECE_RE.findall(word))
+        else:
+            tokens.append(word)
+    return tokens
+
+
 # ---------------------------------------------------------------------------
 # DOI normalization
 # ---------------------------------------------------------------------------
 
-_DOI_URL_PREFIXES = (
-    "https://doi.org/",
-    "http://doi.org/",
-    "https://dx.doi.org/",
-    "http://dx.doi.org/",
-)
-
-# URL-like patterns that get concatenated onto DOIs by OCR
-_DOI_EMBEDDED_URL_RE = re.compile(r"(https?://|www\.)", re.IGNORECASE)
+# Bare DOI check shared across real DOIs (10.1000/...) and synthetic test DOIs
+# (10.1/a), while rejecting non-DOI junk and trailing-hyphen wrap stubs.
+_EVAL_BARE_DOI_RE = re.compile(r"^10\.\d+/[^\s]*[^\s-]$")
 
 
 def normalize_doi(doi: str) -> str:
-    """Normalize a DOI by stripping URL prefixes, ``doi:`` prefix, embedded URL
-    suffixes, URL-encoded characters, and lowercasing."""
-    if not doi:
+    """Normalize a DOI using the same canonical cleanup rules as ``bibr.utils.text``.
+
+    Translates Unicode hyphens, strips URL/``doi:``/``urn:doi:`` prefixes,
+    decodes ``%2f``, strips embedded URLs, HighWire supplement paths, query
+    strings, and balance-aware trailing punctuation, collapses repeated slashes,
+    and lowercases. Returns ``""`` when empty or not a valid bare DOI.
+    """
+    if not doi or not isinstance(doi, str):
         return ""
-    doi = doi.strip().lower()
-    if doi.startswith("doi:"):
-        doi = doi[4:].lstrip()
+    cleaned = doi.strip().translate(DOI_HYPHENS)
+    lower = cleaned.lower()
     for prefix in _DOI_URL_PREFIXES:
-        if doi.startswith(prefix):
-            doi = doi[len(prefix) :]
+        if lower.startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
             break
-    # Handle URL-encoded characters
-    doi = doi.replace("%2f", "/")
-    # Strip embedded URL suffixes (OCR concatenation artifacts)
-    slash_pos = doi.find("/")
+    cleaned = re.sub(r"%2f", "/", cleaned, flags=re.IGNORECASE)
+    cleaned = _strip_doi_trailing_junk(cleaned)
+    slash_pos = cleaned.find("/")
     if slash_pos >= 0:
-        suffix = doi[slash_pos + 1 :]
+        suffix = cleaned[slash_pos + 1 :]
         m = _DOI_EMBEDDED_URL_RE.search(suffix)
         if m:
-            doi = doi[: slash_pos + 1 + m.start()]
-    # Strip trailing punctuation and slashes
-    doi = doi.rstrip(".,;: /")
-    # Collapse repeated slashes (done after URL stripping so "https://" isn't normalized first)
-    doi = re.sub(r"/+", "/", doi)
-    return doi
+            cleaned = cleaned[: slash_pos + 1 + m.start()]
+    last_line = cleaned.rfind("\n", 0, max(len(cleaned) - 1, 0)) + 1
+    cleaned = cleaned[:last_line] + _DOI_SUPPLEMENT_PATH_RE.sub("", cleaned[last_line:])
+    cleaned = _DOI_URL_QUERY_RE.sub("", cleaned)
+    cleaned = _strip_doi_trailing_junk(cleaned)
+    cleaned = cleaned.rstrip("/ ")
+    cleaned = re.sub(r"/+", "/", cleaned)
+    cleaned = cleaned.lower()
+    if not _EVAL_BARE_DOI_RE.match(cleaned):
+        return ""
+    return cleaned
 
 
 # ---------------------------------------------------------------------------
@@ -139,17 +217,32 @@ def _lcs_length(x: list[str], y: list[str]) -> int:
 
 
 def title_exact_match(extracted: str, ground_truth: str) -> float | None:
-    """1.0 if titles match (case-insensitive, stripped), else 0.0.
+    """1.0 if titles match (case-insensitive, NFKC-normalized, stripped), else 0.0.
 
     None when the ground truth has no title — nothing to evaluate against.
     """
     if not ground_truth.strip():
         return None
-    return 1.0 if extracted.strip().lower() == ground_truth.strip().lower() else 0.0
+    e = unicodedata.normalize("NFKC", extracted).strip().casefold()
+    g = unicodedata.normalize("NFKC", ground_truth).strip().casefold()
+    return 1.0 if e == g else 0.0
+
+
+def title_exact_norm(extracted: str, ground_truth: str) -> float | None:
+    """Simple exact title match after NFKC, diacritic, case, punctuation, and whitespace cleanup.
+
+    Unlike ``title_soft_match``, does NOT forgive prefix truncation/containment.
+    None when the ground truth has no title.
+    """
+    if not ground_truth.strip():
+        return None
+    e = _strip_punctuation(_normalize_nfkc_text(extracted))
+    g = _strip_punctuation(_normalize_nfkc_text(ground_truth))
+    return 1.0 if e == g else 0.0
 
 
 def title_similarity(extracted: str, ground_truth: str) -> float | None:
-    """Normalized Levenshtein similarity between titles (0-1).
+    """Normalized Levenshtein similarity between casefolded NFKC titles (0-1).
 
     Uses Normalized Levenshtein Distance (standard in GROBID and OmniDocBench)
     rather than Jaro-Winkler (designed for short person names, not titles).
@@ -157,7 +250,9 @@ def title_similarity(extracted: str, ground_truth: str) -> float | None:
     """
     if not ground_truth.strip():
         return None
-    return Levenshtein.normalized_similarity(extracted.strip(), ground_truth.strip())
+    e = unicodedata.normalize("NFKC", extracted).strip().casefold()
+    g = unicodedata.normalize("NFKC", ground_truth).strip().casefold()
+    return Levenshtein.normalized_similarity(e, g)
 
 
 # A containment match must retain at least this fraction of the longer title.
@@ -167,25 +262,20 @@ _MIN_CONTAINMENT_LENGTH_RATIO = 0.7
 
 
 def title_soft_match(extracted: str, ground_truth: str) -> float | None:
-    """1.0 if titles match after stripping punctuation and normalizing whitespace.
+    """1.0 if titles match after NFKC/diacritic/case/punctuation/whitespace normalization.
 
     Follows GROBID's "soft" matching mode: ignores punctuation, extra whitespace,
-    and case differences.  Also returns 1.0 when the shorter title is a
-    word-aligned prefix of the longer one *and* retains at least
-    ``_MIN_CONTAINMENT_LENGTH_RATIO`` of it — a tolerance for a trailing-word
-    difference, not for a dropped subtitle. The rule was originally written for
-    Crossref's SAGE-style title/subtitle split (GT truncated at the colon); gold
-    is now PDF-verbatim and Crossref-depolluted, so with the sides symmetric the
-    only thing it can still forgive is bibr truncating its own output. The
-    shorter side must also be substantial enough not to match coincidentally
-    (see ``_containment_eligible``).
+    Unicode ligature/combining variants, and case differences.  Also returns 1.0
+    when the shorter title is a word-aligned prefix of the longer one *and*
+    retains at least ``_MIN_CONTAINMENT_LENGTH_RATIO`` of it — a tolerance for a
+    trailing-word difference, not for a dropped subtitle.
 
     None when the ground truth has no title.
     """
     if not ground_truth.strip():
         return None
-    e = _strip_punctuation(extracted.lower())
-    g = _strip_punctuation(ground_truth.lower())
+    e = _strip_punctuation(_normalize_nfkc_text(extracted))
+    g = _strip_punctuation(_normalize_nfkc_text(ground_truth))
     if e == g:
         return 1.0
     return 1.0 if _is_containment_match(e, g) else 0.0
@@ -200,8 +290,8 @@ def title_soft_containment(extracted: str, ground_truth: str) -> float | None:
     """
     if not ground_truth.strip():
         return None
-    e = _strip_punctuation(extracted.lower())
-    g = _strip_punctuation(ground_truth.lower())
+    e = _strip_punctuation(_normalize_nfkc_text(extracted))
+    g = _strip_punctuation(_normalize_nfkc_text(ground_truth))
     if e == g:
         return 0.0
     return 1.0 if _is_containment_match(e, g) else 0.0
@@ -216,11 +306,6 @@ def _is_containment_match(e: str, g: str) -> bool:
         return False
     return long.startswith(short) and (len(long) == len(short) or long[len(short)] == " ")
 
-
-# Scripts written without inter-word spaces (Han, hiragana/katakana, Thai).
-# str.split() returns a single token for these however long the string is, so a
-# word-count gate can never fire for them.
-_SCRIPTIO_CONTINUA_RE = re.compile("[぀-ヿ㐀-䶿一-鿿豈-﫿฀-๿]")
 
 # Character floor standing in for "at least two words" where words are not
 # space-delimited. Two Latin words run ~10 characters; 6 CJK characters is
@@ -272,12 +357,12 @@ def doi_match(extracted: str, ground_truth: str) -> float | None:
 
 
 def abstract_rouge_l(extracted: str, ground_truth: str) -> float | None:
-    """ROUGE-L F1 score between abstracts (0-1). Uses whitespace tokenization + LCS.
+    """ROUGE-L F1 score between abstracts (0-1) using Unicode/CJK-aware tokenization + LCS.
 
     None when the ground truth has no abstract.
     """
-    ext_tokens = extracted.lower().split()
-    gt_tokens = ground_truth.lower().split()
+    ext_tokens = tokenize(extracted)
+    gt_tokens = tokenize(ground_truth)
 
     if not gt_tokens:
         return None
@@ -299,7 +384,7 @@ def abstract_ned(extracted: str, ground_truth: str) -> float | None:
     """Normalized Edit Distance similarity for abstracts (0-1).
 
     Standard metric used by OmniDocBench. Computed as 1 - NED where
-    NED = levenshtein_distance / max(len_a, len_b).
+    NED = levenshtein_distance / max(len_a, len_b), after NFKC and casefolding.
 
     None when the ground truth has no abstract.
     """
@@ -307,9 +392,9 @@ def abstract_ned(extracted: str, ground_truth: str) -> float | None:
         return None
     if not extracted.strip():
         return 0.0
-    return Levenshtein.normalized_similarity(
-        extracted.strip().lower(), ground_truth.strip().lower()
-    )
+    e = unicodedata.normalize("NFKC", extracted).strip().casefold()
+    g = unicodedata.normalize("NFKC", ground_truth).strip().casefold()
+    return Levenshtein.normalized_similarity(e, g)
 
 
 # ---------------------------------------------------------------------------
@@ -340,39 +425,104 @@ def _name_similarity(ext_name: str, gt_name: str) -> float:
     return max(sim, JaroWinkler.normalized_similarity(ext_sorted, gt_sorted))
 
 
-def _token_covered(gt_token: str, ext_tokens: list[str], threshold: float) -> bool:
+# Institutional words glued onto an author name by affiliation-bleed bugs
+# (e.g. "John Smith University", "James Larus EPFL"). Ignored when the word
+# already appears in the gold author name (e.g. organizational authors).
+_INSTITUTION_NOISE_TOKENS = frozenset(
+    {
+        "university",
+        "univ",
+        "institute",
+        "inst",
+        "department",
+        "dept",
+        "college",
+        "hospital",
+        "school",
+        "center",
+        "centre",
+        "laboratory",
+        "lab",
+        "faculty",
+        "academy",
+        "clinic",
+        "corporation",
+        "corp",
+        "inc",
+        "ltd",
+        "gmbh",
+        "epfl",
+        "mit",
+        "cern",
+    }
+)
+
+
+def _token_covered(
+    gt_token: str,
+    ext_tokens: list[str],
+    threshold: float,
+    *,
+    allow_initial: bool = True,
+) -> bool:
     """Is one gold name token accounted for by some extracted token?
 
-    Initial-vs-full-given ("j" for "john") counts as covered — either side may
-    be the abbreviation — but an unrelated token does not.
+    Single-character initial abbreviations ("j" for "john") count as covered
+    when ``allow_initial`` is True, but multi-character prefixes ("rob" for
+    "robertson") must meet the fuzzy similarity threshold — prefix-matching
+    arbitrary substrings falsely accepted truncated/different names.
     """
     for et in ext_tokens:
         if JaroWinkler.normalized_similarity(gt_token, et) >= threshold:
             return True
-        if len(et) < len(gt_token) and gt_token.startswith(et):
-            return True
-        if len(gt_token) < len(et) and et.startswith(gt_token):
-            return True
+        if allow_initial:
+            if len(et) == 1 and gt_token.startswith(et):
+                return True
+            if len(gt_token) == 1 and et.startswith(gt_token):
+                return True
     return False
 
 
 def _tokens_covered(ext_name: str, gt_name: str, threshold: float) -> bool:
-    """Every gold token of a shorter candidate's counterpart must be accounted for.
+    """Every gold token must be accounted for, and glued affiliations are rejected.
 
-    Jaro-Winkler's prefix boost scores a *completely dropped surname* at
-    0.92-0.947 ("kaisin" vs "kaisin yee"), so a candidate with fewer name tokens
-    than gold must not be allowed to match on prefix alone. Single-character
-    gold tokens (middle initials) are exempt — dropping one is a formatting
-    difference, not a lost name.
+    Jaro-Winkler's prefix boost scores a dropped or replaced surname at
+    0.85-0.95 ("kaisin" or "kaisin x" vs "kaisin yee"; "john s" vs "john
+    smith"). Checking every multi-character gold token regardless of candidate
+    length — and disallowing 1-char initial fallback on the trailing family-name
+    token — closes both holes while preserving legitimate initial abbreviations
+    ("J. Smith" vs "John Smith") and extra middle names ("John Andrew Smith" vs
+    "John Smith"). Extra tokens that look like glued institutional words (when
+    absent from gold) are rejected.
     """
     # Punctuation-stripped so "A." counts as the one-character initial it is.
     ext_tokens = _strip_punctuation(ext_name).split()
     gt_tokens = _strip_punctuation(gt_name).split()
-    if len(ext_tokens) >= len(gt_tokens):
+    if not gt_tokens:
         return True
-    return all(
-        len(gt_tok) < 2 or _token_covered(gt_tok, ext_tokens, threshold) for gt_tok in gt_tokens
-    )
+    if not ext_tokens:
+        return False
+
+    # Reject obvious glued affiliation words not present in gold.
+    gt_token_set = set(gt_tokens)
+    if len(ext_tokens) > len(gt_tokens) + 2:
+        return False
+    for et in ext_tokens:
+        if et in _INSTITUTION_NOISE_TOKENS and et not in gt_token_set:
+            return False
+
+    # Every multi-char gold token must be covered. When gold has multiple tokens,
+    # the final multi-char token is the surname (from "given family") and must
+    # match fuzzily rather than via a 1-char initial ("John S" != "John Smith").
+    multi_indices = [idx for idx, tok in enumerate(gt_tokens) if len(tok) >= 2]
+    last_multi_idx = multi_indices[-1] if len(multi_indices) >= 2 else -1
+    for idx, gt_tok in enumerate(gt_tokens):
+        if len(gt_tok) < 2:
+            continue
+        allow_initial = idx != last_multi_idx
+        if not _token_covered(gt_tok, ext_tokens, threshold, allow_initial=allow_initial):
+            return False
+    return True
 
 
 def _fuzzy_name_f1(
@@ -532,6 +682,11 @@ def references_count_ratio(extracted_count: int, ground_truth_count: int) -> flo
     return min(extracted_count, ground_truth_count) / max(extracted_count, ground_truth_count)
 
 
+def references_count_exact(extracted_count: int, ground_truth_count: int) -> float:
+    """Simple 1.0/0.0 exact match on total reference count."""
+    return 1.0 if extracted_count == ground_truth_count else 0.0
+
+
 # ---------------------------------------------------------------------------
 # Reference matching helpers
 # ---------------------------------------------------------------------------
@@ -629,29 +784,111 @@ def _ref_surname_tokens(ref: dict) -> list[str]:
     if isinstance(names, list):
         raw = " ".join(str(n) for n in names if n)
     else:
-        raw = ref.get("authors") if isinstance(ref.get("authors"), str) else ""
+        authors_val = ref.get("authors")
+        raw = authors_val if isinstance(authors_val, str) else ""
     if not raw or not raw.strip():
         return []
     text = _strip_punctuation(_normalize_unicode(raw.lower()))
     return [t for t in text.split() if len(t) > 1 and t not in _AUTHOR_STOPWORDS]
 
 
-def _author_list_correct(ext_ref: dict, gt_ref: dict) -> bool:
-    """True when every gold surname is (fuzzily) present in the extraction.
-
-    Recall over gold surnames: extra extraction tokens (full given names from
-    structured sources) never hurt; a dropped author fails the pair.
-    """
+def _author_list_recall_ok(ext_ref: dict, gt_ref: dict) -> bool:
+    """True when every gold surname is (fuzzily) recalled in the extraction."""
     gt_tokens = _ref_surname_tokens(gt_ref)
     ext_tokens = _ref_surname_tokens(ext_ref)
-    if not gt_tokens:
-        return False
-    if not ext_tokens:
+    if not gt_tokens or not ext_tokens:
         return False
     for gt_tok in gt_tokens:
         if not any(JaroWinkler.normalized_similarity(gt_tok, et) >= 0.9 for et in ext_tokens):
             return False
     return True
+
+
+def _author_token_f1(ext_ref: dict, gt_ref: dict) -> float | None:
+    """Token-level F1 over reference surname tokens (precision + recall).
+
+    When ``ext_ref`` carries a printed author string rather than structured
+    ``authors_list``, a single person may contribute 1-3 words (given + middle +
+    surname), so ``precision`` is measured against structured entries when
+    available and over distinct author entries otherwise.
+    """
+    gt_tokens = _ref_surname_tokens(gt_ref)
+    if not gt_tokens:
+        return None
+    ext_tokens = _ref_surname_tokens(ext_ref)
+    if not ext_tokens:
+        return 0.0
+
+    recalled = sum(
+        1
+        for gt_tok in gt_tokens
+        if any(JaroWinkler.normalized_similarity(gt_tok, et) >= 0.9 for et in ext_tokens)
+    )
+    recall = recalled / len(gt_tokens)
+    if recall == 0.0:
+        return 0.0
+
+    # Estimate extracted author slots: exact list length if structured, or split
+    # by separators when string-formatted (avoiding over-penalizing "Given Surname").
+    ext_list = ext_ref.get("authors_list")
+    if isinstance(ext_list, list) and ext_list:
+        ext_units = [u for u in (_author_name_words(str(n)) for n in ext_list) if u]
+        matched_units = sum(
+            1
+            for unit in ext_units
+            if any(
+                JaroWinkler.normalized_similarity(gt_tok, w) >= 0.9
+                for w in unit
+                for gt_tok in gt_tokens
+            )
+        )
+        precision = matched_units / len(ext_units) if ext_units else 0.0
+    else:
+        raw = ext_ref.get("authors") if isinstance(ext_ref.get("authors"), str) else ""
+        # Count matched tokens vs total non-initial tokens, forgiving up to 1
+        # spelled-out given name per recalled gold surname.
+        matched_toks = sum(
+            1
+            for et in ext_tokens
+            if any(JaroWinkler.normalized_similarity(gt_tok, et) >= 0.9 for gt_tok in gt_tokens)
+        )
+        # Allow up to 2 extra given-name tokens per gold author without penalty,
+        # but penalize hallucinated extra authors cleanly.
+        effective_ext = max(matched_toks, len(ext_tokens) - 2 * len(gt_tokens))
+        if raw and ";" in raw:
+            entries = [e for e in raw.split(";") if _author_name_words(e)]
+            matched_entries = sum(
+                1
+                for entry in entries
+                if any(
+                    JaroWinkler.normalized_similarity(gt_tok, w) >= 0.9
+                    for w in _author_name_words(entry)
+                    for gt_tok in gt_tokens
+                )
+            )
+            precision = matched_entries / len(entries) if entries else 0.0
+        else:
+            precision = matched_toks / effective_ext if effective_ext else 0.0
+            precision = min(1.0, precision)
+
+    if precision + recall == 0:
+        return 0.0
+    return 2 * precision * recall / (precision + recall)
+
+
+def _author_list_correct(ext_ref: dict, gt_ref: dict) -> bool:
+    """True when every gold surname is recalled without egregious author hallucination.
+
+    Requires 100% recall of gold surnames AND guards against massive precision
+    failures (e.g. hallucinating 5+ bogus authors alongside the real ones) while
+    still tolerating full given/middle names in printed strings.
+    """
+    if not _author_list_recall_ok(ext_ref, gt_ref):
+        return False
+    f1 = _author_token_f1(ext_ref, gt_ref)
+    if f1 is None:
+        return False
+    return f1 >= 0.65
 
 
 def _get_ref_container(ref: dict) -> str:
@@ -674,6 +911,15 @@ def _split_page_range(value: str) -> tuple[str, str] | None:
     return (first, last) if first and last else None
 
 
+def _expand_abbreviated_last_page(first: str, last: str) -> str:
+    """Expand abbreviated numeric end-page (e.g. ``1234`` + ``40`` -> ``1240``)."""
+    if first.isdigit() and last.isdigit() and 0 < len(last) < len(first):
+        candidate = first[: len(first) - len(last)] + last
+        if int(candidate) >= int(first):
+            return candidate
+    return last
+
+
 def _get_ref_pages(ref: dict) -> tuple[str, str]:
     first = str(ref.get("first_page") or "").strip()
     last = str(ref.get("last_page") or "").strip()
@@ -681,14 +927,21 @@ def _get_ref_pages(ref: dict) -> tuple[str, str]:
 
 
 def _pages_correct(ext_ref: dict, gt_ref: dict) -> bool:
-    """First page must match exactly; last page must match when gold has one."""
+    """First page must match (case-insensitive); last page matches when gold has one
+    (supporting abbreviated numeric end-pages such as ``1234-40`` vs ``1234-1240``)."""
     gt_first, gt_last = _get_ref_pages(gt_ref)
     ext_first, ext_last = _get_ref_pages(ext_ref)
     if not gt_first:
         return False
-    if ext_first != gt_first:
+    if ext_first.casefold() != gt_first.casefold():
         return False
-    return not (gt_last and ext_last != gt_last)
+    if not gt_last:
+        return True
+    if not ext_last:
+        return False
+    gt_last_exp = _expand_abbreviated_last_page(gt_first, gt_last)
+    ext_last_exp = _expand_abbreviated_last_page(ext_first, ext_last)
+    return ext_last_exp.casefold() == gt_last_exp.casefold()
 
 
 def _coordinates_agree(ext_ref: dict, gt_ref: dict) -> bool:
@@ -696,6 +949,63 @@ def _coordinates_agree(ext_ref: dict, gt_ref: dict) -> bool:
     gt = (_get_ref_year(gt_ref), _get_ref_volume(gt_ref), _get_ref_pages(gt_ref)[0])
     ext = (_get_ref_year(ext_ref), _get_ref_volume(ext_ref), _get_ref_pages(ext_ref)[0])
     return all(gt) and tuple(v.lower() for v in gt) == tuple(v.lower() for v in ext)
+
+
+_TITLE_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "with",
+    }
+)
+
+
+def _ref_similarity_tiebreak(ext_ref: dict, gt_ref: dict) -> float:
+    """Continuous secondary similarity in [0, 1] used to break tier ties deterministically.
+
+    ``_ref_similarity`` returns discrete cascade tiers (1.0 / 0.9 / 0.8 / 0.7 /
+    0.6) so callers and tests can inspect which level fired. When two pairs tie
+    at the same tier (for example two same-author same-year papers at 0.7, or
+    two similar-title papers at 0.9), sorting by ``(tier, tiebreak)`` prevents
+    arbitrary order-dependent matching.
+    """
+    parts: list[float] = []
+    ext_title = _get_ref_title(ext_ref)
+    gt_title = _get_ref_title(gt_ref)
+    if ext_title and gt_title:
+        parts.append(token_sort_ratio(ext_title.lower(), gt_title.lower()) / 100.0)
+    ext_year = _get_ref_year(ext_ref)
+    gt_year = _get_ref_year(gt_ref)
+    if ext_year and gt_year:
+        parts.append(1.0 if ext_year == gt_year else 0.0)
+    if _first_author_agrees(ext_ref, gt_ref):
+        parts.append(1.0)
+    ext_vol = _get_ref_volume(ext_ref).casefold()
+    gt_vol = _get_ref_volume(gt_ref).casefold()
+    if ext_vol and gt_vol:
+        parts.append(1.0 if ext_vol == gt_vol else 0.0)
+    ext_fp, _ = _get_ref_pages(ext_ref)
+    gt_fp, _ = _get_ref_pages(gt_ref)
+    if ext_fp and gt_fp:
+        parts.append(1.0 if ext_fp.casefold() == gt_fp.casefold() else 0.0)
+    ext_c = _get_ref_container(ext_ref)
+    gt_c = _get_ref_container(gt_ref)
+    if ext_c and gt_c:
+        parts.append(token_sort_ratio(ext_c.lower(), gt_c.lower()) / 100.0)
+    return sum(parts) / len(parts) if parts else 0.0
 
 
 def _ref_similarity(ext_ref: dict, gt_ref: dict) -> float:
@@ -763,14 +1073,19 @@ def _ref_similarity(ext_ref: dict, gt_ref: dict) -> float:
                 matches += 1
         if ext_year:
             checks += 1
-            if ext_year in gt_unstructured:
+            if re.search(rf"(?<!\d){re.escape(ext_year)}(?!\d)", gt_unstructured):
                 matches += 1
         if ext_title and len(ext_title) > 10:
             checks += 1
-            title_words = ext_title.lower().split()
-            word_matches = sum(1 for w in title_words if w in gt_unstructured)
-            if word_matches >= len(title_words) * 0.6:
-                matches += 1
+            raw_title_tokens = tokenize(ext_title)
+            title_words = [
+                w for w in raw_title_tokens if len(w) >= 3 and w not in _TITLE_STOPWORDS
+            ] or raw_title_tokens
+            unstructured_tokens = set(tokenize(gt_unstructured))
+            if title_words:
+                word_matches = sum(1 for w in title_words if w in unstructured_tokens)
+                if word_matches >= len(title_words) * 0.6:
+                    matches += 1
         if checks >= 2 and matches >= 2:
             return 0.6
 
@@ -842,13 +1157,21 @@ def match_references(
     """Match extracted references to gold once; all ref metrics derive from this."""
     pairs: list[tuple[int, int]] = []
     if extracted_refs and ground_truth_refs:
-        scored = []
+        scored: list[tuple[float, float, int, int]] = []
         for gi, gt_ref in enumerate(ground_truth_refs):
             for ei, ext_ref in enumerate(extracted_refs):
                 sim = _ref_similarity(ext_ref, gt_ref)
                 if sim > 0:
-                    scored.append((sim, gi, ei))
-        pairs = _greedy_match_pairs(scored)
+                    tb = _ref_similarity_tiebreak(ext_ref, gt_ref)
+                    scored.append((sim, tb, gi, ei))
+        scored.sort(key=lambda x: (-x[0], -x[1], x[2], x[3]))
+        matched_gt: set[int] = set()
+        matched_ext: set[int] = set()
+        for _sim, _tb, gi, ei in scored:
+            if gi not in matched_gt and ei not in matched_ext:
+                matched_gt.add(gi)
+                matched_ext.add(ei)
+                pairs.append((gi, ei))
     matchable = tuple(_gold_ref_matchable(ref) for ref in ground_truth_refs)
     return ReferenceMatchResult(
         pairs=tuple(pairs),
@@ -947,10 +1270,15 @@ def ref_field_scores(
     year_gt_matched = 0
     year_correct = 0
     doi_correct = 0
-    author_gt_matched = author_correct = 0
+    author_gt_matched = author_correct = author_recall_correct = 0
+    author_f1_values: list[float] = []
     journal_gt_matched = journal_correct = 0
     volume_gt_matched = volume_correct = 0
     pages_gt_matched = pages_correct_n = 0
+
+    ext_doi_total = sum(
+        1 for ref in extracted_refs if normalize_doi(ref.get("doi") or ref.get("DOI") or "")
+    )
 
     if extracted_refs and ground_truth_refs:
         for gi, ei in match.pairs:
@@ -987,6 +1315,11 @@ def ref_field_scores(
                 author_gt_matched += 1
                 if _author_list_correct(ext_ref, gt_ref):
                     author_correct += 1
+                if _author_list_recall_ok(ext_ref, gt_ref):
+                    author_recall_correct += 1
+                f1 = _author_token_f1(ext_ref, gt_ref)
+                if f1 is not None:
+                    author_f1_values.append(f1)
 
             if gold_has["journal"][gi]:
                 journal_gt_matched += 1
@@ -1000,7 +1333,7 @@ def ref_field_scores(
 
             if gold_has["volume"][gi]:
                 volume_gt_matched += 1
-                if _get_ref_volume(ext_ref) == _get_ref_volume(gt_ref):
+                if _get_ref_volume(ext_ref).casefold() == _get_ref_volume(gt_ref).casefold():
                     volume_correct += 1
 
             if gold_has["pages"][gi]:
@@ -1014,11 +1347,32 @@ def ref_field_scores(
         # Gold has the field but no matched pair carries it → extraction miss.
         return correct / matched_total if matched_total else 0.0
 
+    # Reference DOI precision: among all extracted refs asserting a DOI,
+    # fraction matching gold's DOI. None when neither side carries any DOIs;
+    # 0.0 when extraction asserts DOIs that do not match gold.
+    if ext_doi_total > 0:
+        ref_doi_precision: float | None = doi_correct / ext_doi_total
+    elif gold_doi_total > 0:
+        ref_doi_precision = None
+    else:
+        ref_doi_precision = None
+
+    ref_author_f1: float | None
+    if gold_author_total == 0:
+        ref_author_f1 = None
+    elif author_f1_values:
+        ref_author_f1 = sum(author_f1_values) / len(author_f1_values)
+    else:
+        ref_author_f1 = 0.0
+
     return {
         "ref_title_acc": accuracy(title_correct, title_gt_matched, gold_title_total),
         "ref_year_acc": accuracy(year_correct, year_gt_matched, gold_year_total),
         "ref_doi_recall": doi_correct / gold_doi_total if gold_doi_total else None,
+        "ref_doi_precision": ref_doi_precision,
         "ref_author_acc": accuracy(author_correct, author_gt_matched, gold_author_total),
+        "ref_author_recall": accuracy(author_recall_correct, author_gt_matched, gold_author_total),
+        "ref_author_f1": ref_author_f1,
         "ref_journal_acc": accuracy(journal_correct, journal_gt_matched, gold_journal_total),
         "ref_volume_acc": accuracy(volume_correct, volume_gt_matched, gold_volume_total),
         "ref_pages_acc": accuracy(pages_correct_n, pages_gt_matched, gold_pages_total),

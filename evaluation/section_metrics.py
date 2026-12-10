@@ -7,27 +7,25 @@ presence, and ROUGE-L/NED; plus per-type aggregation and a drop report.
 
 from __future__ import annotations
 
-import functools
-import re
 import statistics
-import unicodedata
 from collections import Counter
 
 from evaluation.validation_metrics import (
     _SCRIPTIO_CONTINUA_RE,
+    _word_text,
     abstract_ned,
     abstract_rouge_l,
+    tokenize,
 )
 
-# ROUGE-L (pure-Python O(m*n) LCS) and NED (Levenshtein, O(m*n) even via
-# rapidfuzz's C core) blow up on large sections — a 2.5k-token section is already
-# seconds of pure-Python LCS, so a corpus run takes minutes. Cap both. Beyond the
-# cost, both are order-sensitive: on multi-column papers the text-layer reading
+# ROUGE-L (rapidfuzz bit-parallel LCS) and NED (Levenshtein via rapidfuzz's C
+# core) are both order-sensitive: on multi-column papers the text-layer reading
 # order is scrambled, so on large body sections they read low from reordering, not
-# content loss — misleading. So restrict them to short, contiguous sections
-# (abstracts, brief intros) where order is stable; unigram and shingle recall
-# (O(n), order-invariant) are the primary signals at every size. Threshold is in
-# tokens (NED runs on chars, but chars >= tokens so a token cap also bounds chars).
+# content loss — misleading, and O(m*n) Levenshtein is also slow on long sections.
+# Restrict them to short, contiguous sections (abstracts, brief intros) where
+# order is stable; unigram and shingle recall (O(n), order-invariant) are the
+# primary signals at every size. Threshold is in tokens (NED runs on chars, but
+# chars >= tokens so a token cap also bounds chars).
 _EDIT_DISTANCE_MAX_TOKENS = 1000
 
 # Body-typed sections concatenated for the type-agnostic total-body metric.
@@ -38,6 +36,7 @@ BODY_SECTION_TYPES: frozenset[str] = frozenset(
         "method",
         "results",
         "discussion",
+        "appendix",
         "acknowledgment",
         "funding",
         "ethics",
@@ -54,64 +53,21 @@ BODY_SECTION_TYPES: frozenset[str] = frozenset(
 # Per-type metrics reported for these canonical IMRaD types + abstract.
 SCORED_TYPES: tuple[str, ...] = ("abstract", "intro", "method", "results", "discussion")
 
-# One token per character of a script written without inter-word spaces (the
-# same scripts title_soft special-cases), or one per run of other word characters.
-_CONTINUA_CLASS = _SCRIPTIO_CONTINUA_RE.pattern
-_CONTINUA_PIECE_RE = re.compile(rf"{_CONTINUA_CLASS}|(?:(?!{_CONTINUA_CLASS}).)+")
-
-
-@functools.lru_cache(maxsize=4096)
-def _is_latin(char: str) -> bool:
-    return unicodedata.name(char, "").startswith("LATIN ")
-
-
-def _word_text(text: str) -> str:
-    r"""Casefolded NFKD text with every non-word character replaced by a space.
-
-    Word characters are those ``[\W_]`` does not match: letters and digits in
-    every script. Combining marks on Latin letters (and on anything that is not
-    a letter) are dropped, so "Méthode" reads "methode"; marks on letters of
-    other scripts stay in their word, since ``\W`` would otherwise split a
-    Devanagari word at every vowel sign. NFC then recomposes what is left.
-    """
-    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", text).casefold())
-    out: list[str] = []
-    keep_marks = False
-    for char in decomposed:
-        if char < "\x80":
-            keep_marks = False
-            out.append(char if char.isalnum() else " ")
-        elif unicodedata.category(char)[0] == "M":
-            if keep_marks:
-                out.append(char)
-        elif char.isalnum():
-            keep_marks = char.isalpha() and not _is_latin(char)
-            out.append(char)
-        else:
-            keep_marks = False
-            out.append(" ")
-    return unicodedata.normalize("NFC", "".join(out))
-
-
-def tokenize(text: str) -> list[str]:
-    r"""Casefold -> NFKD -> split on ``[\W_]+`` -> drop empties.
-
-    Letters survive in every script ("Straße" is one token, "strasse"), and
-    diacritics on Latin letters are stripped. Scripts written without spaces
-    between words (Han, kana, Thai) give one token per character, so recall on
-    them measures their text rather than the digits around it. Numbers are kept
-    (content); no stopword removal (we measure true coverage). Prediction and
-    reference go through the SAME tokenizer.
-    """
-    if not text:
-        return []
-    tokens: list[str] = []
-    for word in _word_text(text).split():
-        if _SCRIPTIO_CONTINUA_RE.search(word):
-            tokens.extend(_CONTINUA_PIECE_RE.findall(word))
-        else:
-            tokens.append(word)
-    return tokens
+# Re-exported from validation_metrics for backwards compatibility.
+__all__ = [
+    "BODY_SECTION_TYPES",
+    "SCORED_TYPES",
+    "_SCRIPTIO_CONTINUA_RE",
+    "_word_text",
+    "aggregate_by_type",
+    "build_drop_report_rows",
+    "score_section",
+    "section_present",
+    "shingle_recall",
+    "tokenize",
+    "unigram_precision",
+    "unigram_recall",
+]
 
 
 def unigram_recall(pred_tokens: list[str], ref_tokens: list[str]) -> float | None:
@@ -214,12 +170,24 @@ _AGG_METRICS = (
 )
 
 
+def _percentile(sorted_vals: list[float], q: float) -> float:
+    """Linear-interpolated percentile on a non-empty sorted list (matches pandas)."""
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
 def aggregate_by_type(per_paper: list[dict]) -> dict[str, dict]:
     """Aggregate per-(paper, type) score rows into per-type summaries.
 
-    Returns {section_type: {metric: {mean, median, n}, presence_rate,
-    n_present_eval, n_papers}}. None values are excluded per metric (never
-    averaged as 0)."""
+    Returns ``{section_type: {metric: {mean, p10, median, min, max, n},
+    micro_unigram_recall, presence_rate, n_present, n_present_eval, n_papers}}``.
+    None values are excluded per metric (never averaged as 0).
+    """
     by_type: dict[str, list[dict]] = {}
     for row in per_paper:
         by_type.setdefault(row["section_type"], []).append(row)
@@ -228,18 +196,32 @@ def aggregate_by_type(per_paper: list[dict]) -> dict[str, dict]:
     for stype, rows in by_type.items():
         summary: dict = {}
         for metric in _AGG_METRICS:
-            vals = [r[metric] for r in rows if r.get(metric) is not None]
+            vals = sorted(r[metric] for r in rows if r.get(metric) is not None)
             summary[metric] = {
                 "mean": round(statistics.fmean(vals), 4) if vals else None,
+                "p10": round(_percentile(vals, 0.10), 4) if vals else None,
                 "median": round(statistics.median(vals), 4) if vals else None,
+                "min": round(vals[0], 4) if vals else None,
+                "max": round(vals[-1], 4) if vals else None,
                 "n": len(vals),
             }
-        present_vals = [r["present"] for r in rows if r.get("present") is not None]
-        summary["presence_rate"] = (
-            round(sum(1 for p in present_vals if p) / len(present_vals), 4)
-            if present_vals
-            else None
+        # Token-weighted micro unigram recall (longer sections weigh proportionally)
+        total_ref_tokens = sum(
+            int(r.get("ref_tokens", 0)) for r in rows if r.get("unigram_recall") is not None
         )
+        if total_ref_tokens > 0:
+            covered_tokens = sum(
+                float(r["unigram_recall"]) * int(r.get("ref_tokens", 0))
+                for r in rows
+                if r.get("unigram_recall") is not None
+            )
+            summary["micro_unigram_recall"] = round(covered_tokens / total_ref_tokens, 4)
+        else:
+            summary["micro_unigram_recall"] = None
+        present_vals = [r["present"] for r in rows if r.get("present") is not None]
+        n_present = sum(1 for p in present_vals if p)
+        summary["presence_rate"] = round(n_present / len(present_vals), 4) if present_vals else None
+        summary["n_present"] = n_present
         summary["n_present_eval"] = len(present_vals)
         summary["n_papers"] = len(rows)
         out[stype] = summary

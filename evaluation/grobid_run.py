@@ -41,6 +41,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import sys
 import threading
 import time
@@ -165,7 +166,8 @@ def _send(
         record["wall_seconds"] = round(time.monotonic() - sent, 3)
         if not retry or attempt == attempts:
             return
-        sleep(min(60.0, 2.0**attempt))
+        base_delay = min(60.0, 2.0**attempt)
+        sleep(base_delay * random.uniform(0.5, 1.0))  # noqa: S311 — backoff jitter
 
 
 def process(
@@ -247,8 +249,19 @@ def run(
     records: dict[str, dict[str, Any]] = {}
     for job in jobs:
         done = (previous or {}).get(job.paper_id)
-        if done and done.get("status") == "ok" and (out / str(done.get("tei"))).is_file():
-            records[job.paper_id] = done
+        if not (done and done.get("status") == "ok" and (out / str(done.get("tei"))).is_file()):
+            continue
+        recorded_sha = done.get("sha256")
+        if recorded_sha and job.pdf is not None and job.pdf.is_file():
+            try:
+                current_sha = hashlib.sha256(job.pdf.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            if current_sha != recorded_sha:
+                # PDF content changed since the prior run — re-process it rather
+                # than silently reusing a stale TEI under the same paper_id.
+                continue
+        records[job.paper_id] = done
     manifest = {
         **header,
         "ids": sorted(job.paper_id for job in jobs),

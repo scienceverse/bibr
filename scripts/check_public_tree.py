@@ -17,10 +17,14 @@ PRIVATE_PREFIXES = ("benchmarks/", "data/", "docs/reports/", "docs/superpowers/"
 PUBLIC_EVALUATION_FILES = frozenset(
     {
         "evaluation/__init__.py",
+        "evaluation/aspect_metrics.py",
+        "evaluation/compare_runs.py",
         "evaluation/evaluate.py",
         "evaluation/grobid_run.py",
         "evaluation/grobid_tei.py",
         "evaluation/section_metrics.py",
+        "evaluation/stats.py",
+        "evaluation/table_metrics.py",
         "evaluation/validation_metrics.py",
         "evaluation/README.md",
     }

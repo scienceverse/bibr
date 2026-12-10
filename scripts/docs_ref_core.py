@@ -14,6 +14,7 @@ from types import UnionType
 from pydantic import BaseModel
 
 from bibr.config_introspect import SettingDoc, iter_setting_docs
+from bibr.maturity import FeatureMaturity
 
 _SECTION_TITLES = {
     "": "Top-level",
@@ -72,6 +73,10 @@ def _settings_table(docs: list[SettingDoc]) -> str:
     lines = ["| Variable | Type | Default | Description |", "|---|---|---|---|"]
     for d in docs:
         desc = _md_escape(d.description)
+        if d.maturity is FeatureMaturity.EXPERIMENTAL and not desc.lower().startswith(
+            ("experimental", "**[experimental]")
+        ):
+            desc = f"**[Experimental]** {desc}"
         if d.aliases:
             desc += f" (aliases: {', '.join(f'`{a}`' for a in d.aliases)})"
         # Type cell is a code span (backtick-wrapped): pipes inside a code
@@ -115,7 +120,7 @@ def _settings_section_order(sections: list[str]) -> list[str]:
 
 
 def render_settings_md() -> str:
-    docs = iter_setting_docs()
+    docs = iter_setting_docs(include_internal=False)
     by_section: dict[str, list[SettingDoc]] = {}
     for d in docs:
         by_section.setdefault(d.section, []).append(d)
@@ -128,7 +133,8 @@ def render_settings_md() -> str:
         "chain (use `:` between paths on Unix, `;` on Windows, or an empty value "
         "to disable dotenv loading). Per-run options can override these defaults. "
         "Sections are namespaced by prefix; there is no global `BIBR_` prefix. "
-        "The tables below show shipped defaults, not the build machine's settings. "
+        "The tables below show shipped defaults, not the build machine's settings, "
+        "and omit internal or unimplemented research flags. "
         "Use `bibr config show --sources` to see the live "
         "values and where each one comes from, and `bibr config path` to locate "
         "your `.env` file. See the [configuration guide](../guides/configuration.md) "

@@ -1,0 +1,207 @@
+"""Unit tests for evaluation.table_metrics and evaluation.aspect_metrics."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from evaluation.aspect_metrics import (
+    canonicalize_formula,
+    normalize_url,
+    score_affiliations,
+    score_equations,
+    score_statements,
+    score_urls,
+    score_xrefs,
+)
+from evaluation.table_metrics import (
+    evaluate_table_exports,
+    grits_score,
+    has_latex_residue,
+    is_numeric_cell,
+    parse_table,
+    score_paper_tables,
+    score_table_pair,
+    teds_score,
+)
+
+
+class TestTableMetrics:
+    HTML_GOLD = (
+        "<table><thead><tr><th>Group</th><th>Mean</th><th>p-value</th></tr></thead>"
+        "<tbody><tr><td>Control</td><td>12.4</td><td>0.03</td></tr>"
+        "<tr><td>Treated</td><td>18.1</td><td>0.001</td></tr></tbody></table>"
+    )
+
+    def test_exact_match_scores_1_on_simple_and_advanced(self):
+        res = score_table_pair(self.HTML_GOLD, self.HTML_GOLD)
+        assert res["exact_row_count_acc"] == 1.0
+        assert res["exact_col_count_acc"] == 1.0
+        assert res["exact_shape_acc"] == 1.0
+        assert res["header_rows_exact_acc"] == 1.0
+        assert res["cell_text_f1"] == 1.0
+        assert res["numeric_cell_f1"] == 1.0
+        assert res["latex_residue_rate"] == 0.0
+        assert res["teds"] == 1.0
+        assert res["teds_struct"] == 1.0
+        assert res["grits_top"] == 1.0
+        assert res["grits_con"] == 1.0
+
+    def test_structure_preserved_but_ocr_typo_separates_teds_and_teds_struct(self):
+        pred = self.HTML_GOLD.replace("12.4", "12.9").replace("Treated", "Trated")
+        res = score_table_pair(pred, self.HTML_GOLD)
+        assert res["teds_struct"] == 1.0
+        assert res["grits_top"] == 1.0
+        assert 0.5 < res["teds"] < 1.0
+        assert 0.5 < res["grits_con"] < 1.0
+        assert res["numeric_cell_f1"] == pytest.approx(0.75)
+
+    def test_colspan_rowspan_and_contents_fallback(self):
+        html_span = (
+            "<table><tr><th colspan='2'>Metrics</th></tr><tr><td>A</td><td>1.0</td></tr></table>"
+        )
+        t_span = parse_table(html_span)
+        assert (t_span.n_rows, t_span.n_cols) == (2, 2)
+        assert t_span.grid[0][0].colspan == 2
+        assert teds_score(t_span, t_span) == 1.0
+        assert grits_score(t_span, t_span, mode="topology") == 1.0
+
+        # Contents-array fallback when html is absent
+        dict_table = {
+            "header_rows": 1,
+            "contents": [
+                ["Group", "Mean", "p-value"],
+                ["Control", "12.4", "0.03"],
+                ["Treated", "18.1", "0.001"],
+            ],
+        }
+        res = score_table_pair(dict_table, self.HTML_GOLD)
+        assert res["exact_shape_acc"] == 1.0
+        assert res["header_rows_exact_acc"] == 1.0
+        assert res["teds"] == 1.0
+
+    def test_latex_residue_and_numeric_detection(self):
+        assert is_numeric_cell("12.4 ± 0.5")
+        assert is_numeric_cell("< 0.001*")
+        assert not is_numeric_cell("Control group")
+        assert has_latex_residue(r"\textbf{12.4}")
+        assert has_latex_residue(r"$p < 0.05$")
+        assert not has_latex_residue("p < 0.05")
+
+        bad_pred = {
+            "header_rows": 1,
+            "contents": [[r"\textbf{Group}", "Mean"], ["A", r"$12.4$"]],
+        }
+        res = score_table_pair(bad_pred, bad_pred)
+        assert res["latex_residue_rate"] == pytest.approx(0.5)
+
+    def test_paper_and_directory_table_evaluation(self, tmp_path):
+        paper_res = score_paper_tables([self.HTML_GOLD], [self.HTML_GOLD])
+        assert paper_res["tables_found_f1"] == 1.0
+        assert paper_res["teds"] == 1.0
+
+        pred_dir = tmp_path / "pred"
+        gold_dir = tmp_path / "gold"
+        pred_dir.mkdir()
+        gold_dir.mkdir()
+        (pred_dir / "p1.json").write_text(json.dumps({"table": [{"html": self.HTML_GOLD}]}))
+        (gold_dir / "p1.json").write_text(json.dumps({"table": [{"html": self.HTML_GOLD}]}))
+        report = evaluate_table_exports(pred_dir, gold_dir)
+        assert report["simple_summary"]["tables_found_f1"] == 1.0
+        assert report["metrics"]["teds"]["mean"] == 1.0
+
+
+class TestAspectMetrics:
+    def test_urls_exact_norm_and_truncation(self):
+        assert (
+            normalize_url("http://www.Example.org/repo/data/.") == "https://example.org/repo/data"
+        )
+        res = score_urls(
+            ["http://www.github.com/org/repo", "https://osf.io/abc"],
+            ["https://github.com/org/repo", "https://osf.io/abcdef"],
+            pred_table_urls=["https://zenodo.org/record/1"],
+            gold_table_urls=["https://zenodo.org/record/1"],
+        )
+        assert res["url_exact_f1"] == 0.0
+        assert res["url_norm_f1"] == 0.5
+        assert res["url_truncated_count"] == 1
+        assert res["url_truncated_rate"] == 0.5
+        assert res["url_table_f1"] == 1.0
+
+    def test_xrefs_span_and_target_accuracy(self):
+        gold = [
+            {"target_type": "bib", "text_id": 1, "start": 10, "end": 22, "target_id": 3},
+            {"target_type": "bib", "text_id": 1, "start": 40, "end": 52, "target_id": 7},
+            {"target_type": "figure", "text_id": 2, "start": 0, "end": 8, "target_id": 1},
+        ]
+        pred = [
+            {"target_type": "bib", "text_id": 1, "start": 10, "end": 22, "target_id": 3},
+            {"target_type": "bib", "text_id": 1, "start": 41, "end": 52, "target_id": None},
+            {"target_type": "figure", "text_id": 2, "start": 0, "end": 8, "target_id": 1},
+        ]
+        res = score_xrefs(pred, gold)
+        assert res["xref_span_f1"] == 1.0
+        assert res["xref_target_acc"] == 0.5
+        assert res["xref_unlinked_rate"] == 0.5
+        assert res["xref_figure_f1"] == 1.0
+
+    def test_statements_presence_and_overrun(self):
+        gold = [{"coi": "No conflicts of interest.", "funding": "Funded by NIH grant R01."}]
+        pred = [
+            {
+                "coi": "No conflicts of interest. Extra leaked paragraph from appendix here.",
+                "funding": "",
+            }
+        ]
+        res = score_statements(pred, gold, statement_types=("coi", "funding"))
+        assert res["presence_precision"] == 1.0
+        assert res["presence_recall"] == 0.5
+        assert res["by_type"]["coi"]["overrun_rate"] > 0.4
+
+    def test_equations_and_stat_triples(self):
+        assert canonicalize_formula(r"$$E = m \, c^2$$") == "E=mc^2"
+        gold = [
+            {"latex": r"E = mc^2"},
+            {"test": "t", "df": 42, "statistic": 2.45, "p_value": 0.018},
+        ]
+        pred = [
+            {"latex": r"$E = m\, c^2$"},
+            {"test": "t", "df": "42", "statistic": "2.450", "p_value": "0.018"},
+        ]
+        res = score_equations(pred, gold)
+        assert res["eq_count_exact"] == 1.0
+        assert res["stat_triple_exact_f1"] == 1.0
+        assert res["formula_norm_match"] == 1.0
+        assert res["formula_ned"] == 1.0
+
+    def test_affiliations_linkage_fragmentation_and_bleed(self):
+        gold_affs = [
+            {
+                "text": "MIT, Cambridge, MA, USA",
+                "country": "USA",
+                "ror_id": "https://ror.org/042nb2s44",
+                "author_ids": [1],
+            }
+        ]
+        pred_affs = [
+            {
+                "text": "MIT, Cambridge, MA, USA",
+                "country": "USA",
+                "ror_id": "https://ror.org/042nb2s44",
+                "author_ids": [1],
+            },
+            {
+                "text": "leaked@mit.edu",
+                "country": "",
+                "ror_id": "",
+                "author_ids": [1],
+            },
+        ]
+        authors = [{"author_id": 1, "family": "Lovelace"}]
+        res = score_affiliations(pred_affs, gold_affs, pred_authors=authors, gold_authors=authors)
+        assert res["fragmentation_ratio"] == 2.0
+        assert res["bleed_rate"] == 0.5
+        assert res["country_f1"] == 1.0
+        assert res["ror_exact_f1"] == 1.0
+        assert res["author_affil_pair_f1"] == pytest.approx(2 / 3, abs=1e-3)

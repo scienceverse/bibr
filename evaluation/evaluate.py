@@ -9,13 +9,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import subprocess
+from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
-import pyarrow.parquet as pq
 
 from bibr.batch.runner import RUN_INFO_FILENAME
 from bibr.validation import payload_validation
@@ -28,9 +30,13 @@ from evaluation.section_metrics import (
     tokenize,
     unigram_recall,
 )
+from evaluation.stats import cluster_bootstrap_ci
 from evaluation.validation_metrics import (
     FLOORS,
     ReferenceMatchResult,
+    _normalize_name,
+    _normalize_nfkc_text,
+    _strip_punctuation,
     abstract_ned,
     abstract_rouge_l,
     authors_exact_f1,
@@ -44,7 +50,9 @@ from evaluation.validation_metrics import (
     pass_rate,
     ref_field_scores,
     ref_matching_f1,
+    references_count_exact,
     references_count_ratio,
+    title_exact_norm,
     title_soft_match,
 )
 
@@ -64,10 +72,21 @@ logger = logging.getLogger(__name__)
 # v7: reference matching reads the first author's name words instead of the first
 #     word of the printed author string, and matches on year, volume and first
 #     page, so a reference list printed without titles is matched.
+# v8: NFKC + diacritic-normalized title/abstract metrics and Unicode/CJK ROUGE-L;
+#     strict authors_fullname_f1 token-coverage guard (no truncated/glued names);
+#     canonical DOI normalization aligned with bibr.utils.text; deterministic
+#     tie-breaking + whole-word unstructured matching in match_references;
+#     precision-guarded ref_author_acc, case-insensitive ref_volume_acc,
+#     abbreviated end-page ref_pages_acc, plus ref_doi_precision/ref_author_f1/
+#     ref_author_recall; normalized symmetric affiliation_sim with (family, given)
+#     pairing, normalized ORCID/corresponding checks, author-attributed email/ORCID
+#     F1; filename-first 1-to-1 gold join; unsectioned text in layout_recall and
+#     appendix in BODY_SECTION_TYPES; simple explanatory summary companions and
+#     full gold/prediction provenance.
 # Reading schema 11 and 12 exports changed no definition. There is no v6 here:
 # the 0.5.0 changelog's metrics_version=6 was a counter shared with scorers that
 # are not in this repository, and the number is skipped to keep the two apart.
-METRICS_VERSION = 7
+METRICS_VERSION = 8
 
 # Suffix for the shadow columns holding a metric's value *before* an abstention
 # suppressed it (see _apply_abstentions). Never emitted in ``per_paper`` — they
@@ -190,6 +209,128 @@ def predictions_tree_sha256(json_dir: Path, ids: set[str] | None = None) -> str:
     return digest.hexdigest()
 
 
+def gold_tree_sha256(gold_dirs: Iterable[Path], *, pattern: str = "*.json") -> str | None:
+    """Stable digest over gold files across ``gold_dirs``, or None if none exist."""
+    entries: list[tuple[str, Path]] = []
+    for raw_dir in gold_dirs:
+        gold_dir = Path(raw_dir)
+        if not gold_dir.is_dir():
+            continue
+        for path in sorted(gold_dir.glob(pattern)):
+            if path.name.startswith("_"):
+                continue
+            entries.append((f"{gold_dir.name}/{path.name}", path))
+    if not entries:
+        return None
+    entries.sort(key=lambda item: item[0])
+    digest = hashlib.sha256()
+    for key, path in entries:
+        try:
+            content = path.read_bytes()
+        except OSError:
+            return None
+        digest.update(key.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(content).hexdigest().encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def expected_ids_sha256(expected_ids: Iterable[str] | None) -> str | None:
+    """Stable digest over a sorted cohort ID list."""
+    if expected_ids is None:
+        return None
+    normalized = sorted({str(item) for item in expected_ids})
+    digest = hashlib.sha256()
+    for item in normalized:
+        digest.update(item.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def summarize_prediction_provenance(json_dir: Path, ids: set[str] | None = None) -> dict[str, Any]:
+    """Aggregate runtime/producer/warning provenance from scored prediction exports.
+
+    Flags ``mixed_run: True`` when predictions in one directory come from more
+    than one producer, build SHA, or pipeline mode — preventing accidental
+    apples-to-oranges comparisons across mixed directories.
+    """
+    producers: Counter[str] = Counter()
+    modes: Counter[str] = Counter()
+    ocr_backends: Counter[str] = Counter()
+    llm_models: Counter[str] = Counter()
+    warnings_by_code: Counter[str] = Counter()
+    validation_issues: Counter[str] = Counter()
+    field_states: dict[str, Counter[str]] = {}
+    papers_with_val_warnings = 0
+    papers_read = 0
+
+    for path in _scored_prediction_paths(json_dir, ids):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        papers_read += 1
+        ext = data.get("extraction") or {}
+        if isinstance(ext, dict):
+            producer = ext.get("producer")
+            if isinstance(producer, dict):
+                name = producer.get("name") or "unknown"
+                ver = producer.get("version") or ""
+                sha = producer.get("commit") or producer.get("build_sha") or ""
+                producers[f"{name}:{ver}:{sha}".rstrip(":")] += 1
+            elif isinstance(producer, str) and producer:
+                producers[producer] += 1
+
+            settings_blk = ext.get("settings") or {}
+            if isinstance(settings_blk, dict):
+                if settings_blk.get("mode"):
+                    modes[str(settings_blk["mode"])] += 1
+                if settings_blk.get("ocr_backend"):
+                    ocr_backends[str(settings_blk["ocr_backend"])] += 1
+                if settings_blk.get("llm_model"):
+                    llm_models[str(settings_blk["llm_model"])] += 1
+
+            for warning in ext.get("warnings") or []:
+                if isinstance(warning, dict) and warning.get("code"):
+                    warnings_by_code[str(warning["code"])] += 1
+
+            fields_blk = ext.get("fields") or {}
+            if isinstance(fields_blk, dict):
+                for fname, state in fields_blk.items():
+                    if isinstance(state, str):
+                        field_states.setdefault(str(fname), Counter())[state] += 1
+                    elif isinstance(state, dict) and state.get("status"):
+                        field_states.setdefault(str(fname), Counter())[str(state["status"])] += 1
+
+        val = payload_validation(data) or {}
+        issues = val.get("issues") or []
+        if issues:
+            papers_with_val_warnings += 1
+        for issue in issues:
+            if isinstance(issue, dict) and issue.get("code"):
+                validation_issues[str(issue["code"])] += 1
+
+    mixed_run = len(producers) > 1 or len(modes) > 1
+    return {
+        "papers_inspected": papers_read,
+        "producers": dict(producers),
+        "modes": dict(modes),
+        "ocr_backends": dict(ocr_backends),
+        "llm_models": dict(llm_models),
+        "mixed_run": mixed_run,
+        "warnings_by_code": dict(warnings_by_code),
+        "validation_issues_by_code": dict(validation_issues),
+        "papers_with_val_warnings": papers_with_val_warnings,
+        "val_warning_rate": (
+            round(papers_with_val_warnings / papers_read, 4) if papers_read else None
+        ),
+        "field_states": {k: dict(v) for k, v in sorted(field_states.items())},
+    }
+
+
 def load_expected_ids(spec: str, registry_path: Path | None = None) -> set[str]:
     """Resolve ``--expected-ids`` to the set of paper ids the run should cover.
 
@@ -230,67 +371,18 @@ def load_expected_ids(spec: str, registry_path: Path | None = None) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-def load_ground_truth_crossref(
-    parquet_path: Path,
-    crossref_json_path: Path,
-) -> pd.DataFrame:
-    """Legacy Crossref ground truth: merges parquet + Crossref API JSON.
-
-    Returns DataFrame with columns:
-        doi, file_name, title, authors (list[dict] with family/given),
-        abstract, reference_count (int), references (list[dict]).
-
-    Prefer ``load_ground_truth_gold`` for new evaluations — gold has better
-    abstract coverage, structured authors per reference, and matches the
-    bibr v10 schema 1:1 so per-field metrics are apples-to-apples.
-    """
-    # Load parquet
-    table = pq.read_table(parquet_path)
-    df = table.to_pandas()
-
-    # Normalize authors from crossref_authors column
-    df["authors"] = df["crossref_authors"].apply(_normalize_authors)
-
-    # Load Crossref JSON for reference counts
-    with open(crossref_json_path) as f:
-        crossref_data = json.load(f)
-
-    df["reference_count"] = df["doi"].apply(
-        lambda doi: len(crossref_data.get(doi, {}).get("reference", []))
-    )
-
-    # Extract individual reference records for ref-matching metrics
-    df["references"] = df["doi"].apply(lambda doi: crossref_data.get(doi, {}).get("reference", []))
-
-    # Clean abstract (may contain JATS XML tags)
-    df["abstract"] = df["abstract"].apply(_clean_abstract)
-
-    return df[
-        [
-            "doi",
-            "file_name",
-            "title",
-            "authors",
-            "abstract",
-            "reference_count",
-            "references",
-        ]
-    ]
-
-
 def load_ground_truth_gold(
     gold_dirs: list[Path] | tuple[Path, ...],
 ) -> pd.DataFrame:
-    """Load independently prepared gold in bibr v10 JSON format.
+    """Load independently prepared gold in bibr JSON format.
 
     Each ``gold_dir`` holds one paper per ``*.json`` file (with optional
     ``_manifest.json`` summaries that are skipped). Each JSON is treated as
     the source of truth for that paper; callers must prepare it independently
     of the predictions being scored.
 
-    Returns a DataFrame with the same column shape as
-    ``load_ground_truth_crossref`` (doi, file_name, title, authors,
-    abstract, reference_count, references), plus ``keywords``.
+    Returns a DataFrame with columns: doi, doi_printed, file_name, title,
+    authors, keywords, abstract, reference_count, references.
     """
     gold_dirs = [Path(d) for d in gold_dirs]
     existing = [d for d in gold_dirs if d.exists()]
@@ -367,17 +459,6 @@ def _author_affiliation(data: dict, author: dict) -> str:
     )
 
 
-def _normalize_authors(authors_raw) -> list[dict]:
-    """Normalize crossref_authors into list of {family, given} dicts."""
-    if authors_raw is None:
-        return []
-    result = []
-    for a in authors_raw:
-        if isinstance(a, dict):
-            result.append({"family": a.get("family", ""), "given": a.get("given", "")})
-    return result
-
-
 def _abstract_from_sections(data: dict) -> str:
     """Join the text rows of every ABSTRACT-typed section, in export order.
 
@@ -397,15 +478,6 @@ def _abstract_from_sections(data: dict) -> str:
     )
 
 
-def _clean_abstract(text: str | None) -> str:
-    """Strip JATS XML tags from abstract text."""
-    if not text:
-        return ""
-    import re
-
-    return re.sub(r"<[^>]+>", "", text).strip()
-
-
 # ---------------------------------------------------------------------------
 # Paper field extraction
 # ---------------------------------------------------------------------------
@@ -418,18 +490,19 @@ def extract_comparable(paper) -> dict:
         paper: A bibr.paper.Paper instance.
 
     Returns:
-        Dict with keys: title, doi, authors (full dicts with family, given,
-        affiliation, email, orcid, corresponding), keywords, abstract,
-        reference_count, references.
+        Dict matching ``extract_comparable_from_json`` shape: title, doi,
+        authors, keywords, abstract, reference_count, references, file_name,
+        abstained.
     """
     from bibr.paper_contents import CanonicalSection
 
     metadata = paper.metadata
     contents = paper.contents
 
-    # Extract abstract text from ABSTRACT sections
-    abstract = ""
-    if contents:
+    # Prefer metadata.abstract (same contract consumers read in JSON exports),
+    # falling back to ABSTRACT sections only if unset on an in-memory Paper.
+    abstract = (getattr(metadata, "abstract", None) or "") if metadata else ""
+    if not abstract and contents:
         abstract_section_ids = {
             s.section_id for s in contents.sections if s.section_type == CanonicalSection.ABSTRACT
         }
@@ -439,40 +512,62 @@ def extract_comparable(paper) -> dict:
             ]
             abstract = " ".join(abstract_sents)
 
-    # Extract individual reference details for ref-matching. Raw extraction
-    # (r.doi) and enriched (r.match[...].doi) are kept side-by-side so the
-    # evaluator can report both `ref_doi_recall` and `ref_doi_recall_enriched`.
     refs = []
-    refs_enriched = []
     if metadata:
         for r in metadata.references:
-            ref_dict: dict = {}
-            if hasattr(r, "title") and r.title:
+            ref_dict: dict[str, Any] = {}
+            if getattr(r, "title", None):
                 ref_dict["title"] = r.title
-            if hasattr(r, "doi") and r.doi:
+            if getattr(r, "doi", None):
                 ref_dict["doi"] = r.doi
-            if hasattr(r, "authors") and r.authors:
-                ref_dict["author"] = r.authors if isinstance(r.authors, str) else ""
-            if hasattr(r, "year") and r.year:
+            raw_authors = getattr(r, "authors", None)
+            if isinstance(raw_authors, str) and raw_authors:
+                ref_dict["author"] = raw_authors
+                ref_dict["authors"] = raw_authors
+            elif isinstance(raw_authors, list) and raw_authors:
+                first = raw_authors[0]
+                ref_dict["author"] = (
+                    first.get("family", "")
+                    if isinstance(first, dict)
+                    else getattr(first, "family", str(first))
+                )
+                ref_dict["authors_list"] = [
+                    a.get("family", "") if isinstance(a, dict) else getattr(a, "family", str(a))
+                    for a in raw_authors
+                ]
+            if getattr(r, "year", None):
                 ref_dict["year"] = str(r.year)
+            if getattr(r, "container", None):
+                ref_dict["container"] = r.container
+            if getattr(r, "volume", None):
+                ref_dict["volume"] = str(r.volume)
+            if getattr(r, "first_page", None):
+                ref_dict["first_page"] = str(r.first_page)
+            if getattr(r, "last_page", None):
+                ref_dict["last_page"] = str(r.last_page)
             refs.append(ref_dict)
 
-            enriched = dict(ref_dict)
-            if not enriched.get("doi") and hasattr(r, "match") and r.match:
-                for source in ("crossref", "openalex", "openlibrary"):
-                    sm = r.match.get(source) if isinstance(r.match, dict) else None
-                    if sm and getattr(sm, "doi", None):
-                        enriched["doi"] = sm.doi
-                        break
-            refs_enriched.append(enriched)
+    file_name = (
+        getattr(paper, "file_name", None)
+        or getattr(metadata, "file_name", None)
+        or getattr(paper, "paper_id", None)
+        or ""
+    )
+    validation_obj = getattr(paper, "validation", None)
+    issues = getattr(validation_obj, "issues", None) or []
+    abstained = any(
+        getattr(issue, "blocking", False)
+        and getattr(issue, "code", None) in FRONT_MATTER_ABSTENTION_CODES
+        for issue in issues
+    )
 
     return {
         "title": metadata.title if metadata else "",
         "doi": metadata.doi if metadata else "",
         "authors": [
             {
-                "family": a.family,
-                "given": a.given,
+                "family": a.family or getattr(a, "literal", None) or "",
+                "given": a.given or "",
                 "affiliation": a.affiliation or "",
                 "email": a.email or "",
                 "orcid": a.orcid or "",
@@ -484,8 +579,18 @@ def extract_comparable(paper) -> dict:
         "abstract": abstract,
         "reference_count": len(metadata.references) if metadata else 0,
         "references": refs,
-        "references_enriched": refs_enriched,
+        "file_name": file_name,
+        "abstained": abstained,
     }
+
+
+def extract_all_text_from_json(data: dict) -> str:
+    """Concatenate EVERY non-empty row in ``text[]``, including unsectioned text.
+
+    Used by ``layout_recall`` so text bibr emitted without a ``section_id``
+    is still credited to layout recovery rather than silently dropped.
+    """
+    return "\n".join(txt for t in data.get("text", []) if (txt := t.get("text") or ""))
 
 
 def extract_sections_from_json(data: dict) -> dict[str, str]:
@@ -538,19 +643,9 @@ def extract_comparable_from_json(data: dict, *, is_gold: bool = False) -> dict:
     else:
         abstract = info.get("abstract") or ""
 
-    # Build enriched-DOI lookup from bib_match (v10.0) and nested match dict (v9.0)
-    enriched_doi_by_bib_id: dict = {}
-    for bm in data.get("bib_match", []):
-        if bm.get("bib_id") is not None and bm.get("doi"):
-            enriched_doi_by_bib_id.setdefault(bm["bib_id"], bm["doi"])
-
-    # Extract individual reference details. Build two parallel lists:
-    #   refs           — raw bibr extraction (bib.doi only)
-    #   refs_enriched  — same, but with bib_match/match fallback for DOI
-    # This lets us report `ref_doi_recall` (extraction quality) alongside
-    # `ref_doi_recall_enriched` (consumer-facing, bibr + Crossref).
+    # Extract individual reference details (raw extraction only; enrichment
+    # is never extraction ground truth).
     refs = []
-    refs_enriched = []
     for bib in data.get("bib", []):
         ref_dict: dict = {}
         if bib.get("title"):
@@ -586,21 +681,6 @@ def extract_comparable_from_json(data: dict, *, is_gold: bool = False) -> dict:
             ref_dict["unstructured"] = str(bib["unstructured"])
         refs.append(ref_dict)
 
-        # Enriched variant: same dict, but fill in DOI from bib_match if missing
-        enriched = dict(ref_dict)
-        if not enriched.get("doi"):
-            enr = enriched_doi_by_bib_id.get(bib.get("bib_id"))
-            if not enr:
-                match = bib.get("match") or {}
-                for source in ("crossref", "openalex", "openlibrary"):
-                    sm = match.get(source)
-                    if isinstance(sm, dict) and sm.get("doi"):
-                        enr = sm["doi"]
-                        break
-            if enr:
-                enriched["doi"] = enr
-        refs_enriched.append(enriched)
-
     return {
         "title": info.get("title", ""),
         "doi": info.get("doi", ""),
@@ -620,9 +700,8 @@ def extract_comparable_from_json(data: dict, *, is_gold: bool = False) -> dict:
         "abstract": abstract,
         "reference_count": len(data.get("bib", [])),
         "references": refs,
-        "references_enriched": refs_enriched,
-        # PDF basename — used as fallback match key when extraction's DOI is
-        # hallucinated. paper_id is the DOI in v10 schema, so prefer info.file_name.
+        # PDF basename — primary match key so a hallucinated DOI cannot join a
+        # prediction onto another paper's gold record.
         "file_name": (data.get("source") or {}).get("file_name")
         or info.get("file_name")
         or data.get("paper_id", ""),
@@ -649,6 +728,7 @@ FRONT_MATTER_ABSTENTION_CODES = frozenset({"VAL_METADATA_MULTI_ITEM"})
 # (references are extracted independently of front matter).
 ABSTENTION_SUPPRESSED_COLS = [
     "title_soft",
+    "title_exact_norm",
     "abstract_rouge_l",
     "abstract_ned",
     "authors_fullname_f1",
@@ -657,8 +737,11 @@ ABSTENTION_SUPPRESSED_COLS = [
     "first_author",
     "keywords_f1",
     "affiliation_sim",
+    "affiliation_exact_rate",
     "email_f1",
+    "email_attributed_f1",
     "orcid_f1",
+    "orcid_attributed_f1",
     "corresponding_acc",
 ]
 
@@ -700,22 +783,18 @@ def load_section_gold(section_gold_dirs: list[Path]) -> dict[str, dict]:
     return out
 
 
-def score_paper_sections(pred_sections: dict[str, str], artifact: dict) -> list[dict]:
+def score_paper_sections(
+    pred_sections: dict[str, str],
+    artifact: dict,
+    *,
+    all_pred_text: str | None = None,
+) -> list[dict]:
     """Score one paper: a row per SCORED_TYPE present (and anchored) in the
     artifact, plus a type-agnostic '_total_body' row (the layout-drop alarm).
 
-    Caveats for interpreting the output:
-    - Per-type recall (intro/method/results/discussion/abstract) is DIAGNOSTIC: a
-      low per-type value can mean text was MISFILED to another type, not lost. The
-      `_total_body` row is the layout-drop alarm.
-    - `_total_body` is type-agnostic only WITHIN BODY_SECTION_TYPES; prediction text
-      bibr misclassified to a non-body type (unknown/title/references) is excluded
-      from the prediction total and reads as a drop — confirm a low `_total_body`
-      recall against the PDF before attributing it to the layout model.
-    - References whose gold header is not printed in the PDF (common for the intro
-      in psych journals) anchor as `unanchored`; their body is absorbed into the
-      preceding (abstract) slice, depressing per-type abstract/intro recall while
-      still being captured in `_total_body`.
+    Pass ``all_pred_text`` (from ``extract_all_text_from_json``) so
+    ``layout_recall`` credits every emitted text row, including unsectioned
+    rows. When omitted, ``layout_recall`` concatenates ``pred_sections.values()``.
     """
     paper_id = artifact["paper_id"]
     ref_sections = artifact.get("sections", {})
@@ -738,10 +817,8 @@ def score_paper_sections(pred_sections: dict[str, str], artifact: dict) -> list[
         pred_total = "\n".join(v for st, v in pred_sections.items() if st in BODY_SECTION_TYPES)
         sc = score_section(pred_total, ref_total)
         # layout_recall ignores bibr's section labels: recall of the reference body
-        # against ALL of bibr's text. It isolates true layout-drop (text bibr never
-        # emitted) from misclassification (text bibr emitted under another type),
-        # which the body-only unigram_recall above cannot distinguish.
-        all_pred = "\n".join(pred_sections.values())
+        # against ALL of bibr's emitted text (including unsectioned rows).
+        all_pred = all_pred_text if all_pred_text is not None else "\n".join(pred_sections.values())
         layout_recall = unigram_recall(tokenize(all_pred), ref_total_tokens)
         rows.append(
             {
@@ -764,15 +841,15 @@ def evaluate_sections(
     """Join predictions (``<results_dir>/<paper_id>.json``) to section-gold
     artifacts by paper_id; return (per_type_summary, drop_rows, coverage)."""
     gold = load_section_gold(section_gold_dirs)
+    scoped_gold = {pid: art for pid, art in gold.items() if pid in ids} if ids is not None else gold
     per_paper_rows: list[dict] = []
     n_scored = 0
     missing_pred: list[str] = []
-    usable = sum(1 for a in gold.values() if a.get("text_layer_usable"))
-    unanchored = sum(len(a.get("unanchored", [])) for a in gold.values())
+    # Consistent default: text_layer_usable defaults to True when omitted.
+    usable = sum(1 for a in scoped_gold.values() if a.get("text_layer_usable", True))
+    unanchored = sum(len(a.get("unanchored", [])) for a in scoped_gold.values())
 
-    for paper_id, artifact in gold.items():
-        if ids is not None and paper_id not in ids:
-            continue
+    for paper_id, artifact in scoped_gold.items():
         if not artifact.get("text_layer_usable", True):
             continue
         pred_path = Path(results_dir) / f"{paper_id}.json"
@@ -786,13 +863,19 @@ def evaluate_sections(
             logger.warning("Failed to parse prediction %s: %s", pred_path, e)
             missing_pred.append(paper_id)
             continue
-        per_paper_rows.extend(score_paper_sections(extract_sections_from_json(data), artifact))
+        per_paper_rows.extend(
+            score_paper_sections(
+                extract_sections_from_json(data),
+                artifact,
+                all_pred_text=extract_all_text_from_json(data),
+            )
+        )
         n_scored += 1
 
     per_type = aggregate_by_type(per_paper_rows)
     drop_rows = build_drop_report_rows(per_paper_rows)
     coverage = {
-        "papers_with_artifact": len(gold),
+        "papers_with_artifact": len(scoped_gold),
         "usable_text_layer": usable,
         "scored": n_scored,
         "missing_prediction": missing_pred,
@@ -848,10 +931,17 @@ def print_section_summary(per_type: dict, coverage: dict) -> None:
 
 
 def save_section_results(
-    per_type: dict, drop_rows: list[dict], coverage: dict, output_path: Path
+    per_type: dict,
+    drop_rows: list[dict],
+    coverage: dict,
+    output_path: Path,
+    *,
+    predictions_dir: Path | None = None,
+    section_gold_dirs: Iterable[Path] | None = None,
+    ids: set[str] | None = None,
 ) -> None:
-    """Persist the section benchmark: per-type summary, full drop report,
-    coverage stats. JSON for regression tracking + programmatic inspection."""
+    """Persist the section benchmark with full provenance, per-type summary,
+    full drop report, and coverage stats."""
     notes = [
         "Per-type recall (intro/method/results/discussion/abstract) is DIAGNOSTIC: "
         "a low value can mean text was MISFILED to another type, not lost; "
@@ -864,8 +954,30 @@ def save_section_results(
         "and are excluded from per-type scoring; their body text is absorbed into the "
         "preceding slice and still captured in _total_body.",
     ]
+    gold_dir_list = [Path(d) for d in section_gold_dirs] if section_gold_dirs is not None else None
     output = {
         "metrics_version": METRICS_VERSION,
+        "generated_at": (
+            datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        ),
+        "bibr_commit": bibr_commit(),
+        "bibr_dirty": bibr_dirty(),
+        "eval_code_sha256": eval_code_sha256(),
+        "predictions_dir": str(predictions_dir) if predictions_dir is not None else None,
+        "predictions_tree_sha256": (
+            predictions_tree_sha256(predictions_dir, ids) if predictions_dir is not None else None
+        ),
+        "prediction_provenance": (
+            summarize_prediction_provenance(predictions_dir, ids)
+            if predictions_dir is not None
+            else None
+        ),
+        "section_gold_dirs": [str(d) for d in gold_dir_list] if gold_dir_list is not None else None,
+        "section_gold_tree_sha256": (
+            gold_tree_sha256(gold_dir_list, pattern="*.sectiongold.json")
+            if gold_dir_list is not None
+            else None
+        ),
         "per_type": per_type,
         "drop_report": drop_rows,
         "coverage": coverage,
@@ -902,7 +1014,7 @@ def keywords_f1(e_kws, g_kws) -> float | None:
 
 
 def email_f1(e_authors, g_authors) -> float | None:
-    """Set-F1 over lowercased author emails. Gold has none -> None."""
+    """Set-F1 over lowercased author emails (paper-level). Gold has none -> None."""
 
     def emails(authors):
         return {a.get("email", "").strip().lower() for a in authors if a.get("email", "").strip()}
@@ -910,12 +1022,48 @@ def email_f1(e_authors, g_authors) -> float | None:
     return _set_f1(emails(e_authors or []), emails(g_authors or []))
 
 
+def email_attributed_f1(e_authors, g_authors) -> float | None:
+    """Author-attributed Set-F1 over ``(normalized_family, email)`` pairs.
+
+    Catches email swaps between authors that paper-level ``email_f1`` ignores.
+    """
+
+    def pairs(authors):
+        return {
+            (_normalize_name(a.get("family") or ""), a.get("email", "").strip().lower())
+            for a in authors
+            if a.get("email", "").strip()
+        }
+
+    return _set_f1(pairs(e_authors or []), pairs(g_authors or []))
+
+
+_ORCID_PREFIXES = (
+    "https://www.orcid.org/",
+    "http://www.orcid.org/",
+    "https://orcid.org/",
+    "http://orcid.org/",
+    "www.orcid.org/",
+    "orcid.org/",
+    "orcid:",
+)
+
+
 def _normalize_orcid(orcid: str) -> str:
-    return orcid.strip().removeprefix("https://orcid.org/").removeprefix("http://orcid.org/")
+    cleaned = orcid.strip()
+    lower = cleaned.lower()
+    for prefix in _ORCID_PREFIXES:
+        if lower.startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+            break
+    cleaned = cleaned.rstrip("/")
+    if cleaned.endswith("x"):
+        cleaned = cleaned[:-1] + "X"
+    return cleaned
 
 
 def orcid_f1(e_authors, g_authors) -> float | None:
-    """Set-F1 over normalized author ORCIDs. Gold has none -> None."""
+    """Set-F1 over normalized author ORCIDs (paper-level). Gold has none -> None."""
 
     def orcids(authors):
         return {_normalize_orcid(a.get("orcid", "")) for a in authors if a.get("orcid", "").strip()}
@@ -923,15 +1071,28 @@ def orcid_f1(e_authors, g_authors) -> float | None:
     return _set_f1(orcids(e_authors or []), orcids(g_authors or []))
 
 
+def orcid_attributed_f1(e_authors, g_authors) -> float | None:
+    """Author-attributed Set-F1 over ``(normalized_family, normalized_orcid)`` pairs."""
+
+    def pairs(authors):
+        return {
+            (_normalize_name(a.get("family") or ""), _normalize_orcid(a.get("orcid", "")))
+            for a in authors
+            if a.get("orcid", "").strip()
+        }
+
+    return _set_f1(pairs(e_authors or []), pairs(g_authors or []))
+
+
 def corresponding_acc(e_authors, g_authors) -> float | None:
-    """1.0 iff the casefolded family names flagged corresponding match gold exactly.
+    """1.0 iff normalized family names flagged corresponding match gold exactly.
 
     Gold flags none -> None.
     """
 
     def flagged(authors):
         return {
-            (a.get("family") or "").casefold()
+            _normalize_name(a.get("family") or "")
             for a in authors
             if a.get("corresponding") and (a.get("family") or "").strip()
         }
@@ -942,42 +1103,95 @@ def corresponding_acc(e_authors, g_authors) -> float | None:
     return 1.0 if flagged(e_authors or []) == g_set else 0.0
 
 
-def affiliation_sim(e_authors, g_authors) -> float | None:
-    """Mean token_set_ratio/100 over authors paired greedily by casefolded family.
+def _given_compatible(e_given: str, g_given: str) -> bool:
+    """True when two normalized non-empty given names match or share a first initial."""
+    if e_given == g_given:
+        return True
+    e_toks = _strip_punctuation(e_given).split()
+    g_toks = _strip_punctuation(g_given).split()
+    if not e_toks or not g_toks:
+        return False
+    e0, g0 = e_toks[0], g_toks[0]
+    if e0 == g0:
+        return True
+    return (len(e0) == 1 and g0.startswith(e0)) or (len(g0) == 1 and e0.startswith(g0))
 
-    Pairs each gold author to the first unmatched extracted author with the same
-    casefolded family name (order-preserving). Averaged only over pairs where the
-    GOLD affiliation is non-empty. No gold affiliations anywhere -> None.
+
+def _pair_authors(e_authors: list[dict], g_authors: list[dict]) -> list[tuple[dict, dict | None]]:
+    """Pair each gold author to at most one extracted author.
+
+    Prefers a ``(family, given)`` match (with diacritic stripping and initial
+    tolerance) before falling back to the first unused same-family author,
+    preserving slot consumption even when gold has an empty affiliation.
     """
-    from rapidfuzz.fuzz import token_set_ratio
-
-    e_authors = e_authors or []
-    g_authors = g_authors or []
     used: set[int] = set()
-    sims: list[float] = []
+    paired: list[tuple[dict, dict | None]] = []
     for g in g_authors:
-        g_aff = (g.get("affiliation") or "").strip()
-        g_family = (g.get("family") or "").casefold()
-        match_idx = None
-        for i, e in enumerate(e_authors):
-            if i in used:
-                continue
-            if (e.get("family") or "").casefold() == g_family:
-                match_idx = i
-                break
-        e_aff = ""
+        g_family = _normalize_name(g.get("family") or "")
+        g_given = _normalize_name(g.get("given") or "")
+        match_idx: int | None = None
+        if g_given:
+            for i, e in enumerate(e_authors):
+                if i in used:
+                    continue
+                if _normalize_name(e.get("family") or "") == g_family:
+                    e_given = _normalize_name(e.get("given") or "")
+                    if e_given and _given_compatible(e_given, g_given):
+                        match_idx = i
+                        break
+        if match_idx is None:
+            for i, e in enumerate(e_authors):
+                if i in used:
+                    continue
+                if _normalize_name(e.get("family") or "") == g_family:
+                    match_idx = i
+                    break
         if match_idx is not None:
             used.add(match_idx)
-            e_aff = (e_authors[match_idx].get("affiliation") or "").strip()
+            paired.append((g, e_authors[match_idx]))
+        else:
+            paired.append((g, None))
+    return paired
+
+
+def _normalize_affiliation(text: str) -> str:
+    return _strip_punctuation(_normalize_nfkc_text(text))
+
+
+def affiliation_sim(e_authors, g_authors) -> float | None:
+    """Mean symmetric ``token_sort_ratio / 100`` over NFKC/casefolded/diacritic-stripped
+    affiliations for paired authors.
+
+    Replaces case-sensitive ``token_set_ratio`` (which scored ``"MIT"`` vs
+    ``"mit"`` at 0.0 and single-token subsets like ``"of"`` at 1.0). Averaged
+    only over pairs where gold has a non-empty affiliation.
+    """
+    from rapidfuzz.fuzz import token_sort_ratio
+
+    sims: list[float] = []
+    for g, e in _pair_authors(e_authors or [], g_authors or []):
+        g_aff = _normalize_affiliation(g.get("affiliation") or "")
         if not g_aff:
-            # Consuming the match above (regardless of empty gold affiliation) is
-            # required so a later same-family gold author doesn't steal this
-            # extraction author's slot; scoring itself is still gated on g_aff.
             continue
-        sims.append(token_set_ratio(e_aff, g_aff) / 100)
+        e_aff = _normalize_affiliation((e.get("affiliation") or "") if e else "")
+        sims.append(token_sort_ratio(e_aff, g_aff) / 100.0 if e_aff else 0.0)
     if not sims:
         return None
     return sum(sims) / len(sims)
+
+
+def affiliation_exact_rate(e_authors, g_authors) -> float | None:
+    """Simple fraction of gold-affiliation authors with an exact normalized match."""
+    hits: list[float] = []
+    for g, e in _pair_authors(e_authors or [], g_authors or []):
+        g_aff = _normalize_affiliation(g.get("affiliation") or "")
+        if not g_aff:
+            continue
+        e_aff = _normalize_affiliation((e.get("affiliation") or "") if e else "")
+        hits.append(1.0 if e_aff == g_aff else 0.0)
+    if not hits:
+        return None
+    return sum(hits) / len(hits)
 
 
 # ---------------------------------------------------------------------------
@@ -1065,6 +1279,7 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
 
     scores = {
         "title_soft": title_soft_match(e_title, g_title),
+        "title_exact_norm": title_exact_norm(e_title, g_title),
         "doi_match": doi_match(e_doi, g_doi),
         "abstract_rouge_l": abstract_rouge_l(e_abstract, g_abstract),
         "abstract_ned": abstract_ned(e_abstract, g_abstract),
@@ -1073,16 +1288,20 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
         "authors_exact_f1": authors_exact_f1(e_authors, g_authors),
         "first_author": first_author_match(e_authors, g_authors),
         "ref_count_ratio": references_count_ratio(e_ref_count, g_ref_count),
+        "ref_count_exact": references_count_exact(e_ref_count, g_ref_count),
     }
-    # One shared reference-matching pass feeds all three ref metrics, so the
+    # One shared reference-matching pass feeds all ref metrics, so the
     # matrix is built once per paper instead of three times.
     ref_match = match_references(e_refs, g_refs)
     scores["ref_matching_f1"] = ref_matching_f1(e_refs, g_refs, match=ref_match)
     # Diagnostic field metrics: None when gold lacks the signal (excluded from aggregates).
     scores["keywords_f1"] = keywords_f1(extracted.get("keywords"), ground_truth.get("keywords"))
     scores["affiliation_sim"] = affiliation_sim(e_authors, g_authors)
+    scores["affiliation_exact_rate"] = affiliation_exact_rate(e_authors, g_authors)
     scores["email_f1"] = email_f1(e_authors, g_authors)
+    scores["email_attributed_f1"] = email_attributed_f1(e_authors, g_authors)
     scores["orcid_f1"] = orcid_f1(e_authors, g_authors)
+    scores["orcid_attributed_f1"] = orcid_attributed_f1(e_authors, g_authors)
     scores["corresponding_acc"] = corresponding_acc(e_authors, g_authors)
     # Field-level reference scores on raw extraction (primary).
     scores.update(ref_field_scores(e_refs, g_refs, match=ref_match))
@@ -1093,12 +1312,11 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
 
 
 def evaluate(papers: list, ground_truth_df: pd.DataFrame) -> pd.DataFrame:
-    """Match papers to ground truth by DOI and score each.
+    """Match papers to ground truth (filename first, DOI fallback) and score each.
 
     Args:
         papers: List of bibr.paper.Paper objects.
-        ground_truth_df: DataFrame from load_ground_truth_gold() or
-            load_ground_truth_crossref().
+        ground_truth_df: DataFrame from load_ground_truth_gold().
 
     Returns:
         DataFrame with one row per matched paper, columns for DOI + all metrics.
@@ -1119,13 +1337,14 @@ def evaluate_json_exports(
 
     Args:
         json_dir: Directory containing bibr JSON export files.
-        ground_truth_df: DataFrame from load_ground_truth_gold() or
-            load_ground_truth_crossref().
+        ground_truth_df: DataFrame from load_ground_truth_gold().
         ids: Optional set of file stems to restrict scoring to (e.g. a fixed
             subsample so cells stay comparable on the same papers).
         report: Optional dict filled in with run bookkeeping the DataFrame
-            cannot carry — ``prediction_ids`` (stems actually loaded) and
-            ``unmatched_ids`` (predictions no ground-truth row claimed).
+            cannot carry — ``prediction_ids`` (stems actually loaded),
+            ``unmatched_ids`` (predictions no ground-truth row claimed), and
+            ``duplicate_gold_matches`` (predictions blocked from double-scoring
+            an already-matched gold paper).
 
     Returns:
         DataFrame with one row per matched paper, columns for DOI + all metrics.
@@ -1136,7 +1355,10 @@ def evaluate_json_exports(
         try:
             with open(json_path) as f:
                 data = json.load(f)
-            extracted_list.append(extract_comparable_from_json(data))
+            extracted = extract_comparable_from_json(data)
+            if not extracted.get("file_name"):
+                extracted["file_name"] = json_path.stem
+            extracted_list.append(extracted)
             prediction_ids.append(json_path.stem)
         except (json.JSONDecodeError, KeyError) as e:
             logger.warning("Failed to load %s: %s", json_path.name, e)
@@ -1154,49 +1376,80 @@ def _evaluate_extracted(
 ) -> pd.DataFrame:
     """Score a list of extracted dicts against ground truth.
 
-    Matches by normalized DOI first, then falls back to file_name.
+    Matches by ``file_name`` (exact lowercase basename, then file stem) FIRST,
+    and falls back to normalized DOI only when filename matching fails.
+    Enforces strict 1-to-1 gold consumption so a hallucinated DOI can never
+    mis-join onto or double-score another paper's gold record.
     """
-    # Build lookup indices
-    gt_by_doi: dict[str, dict] = {}
-    gt_by_filename: dict[str, dict] = {}
+    gt_rows: list[dict] = []
+    gt_by_filename: dict[str, int] = {}
+    gt_by_stem: dict[str, int] = {}
+    gt_by_doi: dict[str, int] = {}
     for _, row in ground_truth_df.iterrows():
+        idx = len(gt_rows)
         row_dict = row.to_dict()
-        doi_key = normalize_doi(row["doi"])
+        gt_rows.append(row_dict)
+        raw_fname = str(row_dict.get("file_name") or "").strip()
+        if raw_fname:
+            key = raw_fname.lower()
+            gt_by_filename.setdefault(key, idx)
+            stem = Path(raw_fname).stem.lower()
+            if stem:
+                gt_by_stem.setdefault(stem, idx)
+        doi_key = normalize_doi(str(row_dict.get("doi") or ""))
         if doi_key:
-            gt_by_doi[doi_key] = row_dict
-        if row.get("file_name"):
-            gt_by_filename[row["file_name"].lower().strip()] = row_dict
+            gt_by_doi.setdefault(doi_key, idx)
 
+    used_gold: set[int] = set()
     results = []
     unmatched_ids: list[str] = []
+    duplicate_gold_matches: list[str] = []
     matched = 0
     for extracted in extracted_list:
-        # Try DOI match first
-        doi_key = normalize_doi(extracted.get("doi", ""))
-        gt = gt_by_doi.get(doi_key) if doi_key else None
+        gt_idx: int | None = None
+        raw_fname = str(extracted.get("file_name") or "").strip()
+        if raw_fname:
+            fname_key = raw_fname.lower()
+            cand = gt_by_filename.get(fname_key)
+            if cand is None:
+                stem_key = Path(raw_fname).stem.lower()
+                if stem_key:
+                    cand = gt_by_stem.get(stem_key)
+            if cand is not None:
+                gt_idx = cand
 
-        # Fall back to filename match
-        if gt is None:
-            fname = (extracted.get("file_name") or "").lower().strip()
-            gt = gt_by_filename.get(fname)
+        # Fall back to normalized DOI only when filename did not match.
+        if gt_idx is None:
+            doi_key = normalize_doi(str(extracted.get("doi") or ""))
+            if doi_key:
+                gt_idx = gt_by_doi.get(doi_key)
 
-        if gt is None:
+        pred_label = Path(raw_fname).stem if raw_fname else (extracted.get("doi") or "")
+        if gt_idx is None:
             logger.warning(
                 "No ground truth for DOI=%s file=%s",
                 extracted.get("doi", ""),
                 extracted.get("file_name", ""),
             )
-            # An unmatched prediction is silently dropped from every aggregate,
-            # so the count has to survive into the artifact to be gateable.
-            unmatched_ids.append(
-                Path(extracted.get("file_name") or "").stem or extracted.get("doi") or ""
-            )
+            unmatched_ids.append(pred_label)
             continue
 
+        if gt_idx in used_gold:
+            logger.warning(
+                "Duplicate match to already-scored gold paper %s from prediction %s; skipping",
+                gt_rows[gt_idx].get("file_name") or gt_rows[gt_idx].get("doi"),
+                pred_label,
+            )
+            duplicate_gold_matches.append(pred_label)
+            unmatched_ids.append(pred_label)
+            continue
+
+        used_gold.add(gt_idx)
+        gt = gt_rows[gt_idx]
         matched += 1
         scores = score_paper(extracted, gt)
-        scores["doi"] = extracted.get("doi", gt.get("doi", ""))
-        scores["file_name"] = extracted.get("file_name", gt.get("file_name", ""))
+        scores["doi"] = extracted.get("doi") or gt.get("doi") or ""
+        scores["file_name"] = extracted.get("file_name") or gt.get("file_name") or ""
         scores["abstained"] = bool(extracted.get("abstained"))
         results.append(scores)
 
@@ -1204,6 +1457,7 @@ def _evaluate_extracted(
 
     if report is not None:
         report["unmatched_ids"] = sorted(unmatched_ids)
+        report["duplicate_gold_matches"] = sorted(duplicate_gold_matches)
 
     if not results:
         return pd.DataFrame()
@@ -1267,14 +1521,14 @@ def append_missing_papers(results: pd.DataFrame, missing_ids: Iterable[str]) -> 
     rows = []
     for paper_id in ids:
         row: dict = {"file_name": paper_id, "missing": True}
-        if "doi" in df.columns:
+        if "doi" in df.columns or df.empty:
             row["doi"] = ""
-        if "abstained" in df.columns:
+        if "abstained" in df.columns or df.empty:
             row["abstained"] = False
         row.update(dict.fromkeys(FLOORS, 0.0))
         rows.append(row)
 
-    out = pd.concat([df, pd.DataFrame(rows)], ignore_index=True)
+    out = pd.DataFrame(rows) if df.empty else pd.concat([df, pd.DataFrame(rows)], ignore_index=True)
     out["missing"] = out["missing"].fillna(False).astype(bool)
     if "abstained" in out.columns:
         out["abstained"] = out["abstained"].fillna(False).astype(bool)
@@ -1306,19 +1560,27 @@ PRIMARY_METRIC_COLS = [
 # primary metric, tail/field-coverage views, or (formerly ref_doi_recall_enriched)
 # would contradict the print-verbatim gold principle.
 DIAGNOSTIC_METRIC_COLS = [
+    "title_exact_norm",
     "abstract_ned",
     "authors_exact_f1",
     "authors_f1",
     "first_author",
     "ref_count_ratio",
+    "ref_count_exact",
+    "ref_doi_precision",
     "ref_author_acc",
+    "ref_author_recall",
+    "ref_author_f1",
     "ref_journal_acc",
     "ref_volume_acc",
     "ref_pages_acc",
     "keywords_f1",
     "affiliation_sim",
+    "affiliation_exact_rate",
     "email_f1",
+    "email_attributed_f1",
     "orcid_f1",
+    "orcid_attributed_f1",
     "corresponding_acc",
 ]
 
@@ -1355,30 +1617,15 @@ def _split_abstained(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     return scored, abstained
 
 
+def _papers_passed_count(rows: list[dict], floors: dict[str, float] = FLOORS) -> int:
+    return sum(1 for row in rows if not row.get("abstained") and paper_passes_floors(row, floors))
+
+
 def _pass_rate_full_cohort(rows: list[dict], floors: dict[str, float] = FLOORS) -> float | None:
-    """Pass rate over every attempted paper, with an abstention scored as a fail.
-
-    ``pass_rate`` alone cannot express this: ``paper_passes_floors`` ignores None
-    metrics by design, and ``_apply_abstentions`` nulls two of the four ``FLOORS``
-    metrics (title_soft, authors_fullname_f1) while leaving the other two —
-    **doi_match and ref_matching_f1**, only one of which is a ref_* metric —
-    live. So an abstaining row handed to ``pass_rate`` is judged on doi_match and
-    ref_matching_f1 alone and passes vacuously whenever those two are absent or
-    already good. The previous fix was to drop those rows from the denominator
-    instead, which merely hid the same papers.
-
-    Neither is right. A paper that ships a byte-empty PaperMetadata is a failure
-    the reviewer sees, so it counts, and it counts as a failure. Missing papers
-    (crashed, no prediction) need no special case — append_missing_papers already
-    scores them 0.0 on every floor.
-
-    """
+    """Pass rate over every attempted paper, with an abstention scored as a fail."""
     if not rows:
         return None
-    passing = sum(
-        1 for row in rows if not row.get("abstained") and paper_passes_floors(row, floors)
-    )
-    return passing / len(rows)
+    return _papers_passed_count(rows, floors) / len(rows)
 
 
 def print_summary(results: pd.DataFrame) -> None:
@@ -1509,20 +1756,146 @@ def _ref_coverage_annotations(results: pd.DataFrame, col: str) -> dict:
     }
 
 
+def _simple_summary(
+    results: pd.DataFrame,
+    per_paper: list[dict],
+    prediction_provenance: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Human-explanatory headline counts and exact-match rates alongside advanced metrics."""
+
+    def _exact_rate(col: str, target: float = 1.0) -> dict[str, Any] | None:
+        if col not in results.columns:
+            return None
+        series = results[col].dropna()
+        if series.empty:
+            return None
+        k = int((series >= target).sum())
+        n = int(len(series))
+        return {"k": k, "n": n, "rate": round(k / n, 4)}
+
+    passed_k = _papers_passed_count(per_paper, FLOORS)
+    attempted_n = len(per_paper)
+    return {
+        "papers_passed": {
+            "k": passed_k,
+            "n": attempted_n,
+            "rate": round(passed_k / attempted_n, 4) if attempted_n else None,
+        },
+        "exact_title": _exact_rate("title_exact_norm"),
+        "exact_doi": _exact_rate("doi_match"),
+        "exact_author_list": _exact_rate("authors_exact_f1"),
+        "exact_ref_count": _exact_rate("ref_count_exact"),
+        "val_warning_rate": (
+            prediction_provenance.get("val_warning_rate")
+            if isinstance(prediction_provenance, dict)
+            else None
+        ),
+    }
+
+
+def check_quality_gate(
+    results: pd.DataFrame,
+    *,
+    threshold: float | None = None,
+    min_pass_rate: float | None = None,
+    max_missing_rate: float | None = None,
+    max_abstention_rate: float | None = None,
+    unmatched_ids: Iterable[str] | None = None,
+    max_unmatched: int | None = None,
+) -> list[str]:
+    """Evaluate release/CI quality gates on ``results``; returns list of failure messages.
+
+    Fixes two subtle holes in naive threshold checks:
+    - ``NaN`` or empty primary metrics FAIL loudly instead of passing vacuously.
+    - When front-matter abstentions occurred, ``threshold`` checks the
+      abstention-penalized mean (``mean_incl_abstained``) so abstaining on
+      difficult papers can never buy a gate pass.
+    """
+    failed: list[str] = []
+    if results.empty:
+        if any(
+            v is not None for v in (threshold, min_pass_rate, max_missing_rate, max_abstention_rate)
+        ):
+            failed.append("no scored papers (empty results)")
+        return failed
+
+    if threshold is not None:
+        for col in PRIMARY_METRIC_COLS:
+            if col not in results.columns:
+                failed.append(f"{col}: missing column (< {threshold:.3f})")
+                continue
+            penalized = (
+                _abstention_penalized_mean(results, col)
+                if col in ABSTENTION_SUPPRESSED_COLS
+                else None
+            )
+            if penalized is not None:
+                mean_val = penalized
+                label = f"{col} (incl. abstained)"
+            else:
+                series = results[col].dropna()
+                if series.empty:
+                    failed.append(f"{col}: no scorable papers (NaN) < {threshold:.3f}")
+                    continue
+                mean_val = float(series.mean())
+                label = col
+            if math.isnan(mean_val):
+                failed.append(f"{label}: NaN < {threshold:.3f}")
+            elif mean_val < threshold:
+                failed.append(f"{label}: {mean_val:.3f} < {threshold:.3f}")
+
+    per_paper = _paper_rows(results)
+    if min_pass_rate is not None:
+        pr = _pass_rate_full_cohort(per_paper, FLOORS)
+        if pr is None or pr < min_pass_rate:
+            shown = "None" if pr is None else f"{pr:.3f}"
+            failed.append(f"pass_rate: {shown} < {min_pass_rate:.3f}")
+
+    if max_missing_rate is not None:
+        missing = [r for r in per_paper if r.get("missing")]
+        miss_rate = len(missing) / len(per_paper) if per_paper else 1.0
+        if miss_rate > max_missing_rate:
+            failed.append(
+                f"missing_rate: {miss_rate:.3f} ({len(missing)}/{len(per_paper)}) "
+                f"> {max_missing_rate:.3f}"
+            )
+
+    if max_abstention_rate is not None:
+        evaluated = [r for r in per_paper if not r.get("missing")]
+        abstained = [r for r in evaluated if r.get("abstained")]
+        abs_rate = len(abstained) / len(evaluated) if evaluated else 0.0
+        if abs_rate > max_abstention_rate:
+            failed.append(
+                f"abstention_rate: {abs_rate:.3f} ({len(abstained)}/{len(evaluated)}) "
+                f"> {max_abstention_rate:.3f}"
+            )
+
+    if max_unmatched is not None:
+        unmatched = list(unmatched_ids or [])
+        if len(unmatched) > max_unmatched:
+            failed.append(f"papers_unmatched: {len(unmatched)} > {max_unmatched}")
+
+    return failed
+
+
 def save_results(
     results: pd.DataFrame,
     output_path: Path,
     *,
     predictions_dir: Path | None = None,
+    gold_dirs: Iterable[Path] | None = None,
     ids: set[str] | None = None,
+    expected_ids: Iterable[str] | None = None,
     unmatched_ids: Iterable[str] | None = None,
+    duplicate_gold_matches: Iterable[str] | None = None,
 ) -> None:
     """Save evaluation results to JSON for CI regression tracking.
 
     The artifact is self-describing: it records which bibr checkout scored it,
-    which prediction files it scored (by content digest), and which version of
-    the metric definitions produced the numbers, so a re-score of an older
-    snapshot can never silently pass for a fresh run.
+    which prediction and gold files it scored (by content digest), aggregated
+    prediction provenance, both simple explanatory headline rates and detailed
+    distribution metrics, and which version of the metric definitions produced
+    the numbers.
     """
     if results.empty:
         return
@@ -1531,8 +1904,11 @@ def save_results(
     for col in METRIC_COLS:
         if col in results.columns:
             series = results[col].dropna()
-            block = {
+            vals = [float(v) for v in series.tolist()]
+            ci = cluster_bootstrap_ci(vals) if vals else None
+            block: dict[str, Any] = {
                 "mean": round(float(series.mean()), 4) if len(series) else None,
+                "ci_95": [round(ci[0], 4), round(ci[1], 4)] if ci is not None else None,
                 "p10": round(float(series.quantile(0.10)), 4) if len(series) else None,
                 "median": round(float(series.median()), 4) if len(series) else None,
                 "min": round(float(series.min()), 4) if len(series) else None,
@@ -1555,6 +1931,19 @@ def save_results(
     # adding --expected-ids cannot dilute (and loosen) the abstention gate.
     evaluated = [r for r in per_paper if not r.get("missing")]
     unmatched = sorted(unmatched_ids or [])
+    duplicates = sorted(duplicate_gold_matches or [])
+    gold_dir_list = [Path(d) for d in gold_dirs] if gold_dirs is not None else None
+    pred_prov = (
+        summarize_prediction_provenance(predictions_dir, ids)
+        if predictions_dir is not None
+        else None
+    )
+    passed_k = _papers_passed_count(per_paper, FLOORS)
+    pass_binary = [
+        1.0 if (not r.get("abstained") and paper_passes_floors(r, FLOORS)) else 0.0
+        for r in per_paper
+    ]
+    pass_ci = cluster_bootstrap_ci(pass_binary, binary=True) if pass_binary else None
 
     output = {
         # --- provenance: what produced this artifact ---
@@ -1569,37 +1958,32 @@ def save_results(
         "predictions_tree_sha256": (
             predictions_tree_sha256(predictions_dir, ids) if predictions_dir is not None else None
         ),
+        "prediction_provenance": pred_prov,
+        "gold_dirs": [str(d) for d in gold_dir_list] if gold_dir_list is not None else None,
+        "gold_tree_sha256": (
+            gold_tree_sha256(gold_dir_list) if gold_dir_list is not None else None
+        ),
+        "expected_ids_sha256": expected_ids_sha256(expected_ids),
         # --- denominators: what was attempted vs what survived ---
-        # papers_attempted counts every row including attempted-but-missing ones;
-        # papers_evaluated keeps its original meaning (papers that produced a
-        # scored prediction), so `papers_attempted - papers_evaluated > 0` is the
-        # attrition signal a min_papers floor alone cannot give.
         "papers_attempted": len(per_paper),
         "papers_evaluated": len(evaluated),
         "papers_missing": len(missing),
+        "missing_rate": round(len(missing) / len(per_paper), 4) if per_paper else None,
         "missing_ids": sorted(r.get("file_name") or r.get("doi") or "" for r in missing),
-        # Predictions no ground-truth row claimed: dropped from every aggregate,
-        # so the gate should require this to be 0.
         "papers_unmatched": len(unmatched),
         "unmatched_ids": unmatched,
+        "duplicate_gold_matches": duplicates,
+        # --- simple explanatory summary + detailed metric blocks ---
+        "simple_summary": _simple_summary(results, per_paper, pred_prov),
         "metrics": summary,
-        # Paper-level pass_rate: fraction of papers whose primary metrics all
-        # clear validation_metrics.FLOORS. Tail-sensitive complement to the
-        # (saturated) per-metric means above. Every attempted paper is in the
-        # denominator — a crash scores 0.0 on every floor, and since v4 a
-        # front-matter abstention counts as a failure too (an empty record is a
-        # failure to its consumer whatever the pipeline's reason was).
         "pass_rate": _pass_rate_full_cohort(per_paper, FLOORS),
-        # The full denominator includes missing predictions and abstentions;
-        # papers_evaluated and papers_scored describe smaller subsets.
+        "pass_rate_ci_95": [round(pass_ci[0], 4), round(pass_ci[1], 4)] if pass_ci else None,
+        "papers_passed_k": passed_k,
+        "papers_failed_k": len(per_paper) - passed_k,
         "pass_rate_n": len(per_paper),
-        # The pre-v4 survivor-only definition is retained under an explicit
-        # name for compatibility. Its denominator is papers_scored.
         "pass_rate_excl_abstained": pass_rate(scored, FLOORS),
         "pass_rate_excl_abstained_n": len(scored),
         "papers_scored": len(scored),
-        # `abstained` is the historical key; `n_abstained` is its self-describing
-        # name. Both are emitted so a consumer written against either keeps working.
         "abstained": len(abstained),
         "n_abstained": len(abstained),
         "abstention_rate": round(len(abstained) / len(evaluated), 4) if evaluated else None,
@@ -1670,7 +2054,27 @@ if __name__ == "__main__":
     parser.add_argument(
         "--threshold",
         type=float,
-        help="Fail if any metric mean drops below this value (CI quality gate)",
+        help="Fail if any primary metric mean (incl. abstained) is NaN or below this value",
+    )
+    parser.add_argument(
+        "--min-pass-rate",
+        type=float,
+        help="Fail if full-cohort paper-level pass_rate drops below this value",
+    )
+    parser.add_argument(
+        "--max-missing-rate",
+        type=float,
+        help="Fail if missing-paper fraction exceeds this value",
+    )
+    parser.add_argument(
+        "--max-abstention-rate",
+        type=float,
+        help="Fail if front-matter abstention rate exceeds this value",
+    )
+    parser.add_argument(
+        "--max-unmatched",
+        type=int,
+        help="Fail if unmatched predictions exceed this integer count",
     )
     parser.add_argument(
         "--sections",
@@ -1728,7 +2132,15 @@ if __name__ == "__main__":
                 f"{r['unigram_recall']:>9.3f}{sh:>9}{str(r['pages']):>14}"
             )
         if args.output:
-            save_section_results(per_type, drop_rows, coverage, args.output)
+            save_section_results(
+                per_type,
+                drop_rows,
+                coverage,
+                args.output,
+                predictions_dir=args.results_dir,
+                section_gold_dirs=section_gold_dirs,
+                ids=ids,
+            )
             print(f"\nSection results saved to {args.output}")
         raise SystemExit(0)
 
@@ -1739,11 +2151,9 @@ if __name__ == "__main__":
     print(f"\nEvaluating JSON exports from: {args.results_dir}")
     run_report: dict = {}
     results = evaluate_json_exports(args.results_dir, gt_df, ids=ids, report=run_report)
+    had_matched = not results.empty
 
-    if results.empty:
-        print("No papers matched ground truth!")
-        raise SystemExit(1)
-
+    expected: set[str] | None = None
     if args.expected_ids:
         expected = load_expected_ids(args.expected_ids, registry_path=args.evaluation_sets)
         if ids is not None:
@@ -1756,6 +2166,10 @@ if __name__ == "__main__":
         if absent:
             print("  scored 0.0 on every pass_rate floor metric: " + ", ".join(absent))
         results = append_missing_papers(results, absent)
+
+    if results.empty:
+        print("No papers matched ground truth!")
+        raise SystemExit(1)
 
     unmatched = run_report.get("unmatched_ids") or []
     if unmatched:
@@ -1770,23 +2184,43 @@ if __name__ == "__main__":
             results,
             args.output,
             predictions_dir=args.results_dir,
+            gold_dirs=args.gold_dirs,
             ids=ids,
+            expected_ids=expected,
             unmatched_ids=unmatched,
+            duplicate_gold_matches=run_report.get("duplicate_gold_matches"),
         )
         print(f"\nResults saved to {args.output}")
 
-    # CI quality gate — primary metrics only; diagnostics never gate.
-    if args.threshold is not None:
-        failed = []
-        for col in PRIMARY_METRIC_COLS:
-            if col in results.columns:
-                mean = results[col].mean()
-                if mean < args.threshold:
-                    failed.append(f"{col}: {mean:.3f} < {args.threshold:.3f}")
+    if not had_matched:
+        print("\nNo papers matched ground truth (all expected papers were missing).")
+        raise SystemExit(1)
+
+    # CI quality gate — primary metrics + explicit cohort/pass-rate gates.
+    gate_active = any(
+        v is not None
+        for v in (
+            args.threshold,
+            args.min_pass_rate,
+            args.max_missing_rate,
+            args.max_abstention_rate,
+            args.max_unmatched,
+        )
+    )
+    if gate_active:
+        failed = check_quality_gate(
+            results,
+            threshold=args.threshold,
+            min_pass_rate=args.min_pass_rate,
+            max_missing_rate=args.max_missing_rate,
+            max_abstention_rate=args.max_abstention_rate,
+            unmatched_ids=unmatched,
+            max_unmatched=args.max_unmatched,
+        )
         if failed:
-            print(f"\nQuality gate FAILED (threshold={args.threshold}):")
+            print("\nQuality gate FAILED:")
             for f in failed:
                 print(f"  - {f}")
             raise SystemExit(1)
         else:
-            print(f"\nQuality gate PASSED (all metrics >= {args.threshold})")
+            print("\nQuality gate PASSED")

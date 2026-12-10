@@ -704,7 +704,7 @@ class TestConvertDirectory:
             return real_read(path)
 
         def write_text(path, text, *args, **kwargs):
-            if path.name == "full.json":
+            if "full.json" in path.name:
                 real_write(path, text[:10], *args, **kwargs)
                 raise OSError(28, "No space left on device", str(path))
             return real_write(path, text, *args, **kwargs)
