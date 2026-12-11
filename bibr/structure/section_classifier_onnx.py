@@ -169,12 +169,41 @@ class OnnxSectionClassifierModel:
             ordered = [contexts[i] for i in order]
         from contextlib import nullcontext
 
-        from bibr.utils.onnx_providers import defer_arena_shrink
+        from bibr.utils.onnx_providers import (
+            cpu_data_parallel_workers,
+            defer_arena_shrink,
+            run_cpu_dp_bounded,
+        )
 
+        chunks = [ordered[start : start + batch_step] for start in range(0, n, batch_step)]
         results: list[SectionPrediction] = []
-        for start in range(0, n, batch_step):
-            chunk = ordered[start : start + batch_step]
-            is_last = start + batch_step >= n
+        if not on_gpu and len(chunks) > 1:
+            has_shrink = callable(getattr(self.session, "defer_shrink", None))
+            parallel_chunks = chunks[:-1] if has_shrink else chunks
+            workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=4))
+            if workers > 1:
+
+                def _run_cpu_chunk(part: list[HeaderContext]) -> list[SectionPrediction]:
+                    if has_shrink:
+                        with defer_arena_shrink(self.session):
+                            return self._forward_chunk(part, max_length)
+                    return self._forward_chunk(part, max_length)
+
+                for part_results in run_cpu_dp_bounded(
+                    parallel_chunks, _run_cpu_chunk, workers=workers
+                ):
+                    results.extend(part_results)
+                if has_shrink:
+                    results.extend(self._forward_chunk(chunks[-1], max_length))
+                if order is None:
+                    return results
+                ordered_out: list[SectionPrediction] = [results[0]] * n
+                for pos, pred in zip(order, results, strict=True):
+                    ordered_out[pos] = pred
+                return ordered_out
+
+        for idx, chunk in enumerate(chunks):
+            is_last = idx == len(chunks) - 1
             # Defer ORT arena shrinkage until the final chunk so multi-chunk
             # inference does not tear down and reallocate the CPU/GPU arena on
             # every micro-batch.

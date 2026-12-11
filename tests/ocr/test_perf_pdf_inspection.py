@@ -235,3 +235,74 @@ def test_text_layer_stream_defers_read_page_outside_pdfium_lock(monkeypatch):
     assert res is not None
     assert len(read_page_saw_lock) == n_pages
     assert not any(read_page_saw_lock)
+
+
+def test_inspect_pdf_holds_lock_once_for_doc_lifetime_and_defers_native_fill(monkeypatch):
+    """inspect_pdf holds pdfium_lock strictly once for the full PdfDocument
+    open -> close lifetime (preventing concurrent C-state corruption) while
+    running pure-Python native text fill and ref-line grouping outside the lock."""
+    import pypdfium2
+
+    pdf = fixture_pdfs()["sample_paper.pdf"]
+    n_pages = page_count(pdf)
+    assert n_pages >= 2
+    layout = band_layout(n_pages)
+
+    lock_state = {"active": False, "entries": 0}
+    fill_saw_lock: list[bool] = []
+    break_saw_lock: list[bool] = []
+    opened: list[int] = []
+
+    real_lock = pi.pdfium_lock
+    real_fill = pi._fill_page_regions_from_textpage
+    real_break = pi._break_wrapped_lines
+    real_doc = pypdfium2.PdfDocument
+
+    class SpyLock:
+        def __enter__(self):
+            real_lock.__enter__()
+            lock_state["active"] = True
+            lock_state["entries"] += 1
+            return self
+
+        def __exit__(self, *args):
+            lock_state["active"] = False
+            return real_lock.__exit__(*args)
+
+    def spy_fill(*args, **kwargs):
+        fill_saw_lock.append(lock_state["active"])
+        return real_fill(*args, **kwargs)
+
+    def spy_break(*args, **kwargs):
+        break_saw_lock.append(lock_state["active"])
+        return real_break(*args, **kwargs)
+
+    def spy_doc(*args, **kwargs):
+        assert lock_state["active"], "PdfDocument opened outside pdfium_lock"
+        opened.append(1)
+        return real_doc(*args, **kwargs)
+
+    monkeypatch.setattr(pi, "pdfium_lock", SpyLock())
+    monkeypatch.setattr(pi, "_fill_page_regions_from_textpage", spy_fill)
+    monkeypatch.setattr(pi, "_break_wrapped_lines", spy_break)
+    monkeypatch.setattr(pypdfium2, "PdfDocument", spy_doc)
+
+    insp = pi.inspect_pdf(
+        pdf,
+        layout,
+        page_indices=list(range(n_pages)),
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=True,
+        min_chars=20,
+        min_printable_ratio=0.85,
+        reject_invisible_text_layer=True,
+    )
+
+    assert len(opened) == 1
+    assert lock_state["entries"] == 1
+    assert len(fill_saw_lock) == n_pages
+    assert not any(fill_saw_lock)
+    assert len(break_saw_lock) == n_pages
+    assert not any(break_saw_lock)
+    assert any(r.get("_native_text_used") for page in insp.layout_results for r in page)

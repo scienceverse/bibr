@@ -232,3 +232,133 @@ def test_geom_tagger_probe_flag(tmp_path: Path) -> None:
     (good / "gate.json").write_text(json.dumps({"threshold": "bad"}))
     with pytest.raises(ConfigurationError):
         GeomLineTagger(good, probe=False)
+
+
+def test_run_cpu_dp_bounded_sliding_window_and_order() -> None:
+    """Sliding-window CPU DP keeps at most *workers* items in flight, preserves
+    input order, and lets fast items overtake a straggler without wave barriers."""
+    from bibr.utils.onnx_providers import run_cpu_dp_bounded
+
+    straggler_release = threading.Event()
+    fast_done = threading.Event()
+    lock = threading.Lock()
+    in_flight = 0
+    peak = 0
+    completed_fast = 0
+
+    def work(item: int) -> int:
+        nonlocal in_flight, peak, completed_fast
+        with lock:
+            in_flight += 1
+            peak = max(peak, in_flight)
+        try:
+            if item == 0:
+                # Item 0 stalls until items 1, 2, and 3 have ALL finished on
+                # the second worker — impossible under a fixed 2-item wave barrier.
+                assert fast_done.wait(timeout=5), "sliding window blocked behind wave barrier"
+            else:
+                with lock:
+                    completed_fast += 1
+                    if completed_fast >= 3:
+                        fast_done.set()
+            return item * 10
+        finally:
+            with lock:
+                in_flight -= 1
+
+    # Need at least 2 pool workers; run directly against a 2-worker pool mock.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with mock.patch("bibr.utils.onnx_providers.get_cpu_inference_pool", return_value=pool):
+            out = run_cpu_dp_bounded([0, 1, 2, 3], work, workers=2)
+    straggler_release.set()
+    assert out == [0, 10, 20, 30]
+    assert peak <= 2
+
+
+def test_statement_tagger_cpu_dp_matches_serial_and_fans_out(tmp_path: Path, monkeypatch) -> None:
+    pytest.importorskip("onnx")
+    from concurrent.futures import ThreadPoolExecutor
+
+    from bibr.config import snapshot_settings
+    from bibr.statement_tagger import pipeline as st_pipeline
+    from bibr.statement_tagger.runtime import StatementTagger
+    from tests.statement_tagger.bundle import write_bundle
+
+    bundle = write_bundle(tmp_path / "st_dp")
+    blocks = ["Funding", "Supported by NSF grant 123.", "No conflicts of interest."] * 10
+    serial = StatementTagger(bundle, threads=1).probabilities(blocks)
+
+    st_pipeline.reset_statement_tagger()
+    try:
+        settings = snapshot_settings()
+        settings.ml.statement_tagger_model_id = str(bundle)
+        settings.ml.statement_tagger_device = "cpu"
+        tagger = st_pipeline.get_statement_tagger(settings)
+        assert tagger is not None
+        assert tagger._run_batches is not None
+
+        threads_seen: set[int] = set()
+        orig_forward = tagger._forward
+
+        def spy_forward(batch_pairs, **kwargs):
+            threads_seen.add(threading.get_ident())
+            return orig_forward(batch_pairs, **kwargs)
+
+        monkeypatch.setattr(tagger, "_forward", spy_forward)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            monkeypatch.setattr("bibr.utils.onnx_providers.get_cpu_inference_pool", lambda: pool)
+            monkeypatch.setattr(
+                "bibr.utils.onnx_providers.cpu_data_parallel_workers",
+                lambda *_a, **_kw: 2,
+            )
+            parallel = tagger.probabilities(blocks)
+
+        np.testing.assert_allclose(parallel, serial, atol=1e-6)
+        assert len(threads_seen) >= 1
+    finally:
+        st_pipeline.reset_statement_tagger()
+
+
+def test_section_classifier_cpu_dp_matches_serial_with_and_without_arena_shrink(
+    monkeypatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from bibr.structure.section_classifier_common import HeaderContext, _coerce_header_context
+    from bibr.structure.section_classifier_onnx import OnnxSectionClassifierModel
+    from tests import test_onnx_runtime_core as core
+
+    items = [
+        HeaderContext(
+            heading=_coerce_header_context(core.CONTEXTS[i % len(core.CONTEXTS)]).heading,
+            body=(_coerce_header_context(core.CONTEXTS[i % len(core.CONTEXTS)]).body + " ")
+            * (4 if i % 3 == 0 else 1),
+            relative_position=i / 30.0,
+        )
+        for i in range(30)
+    ]
+
+    for arena in ("false", "true"):
+        monkeypatch.setenv("ML_ONNX_CPU_ARENA", arena)
+        monkeypatch.setenv("ML_ONNX_CPU_ARENA_SHRINK", "true")
+        model = OnnxSectionClassifierModel(core._bundle("section"), "cpu")
+        with monkeypatch.context() as m:
+            m.setattr(
+                "bibr.utils.onnx_providers.cpu_data_parallel_workers",
+                lambda *_a, **_kw: 1,
+            )
+            serial = model.classify_batch(items, max_length=32)
+        with ThreadPoolExecutor(max_workers=2) as pool, monkeypatch.context() as m:
+            m.setattr("bibr.utils.onnx_providers.get_cpu_inference_pool", lambda: pool)
+            m.setattr(
+                "bibr.utils.onnx_providers.cpu_data_parallel_workers",
+                lambda *_a, **_kw: 2,
+            )
+            parallel = model.classify_batch(items, max_length=32)
+        assert len(parallel) == len(serial)
+        for got, want in zip(parallel, serial, strict=True):
+            assert got.canonical_type == want.canonical_type
+            assert got.is_top_level == want.is_top_level
+            assert got.score == pytest.approx(want.score, abs=1e-5)

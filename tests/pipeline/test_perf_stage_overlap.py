@@ -220,3 +220,227 @@ async def test_streaming_text_layer_scales_backhalf_to_max_concurrent_post_parse
     )
     await stage.run(ctx)
     assert peak == 4
+
+
+@pytest.mark.asyncio
+async def test_post_parse_overlaps_stmt_tagger_citations_and_printed_cite_with_core() -> None:
+    """Statement tagger starts right after RefLocator; citation linking and
+    printed-citation reading start right after ref_task — all overlapping core
+    metadata extraction."""
+    import pandas as pd
+
+    from bibr.models import PaperMetadata
+    from bibr.paper import PaperReference
+    from bibr.paper_contents import CanonicalSection, PaperSection, PaperSentence
+    from bibr.pipeline.stages import post_parse as pp
+
+    settings = GlobalSettings()
+    settings.ml.statement_tagger_model_id = "fake/tagger"
+    settings.SELF_CITATION_METADATA = True
+    settings.EQUATION_EXTRACTION = False
+
+    contents = PaperContents(
+        sentences=[
+            PaperSentence(1, "Intro sentence.", 1, 1, page_number=1),
+            PaperSentence(2, "Smith (2020). Ref.", 2, 2, page_number=2),
+        ],
+        sections=[
+            PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN),
+            PaperSection(1, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0),
+            PaperSection(2, "References", 1, 0, CanonicalSection.REFERENCES, 1.0),
+        ],
+        tables=[],
+        links=[],
+        sections_text={1: "Intro sentence.", 2: "Smith (2020). Ref."},
+    )
+    contents._sentences_df = pd.DataFrame(
+        {
+            "section_name": ["Introduction", "References"],
+            "text": ["Intro sentence.", "Smith (2020). Ref."],
+        }
+    )
+
+    stmt_entered = threading.Event()
+    cite_entered = asyncio.Event()
+    printed_entered = asyncio.Event()
+    events: list[str] = []
+    parsed_refs = [
+        PaperReference(
+            bib_id=1,
+            title="Ref Title",
+            first_page=None,
+            volume=None,
+            authors="Smith",
+            year=2020,
+            container=None,
+        )
+    ]
+
+    def fake_predict(_contents, _settings):
+        stmt_entered.set()
+        events.append("stmt_entered")
+        return None
+
+    async def fake_link(_contents, _meta, _fh, _llm, *, warning_sink=None, **_kw):
+        assert _meta.references == parsed_refs
+        cite_entered.set()
+        events.append("cite_entered")
+        if warning_sink is not None:
+            warning_sink.append(ProcessingWarning(WarningCode.CITATION_LLM_FAILED, "cite-warn"))
+
+    async def fake_printed(*_a, **_kw):
+        printed_entered.set()
+        events.append("printed_entered")
+
+    async def core_waits_for_early_tasks(self):
+        # All three downstream tasks must enter BEFORE core metadata finishes.
+        for _ in range(100):
+            if stmt_entered.is_set():
+                break
+            await asyncio.sleep(0.005)
+        assert stmt_entered.is_set(), "stmt_task did not overlap core_task"
+        await asyncio.wait_for(cite_entered.wait(), timeout=5)
+        await asyncio.wait_for(printed_entered.wait(), timeout=5)
+        events.append("core_done")
+        self.metadata = PaperMetadata(doi="", title="My Title", authors=[], keywords=[])
+
+    async def fast_refs(self, _ref_df):
+        await asyncio.sleep(0)
+        events.append("refs_done")
+        return parsed_refs
+
+    with (
+        patch.object(pp, "_classify_sections", AsyncMock(return_value=None)),
+        patch.object(pp, "_normalize_section_structure", AsyncMock(return_value=None)),
+        patch.object(pp, "_link_citations", side_effect=fake_link),
+        patch.object(pp, "_read_printed_citation", side_effect=fake_printed),
+        patch("bibr.statement_tagger.pipeline.predict_statement_tags", side_effect=fake_predict),
+        patch(
+            "bibr.extract.research_integrity.extract_structured_integrity",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "bibr.extract.extractor.MetadataExtractor.extract_core_metadata",
+            core_waits_for_early_tasks,
+        ),
+        patch("bibr.extract.extractor.MetadataExtractor._extract_references", fast_refs),
+    ):
+        paper = await pp.post_parse(
+            contents=contents,
+            file_name="paper.pdf",
+            file_hash="abc123",
+            llm_client=MagicMock(),
+            ref_parse_strategy="ner",
+            settings=settings,
+        )
+
+    assert "core_done" in events
+    assert events.index("stmt_entered") < events.index("core_done")
+    assert events.index("cite_entered") < events.index("core_done")
+    assert events.index("printed_entered") < events.index("core_done")
+    assert any(w.message == "cite-warn" for w in paper.processing_warnings)
+
+
+@pytest.mark.asyncio
+async def test_post_parse_preparsed_overlaps_classification_with_ref_extraction() -> None:
+    """Native-metadata paper classification overlaps reference extraction."""
+    from bibr.models import PaperMetadata
+    from bibr.pipeline.stages import post_parse as pp
+
+    contents = PaperContents(
+        sentences=[],
+        sections=[],
+        tables=[],
+        links=[],
+        sections_text={},
+    )
+    contents.preparsed_metadata = PaperMetadata(doi="", title="Native Title")
+    contents.native_references = None
+
+    classify_in = asyncio.Event()
+    refs_in = asyncio.Event()
+
+    async def barrier_classify(*_a, **_kw):
+        classify_in.set()
+        await asyncio.wait_for(refs_in.wait(), timeout=5)
+
+    async def barrier_refs(_self, _ref_df):
+        refs_in.set()
+        await asyncio.wait_for(classify_in.wait(), timeout=5)
+        return []
+
+    import pandas as pd
+
+    with (
+        patch.object(pp, "_classify_preparsed_metadata", side_effect=barrier_classify),
+        patch(
+            "bibr.extract.extractor.MetadataExtractor._collect_reference_rows",
+            return_value=pd.DataFrame({"text": ["Smith 2020"]}),
+        ),
+        patch("bibr.extract.extractor.MetadataExtractor._extract_references", barrier_refs),
+    ):
+        meta = await _extract_metadata_and_equations(
+            contents,
+            "h",
+            False,
+            MagicMock(),
+            extract_equations=False,
+            settings=GlobalSettings(),
+        )
+
+    assert meta.title == "Native Title"
+    assert classify_in.is_set() and refs_in.is_set()
+
+
+@pytest.mark.asyncio
+async def test_post_parse_failure_cancels_early_background_tasks() -> None:
+    """If extraction fails after early stmt/cite/printed tasks started, all
+    three are cancelled and settled with zero pending tasks left behind."""
+    from bibr.exceptions import ProcessingError
+    from bibr.pipeline.stages import post_parse as pp
+
+    settings = GlobalSettings()
+    settings.ml.statement_tagger_model_id = "fake/tagger"
+    settings.EQUATION_EXTRACTION = False
+
+    contents = PaperContents(sentences=[], sections=[], tables=[], links=[], sections_text={})
+    cite_started = asyncio.Event()
+    printed_started = asyncio.Event()
+
+    async def hang_cite(*_a, **_kw):
+        cite_started.set()
+        await asyncio.sleep(10)
+
+    async def hang_printed(*_a, **_kw):
+        printed_started.set()
+        await asyncio.sleep(10)
+
+    async def failing_extract(*_a, on_sections_ready=None, on_references_parsed=None, **_kw):
+        if on_sections_ready is not None:
+            on_sections_ready()
+        if on_references_parsed is not None:
+            on_references_parsed([MagicMock()])
+        await asyncio.wait_for(cite_started.wait(), timeout=5)
+        await asyncio.wait_for(printed_started.wait(), timeout=5)
+        raise ProcessingError("boom", error_code="extraction_failed")
+
+    with (
+        patch.object(pp, "_classify_sections", AsyncMock(return_value=None)),
+        patch.object(pp, "_normalize_section_structure", AsyncMock(return_value=None)),
+        patch.object(pp, "_extract_metadata_and_equations", side_effect=failing_extract),
+        patch.object(pp, "_link_citations", side_effect=hang_cite),
+        patch.object(pp, "_read_printed_citation", side_effect=hang_printed),
+        patch("bibr.statement_tagger.pipeline.predict_statement_tags", return_value=None),
+    ):
+        with pytest.raises(ProcessingError, match="boom"):
+            await pp.post_parse(
+                contents=contents,
+                file_name="paper.pdf",
+                file_hash="abc",
+                llm_client=MagicMock(),
+                settings=settings,
+            )
+
+    current = asyncio.current_task()
+    pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+    assert pending == []

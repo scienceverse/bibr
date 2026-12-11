@@ -99,7 +99,7 @@ class LayoutDetector(BaseLayoutDetector):
         ):
             from bibr.utils.onnx_providers import (
                 cpu_data_parallel_workers,
-                get_cpu_inference_pool,
+                run_cpu_dp_bounded,
             )
 
             workers = min(len(images), cpu_data_parallel_workers(cap=6))
@@ -107,15 +107,10 @@ class LayoutDetector(BaseLayoutDetector):
                 for img in images:
                     if hasattr(img, "load"):
                         img.load()
-                pool = get_cpu_inference_pool()
-                # Bound in-flight layout pages to ``workers`` so peak activation
-                # RAM stays small even on 50-page documents.
-                all_results: list[list[dict]] = []
-                for start in range(0, len(images), workers):
-                    wave = images[start : start + workers]
-                    futs = [pool.submit(self._detect_single_cpu_dp, img) for img in wave]
-                    all_results.extend(f.result() for f in futs)
-                return all_results
+                # Bound in-flight layout pages to ``workers`` with a sliding
+                # window so peak activation RAM stays small even on 50-page
+                # documents without idling workers on dense-page stragglers.
+                return run_cpu_dp_bounded(images, self._detect_single_cpu_dp, workers=workers)
 
         all_results = []
         for i in range(0, len(images), batch_size):

@@ -66,6 +66,43 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _notify_sections_ready(callback: Callable[[], None] | None) -> None:
+    """Invoke *callback* once RefLocator has finished any section-type updates.
+
+    A listener failure is logged and never disturbs metadata extraction.
+    """
+    if callback is None:
+        return
+    try:
+        callback()
+    except Exception:  # noqa: BLE001 — a listener must never break extraction
+        logger.warning("on_sections_ready callback failed", exc_info=True)
+
+
+def _notify_core_ready(
+    callback: Callable[[PaperMetadata], None] | None,
+    metadata: PaperMetadata | None,
+) -> None:
+    """Invoke *callback* with *metadata* as soon as core extraction completes."""
+    if callback is None or metadata is None:
+        return
+    try:
+        callback(metadata)
+    except Exception:  # noqa: BLE001 — a listener must never break extraction
+        logger.warning("on_core_ready callback failed", exc_info=True)
+
+
+def _on_core_task_done(
+    callback: Callable[[PaperMetadata], None],
+    extractor: MetadataExtractor,
+    task: asyncio.Task,
+) -> None:
+    """Done-callback: hand core metadata to *callback* once core_task finishes."""
+    if task.cancelled() or task.exception() is not None:
+        return
+    _notify_core_ready(callback, extractor.metadata)
+
+
 def _notify_references_ready(
     callback: Callable[[list[PaperReference]], None], task: asyncio.Task
 ) -> None:
@@ -253,6 +290,8 @@ class MetadataExtractor:
         self,
         *,
         on_references_ready: Callable[[list[PaperReference]], None] | None = None,
+        on_sections_ready: Callable[[], None] | None = None,
+        on_core_ready: Callable[[PaperMetadata], None] | None = None,
     ) -> PaperMetadata:
         """
         Extract all metadata from the paper.
@@ -264,9 +303,18 @@ class MetadataExtractor:
             on_references_ready: Optional synchronous listener invoked with the
                 parsed references as soon as the reference task completes —
                 while core metadata is still being extracted — so downstream
-                network work (the enrichment prefetch) can overlap the LLM
-                tail. Not called when reference extraction is off, empty,
-                or failed.
+                work (enrichment prefetch, citation linking) can overlap the
+                remaining LLM tail. Not called when reference extraction is off,
+                empty, or failed.
+            on_sections_ready: Optional synchronous listener invoked once
+                :class:`RefLocator` has finished any ``REFERENCES`` section
+                retyping, before core/reference tasks start, so read-only
+                section consumers (the statement tagger) can overlap metadata
+                extraction.
+            on_core_ready: Optional synchronous listener invoked with the
+                extracted :class:`PaperMetadata` as soon as core extraction
+                completes, so downstream work (e.g. ROR affiliation prefetch)
+                can overlap any remaining reference/equation work.
 
         Returns:
             PaperMetadata object containing extracted information.
@@ -310,9 +358,15 @@ class MetadataExtractor:
             except Exception as e:  # noqa: BLE001 — preserve core, mark incomplete below
                 ref_collection_error = e
 
+        # RefLocator is the only phase during extraction that retypes sections
+        # to/from REFERENCES; downstream readers (statement tagger) can now run
+        # concurrently with core metadata, reference parsing, and equations.
+        _notify_sections_ready(on_sections_ready)
+
         if ref_collection_error is not None:
             t0 = time.monotonic()
             await self.extract_core_metadata()
+            _notify_core_ready(on_core_ready, self.metadata)
             core_time = time.monotonic() - t0
             refs_time = 0.0
 
@@ -328,6 +382,10 @@ class MetadataExtractor:
             # Run core metadata + LLM references concurrently
             t0 = time.monotonic()
             core_task = asyncio.create_task(self.extract_core_metadata())
+            if on_core_ready is not None:
+                core_task.add_done_callback(
+                    functools.partial(_on_core_task_done, on_core_ready, self)
+                )
             ref_task = asyncio.create_task(
                 self._extract_references(ref_df)
                 if from_notes is None
@@ -375,6 +433,7 @@ class MetadataExtractor:
             # No reference section — just extract core metadata
             t0 = time.monotonic()
             await self.extract_core_metadata()
+            _notify_core_ready(on_core_ready, self.metadata)
             core_time = time.monotonic() - t0
             refs_time = 0.0
 

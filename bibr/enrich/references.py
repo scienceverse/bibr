@@ -9,11 +9,13 @@ Enriches extracted PaperReference objects with Crossref metadata:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 import re
 import time
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -163,19 +165,44 @@ class EnrichmentPrefetch:
     started_at: float = 0.0
     finished_at: float = 0.0
     _closed: bool = field(default=False, repr=False)
+    _close_requested: bool = field(default=False, repr=False)
+    _active_borrowers: int = field(default=0, repr=False)
 
     @property
     def seconds(self) -> float:
         """Wall-clock seconds the prefetch took."""
         return max(0.0, self.finished_at - self.started_at)
 
-    async def aclose(self) -> None:
-        """Close the resolver client if this prefetch constructed it. Idempotent."""
+    async def _close_owned_resolver(self) -> None:
         if self._closed:
             return
         self._closed = True
         if self.owns_resolver and self.resolver_client is not None:
             await self.resolver_client.close()
+
+    @contextlib.asynccontextmanager
+    async def borrow_resolver(self):
+        """Keep an owned resolver open until a concurrent borrower exits.
+
+        ``CrossrefEnricher`` shares this prefetch's ``ResolverClient`` across
+        ``enrich_paper_identity`` and ``enrich_references`` concurrently. If
+        ``enrich_references`` finishes first and calls :meth:`aclose`, the
+        close is deferred until the last active borrower leaves this context.
+        """
+        self._active_borrowers += 1
+        try:
+            yield
+        finally:
+            self._active_borrowers -= 1
+            if self._close_requested and self._active_borrowers == 0:
+                await self._close_owned_resolver()
+
+    async def aclose(self) -> None:
+        """Close the resolver client if this prefetch constructed it. Idempotent."""
+        self._close_requested = True
+        if self._active_borrowers > 0:
+            return
+        await self._close_owned_resolver()
 
 
 async def prefetch_enrichment(
@@ -184,6 +211,7 @@ async def prefetch_enrichment(
     settings: GlobalSettings | None = None,
     crossref_client=None,
     resolver_client=None,
+    on_resolver_ready: Callable[[EnrichmentPrefetch], None] | None = None,
 ) -> EnrichmentPrefetch:
     """Run the network work that precedes the per-reference fan-out.
 
@@ -247,6 +275,12 @@ async def prefetch_enrichment(
                 prefetch.resolver_client = None
                 prefetch.owns_resolver = False
                 resolver_client = None
+
+        if on_resolver_ready is not None:
+            try:
+                on_resolver_ready(prefetch)
+            except Exception:  # noqa: BLE001 — callback must never disturb prefetch
+                logger.debug("on_resolver_ready callback failed", exc_info=True)
 
         # Resolve every no-DOI title search up front, concurrently, rather than
         # inline inside the per-ref fan-out — off the CrossRef-sized semaphore.
@@ -508,7 +542,12 @@ async def enrich_paper_identity(
         crossref_client = get_client(settings=effective)
 
     owns_resolver = False
-    if resolver_client is None and effective.resolver.url and effective.resolver.enrich:
+    if (
+        resolver_client is None
+        and resolver_healthy is not False
+        and effective.resolver.url
+        and effective.resolver.enrich
+    ):
         from bibr.clients.resolver import ResolverClient
 
         resolver_client = ResolverClient(

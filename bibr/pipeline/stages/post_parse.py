@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import re
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 from bibr.clients.skipped import SkippedLlmClient, is_skipped, note_skipped
 from bibr.exceptions import LlmCallError, ModelOverrideError, ProcessingError
@@ -803,6 +805,29 @@ def _attach_front_matter_resolution(
     return issues
 
 
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    """Whether *fn* accepts keyword argument *name* (explicitly or via ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD
+        or (p.name == name and p.kind != inspect.Parameter.POSITIONAL_ONLY)
+        for p in params
+    )
+
+
+def _notify_sections(listener: Callable[[], None] | None) -> None:
+    """Invoke *listener* once section types are stable; failures never propagate."""
+    if listener is None:
+        return
+    try:
+        listener()
+    except Exception:  # noqa: BLE001 — a listener must never break extraction
+        logger.warning("on_sections_ready callback failed", exc_info=True)
+
+
 def _notify_references(listener: Callable[[list], None] | None, references: list) -> None:
     """Hand parsed references to the optional listener; its failure never propagates."""
     if listener is None or not references:
@@ -823,6 +848,7 @@ async def _resolve_preparsed_references(
     *,
     settings: GlobalSettings,
     on_references_ready: Callable[[list], None] | None = None,
+    on_sections_ready: Callable[[], None] | None = None,
     memory_mode: str | None = None,
 ):
     """Fill references onto a natively-preparsed (JATS) ``PaperMetadata``.
@@ -846,10 +872,12 @@ async def _resolve_preparsed_references(
         from bibr.validation import clear_reference_state
 
         clear_reference_state(paper_metadata)
+        _notify_sections(on_sections_ready)
         return paper_metadata
 
     if contents.native_references is not None:
         paper_metadata.references = contents.native_references
+        _notify_sections(on_sections_ready)
         _notify_references(on_references_ready, paper_metadata.references)
         return paper_metadata
 
@@ -867,6 +895,7 @@ async def _resolve_preparsed_references(
     try:
         ref_df = extractor._collect_reference_rows()
     except ValueError as e:
+        _notify_sections(on_sections_ready)
         from_notes = extractor.refs.note_citations_for(0)
         if from_notes is not None:
             try:
@@ -893,6 +922,7 @@ async def _resolve_preparsed_references(
     except (ProcessingError, ModelOverrideError):
         raise
     except Exception as e:  # noqa: BLE001 — core metadata already exists
+        _notify_sections(on_sections_ready)
         from bibr.validation import mark_references_incomplete
 
         mark_references_incomplete(paper_metadata, e)
@@ -901,6 +931,7 @@ async def _resolve_preparsed_references(
             paper_metadata._references_incomplete_diagnostic,
         )
         return paper_metadata
+    _notify_sections(on_sections_ready)
     if ref_df is not None and not ref_df.empty:
         try:
             paper_metadata.references = await extractor._extract_references(ref_df)
@@ -1072,6 +1103,9 @@ async def _extract_metadata_and_equations(
     front_matter_resolution: FrontMatterResolution | None = None,
     validation_issue_sink: list[ValidationIssue] | None = None,
     on_references_ready: Callable[[list], None] | None = None,
+    on_sections_ready: Callable[[], None] | None = None,
+    on_references_parsed: Callable[[list], None] | None = None,
+    on_core_ready: Callable[[Any], None] | None = None,
     memory_mode: str | None = None,
 ):
     """Phase 1: metadata + equation extraction in parallel.
@@ -1112,28 +1146,73 @@ async def _extract_metadata_and_equations(
             return preparsed
         return PaperMetadata(doi="", title="")
 
+    combined_ref_listener: Callable[[list], None] | None
+    if on_references_ready is not None and on_references_parsed is not None:
+
+        def combined_ref_listener(references: list) -> None:
+            _notify_references(on_references_ready, references)
+            _notify_references(on_references_parsed, references)
+    else:
+        combined_ref_listener = on_references_ready or on_references_parsed
+
     if preparsed is not None:
 
         async def _resolve_preparsed():
-            resolved = await _resolve_preparsed_references(
-                contents,
-                preparsed,
-                file_hash,
-                llm_client,
-                ref_seg_strategy,
-                ref_parse_strategy,
-                settings=effective_settings,
-                on_references_ready=on_references_ready,
-                memory_mode=memory_mode,
-            )
-            await _classify_preparsed_metadata(
-                contents,
-                resolved,
-                file_hash,
-                settings=effective_settings,
-                classifier_resources=classifier_resources,
-            )
-            return resolved
+            if on_core_ready is not None:
+                try:
+                    on_core_ready(preparsed)
+                except Exception:  # noqa: BLE001 — listener must never break extraction
+                    logger.warning("on_core_ready callback failed", exc_info=True)
+            classify_task: asyncio.Task | None = None
+
+            def _on_preparsed_sections_ready() -> None:
+                nonlocal classify_task
+                _notify_sections(on_sections_ready)
+                # Paper classification only reads preparsed front matter and
+                # finalized section types, so overlap it with reference parsing.
+                if classify_task is None:
+                    classify_task = asyncio.create_task(
+                        _classify_preparsed_metadata(
+                            contents,
+                            preparsed,
+                            file_hash,
+                            settings=effective_settings,
+                            classifier_resources=classifier_resources,
+                        )
+                    )
+
+            try:
+                resolved = await _resolve_preparsed_references(
+                    contents,
+                    preparsed,
+                    file_hash,
+                    llm_client,
+                    ref_seg_strategy,
+                    ref_parse_strategy,
+                    settings=effective_settings,
+                    on_references_ready=combined_ref_listener,
+                    on_sections_ready=_on_preparsed_sections_ready,
+                    memory_mode=memory_mode,
+                )
+                if classify_task is None:
+                    await _classify_preparsed_metadata(
+                        contents,
+                        resolved,
+                        file_hash,
+                        settings=effective_settings,
+                        classifier_resources=classifier_resources,
+                    )
+                else:
+                    await classify_task
+                    classify_task = None
+                return resolved
+            finally:
+                if classify_task is not None:
+                    if not classify_task.done():
+                        classify_task.cancel()
+                        await asyncio.gather(classify_task, return_exceptions=True)
+                    elif not classify_task.cancelled():
+                        classify_task.exception()
 
         meta_coro = _resolve_preparsed()
     else:
@@ -1148,10 +1227,17 @@ async def _extract_metadata_and_equations(
             front_matter_resolution=front_matter_resolution,
             memory_mode=memory_mode,
         )
-        # Pass the listener only when one is set so extractor doubles that take no
-        # kwargs (and every non-prefetching path) see the unchanged call.
-        extract_kwargs = {"on_references_ready": on_references_ready} if on_references_ready else {}
-        meta_coro = extractor.extract_all_metadata(**extract_kwargs)
+        # Pass each listener only when set and accepted so extractor doubles
+        # that take no kwargs see the unchanged call.
+        extract_fn = extractor.extract_all_metadata
+        extract_kwargs: dict[str, Any] = {}
+        if combined_ref_listener is not None and _accepts_kwarg(extract_fn, "on_references_ready"):
+            extract_kwargs["on_references_ready"] = combined_ref_listener
+        if on_sections_ready is not None and _accepts_kwarg(extract_fn, "on_sections_ready"):
+            extract_kwargs["on_sections_ready"] = on_sections_ready
+        if on_core_ready is not None and _accepts_kwarg(extract_fn, "on_core_ready"):
+            extract_kwargs["on_core_ready"] = on_core_ready
+        meta_coro = extract_fn(**extract_kwargs)
 
     eq_coro = None
     regex_equations: list = []
@@ -1633,6 +1719,7 @@ async def _link_citations(
     *,
     rule_tier3: bool = False,
     validation_issue_sink: list[ValidationIssue] | None = None,
+    warning_sink: list[ProcessingWarning] | None = None,
 ) -> None:
     """Inline citation → bib linking.
 
@@ -1680,7 +1767,10 @@ async def _link_citations(
             if reason.startswith("llm_failed:")
         ]
         if failed:
-            contents.processing_warnings.append(
+            target_warnings = (
+                warning_sink if warning_sink is not None else contents.processing_warnings
+            )
+            target_warnings.append(
                 ProcessingWarning(
                     WarningCode.CITATION_LLM_FAILED,
                     f"{failed[0]}: {len(failed)} ambiguous in-text citation(s) left unlinked",
@@ -1913,7 +2003,15 @@ async def post_parse(
     metadata_issues: list[ValidationIssue] = []
 
     prefetch_handle = None
+    ror_prefetch_handle = None
     on_references_ready = None
+    on_core_ready = None
+    ror_prefetch_enabled = bool(
+        enrichment_prefetch
+        and not no_llm
+        and parse_strategy != "off"
+        and getattr(getattr(effective_settings, "ror", None), "enrich", False)
+    )
     if enrichment_prefetch and not no_llm and parse_strategy != "off":
         from bibr.pipeline.enrich_prefetch import start_enrichment_prefetch
 
@@ -1921,6 +2019,28 @@ async def post_parse(
             nonlocal prefetch_handle
             if prefetch_handle is None:
                 prefetch_handle = start_enrichment_prefetch(references, settings=effective_settings)
+
+    def _prefetch_ror_for(metadata: Any, *, include_funders: bool = False) -> None:
+        nonlocal ror_prefetch_handle
+        if not ror_prefetch_enabled or metadata is None:
+            return
+        from bibr.enrich.organizations import affiliation_texts
+        from bibr.pipeline.enrich_prefetch import start_ror_prefetch
+
+        texts = affiliation_texts(metadata)
+        if include_funders:
+            texts.extend(f.funder for f in getattr(metadata, "funding", ()) if f.funder)
+        if not texts:
+            return
+        if ror_prefetch_handle is None:
+            ror_prefetch_handle = start_ror_prefetch(texts, settings=effective_settings)
+        else:
+            ror_prefetch_handle.add_texts(texts)
+
+    if ror_prefetch_enabled:
+
+        def on_core_ready(metadata: Any) -> None:
+            _prefetch_ror_for(metadata, include_funders=False)
 
     extraction_completed = False
     # The client is shared across concurrently-processed files; the contextvar
@@ -1932,6 +2052,60 @@ async def post_parse(
     terminal_processing_error: ProcessingError | None = None
     stmt_task: asyncio.Task | None = None
     cite_task: asyncio.Task | None = None
+    printed_cite_task: asyncio.Task | None = None
+    cite_issues: list[ValidationIssue] = []
+    cite_warnings: list[ProcessingWarning] = []
+
+    def _start_stmt_task() -> None:
+        nonlocal stmt_task
+        if stmt_task is None and effective_settings.ml.statement_tagger_model_id and not no_llm:
+            from bibr.statement_tagger.pipeline import predict_statement_tags
+
+            stmt_task = asyncio.create_task(
+                asyncio.to_thread(predict_statement_tags, contents, effective_settings)
+            )
+
+    def _start_cite_task(references_owner: Any) -> None:
+        nonlocal cite_task
+        if cite_task is None and not no_llm:
+            cite_kwargs: dict[str, Any] = {
+                "rule_tier3": effective_settings.CITATION_RULE_TIER3,
+                "validation_issue_sink": cite_issues,
+            }
+            if _accepts_kwarg(_link_citations, "warning_sink"):
+                cite_kwargs["warning_sink"] = cite_warnings
+            cite_task = asyncio.create_task(
+                _link_citations(
+                    contents,
+                    references_owner,
+                    file_hash,
+                    llm_client,
+                    **cite_kwargs,
+                )
+            )
+
+    def _start_printed_cite_task() -> None:
+        nonlocal printed_cite_task
+        if printed_cite_task is None and not no_llm:
+            printed_cite_task = asyncio.create_task(
+                _read_printed_citation(
+                    contents,
+                    file_hash,
+                    llm_client,
+                    no_llm=no_llm,
+                    parse_strategy=parse_strategy,
+                    settings=effective_settings,
+                    memory_mode=memory_mode,
+                )
+            )
+
+    def _on_references_parsed(references: list) -> None:
+        # Once references are parsed, overlap citation linking and the page-1
+        # printed-citation NER read with any remaining core-metadata / equation
+        # LLM calls. Both are read-only on sentences/sections.
+        _start_cite_task(SimpleNamespace(references=references))
+        _start_printed_cite_task()
+
     with usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
@@ -1958,6 +2132,21 @@ async def post_parse(
             )
 
             # --- Metadata + Equations in parallel ---
+            # RefLocator finishes any REFERENCES section retyping before core/
+            # reference tasks start, so ``stmt_task`` starts on
+            # ``on_sections_ready`` and overlaps core/reference/equation work.
+            # ``cite_task`` and ``printed_cite_task`` start on
+            # ``on_references_parsed`` (right after ref_task finishes).
+            extract_extra: dict[str, Any] = {}
+            if not no_llm:
+                if _accepts_kwarg(_extract_metadata_and_equations, "on_sections_ready"):
+                    extract_extra["on_sections_ready"] = _start_stmt_task
+                if _accepts_kwarg(_extract_metadata_and_equations, "on_references_parsed"):
+                    extract_extra["on_references_parsed"] = _on_references_parsed
+                if on_core_ready is not None and _accepts_kwarg(
+                    _extract_metadata_and_equations, "on_core_ready"
+                ):
+                    extract_extra["on_core_ready"] = on_core_ready
             paper_metadata = await _extract_metadata_and_equations(
                 contents,
                 file_hash,
@@ -1972,46 +2161,16 @@ async def post_parse(
                 validation_issue_sink=metadata_issues,
                 on_references_ready=on_references_ready,
                 memory_mode=memory_mode,
+                **extract_extra,
             )
-            # Start the statement tagger's CPU ONNX forward pass and inline
-            # citation linking now, so both overlap the printed-citation read,
-            # the title decision and the integrity rules below. Not earlier:
-            # content_blocks(contents) skips REFERENCES sections, and reference
-            # extraction retypes sections to and from REFERENCES (RefLocator),
-            # so a snapshot taken while it runs depends on thread timing.
-            # ``cite_task`` is awaited before ``apply_statement_tagger`` because
-            # the tagger can retype or split sections.
-            cite_issues: list[ValidationIssue] = []
-            if effective_settings.ml.statement_tagger_model_id and not no_llm:
-                from bibr.statement_tagger.pipeline import predict_statement_tags
-
-                stmt_task = asyncio.create_task(
-                    asyncio.to_thread(predict_statement_tags, contents, effective_settings)
-                )
-            if not no_llm:
-                cite_task = asyncio.create_task(
-                    _link_citations(
-                        contents,
-                        paper_metadata,
-                        file_hash,
-                        llm_client,
-                        rule_tier3=effective_settings.CITATION_RULE_TIER3,
-                        validation_issue_sink=cite_issues,
-                    )
-                )
-            # The paper's own printed citation, parsed now with the reference
-            # parser that just parsed its reference list (it may be unloaded
-            # after this stage). The identity stage, which knows the DOI,
-            # decides whether it is about this paper and what it fills.
-            await _read_printed_citation(
-                contents,
-                file_hash,
-                llm_client,
-                no_llm=no_llm,
-                parse_strategy=parse_strategy,
-                settings=effective_settings,
-                memory_mode=memory_mode,
-            )
+            # Fallbacks when an early hook did not fire (refs=off, empty
+            # references, ref failure, or a monkeypatched extract helper).
+            # Every task started here still overlaps title decisions and
+            # integrity rules; all three are awaited before
+            # ``apply_statement_tagger`` can mutate ``contents.sections``.
+            _start_stmt_task()
+            _start_cite_task(paper_metadata)
+            _start_printed_cite_task()
             # A lite run on an input with no page layout (a DOCX) has no
             # tagger reading to put in the front-matter record's place, so the
             # record owns nothing: the title and abstract come from the
@@ -2098,12 +2257,17 @@ async def post_parse(
                     (author.given, author.family) for author in paper_metadata.authors
                 ),
             )
-            # Citation linking must finish before ``apply_statement_tagger`` can
-            # mutate ``contents.sections`` and before late text cleaning strips
-            # superscript markers.
+            # Printed-citation reading and citation linking must finish before
+            # ``apply_statement_tagger`` can mutate ``contents.sections`` and
+            # before late text cleaning strips superscript markers.
+            if printed_cite_task is not None:
+                await printed_cite_task
+                printed_cite_task = None
             if cite_task is not None:
                 await cite_task
                 cite_task = None
+            if cite_warnings:
+                contents.processing_warnings.extend(cite_warnings)
             if stmt_task is not None:
                 # The statement tagger: its statements join the resolution
                 # (bibr/statement_tagger/pipeline.py). Null, nothing loads; a
@@ -2191,13 +2355,22 @@ async def post_parse(
                     funding_rules=effective_settings.FUNDING_RULES,
                     affiliation_rules=effective_settings.AFFILIATION_RULES,
                 )
+            # Kick off ROR lookups for funders (and any affiliations added by
+            # front-matter rules) so they overlap IdentityValidationStage and
+            # CoreCheckpointStage. Already-prefetched affiliations are skipped.
+            _prefetch_ror_for(paper_metadata, include_funders=True)
             extraction_completed = True
 
         except ProcessingError as exc:
             terminal_processing_error = exc
             raise
         finally:
-            pending = [t for t in (stmt_task, cite_task) if t is not None and not t.done()]
+            bg_tasks: tuple[asyncio.Task[Any] | None, ...] = (
+                stmt_task,
+                cite_task,
+                printed_cite_task,
+            )
+            pending = [t for t in bg_tasks if t is not None and not t.done()]
             for t in pending:
                 t.cancel()
             if pending:
@@ -2205,11 +2378,19 @@ async def post_parse(
                     await asyncio.gather(*pending, return_exceptions=True)
                 except asyncio.CancelledError:
                     pass
-            # Post-parse failed (or was cancelled) after the reference task
-            # kicked off the enrichment prefetch: nothing will consume it, so
-            # cancel rather than let it run to completion on its own.
-            if not extraction_completed and prefetch_handle is not None:
-                prefetch_handle.cancel()
+            # Retrieve any exception on already-completed unawaited tasks so
+            # Python never warns "Task exception was never retrieved".
+            for bg_task in bg_tasks:
+                if bg_task is not None and bg_task.done() and not bg_task.cancelled():
+                    bg_task.exception()
+            # Post-parse failed (or was cancelled) after the reference/core task
+            # kicked off enrichment prefetches: nothing will consume them, so
+            # cancel rather than let them run to completion on their own.
+            if not extraction_completed:
+                if prefetch_handle is not None:
+                    prefetch_handle.cancel()
+                if ror_prefetch_handle is not None:
+                    ror_prefetch_handle.cancel()
             # Capture-and-evict in the finally so the bucket is removed even
             # when a phase raises — shared (serve/local) clients are never
             # closed per file, so a leaked bucket would accumulate forever.
@@ -2309,6 +2490,7 @@ async def post_parse(
     )
     paper.field_decisions = field_decisions_of(paper_metadata)
     paper.enrichment_prefetch = prefetch_handle
+    paper.ror_prefetch = ror_prefetch_handle
     paper.validation_issues.extend(front_matter_issues)
     paper.validation_issues.extend(metadata_issues)
     paper.llm_usage_labels = file_usage_labels

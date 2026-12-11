@@ -121,18 +121,49 @@ class CrossrefEnricher:
         enrich_started_at = time.monotonic()
 
         async def _identity(
-            shared_resolver=None, shared_healthy: bool | None = None
+            shared_prefetch=None,
         ) -> EnrichmentReport | None:
             if not meta.doi:
                 return None
+            # When a resolver is configured and the reference prefetch is still
+            # in flight, wait for its one-time health probe (NOT the full
+            # search batch) so we reuse the same ResolverClient and skip a
+            # duplicate TCP/TLS + /health RTT.
+            if (
+                shared_prefetch is None
+                and meta.references
+                and prefetch_handle is not None
+                and self._settings.resolver.url
+                and self._settings.resolver.enrich
+                and hasattr(prefetch_handle, "wait_for_resolver")
+            ):
+                shared_prefetch = await prefetch_handle.wait_for_resolver()
+
+            shared_resolver = getattr(shared_prefetch, "resolver_client", None)
+            shared_healthy = getattr(shared_prefetch, "resolver_healthy", None)
             id_kwargs: dict = {"settings": self._settings}
             if shared_resolver is not None:
                 id_kwargs["resolver_client"] = shared_resolver
                 id_kwargs["resolver_healthy"] = shared_healthy
-            try:
-                report = await enrich_paper_identity(meta, **id_kwargs)
-            except TypeError:
-                report = await enrich_paper_identity(meta, settings=self._settings)
+            elif shared_healthy is False:
+                id_kwargs["resolver_healthy"] = False
+
+            borrow = (
+                shared_prefetch.borrow_resolver()
+                if shared_resolver is not None and hasattr(shared_prefetch, "borrow_resolver")
+                else None
+            )
+            if borrow is not None:
+                async with borrow:
+                    try:
+                        report = await enrich_paper_identity(meta, **id_kwargs)
+                    except TypeError:
+                        report = await enrich_paper_identity(meta, settings=self._settings)
+            else:
+                try:
+                    report = await enrich_paper_identity(meta, **id_kwargs)
+                except TypeError:
+                    report = await enrich_paper_identity(meta, settings=self._settings)
             return report if isinstance(report, EnrichmentReport) else EnrichmentReport(attempted=1)
 
         async def _references(resolved_prefetch=None) -> EnrichmentReport | None:
@@ -168,12 +199,11 @@ class CrossrefEnricher:
             )
 
         async def _run() -> list[EnrichmentReport]:
-            # When the background prefetch already opened & health-checked a
-            # ResolverClient (and finished or is ready), share it with
-            # ``enrich_paper_identity`` to avoid a duplicate client + RTT.
+            # When the background prefetch already finished, grab it once and
+            # share its health-checked ResolverClient with _identity(); when it
+            # is still in flight, _identity() awaits only its health probe via
+            # ``wait_for_resolver()`` so both overlap without a duplicate client.
             prefetched = None
-            shared_resolver = None
-            shared_healthy = None
             if (
                 meta.doi
                 and meta.references
@@ -181,16 +211,13 @@ class CrossrefEnricher:
                 and getattr(prefetch_handle, "done", lambda: False)()
             ):
                 prefetched = await self._await_prefetch(fs, prefetch_handle, enrich_started_at)
-                if prefetched is not None and prefetched.resolver_client is not None:
-                    shared_resolver = prefetched.resolver_client
-                    shared_healthy = prefetched.resolver_healthy
             # The self-DOI lookup writes only ``meta.match`` and the reference
             # fan-out only each ``ref.match``; they share nothing but the
             # Crossref rate limiter, so the paper's own lookup no longer delays
             # the references by a round-trip. Both finish before a failure is
             # raised, so neither is left running unowned; a timeout cancels both.
             results = await asyncio.gather(
-                _identity(shared_resolver, shared_healthy),
+                _identity(prefetched),
                 _references(prefetched),
                 return_exceptions=True,
             )
@@ -270,12 +297,40 @@ class RorEnricher:
             return EnrichmentOutcome(EnrichmentStatus.NO_WORK)
         from bibr.clients.ror import get_client
         from bibr.enrich.organizations import enrich_organizations
+        from bibr.pipeline.enrich_prefetch import take_ror_prefetch_handle
 
-        report = await enrich_organizations(
-            paper.metadata,
-            get_client(self._settings),
-            timeout=self._settings.ror.enrich_timeout,
-        )
+        ror_prefetch = take_ror_prefetch_handle(paper)
+        enrich_started_at = time.monotonic()
+        org_kwargs: dict = {"timeout": self._settings.ror.enrich_timeout}
+        if ror_prefetch is not None:
+            org_kwargs["prefetch"] = ror_prefetch
+        try:
+            report = await enrich_organizations(
+                paper.metadata,
+                get_client(self._settings),
+                **org_kwargs,
+            )
+        except TypeError:
+            if ror_prefetch is not None:
+                await ror_prefetch.discard()
+            report = await enrich_organizations(
+                paper.metadata,
+                get_client(self._settings),
+                timeout=self._settings.ror.enrich_timeout,
+            )
+        if ror_prefetch is not None and ror_prefetch.seconds is not None:
+            fs.stage_times["ror_prefetch"] = ror_prefetch.seconds
+            hidden, exposed = ror_prefetch.overlap(enrich_started_at)
+            logger.debug(
+                "[%s] ROR prefetch for %d orgs took %.2fs: %.2fs overlapped "
+                "extraction, %.2fs on the enrich stage's critical path%s",
+                fs.path.name,
+                ror_prefetch.n_strings,
+                ror_prefetch.seconds,
+                hidden,
+                exposed,
+                "" if exposed > 0 else " (fully hidden)",
+            )
         if not report.attempted:
             return EnrichmentOutcome(EnrichmentStatus.NO_WORK)
         warnings: tuple[ProcessingWarning, ...] = ()

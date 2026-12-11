@@ -513,7 +513,11 @@ def _load(
     )
     from bibr.utils.device import report_device
     from bibr.utils.gpu_oom import split_on_gpu_oom
-    from bibr.utils.onnx_providers import create_session
+    from bibr.utils.onnx_providers import (
+        cpu_data_parallel_workers,
+        create_session,
+        run_cpu_dp_bounded,
+    )
 
     bundle = _bundle_path(value, revision)
     _, model_path, tokenizer_path = bundle_files(bundle)
@@ -530,6 +534,7 @@ def _load(
         raise StatementTaggerError(f"{model_path} does not open as an ONNX graph: {exc}") from exc
 
     run_batch = None
+    run_batches = None
     if resolved_device == "cuda":
         cpu_session: list[Any] = [None]
         cpu_lock = threading.Lock()
@@ -558,9 +563,22 @@ def _load(
             return np.asarray(rows, dtype=np.float32)
 
         run_batch = _cuda_run_batch
+    elif resolved_device == "cpu":
+
+        def _cpu_run_batches(batch_list, forward):
+            workers = min(len(batch_list), cpu_data_parallel_workers(cap=4))
+            return run_cpu_dp_bounded(batch_list, forward, workers=workers)
+
+        run_batches = _cpu_run_batches
 
     logger.info("loading statement tagger: %s (device=%s)", value, resolved_device)
-    tagger = StatementTagger(bundle, session=session, run_batch=run_batch, probe=probe)
+    tagger = StatementTagger(
+        bundle,
+        session=session,
+        run_batch=run_batch,
+        run_batches=run_batches,
+        probe=probe,
+    )
     report_device("StatementTagger (onnx)", resolved_device, gpu_capable=True)
     return tagger
 

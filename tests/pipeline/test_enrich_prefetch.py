@@ -627,3 +627,227 @@ def test_handle_timing_uses_monotonic_clock():
     assert handle.seconds is None
     handle.finished_at = before + 2.0
     assert handle.seconds == pytest.approx(2.0)
+
+
+# --- in-flight ResolverClient sharing & ROR prefetch ----------------------------------
+
+
+async def test_crossref_enricher_shares_inflight_resolver_and_defers_close():
+    """While reference prefetch searches are still running, ``enrich_paper_identity``
+    reuses the already health-checked ``ResolverClient`` (zero duplicate client or
+    /health probe), and closing the owned resolver is deferred until both finish."""
+    from bibr.enrich.references import EnrichmentPrefetch, EnrichmentReport
+    from bibr.pipeline.enricher import CrossrefEnricher
+
+    settings = _settings(enrich=True)
+    settings.resolver.url = "http://resolver.test"
+    settings.resolver.enrich = True
+
+    resolver_closed = False
+    identity_entered = asyncio.Event()
+    allow_identity_finish = asyncio.Event()
+    allow_search_finish = asyncio.Event()
+
+    class _FakeResolver:
+        async def close(self):
+            nonlocal resolver_closed
+            resolver_closed = True
+
+    shared_resolver = _FakeResolver()
+    shared_prefetch = EnrichmentPrefetch(
+        crossref_client=MagicMock(),
+        resolver_client=shared_resolver,
+        owns_resolver=True,
+        resolver_healthy=True,
+    )
+
+    async def slow_prefetch(_refs, *, settings=None, on_resolver_ready=None, **_kw):  # noqa: ARG001
+        if on_resolver_ready is not None:
+            on_resolver_ready(shared_prefetch)
+        await allow_search_finish.wait()
+        return shared_prefetch
+
+    seen_identity: dict = {}
+
+    async def fake_identity(meta, *, resolver_client=None, resolver_healthy=None, **_kw):  # noqa: ARG001
+        seen_identity["resolver"] = resolver_client
+        seen_identity["healthy"] = resolver_healthy
+        identity_entered.set()
+        await allow_identity_finish.wait()
+        # Even though enrich_references already finished and called aclose(),
+        # borrow_resolver keeps the shared client open until identity exits.
+        seen_identity["closed_during_identity"] = resolver_closed
+        return EnrichmentReport(attempted=1, matched=1)
+
+    async def fast_refs(_refs, *, prefetch=None, **_kw):
+        assert prefetch is shared_prefetch
+        await prefetch.aclose()
+        return EnrichmentReport(attempted=1, matched=1)
+
+    with patch(PREFETCH, slow_prefetch):
+        handle = start_enrichment_prefetch([_ref(1)], settings=settings)
+        assert handle is not None
+        fs = FileState(path=Path("p.pdf"))
+        fs.paper = MagicMock(
+            metadata=PaperMetadata(doi="10.1/self", title="Self", references=[_ref(1)]),
+            contents=None,
+            enrichment_prefetch=handle,
+            ror_prefetch=None,
+        )
+        with (
+            patch("bibr.enrich.references.enrich_paper_identity", side_effect=fake_identity),
+            patch("bibr.enrich.references.enrich_references", side_effect=fast_refs),
+        ):
+            enrich_task = asyncio.create_task(CrossrefEnricher(settings=settings).enrich(fs))
+            # Identity must receive the resolver BEFORE slow_prefetch finishes!
+            await asyncio.wait_for(identity_entered.wait(), timeout=5)
+            assert not handle.done()
+            assert seen_identity["resolver"] is shared_resolver
+            assert seen_identity["healthy"] is True
+
+            # Let reference prefetch & enrich_references finish FIRST (calling aclose).
+            allow_search_finish.set()
+            await asyncio.sleep(0.02)
+            assert not resolver_closed
+
+            # Now let identity finish — resolver closes immediately on exit.
+            allow_identity_finish.set()
+            await enrich_task
+
+    assert seen_identity["closed_during_identity"] is False
+    assert resolver_closed is True
+    assert _pending_tasks() == []
+
+
+async def test_ror_prefetch_overlaps_extraction_and_deduplicates_lookups():
+    """post_parse kicks off ROR prefetch for affiliations on core completion and
+    funders after structured integrity; RorEnricher consumes it with 1 lookup/org."""
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.models import Affiliation, FundingEntry, OrganizationMatch, PaperAuthor
+    from bibr.pipeline.enrich_prefetch import ror_prefetch_handle_of
+    from bibr.pipeline.enricher import RorEnricher
+    from bibr.pipeline.stages.post_parse import post_parse
+
+    settings = _settings(enrich=True)
+    settings.ror.enrich = True
+    settings.EQUATION_EXTRACTION = False
+
+    calls: list[str] = []
+
+    class _FakeRorClient:
+        async def lookup(self, text: str, *, deadline=None):  # noqa: ARG002
+            calls.append(text)
+            await asyncio.sleep(0.005)
+            return OrganizationMatch(service_id=f"https://ror.org/{len(calls)}", name=text), None
+
+    fake_ror = _FakeRorClient()
+
+    async def extract(contents, file_hash, no_llm, llm_client, **kwargs):  # noqa: ARG001
+        meta = PaperMetadata(
+            doi="",
+            title="T",
+            authors=[PaperAuthor(author_id=1, given="A", family="B", affiliation="MIT")],
+            affiliations=[Affiliation(text="MIT")],
+            references=[_ref(1)],
+        )
+        if kwargs.get("on_core_ready") is not None:
+            kwargs["on_core_ready"](meta)
+        return meta
+
+    async def fake_integrity(_contents, metadata, *_a, **_kw):
+        metadata.funding = [FundingEntry(funder="NSF")]
+
+    a, b, c, d, _e = _post_parse_patches(extract)
+    with (
+        a,
+        b,
+        c,
+        d,
+        patch(
+            "bibr.extract.research_integrity.extract_structured_integrity",
+            side_effect=fake_integrity,
+        ),
+        patch("bibr.clients.ror.get_client", return_value=fake_ror),
+    ):
+        paper = await post_parse(
+            contents=_contents(),
+            file_name="x.pdf",
+            file_hash="deadbeef",
+            llm_client=MagicMock(),
+            settings=settings,
+            enrichment_prefetch=True,
+        )
+        ror_handle = ror_prefetch_handle_of(paper)
+        assert ror_handle is not None
+        assert ror_handle.n_strings == 2  # MIT + NSF, MIT not duplicated
+
+        # Runtime-only: never serialized into JSON export.
+        paper.input_file = InputFile(path="x.pdf")
+        paper.input_file.file_hash = "deadbeef"
+        paper.input_file.input_format = InputFormat("pdf", "application/pdf", "PDF")
+        assert "ror_prefetch" not in paper.export_to_json()
+
+        fs = FileState(path=Path("x.pdf"), paper=paper)
+        outcome = await RorEnricher(settings=settings).enrich(fs)
+
+    assert outcome.warnings == ()
+    assert "MIT" in paper.metadata.affiliation_match
+    assert "NSF" in paper.metadata.funder_match
+    assert calls == ["MIT", "NSF"]
+    assert paper.ror_prefetch is None
+    assert _pending_tasks() == []
+
+
+async def test_ror_prefetch_cancelled_on_enrichment_skip_and_post_parse_failure():
+    from bibr.exceptions import ProcessingError
+    from bibr.models import PaperAuthor
+    from bibr.pipeline.enrich_prefetch import start_ror_prefetch
+    from bibr.pipeline.stages.post_parse import post_parse
+
+    settings = _settings(enrich=True)
+    settings.ror.enrich = True
+
+    class _SlowRor:
+        async def lookup(self, text: str, *, deadline=None):  # noqa: ARG002
+            await asyncio.sleep(10)
+            return None, None
+
+    # 1. EnrichmentStage skip settles ror_prefetch
+    handle = start_ror_prefetch(["MIT"], settings=settings, client=_SlowRor())
+    assert handle is not None
+    fs = FileState(
+        path=Path("p.pdf"), paper=MagicMock(enrichment_prefetch=None, ror_prefetch=handle)
+    )
+    await EnrichmentStage([MagicMock(enrich=AsyncMock())]).run(
+        _ctx_for(fs, RunConfig(crossref=False), settings)
+    )
+    assert fs.paper.ror_prefetch is None
+    assert handle.done()
+    assert _pending_tasks() == []
+
+    # 2. post_parse failure after on_core_ready cancels ror_prefetch
+    async def failing_extract(*_a, on_core_ready=None, **_kw):
+        meta = PaperMetadata(
+            doi="",
+            title="T",
+            authors=[PaperAuthor(author_id=1, given="A", family="B", affiliation="Stanford")],
+        )
+        if on_core_ready is not None:
+            on_core_ready(meta)
+        await asyncio.sleep(0)
+        raise ProcessingError("failed", error_code="extraction_failed")
+
+    a, b, c, d, e = _post_parse_patches(failing_extract)
+    with a, b, c, d, e, patch("bibr.clients.ror.get_client", return_value=_SlowRor()):
+        with pytest.raises(ProcessingError):
+            await post_parse(
+                contents=_contents(),
+                file_name="x.pdf",
+                file_hash="deadbeef",
+                llm_client=MagicMock(),
+                settings=settings,
+                enrichment_prefetch=True,
+            )
+        # Allow cancelled tasks one loop tick to finish unwinding.
+        await asyncio.sleep(0)
+    assert _pending_tasks() == []

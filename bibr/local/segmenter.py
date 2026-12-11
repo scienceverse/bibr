@@ -85,14 +85,22 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         """Segment a batch of texts into sentences.
 
         Runs the blocking ONNX inference in a thread executor so it does
-        not stall the pipeline's event loop. The model is not thread-safe and
-        may be shared across concurrent callers, so entry is serialized.
+        not stall the pipeline's event loop. GPU/torch sessions are serialized
+        via ``_inference_lock``; real CPU ORT sessions are thread-safe and run
+        without the per-instance lock so concurrent files can share the CPU
+        pool.
         """
         if not texts:
             return []
         import asyncio
 
         loop = asyncio.get_running_loop()
+        has_real_ort = (
+            getattr(getattr(getattr(self, "model", None), "model", None), "ort_session", None)
+            is not None
+        )
+        if getattr(self, "_cpu_session", False) and has_real_ort:
+            return await await_owned(loop.run_in_executor(None, self._split_many, texts))
         async with self._inference_lock():
             # Cancellation must not release the lock (or let the parse stage
             # unload the model) until the executor's inference actually ends.
