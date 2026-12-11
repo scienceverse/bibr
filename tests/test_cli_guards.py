@@ -566,7 +566,7 @@ async def test_fast_refuses_to_start_when_the_tagger_bundle_is_missing(
     assert _RecordingPipeline.built == []
     err = " ".join(capsys.readouterr().err.split())
     assert "front-matter tagger" in err
-    assert "scienceverse/bibr-front-tagger" in err
+    assert "scienceverse/bibr-front-tagger-v2" in err
     assert "was not found" in err
     assert "ML_FRONT_TAGGER_MODEL_ID" in err
 
@@ -607,15 +607,15 @@ def test_the_tagger_check_names_the_pinned_revision(monkeypatch):
 
     problem = _preflight_front_tagger(SimpleNamespace(mode="fast", no_llm=False))
 
-    assert asked == [("scienceverse/bibr-front-tagger", "abc123")]
-    assert "scienceverse/bibr-front-tagger@abc123" in problem
+    assert asked == [("scienceverse/bibr-front-tagger-v2", "abc123")]
+    assert "scienceverse/bibr-front-tagger-v2@abc123" in problem
 
 
 @pytest.mark.parametrize(
     ("mode", "no_llm", "model_id"),
     [
-        ("full", False, "scienceverse/bibr-front-tagger"),  # an LLM reads the front matter
-        ("fast", True, "scienceverse/bibr-front-tagger"),  # --no-llm never loads the tagger
+        ("full", False, "scienceverse/bibr-front-tagger-v2"),  # an LLM reads the front matter
+        ("fast", True, "scienceverse/bibr-front-tagger-v2"),  # --no-llm never loads the tagger
         ("fast", False, None),  # a null id is a choice to run without it
     ],
 )

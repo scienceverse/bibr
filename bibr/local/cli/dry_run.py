@@ -57,8 +57,9 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "scienceverse/bibr-layout-onnx": "0.13 GB",
     # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
-    # jhu-clsp/mmBERT-small two-head multilingual section classifier (v6 ONNX).
+    # jhu-clsp/mmBERT two-head multilingual section classifiers (v6 ONNX).
     "scienceverse/bibr-section-classifier-v6-mmbert-small": "0.57 GB",
+    "scienceverse/bibr-section-classifier-v6-mmbert-base": "0.64 GB",
     # jhu-clsp/mmBERT-small hierarchical multitask paper classifier (onnx/model.onnx, ~272 MB).
     "scienceverse/bibr-paper-classifier": "0.3 GB",
     # Frozen GBM bundle (bibr-gbm/1: JSON manifest + .npz trees), a few MB.
@@ -67,6 +68,7 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     # Front-matter tagger: encoder + CRF as one ONNX file (fast mode's title,
     # author and abstract reader).
     "scienceverse/bibr-front-tagger": "0.3 GB",
+    "scienceverse/bibr-front-tagger-v2": "0.55 GB",
     # Frozen GBM bundle (bibr-gbm/1) — tabular model, negligible size.
     "scienceverse/bibr-geom-segmenter-v1": "1 MB",
     # Line-sequence tagger the geometry tier asks first (onnx/tagger.onnx).

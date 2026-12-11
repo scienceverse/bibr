@@ -2039,17 +2039,18 @@ class MlOptions(_BibrSettings):
         "Keeps intra-call buffer reuse while preventing peak-allocation retention across papers.",
     )
 
-    # Trained section classifier (mmBERT-small two-head, document-context input
-    # template, v6 multilingual). When ``section_classifier_model_id`` is None,
+    # Trained section classifier (mmBERT-base two-head, document-context input
+    # template, v6 multilingual; ships both INT8-embedding ONNX bundle and
+    # PyTorch weights). When ``section_classifier_model_id`` is None,
     # classification falls back to the LLM path. Env: ``ML_SECTION_CLASSIFIER_MODEL_ID``,
     # ``ML_SECTION_CLASSIFIER_REVISION``.
     section_classifier_model_id: str | None = Field(
-        "scienceverse/bibr-section-classifier-v6-mmbert-small",
+        "scienceverse/bibr-section-classifier-v6-mmbert-base",
         description="HF Hub repo id for the trained section classifier. Null falls back to the LLM "
         "classification path.",
     )
     section_classifier_revision: str = Field(
-        "bddbd52ee3b81dad9f2563f5906b340165d6c769",
+        "d6db9e633be995d15de75aad72d35c078ee8fd6a",
         description="HF Hub revision (commit SHA or branch) for the section classifier. Pinned "
         "to the audited commit (plus the additive ONNX bundle) so a hub push cannot change "
         "output; 'main' tracks the repo head.",
@@ -2227,13 +2228,13 @@ class MlOptions(_BibrSettings):
         "'off' always asks the LLM.",
     )
     front_tagger_model_id: str | None = Field(
-        "scienceverse/bibr-front-tagger",
+        "scienceverse/bibr-front-tagger-v2",
         description="HF Hub repo id or local directory of the front-matter tagger's ONNX bundle "
         "(an onnx/ directory with bibr_onnx.json). Only read when ML_FRONT_TAGGER_MODE is "
         "'primary' or 'only'; null leaves the tagger off.",
     )
     front_tagger_revision: str | None = Field(
-        "13a0f5c386ea9325e9197d789a93c2c39fdf336a",
+        "1c9ef559525d826a849c804ce5fd9c48afc89a2c",
         description="Pinned revision of the front-matter tagger bundle on the Hub.",
     )
     # Statement tagger (bibr/statement_tagger/): a small encoder that types the

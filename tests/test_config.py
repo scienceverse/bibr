@@ -425,7 +425,7 @@ def test_section_classifier_model_default_points_to_latest_hf_repo(monkeypatch):
     from bibr.config import GlobalSettings
 
     s = GlobalSettings()
-    assert s.ml.section_classifier_model_id == "scienceverse/bibr-section-classifier-v6-mmbert-small"
+    assert s.ml.section_classifier_model_id == "scienceverse/bibr-section-classifier-v6-mmbert-base"
 
 
 def test_front_role_defaults_to_the_published_bundle(monkeypatch):
@@ -1422,9 +1422,9 @@ def test_front_tagger_names_the_published_repo_and_stays_off_for_full_runs(monke
     from bibr.run_mode import fast_settings
 
     s = GlobalSettings()
-    assert s.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger"
+    assert s.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger-v2"
     assert s.ml.front_tagger_mode == "off"
     fast = fast_settings(s)
     assert fast.ml.front_tagger_mode == "only"
-    assert fast.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger"
+    assert fast.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger-v2"
     assert s.ml.front_tagger_mode == "off"

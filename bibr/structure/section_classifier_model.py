@@ -86,10 +86,21 @@ class SectionClassifierModel:
     runtime = "torch"
 
     def __init__(self, model_dir: Path, device: str | None = None) -> None:
+        import json
+
         self.device = device or _pick_device()
         self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
         self.label_classes, self.template_version = load_bundle_labels(model_dir)
-        self.model = SectionMiniLMModel(num_types=len(self.label_classes))
+        encoder_name: str | None = None
+        inference_config_path = model_dir / "inference_config.json"
+        if inference_config_path.exists():
+            with inference_config_path.open() as fh:
+                cfg = json.load(fh)
+            encoder_name = cfg.get("encoder") or cfg.get("encoder_name")
+        kwargs: dict[str, object] = {"num_types": len(self.label_classes)}
+        if encoder_name:
+            kwargs["encoder_name"] = encoder_name
+        self.model = SectionMiniLMModel(**kwargs)
         state = load_file(str(model_dir / "model.safetensors"))
         self.model.load_state_dict(state)
         self.model.to(self.device).eval()
