@@ -3581,8 +3581,10 @@ def test_the_fast_download_size_is_the_one_the_dry_run_counts(monkeypatch, tmp_p
     from bibr.local.cli.run_config import ResolvedRunConfig
     from bibr.setup_wizard import _fast_mode_download_summary
 
-    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty-hub"))
-    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path / "empty-hub"))
+    empty_hub = str(tmp_path / "empty-hub")
+    monkeypatch.setenv("HF_HUB_CACHE", empty_hub)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", empty_hub)
+    monkeypatch.setattr("huggingface_hub.utils._cache_manager.HF_HUB_CACHE", empty_hub)
     config = ResolvedRunConfig(
         ocr_backend="text-layer",
         memory_mode="balanced",

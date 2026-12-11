@@ -25,7 +25,7 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.registry import register
 from bibr.ocr.table_recovery import recover_paddle_table
-from bibr.utils.circuit_breaker import AsyncCircuitBreaker, CircuitOpenError
+from bibr.utils.circuit_breaker import AsyncCircuitBreaker
 
 logger = logging.getLogger(__name__)
 
@@ -261,58 +261,62 @@ class BibrServeOcrBackend:
             payload["max_tokens"] = max_tokens
         url = f"{self._base_url}/v1/chat/completions"
         last_exc: Exception | None = None
-        for attempt in range(1 + _OCR_MAX_RETRIES):
-            retry_delay: float | None = None
-            try:
-                # Hold the global OCR semaphore and circuit breaker only across
-                # the actual network RPC, releasing both during retry backoffs
-                # so other regions keep the remote OCR GPU saturated.
-                async with self._sem_per_worker, self._breaker:
-                    resp = await self._http.post(url, json=payload)
-                    if resp.status_code in _OCR_RETRYABLE_STATUS and attempt < _OCR_MAX_RETRIES:
+        async with self._breaker:
+            for attempt in range(1 + _OCR_MAX_RETRIES):
+                retry_delay: float | None = None
+                try:
+                    # Hold the global OCR semaphore only across the actual
+                    # network RPC, releasing it during retry backoffs so other
+                    # regions keep the remote OCR GPU saturated. Keep the
+                    # circuit breaker outside the retry loop so retryable 5xx
+                    # responses do not exit the breaker cleanly and reset its
+                    # failure counter before the call actually succeeds.
+                    async with self._sem_per_worker:
+                        resp = await self._http.post(url, json=payload)
+                        if resp.status_code in _OCR_RETRYABLE_STATUS and attempt < _OCR_MAX_RETRIES:
+                            retry_delay = min(
+                                _OCR_RETRY_BACKOFF_BASE * (2**attempt),
+                                _OCR_RETRY_BACKOFF_MAX,
+                            )
+                            logger.warning(
+                                "OCR retry %d/%d (status %d), backoff %.1fs",
+                                attempt + 1,
+                                _OCR_MAX_RETRIES,
+                                resp.status_code,
+                                retry_delay,
+                            )
+                        else:
+                            resp.raise_for_status()
+                            data = resp.json()
+                            try:
+                                choice = data["choices"][0]
+                                content: str = choice["message"]["content"]
+                                return OcrText(content, finish_reason=choice.get("finish_reason"))
+                            except (KeyError, IndexError, TypeError) as exc:
+                                raise ValueError(
+                                    f"Unexpected OCR response structure: {exc} "
+                                    f"(keys: {list(data.keys()) if isinstance(data, dict) else type(data).__name__})"
+                                ) from exc
+                except httpx.HTTPStatusError:
+                    raise
+                except Exception as e:
+                    last_exc = e
+                    if attempt < _OCR_MAX_RETRIES:
                         retry_delay = min(
                             _OCR_RETRY_BACKOFF_BASE * (2**attempt),
                             _OCR_RETRY_BACKOFF_MAX,
                         )
                         logger.warning(
-                            "OCR retry %d/%d (status %d), backoff %.1fs",
+                            "OCR retry %d/%d (error: %s: %s), backoff %.1fs",
                             attempt + 1,
                             _OCR_MAX_RETRIES,
-                            resp.status_code,
+                            type(e).__name__,
+                            e or "(no message)",
                             retry_delay,
                         )
                     else:
-                        resp.raise_for_status()
-                        data = resp.json()
-                        try:
-                            choice = data["choices"][0]
-                            content: str = choice["message"]["content"]
-                            return OcrText(content, finish_reason=choice.get("finish_reason"))
-                        except (KeyError, IndexError, TypeError) as exc:
-                            raise ValueError(
-                                f"Unexpected OCR response structure: {exc} "
-                                f"(keys: {list(data.keys()) if isinstance(data, dict) else type(data).__name__})"
-                            ) from exc
-            except (CircuitOpenError, httpx.HTTPStatusError):
-                raise
-            except Exception as e:
-                last_exc = e
-                if attempt < _OCR_MAX_RETRIES:
-                    retry_delay = min(
-                        _OCR_RETRY_BACKOFF_BASE * (2**attempt),
-                        _OCR_RETRY_BACKOFF_MAX,
-                    )
-                    logger.warning(
-                        "OCR retry %d/%d (error: %s: %s), backoff %.1fs",
-                        attempt + 1,
-                        _OCR_MAX_RETRIES,
-                        type(e).__name__,
-                        e or "(no message)",
-                        retry_delay,
-                    )
-                else:
-                    raise
-            if retry_delay is not None:
-                await asyncio.sleep(retry_delay)
+                        raise
+                if retry_delay is not None:
+                    await asyncio.sleep(retry_delay)
         assert last_exc is not None  # noqa: S101 — loop sets it on every retry path
         raise last_exc

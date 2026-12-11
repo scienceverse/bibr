@@ -12,11 +12,12 @@ def test_atom_value():
 
 
 def test_patterns_unchanged():
-    # The suffix tail deliberately excludes a trailing hyphen: a DOI wrapped
-    # after one of its own hyphens would otherwise validate as a stub. The
+    # The suffix deliberately rejects a leading dot-before-digit (corrupted
+    # prefix like "10.3389/.2023.1140723") and a trailing hyphen (a DOI wrapped
+    # after one of its own hyphens would otherwise validate as a stub). The
     # DOI_BODY atom itself is still spliced in byte-for-byte, which is what
     # this module guards.
-    assert _BARE_DOI_RE.pattern == r"^10\.\d{4,9}/[^\s]*[^\s-]$"
+    assert _BARE_DOI_RE.pattern == r"^10\.\d{4,9}/(?!\.\d)[^\s]*[^\s-]$"
     assert _DOI_BODY_RE.pattern == r"10\.\d{4,9}/"
     assert _LOCATOR_RE.pattern == r"https?://|\b10\.\d{4,9}/"
     # IGNORECASE is part of the byte-preserving contract for the locator.

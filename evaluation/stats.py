@@ -281,9 +281,7 @@ def paired_bootstrap_delta_ci(
     if is_bin:
         # For binary metrics, require both non-zero discordant signal and
         # exact McNemar significance (or bootstrap CI excluding 0 when large).
-        significant = (mcnemar_p is not None and mcnemar_p < alpha) or (
-            ci_lo > 0.0 or ci_hi < 0.0
-        )
+        significant = (mcnemar_p is not None and mcnemar_p < alpha) or (ci_lo > 0.0 or ci_hi < 0.0)
     else:
         significant = ci_lo > 0.0 or ci_hi < 0.0
 

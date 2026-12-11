@@ -274,7 +274,13 @@ class TestAspectMetrics:
         gold_doc = {
             "schema": "table-cells/1",
             "tables": [
-                {"gold_id": "T1", "caption": "Demographics", "html": html, "header_rows": 1, "exclusion": None},
+                {
+                    "gold_id": "T1",
+                    "caption": "Demographics",
+                    "html": html,
+                    "header_rows": 1,
+                    "exclusion": None,
+                },
                 {"gold_id": "T2", "caption": "Nested", "html": None, "exclusion": "nested_table"},
             ],
         }

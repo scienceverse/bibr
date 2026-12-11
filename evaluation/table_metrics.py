@@ -232,9 +232,7 @@ def _rows_to_parsed_table(
             raw_cells.append(raw_text)
             norm = normalize_cell_text(raw_text)
             cell_tag = "th" if (is_hdr_row or tag == "th") else "td"
-            tr.children.append(
-                TableNode(tag=cell_tag, text=norm, rowspan=rspan, colspan=cspan)
-            )
+            tr.children.append(TableNode(tag=cell_tag, text=norm, rowspan=rspan, colspan=cspan))
             gcell = GridCell(
                 row_start=r_idx,
                 col_start=col,
@@ -392,9 +390,7 @@ def _teds_row_fallback(pred: ParsedTable, gold: ParsedTable, *, structure_only: 
     return max(0.0, min(1.0, sim_total / max(r1, r2)))
 
 
-def teds_score(
-    pred: ParsedTable, gold: ParsedTable, *, structure_only: bool = False
-) -> float:
+def teds_score(pred: ParsedTable, gold: ParsedTable, *, structure_only: bool = False) -> float:
     """Tree-Edit-Distance-based Similarity (Zhong et al., 2020) in [0, 1]."""
     nodes1, l1, kr1 = _postorder_index(pred.root)
     nodes2, l2, kr2 = _postorder_index(gold.root)
@@ -434,9 +430,7 @@ def teds_score(
                     nj = ly + j - 1
                     lj = l2[nj]
                     if li == lx and lj == ly:
-                        cost = _node_rename_cost(
-                            node_i, nodes2[nj], structure_only=structure_only
-                        )
+                        cost = _node_rename_cost(node_i, nodes2[nj], structure_only=structure_only)
                         v1 = fd_im1[j] + 1.0
                         v2 = fd_i[j - 1] + 1.0
                         v3 = fd_im1[j - 1] + cost
@@ -578,7 +572,9 @@ def grits_score(pred: ParsedTable, gold: ParsedTable, *, mode: str = "topology")
 # ---------------------------------------------------------------------------
 
 
-def _multiset_prf(pred_items: list[str], gold_items: list[str]) -> tuple[float | None, float | None, float | None]:
+def _multiset_prf(
+    pred_items: list[str], gold_items: list[str]
+) -> tuple[float | None, float | None, float | None]:
     if not pred_items and not gold_items:
         return (None, None, None)
     if not gold_items:
@@ -594,7 +590,9 @@ def _multiset_prf(pred_items: list[str], gold_items: list[str]) -> tuple[float |
     return (p, r, f1)
 
 
-def score_table_pair(pred: ParsedTable | str | Mapping[str, Any], gold: ParsedTable | str | Mapping[str, Any]) -> dict[str, Any]:
+def score_table_pair(
+    pred: ParsedTable | str | Mapping[str, Any], gold: ParsedTable | str | Mapping[str, Any]
+) -> dict[str, Any]:
     """Score one matched (predicted, gold) table pair with simple + advanced metrics."""
     pt = pred if isinstance(pred, ParsedTable) else parse_table(pred)
     gt = gold if isinstance(gold, ParsedTable) else parse_table(gold)
@@ -702,8 +700,7 @@ def score_paper_tables(
     det_f1 = 0.0 if (det_p + det_r) == 0.0 else 2.0 * det_p * det_r / (det_p + det_r)
 
     pair_scores = [
-        {"gold_idx": gi, "pred_idx": pi, **score_table_pair(pts[pi], gts[gi])}
-        for gi, pi in matched
+        {"gold_idx": gi, "pred_idx": pi, **score_table_pair(pts[pi], gts[gi])} for gi, pi in matched
     ]
 
     def _mean(key: str) -> float | None:

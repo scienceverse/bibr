@@ -178,7 +178,10 @@ def compare_eval_artifacts(
     present_cols = [
         col
         for col in (PRIMARY_METRIC_COLS + DIAGNOSTIC_METRIC_COLS)
-        if any(rows_a[pid].get(col) is not None and rows_b[pid].get(col) is not None for pid in paired_ids)
+        if any(
+            rows_a[pid].get(col) is not None and rows_b[pid].get(col) is not None
+            for pid in paired_ids
+        )
     ]
 
     overall = _compare_pair_rows(
@@ -377,8 +380,8 @@ def render_markdown_report(diff: Mapping[str, Any], failures: list[str] | None =
             for val, sdata in slices.items():
                 sm = sdata["metrics"]
 
-                def _d(k: str) -> str:
-                    blk = sm.get(k)
+                def _d(k: str, _sm: dict[str, Any] = sm) -> str:
+                    blk = _sm.get(k)
                     if not blk or blk.get("delta") is None:
                         return "—"
                     star = "*" if blk.get("significant") else ""

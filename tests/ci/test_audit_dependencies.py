@@ -129,8 +129,8 @@ def test_security_tools_are_exactly_pinned() -> None:
 
     assert "security" not in root_groups
     assert tool_dependencies == [
-        "actionlint-py==1.7.12.24",
-        "zizmor==1.26.1",
+        "actionlint-py==1.7.12.25",
+        "zizmor==1.33.1",
     ]
     tools_lock = (ROOT / "ci" / "tools" / "uv.lock").read_text(encoding="utf-8")
     assert 'name = "actionlint-py"' in tools_lock

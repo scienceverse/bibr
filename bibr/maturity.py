@@ -143,7 +143,12 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
         validation_module_id="bibr.paper",
         supported_systems=("full", "fast"),
         simple_metrics=("pass_rate", "title_exact_norm", "doi_match", "authors_exact_f1"),
-        advanced_metrics=("title_soft", "authors_fullname_f1", "abstract_rouge_l", "ref_matching_f1"),
+        advanced_metrics=(
+            "title_soft",
+            "authors_fullname_f1",
+            "abstract_rouge_l",
+            "ref_matching_f1",
+        ),
         notes="Paper-level verdict across born-digital papers; full (LLM) and fast (no-LLM) arms are tracked via `system`.",
     ),
     CapabilitySpec(

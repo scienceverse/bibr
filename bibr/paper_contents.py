@@ -1224,13 +1224,15 @@ class PaperContents:
     # receipt, exported as ``extraction.diagnostics.self_citation``.
     printed_citation: PrintedCitation | None = field(default=None, kw_only=True)
     printed_citation_receipt: dict | None = field(default=None, kw_only=True)
-    caption_assignment_receipt: CaptionAssignmentReceipt | None = None
     # Schema 12.6 publisher-XML tables (populated by native XML parsers when declared).
+    # Keyword-only before caption_assignment_receipt so positional callers and
+    # the trailing receipt contract stay intact.
     supplements: list[PaperSupplement] = field(default_factory=list, kw_only=True)
     subjects: list[PaperSubject] = field(default_factory=list, kw_only=True)
     contributors: list[PaperContributor] = field(default_factory=list, kw_only=True)
     reviews: list[PaperReview] = field(default_factory=list, kw_only=True)
     review_texts: list[PaperReviewText] = field(default_factory=list, kw_only=True)
+    caption_assignment_receipt: CaptionAssignmentReceipt | None = None
 
     def invalidate_text_caches(self) -> None:
         """Drop cached DataFrames whose contents derive from sentence text or links.

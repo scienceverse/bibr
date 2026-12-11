@@ -233,7 +233,7 @@ def test_semgrep_is_isolated_in_an_immutable_root_container() -> None:
     semgrep = workflow("ci.yml")["jobs"]["semgrep"]
 
     assert semgrep["container"]["image"] == (
-        "semgrep/semgrep@sha256:58889e4ef89e779e33dfd3f90c87dd1c568670584a2fee5ad376e5451e9a64e4"
+        "semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8"
     )
     assert semgrep["container"]["options"] == "--user 0"
     assert "semgrep scan" in yaml.dump(semgrep)

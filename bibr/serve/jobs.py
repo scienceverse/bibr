@@ -227,8 +227,8 @@ def encode_result(result: object) -> bytes:
     """Render a job result the way ``JSONResponse`` does, once, at completion.
 
     Accepts ``PreEncodedJson`` directly (zero copy/encode when the inference
-    worker already serialized the response) and uses ``orjson`` (with strict
-    ``allow_nan=False`` and stdlib fallback) otherwise.
+    worker already serialized the response) and uses ``pydantic_core`` (with
+    strict ``allow_nan=False`` and stdlib fallback) otherwise.
     """
     from bibr.serve.worker import PreEncodedJson
     from bibr.utils.json_fast import dumps_bytes

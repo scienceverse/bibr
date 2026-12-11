@@ -30,7 +30,7 @@ repos:
   # --config pins explicit registry packs instead of `auto` so the ruleset
   # is reproducible and doesn't phone home for repo context.
   - repo: https://github.com/semgrep/semgrep
-    rev: v1.168.0
+    rev: v1.188.0
     hooks:
       - id: semgrep
         args:
@@ -51,7 +51,7 @@ repos:
 
   # General file checks (non-mutating)
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       - id: check-yaml
         args: [--unsafe]  # Allow custom tags in docker-compose
