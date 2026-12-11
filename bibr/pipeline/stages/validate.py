@@ -29,7 +29,7 @@ class ValidateStage:
 
         html_parser = resolved_html_parser(ctx.settings)
         # Forward the HTML parser only when non-default so default calls are unchanged.
-        parser_kwargs = {"html_parser": html_parser} if html_parser != "html5lib" else {}
+        parser_kwargs = {"html_parser": html_parser} if html_parser != "lxml" else {}
 
         for fs in ctx.file_states:
             try:

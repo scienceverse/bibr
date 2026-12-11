@@ -59,6 +59,31 @@ _SCRIPT_GAP = 2.5
 _KEY_DIGITS = 2
 
 
+_TEXT_OBJ_ADDR_CACHE: tuple[object, object] | None = None
+
+
+def text_obj_addr_fn(raw_fn):
+    """Return a fast ``CFUNCTYPE(c_void_p, c_void_p, c_int)`` alias for
+    ``FPDFText_GetTextObject`` (3x faster than pointer wrap + ``ctypes.cast``),
+    or ``None`` when *raw_fn* is mocked or not a real ctypes function pointer.
+    """
+    global _TEXT_OBJ_ADDR_CACHE
+    cache = _TEXT_OBJ_ADDR_CACHE
+    if cache is not None and cache[0] is raw_fn:
+        return cache[1]
+    if not isinstance(raw_fn, ctypes._CFuncPtr):
+        return None
+    try:
+        addr = ctypes.cast(raw_fn, ctypes.c_void_p).value
+    except (TypeError, ctypes.ArgumentError):
+        return None
+    if not addr:
+        return None
+    fast = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(addr)
+    _TEXT_OBJ_ADDR_CACHE = (raw_fn, fast)
+    return fast
+
+
 def _key(x: float, y: float) -> tuple[float, float]:
     return (round(x, _KEY_DIGITS), round(y, _KEY_DIGITS))
 
@@ -154,9 +179,16 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
     cast = ctypes.cast
     get_unicode = raw.FPDFText_GetUnicode
     get_char_box = raw.FPDFText_GetCharBox
+    import pypdfium2 as pdfium
+
     get_text_obj = raw.FPDFText_GetTextObject
+    get_text_obj_addr = (
+        text_obj_addr_fn(get_text_obj) if isinstance(textpage, pdfium.PdfTextPage) else None
+    )
     get_font_size = raw.FPDFText_GetFontSize
     get_obj_font = raw.FPDFTextObj_GetFont
+    glyphs_append = glyphs.append
+    obj_get = object_info.get
     for i in range(n_chars):
         code = codes[i] if codes is not None else get_unicode(handle, i)
         if code in (0x0A, 0x0D) or code == 0x20 or code == 0 or code > 0x10FFFF:
@@ -182,19 +214,33 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
             continue
         style = 0
         size = 0.0
-        obj = get_text_obj(handle, i)
-        if obj:
-            address = cast(obj, c_void_p).value or 0
-            cached_obj = object_info.get(address)
-            if cached_obj is None:
-                font = get_obj_font(obj)
-                obj_style = font_style(font) if font else 0
-                obj_size = float(get_font_size(handle, i))
-                cached_obj = object_info[address] = (obj_style, obj_size)
-            style, size = cached_obj
+        if get_text_obj_addr is not None:
+            address = get_text_obj_addr(handle, i) or 0
+            if address:
+                cached_obj = obj_get(address)
+                if cached_obj is None:
+                    obj = get_text_obj(handle, i)
+                    font = get_obj_font(obj) if obj else None
+                    obj_style = font_style(font) if font else 0
+                    obj_size = float(get_font_size(handle, i))
+                    cached_obj = object_info[address] = (obj_style, obj_size)
+                style, size = cached_obj
+            else:
+                size = float(get_font_size(handle, i))
         else:
-            size = float(get_font_size(handle, i))
-        glyphs.append(
+            obj = get_text_obj(handle, i)
+            if obj:
+                address = cast(obj, c_void_p).value or 0
+                cached_obj = obj_get(address)
+                if cached_obj is None:
+                    font = get_obj_font(obj)
+                    obj_style = font_style(font) if font else 0
+                    obj_size = float(get_font_size(handle, i))
+                    cached_obj = object_info[address] = (obj_style, obj_size)
+                style, size = cached_obj
+            else:
+                size = float(get_font_size(handle, i))
+        glyphs_append(
             (
                 (box_left + box_right) * 0.5,
                 (box_bottom + box_top) * 0.5,
@@ -321,18 +367,40 @@ def styled_text_in_box(
     when no glyph in it is styled."""
     if not styles:
         return None
+    # Rounding tolerance for _KEY_DIGITS = 2 is at most 0.005; pad by 0.05 so
+    # no boundary glyph rounded into/out of [left, right] x [bottom, top] can
+    # be missed. Regions with zero styled glyphs short-circuit immediately.
+    pad = 0.05
+    l_pad, r_pad = left - pad, right + pad
+    b_pad, t_pad = bottom - pad, top + pad
+    region_styled_keys = [
+        (sx, sy) for sx, sy in styles if l_pad <= sx <= r_pad and b_pad <= sy <= t_pad
+    ]
+    if not region_styled_keys:
+        return None
     builder = StyledText()
     pending_break = False
     any_style = False
     get_style = styles.get
     get_line_runs = getattr(records, "_get_line_runs", None)
     if callable(get_line_runs):
-        for min_x, max_x, min_y, max_y, _run_text, run_items in get_line_runs():
+        for min_x, max_x, min_y, max_y, run_text, run_items in get_line_runs():
             if max_x < left or min_x > right or max_y < bottom or min_y > top:
                 if builder:
                     pending_break = True
                 continue
             full_inside = min_x >= left and max_x <= right and min_y >= bottom and max_y <= top
+            rl, rr = min_x - pad, max_x + pad
+            rb, rt = min_y - pad, max_y + pad
+            run_has_style = any(rl <= sx <= rr and rb <= sy <= rt for sx, sy in region_styled_keys)
+            if full_inside and not run_has_style:
+                if pending_break:
+                    builder.add_char("\n", 0)
+                    pending_break = False
+                builder.add(run_text)
+                if builder:
+                    pending_break = True
+                continue
             for ch, cx, cy in run_items:
                 if full_inside or (left <= cx <= right and bottom <= cy <= top):
                     if pending_break:
@@ -340,7 +408,7 @@ def styled_text_in_box(
                         pending_break = False
                     style = (
                         get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
-                        if not ch.isspace()
+                        if (run_has_style and not ch.isspace())
                         else 0
                     )
                     if style:

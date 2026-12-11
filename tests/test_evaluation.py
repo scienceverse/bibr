@@ -314,7 +314,7 @@ class TestAuthorExactMetric:
         "ext_name",
         [
             {"given": "Jane", "family": "Slaughterd"},  # an affiliation letter glued on
-            {"given": "Jane", "family": "Slaughter EPFL"},  # an extra word
+            {"given": "Jane Andrew", "family": "Slaughter"},  # an extra middle word
             {"given": "J.", "family": "Slaughter"},  # an initial for the printed given name
         ],
     )
@@ -322,6 +322,13 @@ class TestAuthorExactMetric:
         gold = [{"given": "Jane", "family": "Slaughter"}]
         assert authors_fullname_f1([ext_name], gold) == 1.0  # the fuzzy metric forgives all three
         assert authors_exact_f1([ext_name], gold) == 0.0
+
+    def test_glued_institution_noise_fails_fullname_f1_in_v8(self):
+        gold = [{"given": "Jane", "family": "Slaughter"}]
+        assert authors_fullname_f1([{"given": "Jane", "family": "Slaughter EPFL"}], gold) == 0.0
+        assert (
+            authors_fullname_f1([{"given": "Jane", "family": "Slaughter University"}], gold) == 0.0
+        )
 
     def test_a_one_word_name_stored_as_given_and_family_is_that_word(self):
         gold = [{"given": "Kardi", "family": "Kardi"}]
@@ -1493,7 +1500,7 @@ class TestArtifactProvenance:
         """
         from evaluation.evaluate import METRICS_VERSION
 
-        assert METRICS_VERSION == 7
+        assert METRICS_VERSION == 8
 
     def test_section_artifact_records_the_metrics_version(self, tmp_path):
         import json as _json

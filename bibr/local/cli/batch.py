@@ -336,6 +336,7 @@ def _run_batch(args: Any) -> int:
         cli_options=_cli_options(args),
         report_json=args.json,
         tables=not args.no_tables,
+        pair_pdf=not getattr(args, "no_pair_pdf", False),
     )
     if args.serve_url:
         options.remote = _remote_options(args, console)

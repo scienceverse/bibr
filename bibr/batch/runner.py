@@ -102,6 +102,7 @@ class BatchOptions:
     cli_options: dict[str, Any] = field(default_factory=dict)
     report_json: bool = False
     tables: bool = True  # write <out>/tables/*.parquet after the run
+    pair_pdf: bool = True  # auto-pair sibling JATS .xml + .pdf for local fusion
 
     @property
     def executor(self) -> str:
@@ -207,9 +208,23 @@ def build_plan(
 ) -> BatchPlan:
     """Discover inputs (unless *discovery* is given), assign ids, apply resume
     rules, shuffle and limit."""
+    from bibr.fusion.pairing import pair_companion_pdfs
+
     discovery = discover_inputs(options.inputs) if discovery is None else discovery
     entries = ledger.read(started=True)
-    items = assign_paper_ids(discovery.files, recorded=entries, reserved=RESERVED_IDS)
+    # Pair sibling JATS .xml + .pdf files for local multimodal fusion before
+    # assigning paper_ids so a paired paper gets a single clean <stem>.json
+    # instead of colliding and running OCR on the PDF. Remote serve uploads
+    # single files per job, so pairing only applies locally.
+    if options.pair_pdf and options.remote is None:
+        primary_files, companion_map = pair_companion_pdfs(discovery.files, auto_pair=True)
+    else:
+        primary_files, companion_map = list(discovery.files), {}
+    items = assign_paper_ids(primary_files, recorded=entries, reserved=RESERVED_IDS)
+    if companion_map:
+        items = [
+            dataclasses.replace(item, companion_pdf=companion_map.get(item.path)) for item in items
+        ]
     resume = ledger.plan(
         items, force=options.force, retry_failed=options.retry_failed, entries=entries
     )
@@ -403,6 +418,11 @@ class WarmChewMany:
         # Failures are printed on the command line: keep the CLI's --ocr wording.
         self._chewer._library_wording = False
         self._stages = local.stages
+        self._companion_pdfs: dict[Path, Path] = {}
+
+    def set_companion_pdfs(self, companion_pdfs: Mapping[Path, Path]) -> None:
+        """Attach pre-paired JATS→PDF companions discovered during batch planning."""
+        self._companion_pdfs = dict(companion_pdfs)
 
     @property
     def overlaps(self) -> bool:
@@ -417,6 +437,16 @@ class WarmChewMany:
         return RichProgress(stages=self._stages)
 
     def __call__(self, paths: list[Path], batch_size: int) -> list[Any]:
+        if hasattr(self._chewer, "_achew_batch_with_companions"):
+            result = self._chewer._run_sync(
+                lambda: self._chewer._achew_batch_with_companions(
+                    list(paths),
+                    batch_size=batch_size,
+                    progress=self._progress(),
+                    companion_pdfs=self._companion_pdfs,
+                )
+            )
+            return list(result)
         result = self._chewer.chew(list(paths), batch_size=batch_size, progress=self._progress())
         return list(result) if isinstance(result, list) else [result]
 
@@ -430,8 +460,17 @@ class WarmChewMany:
         from bibr.pipeline.stages.render_ocr import FRONT_HALF_DONE
 
         chewer = self._chewer
+        companions = self._companion_pdfs
 
         async def chew(paths: list[Path], batch_size: int) -> list[Any]:
+            if hasattr(chewer, "_achew_batch_with_companions"):
+                result = await chewer._achew_batch_with_companions(
+                    list(paths),
+                    batch_size=batch_size,
+                    progress=self._progress(),
+                    companion_pdfs=companions,
+                )
+                return list(result)
             result = await chewer.achew(
                 list(paths), batch_size=batch_size, progress=self._progress()
             )
@@ -1250,6 +1289,12 @@ def _execute(
     else:
         local = options.local or LocalOptions()
         chew_many = open_chew_many(local)
+        companion_pdfs = {
+            item.path: item.companion_pdf for item in plan.to_run if item.companion_pdf is not None
+        }
+        set_companions = getattr(chew_many, "set_companion_pdfs", None)
+        if companion_pdfs and callable(set_companions):
+            set_companions(companion_pdfs)
         batch_size = local.batch_size
         if batch_size <= 0:
             from bibr.local.pipeline import _auto_batch_size

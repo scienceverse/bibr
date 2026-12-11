@@ -125,14 +125,15 @@ async def _predict_front_roles(
         classifier = await asyncio.to_thread(ensure)
         if classifier is None:
             return None
-        kwargs = {"first_page_index": first_page_index}
+        kwargs: dict[str, object] = {
+            "first_page_index": first_page_index,
+            "scope_for_pipeline": True,
+        }
         if front_regions is not None:
             kwargs["regions"] = front_regions
         try:
             predictions = await asyncio.to_thread(classifier.predict_pages, ocr_regions, **kwargs)
         except TypeError:
-            if "regions" not in kwargs:
-                raise
             predictions = await asyncio.to_thread(
                 classifier.predict_pages, ocr_regions, first_page_index=first_page_index
             )
@@ -241,6 +242,63 @@ def _split_scanned_articles(fs) -> None:
     message = describe(split)
     logger.info("%s: %s", fs.path.name, message)
     fs.warnings.append(ProcessingWarning(WarningCode.SCAN_ARTICLE_SPLIT, message))
+
+
+async def _fuse_companion_pdf(fs, contents, ctx: PipelineContext) -> None:
+    """Enrich a parsed JATS paper with its paired companion PDF off the event loop."""
+    from bibr.fusion.fuse import fuse_jats_with_pdf
+
+    pdf_data = fs.companion_pdf_bytes
+    if pdf_data is None and fs.companion_pdf_path is not None:
+        pdf_path = fs.companion_pdf_path
+        try:
+            pdf_data = await asyncio.to_thread(pdf_path.read_bytes)
+        except OSError as exc:
+            logger.warning(
+                "Could not read companion PDF %s for %s: %s",
+                pdf_path,
+                fs.path.name,
+                exc,
+            )
+            fs.warnings.append(
+                ProcessingWarning(
+                    WarningCode.JATS_PDF_FUSION_FAILED,
+                    f"Could not read companion PDF {pdf_path.name} ({exc}); "
+                    "kept JATS extraction without PDF grounding.",
+                )
+            )
+            return
+
+    if not pdf_data:
+        return
+
+    include_figures = (
+        ctx.config.include_figures
+        if ctx.config.include_figures is not None
+        else ctx.settings.FIGURE_IMAGES
+    )
+    report = await asyncio.to_thread(
+        fuse_jats_with_pdf,
+        contents,
+        pdf_data,
+        include_figures=bool(include_figures),
+    )
+    if report.warnings:
+        fs.warnings.extend(report.warnings)
+    fs.companion_pdf_bytes = None
+    logger.debug(
+        "%s: JATS+PDF fusion %s (%d pages, %d/%d body sents grounded, %d figs/%d cropped, "
+        "%d tables/%d recovered)",
+        fs.path.name,
+        "ok" if report.succeeded else ("mismatch" if report.aborted_mismatch else "failed"),
+        report.page_count,
+        report.alignment.matched_body_sentences,
+        report.alignment.total_body_sentences,
+        report.floats.figures_grounded,
+        report.floats.figures_cropped,
+        report.floats.tables_grounded,
+        report.floats.tables_recovered,
+    )
 
 
 class ParseSegmentStage:
@@ -392,6 +450,19 @@ class ParseSegmentStage:
                             all_segments = []
                         await asyncio.to_thread(parser.apply_segmentation, contents, all_segments)
                     await asyncio.to_thread(parser.create_content_sections, contents)
+
+                    # JATS + PDF multimodal fusion: ground JATS sentences/floats
+                    # onto companion PDF pages & bboxes, crop figures, recover
+                    # image-only JATS tables, and audit XML-vs-PDF discrepancies.
+                    if (
+                        contents is not None
+                        and native_parser is not None
+                        and fs.path.suffix.lower() == ".xml"
+                        and (
+                            fs.companion_pdf_path is not None or fs.companion_pdf_bytes is not None
+                        )
+                    ):
+                        await _fuse_companion_pdf(fs, contents, ctx)
 
                     if side_task is not None:
                         doc_layer, predictions, tagged = await side_task

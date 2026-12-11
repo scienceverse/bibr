@@ -1022,3 +1022,84 @@ class TestAbstractSpanFirstProcessedPage:
 
         assert selection.text_ids == (2, 3)
         assert selection.reason_flags == ("explicit_abstract", "page_two_continuation")
+
+    def test_structured_abstract_subheadings_and_summary_box_recovered(self):
+        from bibr.structure.implicit_sections import select_abstract_span
+
+        # 1. Structured abstract with Background / Methods / Results subheadings stays whole
+        sections = [
+            PaperSection(0, "Root", 0, None),
+            PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT),
+            PaperSection(2, "Introduction", 1, 0, CanonicalSection.INTRODUCTION),
+        ]
+        sentences = [
+            PaperSentence(1, "Background sentence.", 1, 1, page_number=1),
+            PaperSentence(2, "Methods sentence.", 1, 2, page_number=1),
+            PaperSentence(3, "Introduction body.", 2, 3, page_number=1),
+        ]
+        contents = _contents(sentences, sections)
+        resolution = _selected_resolution(
+            _candidate(
+                "h-abs",
+                1,
+                (),
+                "Abstract",
+                roles={"abstract", "heading"},
+                source_kind="heading",
+                section_id=1,
+            ),
+            _candidate(
+                "h-bg", 2, (), "Background", roles={"heading"}, source_kind="heading", section_id=1
+            ),
+            _candidate("p-bg", 3, (1,), "Background sentence.", roles={"abstract"}, section_id=1),
+            _candidate(
+                "h-m", 4, (), "Methods", roles={"heading"}, source_kind="heading", section_id=1
+            ),
+            _candidate("p-m", 5, (2,), "Methods sentence.", roles={"abstract"}, section_id=1),
+            _candidate(
+                "h-in",
+                6,
+                (),
+                "Introduction",
+                roles={"heading"},
+                source_kind="heading",
+                section_id=2,
+            ),
+            allowed_text_ids={1, 2, 3},
+        )
+        assert select_abstract_span(contents, resolution).text_ids == (1, 2)
+
+        # 2. Explicit printed "Summary box" on page 1 floating after Introduction is recovered
+        sections2 = [
+            PaperSection(0, "Root", 0, None),
+            PaperSection(1, "Introduction", 1, 0, CanonicalSection.INTRODUCTION),
+            PaperSection(2, "Summary box", 1, 0, CanonicalSection.ABSTRACT),
+        ]
+        sentences2 = [
+            PaperSentence(1, "Intro prose.", 1, 1, page_number=1),
+            PaperSentence(2, "Key takeaway one.", 2, 2, page_number=1),
+            PaperSentence(3, "Key takeaway two.", 2, 3, page_number=1),
+        ]
+        contents2 = _contents(sentences2, sections2)
+        resolution2 = _selected_resolution(
+            _candidate("p-intro", 1, (1,), "Intro prose.", roles=set(), section_id=1),
+            _candidate(
+                "h-sum",
+                2,
+                (),
+                "Summary box",
+                roles={"abstract", "heading"},
+                source_kind="heading",
+                section_id=2,
+            ),
+            _candidate(
+                "p-sum",
+                3,
+                (2, 3),
+                "Key takeaway one. Key takeaway two.",
+                roles={"abstract"},
+                section_id=2,
+            ),
+            allowed_text_ids={1, 2, 3},
+        )
+        assert select_abstract_span(contents2, resolution2).text_ids == (2, 3)

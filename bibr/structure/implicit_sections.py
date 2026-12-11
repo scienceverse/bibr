@@ -210,10 +210,82 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
         {"header", "footer", "metadata", "keywords", "key_words", "correspondence"}
     )
 
+    _ABSTRACT_HEADING_TEXTS = frozenset(
+        {
+            "abstract",
+            "summary",
+            "summary box",
+            "resumen",
+            "resumo",
+            "résumé",
+            "resume",
+            "zusammenfassung",
+            "riassunto",
+            "sommario",
+            "streszczenie",
+            "abstrakt",
+            "abstrak",
+            "samenvatting",
+            "sammanfattning",
+            "özet",
+            "ozet",
+            "аннотация",
+            "анотація",
+            "резюме",
+            "要旨",
+            "摘要",
+            "초록",
+        }
+    )
+    _STRUCTURED_ABSTRACT_SUBHEADINGS = frozenset(
+        {
+            "background",
+            "context",
+            "objective",
+            "objectives",
+            "aim",
+            "aims",
+            "purpose",
+            "design",
+            "setting",
+            "participants",
+            "patients",
+            "subjects",
+            "methods",
+            "methodology",
+            "materials and methods",
+            "main outcome measures",
+            "outcomes",
+            "measures",
+            "measurements",
+            "interventions",
+            "results",
+            "findings",
+            "principal findings",
+            "discussion",
+            "interpretation",
+            "conclusion",
+            "conclusions",
+            "implications",
+            "significance",
+            "trial registration",
+            "clinical trial registration",
+            "registration",
+            "funding",
+        }
+    )
+
     def _is_abstract_heading(candidate) -> bool:
         return bool(
             candidate.source_kind == "heading"
-            and normalize_text(candidate.raw_text) == "abstract"
+            and normalize_text(candidate.raw_text) in _ABSTRACT_HEADING_TEXTS
+            and candidate.roles.isdisjoint(unsafe_roles)
+        )
+
+    def _is_structured_abstract_subheading(candidate) -> bool:
+        return bool(
+            candidate.source_kind == "heading"
+            and normalize_text(candidate.raw_text) in _STRUCTURED_ABSTRACT_SUBHEADINGS
             and candidate.roles.isdisjoint(unsafe_roles)
         )
 
@@ -259,19 +331,44 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
             )
         )
 
+    # Boxed summary headings (e.g. BMJ "Summary box") that journals float in column 2
+    # alongside the Introduction on page 1 — never shared multi-article "Abstract" sections.
+    _FLOATING_ABSTRACT_BOX_HEADERS = frozenset({"summary box"})
+    floating_box_section_ids = frozenset(
+        section.section_id
+        for section in contents.sections
+        if section.section_type == CanonicalSection.ABSTRACT
+        and not section.header_is_synthetic
+        and normalize_text(section.header) in _FLOATING_ABSTRACT_BOX_HEADERS
+    )
+
     selected_ids: list[int] = []
     evidence_ids: list[str] = []
     state = "seeking"
     previous_order: int | None = None
     previous_page: int | None = None
     continuation = False
+    open_floating_box_section_id: int | None = None
     for candidate in candidates:
         is_abstract_heading = _is_abstract_heading(candidate)
+        is_sub_heading = state != "seeking" and _is_structured_abstract_subheading(candidate)
         explicit = _has_explicit_abstract_boundary(candidate)
+        in_floating_box = bool(
+            candidate.section_id in floating_box_section_ids
+            and (
+                open_floating_box_section_id is None
+                or candidate.section_id == open_floating_box_section_id
+            )
+            and (front_page is None or candidate.page == front_page)
+        )
         unsafe = bool(
             not candidate.roles.isdisjoint(unsafe_roles)
             or _is_metadata_or_structural(candidate)
-            or (candidate.source_kind == "heading" and not is_abstract_heading)
+            or (
+                candidate.source_kind == "heading"
+                and not is_abstract_heading
+                and not is_sub_heading
+            )
         )
         candidate_ids = tuple(candidate.text_ids)
         owned = bool(candidate_ids) and all(
@@ -279,7 +376,11 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
         )
         before_body = bool(
             candidate_ids
-            and (body_anchor is None or all(text_id < body_anchor for text_id in candidate_ids))
+            and (
+                body_anchor is None
+                or all(text_id < body_anchor for text_id in candidate_ids)
+                or in_floating_box
+            )
         )
         valid_page = front_page is None or candidate.page in {front_page, front_page + 1}
 
@@ -296,16 +397,25 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
                 state = "heading_open"
                 previous_order = candidate.reading_order
                 previous_page = candidate.page
+                if in_floating_box:
+                    open_floating_box_section_id = candidate.section_id
                 evidence_ids.append(candidate.candidate_id)
                 continue
             if not owned or not before_body:
                 state = "stopped"
                 break
+            if in_floating_box:
+                open_floating_box_section_id = candidate.section_id
             state = "open"
         else:
             contiguous = bool(
                 previous_order is not None and candidate.reading_order == previous_order + 1
             )
+            if is_sub_heading and not candidate_ids and contiguous and valid_page:
+                evidence_ids.append(candidate.candidate_id)
+                previous_order = candidate.reading_order
+                previous_page = candidate.page
+                continue
             if (
                 not contiguous
                 or unsafe
@@ -323,7 +433,11 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
             ):
                 state = "stopped"
                 break
-            if state == "heading_open" and candidate.source_kind == "heading":
+            if (
+                state == "heading_open"
+                and candidate.source_kind == "heading"
+                and not is_sub_heading
+            ):
                 state = "stopped"
                 break
             state = "open"

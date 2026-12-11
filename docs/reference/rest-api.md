@@ -184,7 +184,7 @@ instead.
 Jobs are held in an in-process store and purged after `JOBS_TTL_SECONDS`
 (default `3600`); `JOBS_MAX_ACTIVE` (default `32`) caps concurrently
 active jobs, returning `429` past the cap, and `JOBS_MAX_RUNNING` (default
-`2`) caps how many run at once. Completed results are also evicted
+`8`) caps how many run at once. Completed results are also evicted
 oldest-first beyond `JOBS_MAX_RETAINED` results (default `128`) or
 `JOBS_MAX_RETAINED_BYTES` of encoded JSON (default 256 MiB; `0` disables the
 byte budget); the newest result is always kept, so a fetch of `/result` can

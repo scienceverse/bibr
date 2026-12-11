@@ -111,3 +111,112 @@ def test_stacked_block_after_a_paragraph_stays_a_table_of_its_own():
     tables = PDFParser(_stacked_blocks(paragraph)).parse().tables
 
     assert [len(table.parts) for table in tables] == [1, 1]
+
+
+def test_continuation_with_ocr_drifted_headers_and_repeated_label_merges():
+    pages = [
+        [
+            _region(0, "figure_title", "Table 2. Group comparisons", bbox=[80, 120, 900, 150]),
+            _region(
+                1,
+                "table",
+                "| Variable | Mean (SD) | p-value |\n|---|---|---|\n| Age | 32.1 (4.2) | 0.04 |",
+                bbox=[80, 160, 900, 860],
+            ),
+        ],
+        [
+            _region(0, "figure_title", "Table 2 (continued)", bbox=[80, 100, 900, 130]),
+            _region(
+                1,
+                "table",
+                "| Variable | Mean(SD) | p value |\n|---|---|---|\n| BMI | 24.5 (3.1) | 0.12 |",
+                bbox=[80, 140, 900, 400],
+            ),
+        ],
+    ]
+    (table,) = PDFParser(pages).parse().tables
+    assert len(table.parts) == 2
+    assert table.contents == [
+        ["Variable", "Mean (SD)", "p-value"],
+        ["Age", "32.1 (4.2)", "0.04"],
+        ["BMI", "24.5 (3.1)", "0.12"],
+    ]
+
+
+def test_repeated_label_continuation_without_repeated_header_merges_and_keeps_first_row():
+    pages = [
+        [
+            _region(0, "figure_title", "Table 4. Model estimates", bbox=[80, 120, 900, 150]),
+            _region(
+                1,
+                "table",
+                "| Term | Beta | SE |\n|---|---|---|\n| Intercept | 1.20 | 0.15 |",
+                bbox=[80, 160, 900, 860],
+            ),
+        ],
+        [
+            _region(0, "figure_title", "Table 4. Model estimates", bbox=[80, 100, 900, 130]),
+            _region(
+                1,
+                "table",
+                "| Treatment | 0.45 | 0.11 |\n|---|---|---|\n| Age | -0.02 | 0.01 |",
+                bbox=[80, 140, 900, 380],
+            ),
+        ],
+    ]
+    (table,) = PDFParser(pages).parse().tables
+    assert len(table.parts) == 2
+    assert table.contents == [
+        ["Term", "Beta", "SE"],
+        ["Intercept", "1.20", "0.15"],
+        ["Treatment", "0.45", "0.11"],
+        ["Age", "-0.02", "0.01"],
+    ]
+
+
+def test_aligned_continuation_merges_across_tall_journal_margins():
+    pages = [
+        [
+            _region(0, "figure_title", "Table 1. Outcomes", bbox=[80, 150, 900, 190]),
+            _region(1, "table", _HEAD + "| Stroke | 1.2 | 1.0-1.4 |", bbox=[80, 200, 900, 720]),
+        ],
+        [
+            _region(0, "header", "Journal of Metascience", bbox=[80, 40, 900, 80]),
+            _region(1, "table", _HEAD + "| Embolism | 2.1 | 1.7-2.6 |", bbox=[80, 230, 900, 500]),
+        ],
+    ]
+    (table,) = PDFParser(pages).parse().tables
+    assert [part.page_number for part in table.parts] == [1, 2]
+    assert len(table.contents) == 3
+
+
+def test_uncaptioned_adjacent_page_tables_with_identical_named_headers_merge():
+    pages = [
+        [
+            _region(0, "table", _HEAD + "| Stroke | 1.2 | 1.0-1.4 |", bbox=[80, 220, 900, 780]),
+        ],
+        [
+            _region(0, "table", _HEAD + "| Embolism | 2.1 | 1.7-2.6 |", bbox=[80, 160, 900, 420]),
+        ],
+    ]
+    (table,) = PDFParser(pages).parse().tables
+    assert [part.page_number for part in table.parts] == [1, 2]
+    assert table.contents == [
+        ["Outcome", "HR", "95% CI"],
+        ["Stroke", "1.2", "1.0-1.4"],
+        ["Embolism", "2.1", "1.7-2.6"],
+    ]
+
+
+def test_uncaptioned_adjacent_page_tables_with_intervening_prose_stay_separate():
+    pages = [
+        [
+            _region(0, "table", _HEAD + "| Stroke | 1.2 | 1.0-1.4 |", bbox=[80, 220, 900, 780]),
+            _region(1, "text", _BODY, bbox=[80, 790, 900, 880]),
+        ],
+        [
+            _region(0, "table", _HEAD + "| Embolism | 2.1 | 1.7-2.6 |", bbox=[80, 160, 900, 420]),
+        ],
+    ]
+    tables = PDFParser(pages).parse().tables
+    assert [len(t.parts) for t in tables] == [1, 1]

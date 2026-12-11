@@ -601,7 +601,7 @@ class HtmlParser:
         *,
         metadata_overrides: dict[str, Any] | None = None,
         parsed_soup: BeautifulSoup | None = None,
-        parser: HtmlParserName = "html5lib",
+        parser: HtmlParserName = "lxml",
     ):
         self.html_bytes = html_bytes
         self.metadata_overrides = metadata_overrides or {}
@@ -1383,7 +1383,7 @@ class HtmlParser:
             )
 
 
-def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "html5lib") -> BeautifulSoup:
+def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "lxml") -> BeautifulSoup:
     """Parse *html_bytes* with *parser* (``"html5lib"`` or ``"lxml"``), reading undeclared UTF-8 as UTF-8.
 
     Without a byte-order mark or a ``<meta charset>`` in the first 1024 bytes
@@ -1425,7 +1425,7 @@ def _reads_as_markup(html_bytes: bytes) -> bool:
 
 
 def inspect_html(
-    html_bytes: bytes, *, parser: HtmlParserName = "html5lib"
+    html_bytes: bytes, *, parser: HtmlParserName = "lxml"
 ) -> tuple[bool, BeautifulSoup | None]:
     """Return whether HTML has article text plus its reusable parsed DOM.
 

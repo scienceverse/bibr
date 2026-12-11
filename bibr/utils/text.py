@@ -55,12 +55,19 @@ URL_RE = re.compile(
 )
 
 
+# Zero-width / invisible formatting chars typesetters insert inside long URLs and DOIs
+# to allow line wrapping (zero-width space/joiners, word joiner, BOM, soft hyphen).
+_INVISIBLE_ID_CHARS = str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff\u00ad")
+
+
 def clean_extracted_url(url: str) -> str:
     """Trim trailing chars a regex over prose wrongly captures: sentence
     punctuation and an UNBALANCED trailing ')'. Keeps balanced DOI parens
-    (e.g. '…S0140-6736(16)00427-X') and a trailing '/'."""
+    (e.g. '…S0140-6736(16)00427-X') and a trailing '/'. Also strips invisible
+    zero-width wrap characters typesetters insert inside long URLs."""
     # The parens are counted once and the end walked back: slicing and counting
     # again per character is quadratic in a long trailing run.
+    url = url.translate(_INVISIBLE_ID_CHARS)
     opens, closes = url.count("("), url.count(")")
     end = len(url)
     while end:
@@ -118,7 +125,8 @@ DOI_HYPHENS = str.maketrans(
 )
 
 # Bare DOI pattern: registrant body then a non-whitespace suffix that does not
-# end on a hyphen. A DOI printed across a line wrap breaks at one of its own
+# start with a lone leading dot (corrupted prefix like "10.3389/.2023.1140723")
+# and does not end on a hyphen. A DOI printed across a line wrap breaks at one of its own
 # hyphens ("10.1037/0033-" / "2909.115.1.102") and the leading fragment would
 # otherwise validate — a suffix is a suffix. That costs twice over: the stub is
 # exported as a DOI that resolves to nothing, and it suppresses the wrap rescue
@@ -126,7 +134,7 @@ DOI_HYPHENS = str.maketrans(
 # safe and stripping is not: no DOI ends on a hyphen (0 of the 4787 distinct
 # DOIs printed across the gold corpus), whereas "10.1037/0033" is a well-formed
 # DOI that simply is not the one on the page.
-_BARE_DOI_RE = re.compile(r"^" + DOI_BODY + r"[^\s]*[^\s-]$")
+_BARE_DOI_RE = re.compile(r"^" + DOI_BODY + r"(?!\.\d)[^\s]*[^\s-]$")
 
 # Path segments that traverse out of a ``/works/{doi}`` URL if left in the path.
 _DOI_TRAVERSAL_SEGMENTS = frozenset({"", ".", ".."})
@@ -212,7 +220,7 @@ def normalize_doi(doi: str | None) -> str | None:
     if not doi or not isinstance(doi, str):
         return None
 
-    cleaned = doi.strip().translate(DOI_HYPHENS)
+    cleaned = doi.translate(_INVISIBLE_ID_CHARS).strip().translate(DOI_HYPHENS)
 
     # Strip known URL prefixes (case-insensitive)
     lower = cleaned.lower()
@@ -391,17 +399,22 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
     """
     links: list[TextLink] = []
     raw_ends: set[int] = set()
-    for match in URL_RE.finditer(text):
-        raw = match.group(0)
-        raw_ends.add(match.end())
-        cuts = [m.start() for m in _GLUED_URL_RE.finditer(raw) if m.start() > 0]
-        for lo, hi in zip([0, *cuts], [*cuts, len(raw)], strict=True):
-            # Trim trailing prose delimiters the regex over-captures (sentence
-            # punctuation, an unbalanced ')'); keeps balanced DOI parens.
-            url = clean_extracted_url(raw[lo:hi])
-            if url:
-                start = match.start() + lo
-                links.append(TextLink(start, start + len(url), url, None))
+    if "://" in text or ("." in text and ("w" in text or "W" in text) and "www." in text.lower()):
+        for match in URL_RE.finditer(text):
+            raw = match.group(0)
+            raw_ends.add(match.end())
+            cuts = [m.start() for m in _GLUED_URL_RE.finditer(raw) if m.start() > 0]
+            for lo, hi in zip([0, *cuts], [*cuts, len(raw)], strict=True):
+                # Trim trailing prose delimiters the regex over-captures (sentence
+                # punctuation, an unbalanced ')'); keeps balanced DOI parens.
+                raw_piece = raw[lo:hi]
+                url = clean_extracted_url(raw_piece)
+                if url:
+                    start = match.start() + lo
+                    raw_span_len = len(raw_piece) - (
+                        len(raw_piece.translate(_INVISIBLE_ID_CHARS)) - len(url)
+                    )
+                    links.append(TextLink(start, start + raw_span_len, url, None))
     if not bare:
         return links
 
@@ -409,32 +422,37 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
         return any(start < link.end and link.start < end for link in links)
 
     schemed = len(links)
-    for match in _SCHEMELESS_URL_RE.finditer(text):
-        start = match.start()
-        if not _is_linkable_host(match.group(1), match.group(2)):
-            continue
-        # Straight after a URL that a line wrap cut short ("https://www.exam-
-        # ple.com/data"), this is the rest of that URL and not a second link.
-        if start and text[start - 1].isspace() and start - 1 in raw_ends:
-            continue
-        printed = clean_extracted_url(match.group(0))
-        path = printed[len(match.group(1)) :]
-        if not any(ch.isalnum() for ch in path) or overlaps(start, start + len(printed)):
-            continue
-        links.append(TextLink(start, start + len(printed), "https://" + printed, printed))
+    has_dot_and_slash = "." in text and "/" in text
+    if has_dot_and_slash:
+        for match in _SCHEMELESS_URL_RE.finditer(text):
+            start = match.start()
+            if not _is_linkable_host(match.group(1), match.group(2)):
+                continue
+            # Straight after a URL that a line wrap cut short ("https://www.exam-
+            # ple.com/data"), this is the rest of that URL and not a second link.
+            if start and text[start - 1].isspace() and start - 1 in raw_ends:
+                continue
+            printed = clean_extracted_url(match.group(0))
+            path = printed[len(match.group(1)) :]
+            if not any(ch.isalnum() for ch in path) or overlaps(start, start + len(printed)):
+                continue
+            links.append(TextLink(start, start + len(printed), "https://" + printed, printed))
 
-    for match in _BARE_DOI_IN_TEXT_RE.finditer(text):
-        start = match.start(1)
-        funder = _FUNDER_DOI_RE.match(match.group(1))
-        if funder:
-            printed = funder.group(0)
-        else:
-            # No DOI ends on "/": one printed there separates it from what follows.
-            printed = clean_extracted_url(match.group(1).rstrip("/")).rstrip("/")
-        doi = normalize_doi(printed.translate(DOI_HYPHENS))
-        if doi is None or overlaps(start, start + len(printed)):
-            continue
-        links.append(TextLink(start, start + len(printed), "https://doi.org/" + doi, printed))
+        if "10." in text:
+            for match in _BARE_DOI_IN_TEXT_RE.finditer(text):
+                start = match.start(1)
+                funder = _FUNDER_DOI_RE.match(match.group(1))
+                if funder:
+                    printed = funder.group(0)
+                else:
+                    # No DOI ends on "/": one printed there separates it from what follows.
+                    printed = clean_extracted_url(match.group(1).rstrip("/")).rstrip("/")
+                doi = normalize_doi(printed.translate(DOI_HYPHENS))
+                if doi is None or overlaps(start, start + len(printed)):
+                    continue
+                links.append(
+                    TextLink(start, start + len(printed), "https://doi.org/" + doi, printed)
+                )
 
     if len(links) > schemed:
         links.sort(key=lambda link: link.start)

@@ -1882,6 +1882,7 @@ async def detect_bib_xrefs_with_receipt(
     *,
     references_from_notes: bool = False,
     rule_tier3: bool = False,
+    existing_bib_xrefs: list[PaperXref] | None = None,
 ) -> tuple[list[PaperXref], CitationLinkingReceipt]:
     """Detect bib xrefs and return the full evidence/rejection receipt.
 
@@ -1922,6 +1923,86 @@ async def detect_bib_xrefs_with_receipt(
             if key not in seen:
                 seen.add(key)
                 all_xrefs.append(xref)
+
+    # Seed from authoritative native bibliography xrefs (e.g. JATS <xref
+    # ref-type="bibr" rid="...">). Detector tiers still run to catch any
+    # untagged citations in the prose or untagged intermediates in a numeric
+    # range (e.g. "<xref rid='B1'>1</xref>-<xref rid='B3'>3</xref>"), but
+    # cannot emit conflicting bib_ids or trigger Tier-3 LLM calls on spans
+    # already linked natively.
+    native_spans_by_text: dict[int, list[tuple[int, int, int]]] = {}
+    native_candidates: list[CitationCandidate] = []
+    if existing_bib_xrefs:
+        valid_native = [
+            xref
+            for xref in existing_bib_xrefs
+            if xref.xref_type == "bib" and xref.xref_id in valid_bib_ids
+        ]
+        _add_xrefs(valid_native)
+        grouped_native: dict[tuple[int, int, int, str], list[int]] = {}
+        for xref in valid_native:
+            if xref.start is not None and xref.end is not None and xref.start < xref.end:
+                native_spans_by_text.setdefault(xref.text_id, []).append(
+                    (xref.start, xref.end, xref.xref_id)
+                )
+                key = (xref.text_id, xref.start, xref.end, _normalize_citation_text(xref.contents))
+                grouped_native.setdefault(key, []).append(xref.xref_id)
+        for (text_id, start, end, raw), bib_ids in grouped_native.items():
+            native_candidates.append(
+                CitationCandidate(
+                    text_id=text_id,
+                    start=start,
+                    end=end,
+                    raw=raw,
+                    style="native",
+                    bib_ids=tuple(dict.fromkeys(bib_ids)),
+                    evidence=("native_xml_xref",),
+                    confidence=1.0,
+                    accepted=True,
+                    rejection_reasons=(),
+                )
+            )
+
+    def _native_overlaps(text_id: int, start: int, end: int) -> list[tuple[int, int, int]]:
+        return [
+            span
+            for span in native_spans_by_text.get(text_id, ())
+            if span[0] < end and start < span[1]
+        ]
+
+    if native_spans_by_text:
+        filtered_candidates: list[CitationCandidate] = []
+        for candidate in candidates:
+            hits = _native_overlaps(candidate.text_id, candidate.start, candidate.end)
+            if not hits:
+                filtered_candidates.append(candidate)
+                continue
+            # Numeric range bridging two native xrefs (e.g. "(1-3)" where only
+            # 1 and 3 carry <xref>): fill in the untagged intermediate bib_ids
+            # without duplicating or contradicting the native endpoints.
+            if (
+                candidate.accepted
+                and candidate.style in ("numeric", "paren-numeric")
+                and len(hits) >= 2
+            ):
+                native_ids = {hit[2] for hit in hits}
+                extra_ids = tuple(b for b in candidate.bib_ids if b not in native_ids)
+                if extra_ids:
+                    _add_xrefs(
+                        [
+                            PaperXref(
+                                xref_id=bib_id,
+                                xref_type="bib",
+                                contents=_normalize_citation_text(candidate.raw),
+                                text_id=candidate.text_id,
+                                tier=candidate.style,
+                                start=candidate.start,
+                                end=candidate.end,
+                            )
+                            for bib_id in extra_ids
+                        ]
+                    )
+        candidates = filtered_candidates
 
     _add_xrefs(
         [
@@ -1996,6 +2077,7 @@ async def detect_bib_xrefs_with_receipt(
                 ambiguous.append((candidate.text_id, candidate.raw, candidate.start, candidate.end))
         for sent in body_sents:
             sent_linked = linked_spans.get(sent.text_id, [])
+            sent_native = [(s, e) for s, e, _ in native_spans_by_text.get(sent.text_id, ())]
             for match in _bracket_spans(sent.text):
                 match_text = match.group(1)
                 if NUMERIC_CITE_RE.fullmatch(f"[{match_text.strip()}]"):
@@ -2003,9 +2085,11 @@ async def detect_bib_xrefs_with_receipt(
                 if _looks_like_non_citation_bracket(match_text):
                     continue
                 cite_text = match.group(0)
-                if not _citation_span_is_resolved(
-                    sent.text_id, cite_text, resolved_pairs
-                ) and not _inside_linked_work(sent_linked, sent.text, match.start(), match.end()):
+                if (
+                    not _citation_span_is_resolved(sent.text_id, cite_text, resolved_pairs)
+                    and not _inside_linked_work(sent_linked, sent.text, match.start(), match.end())
+                    and not _every_work_overlaps(sent_native, cite_text, match.start())
+                ):
                     ambiguous.append((sent.text_id, cite_text, match.start(), match.end()))
             for pattern in (PAREN_AUTHOR_YEAR_RE, NARRATIVE_AUTHOR_YEAR_RE):
                 for match in pattern.finditer(sent.text):
@@ -2018,6 +2102,7 @@ async def detect_bib_xrefs_with_receipt(
                         and not _every_work_overlaps(
                             tier2_spans.get(sent.text_id, []), cite_text, match.start()
                         )
+                        and not _every_work_overlaps(sent_native, cite_text, match.start())
                     ):
                         ambiguous.append((sent.text_id, cite_text, match.start(), match.end()))
 
@@ -2203,6 +2288,8 @@ async def detect_bib_xrefs_with_receipt(
 
             candidates = _dedupe_candidates(candidates)
 
+    if native_candidates:
+        candidates = native_candidates + candidates
     accepted_count = sum(1 for candidate in candidates if candidate.accepted)
     resolved_candidate_fraction = accepted_count / len(candidates) if candidates else None
     unique_linked = {
@@ -2245,6 +2332,7 @@ async def detect_bib_xrefs(
     receipt_sink: list[CitationLinkingReceipt] | None = None,
     references_from_notes: bool = False,
     rule_tier3: bool = False,
+    existing_bib_xrefs: list[PaperXref] | None = None,
 ) -> list[PaperXref]:
     """Compatibility wrapper preserving the public list-return contract."""
 
@@ -2256,6 +2344,7 @@ async def detect_bib_xrefs(
         file_hash=file_hash,
         references_from_notes=references_from_notes,
         rule_tier3=rule_tier3,
+        existing_bib_xrefs=existing_bib_xrefs,
     )
     if receipt_sink is not None:
         receipt_sink.append(receipt)

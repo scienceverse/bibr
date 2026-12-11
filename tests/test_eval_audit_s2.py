@@ -161,7 +161,10 @@ class TestSharedReferenceMatching:
             "ref_title_acc": 1.0,
             "ref_year_acc": 1.0,
             "ref_doi_recall": 0.5,
+            "ref_doi_precision": 1.0,
             "ref_author_acc": 1.0,
+            "ref_author_recall": 1.0,
+            "ref_author_f1": 1.0,
             "ref_journal_acc": 1.0,
             "ref_volume_acc": 1.0,
             # The gold carries a last_page the extraction lacks.

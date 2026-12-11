@@ -560,6 +560,45 @@ def test_grounding_accepts_lowercase_affiliation_marker_lists():
     assert grounded == authors
     assert rejected == []
 
+    # RSC style comma-before-single-letter markers ("Xiao Li,a Hao Wang,a") must
+    # keep the final letter of each surname intact.
+    rsc_authors = [
+        _author(1, "Xiao", "Li"),
+        _author(2, "Hao", "Wang"),
+        _author(3, "Xuening", "Yang"),
+        _author(4, "Xiaoguang", "Zhang"),
+        _author(5, "Bin", "Ma"),
+    ]
+    rsc_grounded, rsc_rejected = grounded_authors_in_context(
+        rsc_authors, "Xiao Li,a Hao Wang,a Xuening Yang,a Xiaoguang Zhang b and Bin Ma *a"
+    )
+    assert rsc_grounded == rsc_authors
+    assert rsc_rejected == []
+
+
+def test_byline_splits_on_bullet_and_pipe_separators():
+    from bibr.extract.core_metadata import _split_byline_entries
+
+    assert _split_byline_entries("Joseph L. Verheijde1 • Mohamed Y. Rady2 • Michael Potts3") == (
+        ("joseph", "l", "verheijde"),
+        ("mohamed", "y", "rady"),
+        ("michael", "potts"),
+    )
+    assert _split_byline_entries("Wei-Chen Chen1 | Ranjan Maitra2") == (
+        ("wei-chen", "chen"),
+        ("ranjan", "maitra"),
+    )
+
+
+def test_split_line_merged_authors_does_not_split_middle_initials():
+    from bibr.extract.core_metadata import _split_line_merged_authors
+
+    author = _author(1, "Angus I. G.", "Ramsay")
+    # Even when a line break fell between "Angus I." and "G. Ramsay", "I." is a middle
+    # initial, not a family name — keep the author intact.
+    out = _split_line_merged_authors([author], "Angus I.\nG. Ramsay")
+    assert [(a.given, a.family) for a in out] == [("Angus I. G.", "Ramsay")]
+
 
 # --------------------------------------------------------------------------
 # 6. Byline conjunctions in other languages

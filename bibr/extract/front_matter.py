@@ -1399,8 +1399,20 @@ def _looks_like_long_name_list(text: str) -> bool:
     return name_shaped >= 4 and name_shaped >= 0.75 * len(chunks)
 
 
+_EDITORIAL_OR_METADATA_ROW_RE = re.compile(
+    r"^(?:received|accepted|revised|published|submitted|academic\s+editors?|handling\s+editors?|"
+    r"edited\s+by|reviewed\s+by|citation|data\s+availability|funding\s+statement|"
+    r"author\s+contributions?|conflicts?\s+of\s+interest|acknowledg(?:e)?ments?)\b",
+    re.IGNORECASE,
+)
+
+
 def _looks_like_legacy_byline(text: str, normalized: str, *, source_kind: str) -> bool:
-    if _DOI_RE.search(text) or normalized in _ORDINARY_HEADING_TEXT:
+    if (
+        _DOI_RE.search(text)
+        or normalized in _ORDINARY_HEADING_TEXT
+        or _EDITORIAL_OR_METADATA_ROW_RE.match(text.strip())
+    ):
         return False
     # Ordinary caps, widened to the separator-shape limits for a byline that has
     # already proven itself a long name list.

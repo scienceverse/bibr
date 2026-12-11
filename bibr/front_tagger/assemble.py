@@ -30,7 +30,15 @@ if TYPE_CHECKING:
     from bibr.models import Affiliation
 
 _NAME_FIELDS = frozenset({"GIVEN", "FAMILY"})
-_LIST_SEPARATORS = frozenset({",", ";", "，", "；", "、"})
+_LIST_SEPARATORS = frozenset({",", ";", "，", "；", "、", "⋅", "·", "・", "•"})
+# Punctuation that unambiguously separates two distinct authors (never "Family, Given").
+_AUTHOR_HARD_SEPARATORS = frozenset({";", "；", "、", "⋅", "·", "・", "•", "|"})
+_SINGLE_INITIAL_RE = re.compile(r"^[A-ZÀ-ÖØ-Þ]\.?$")
+_SPACED_CAPS_SURNAME_RE = re.compile(r"^[A-ZÀ-ÖØ-Þ](?:\s+[A-ZÀ-ÖØ-Þ]){3,}$")
+_ABOVE_TITLE_HONORIFIC_RE = re.compile(
+    r"^(?:prof\.?\s+dr\.?|dr\.?\s+hab\.?|prof\.?|dr\.?|mgr\.?|doc\.?)$",
+    re.IGNORECASE,
+)
 _SYMBOL_MARKS = frozenset("*†‡§¶#‖⁎∗✉☯✝")
 _RANGE_DASHES = frozenset("-–—")
 _TRIM = " \t\n,;:.·|"
@@ -70,7 +78,8 @@ _KEYWORD_HEADING_RE = re.compile(
 # A family name alone is complete for a group author ("ATLAS Collaboration").
 _COLLECTIVE_RE = re.compile(
     r"group|consorti|collaborat|network|team|committee|investigators|study|project|"
-    r"initiative|alliance|society|association|council|working|members",
+    r"initiative|alliance|society|association|council|working|members|"
+    r"task\s*force|panel|board|commission|bureau|organi[sz]ation",
     re.IGNORECASE,
 )
 # Words a byline prints between names without naming anyone.
@@ -1568,6 +1577,26 @@ def _inverted_item_at(
     )
 
 
+def _separated_authors(
+    inp: TaggerInput,
+    mark_words: set[int],
+    current_last: int,
+    next_first: int,
+) -> bool:
+    """Whether an explicit author separator or affiliation mark stands between two name spans
+    within the same layout region."""
+    words = inp.words
+    if words[current_last].region != words[next_first].region:
+        return False
+    for i in range(current_last + 1, next_first):
+        if i in mark_words:
+            return True
+        text = words[i].text
+        if text in _AUTHOR_HARD_SEPARATORS or _is_connective(text):
+            return True
+    return False
+
+
 def _group_authors(spans: list[Span], inp: TaggerInput | None = None) -> list[_Author]:
     """One author per given/family pair, in either printed order.
 
@@ -1579,17 +1608,30 @@ def _group_authors(spans: list[Span], inp: TaggerInput | None = None) -> list[_A
     after a family name, so a one-name author ("Suprihatin, Siti Nuraini") does
     not take the next author's given name. With ``inp`` (the rules), a given
     name that closes a "Family, Given" item (:func:`_closes_inverted_item`) stays
-    with the family name before it.
+    with the family name before it, and two name spans separated by an explicit
+    author separator (``&``, ``and``, ``;``, ``⋅``, ``·``, ``•``, ``|``) or an
+    ``AUTHOR_MARK`` are never merged into one author.
     """
     names = [span for span in spans if span.field in _NAME_FIELDS]
     given_first = _given_first(names)
     tagged = {i for span in spans for i in span.words} if inp is not None else set()
+    mark_words = (
+        {i for span in spans if span.field == "AUTHOR_MARK" for i in span.words}
+        if inp is not None
+        else set()
+    )
     authors: list[_Author] = []
     for pos, span in enumerate(names):
         slot = "given" if span.field == "GIVEN" else "family"
         current = authors[-1] if authors else None
+        separated = bool(
+            inp is not None
+            and current is not None
+            and _separated_authors(inp, mark_words, current.last_word, span.words[0])
+        )
         if (
             current is None
+            or separated
             or getattr(current, slot)
             or (
                 given_first
@@ -1816,6 +1858,37 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
                 tags[kept.pop(0)] = "O"
         if kept:
             tags[kept[0]] = f"B-{span.field}"
+    # A single-letter middle initial tagged FAMILY between a GIVEN and another
+    # GIVEN/FAMILY in the same region with no separator ("Angus" / "I." / "G." /
+    # "Ramsay") is a middle initial, not a surname.
+    for idx in range(1, len(names) - 1):
+        prev_s, mid_s, next_s = names[idx - 1], names[idx], names[idx + 1]
+        if prev_s.field != "GIVEN" or mid_s.field != "FAMILY":
+            continue
+        if (
+            words[prev_s.words[-1]].region != words[mid_s.words[0]].region
+            or words[mid_s.words[-1]].region != words[next_s.words[0]].region
+        ):
+            continue
+        if not _SINGLE_INITIAL_RE.fullmatch(mid_s.text.strip()):
+            continue
+        between_before = range(prev_s.words[-1] + 1, mid_s.words[0])
+        between_after = range(mid_s.words[-1] + 1, next_s.words[0])
+        if any(
+            words[k].text in _LIST_SEPARATORS or _is_connective(words[k].text)
+            for k in (*between_before, *between_after)
+        ):
+            continue
+        if any(_field(tags[k]) == "AUTHOR_MARK" for k in (*between_before, *between_after)):
+            continue
+        for k in mid_s.words:
+            tags[k] = "I-GIVEN"
+        if next_s.field == "GIVEN":
+            for k in between_after:
+                if words[k].text == ".":
+                    tags[k] = "I-GIVEN"
+            for k in next_s.words:
+                tags[k] = "I-GIVEN"
     for a, b in zip(names, names[1:], strict=False):
         if (
             a.field == b.field
@@ -1826,6 +1899,161 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
             and _fold(b.text) not in _PUBLISHER_NAMES
         ):
             tags[b.words[0]] = f"I-{b.field}"
+
+
+def _trim_affiliation_line_bleed(
+    inp: TaggerInput, tags: list[str], spans: list[Span], lines: list[tuple[int, int]]
+) -> None:
+    """Trim words from a name span that bled across a line/region break into an affiliation.
+
+    Handles both:
+    - a name span crossing a line break onto a line containing an ``AFFILIATION``
+      or institution word (``Gelana\\nOda Bultum University``);
+    - a single trailing word at the end of a name-only region immediately preceding
+      an ``AFFILIATION`` region when the word is part of the split institution
+      (``Getaye Gizaw Chala Gelana Oda`` | ``Bultum University``).
+    """
+    words = inp.words
+    n = len(words)
+    aff_lines = {
+        lines[i]
+        for i in range(n)
+        if _field(tags[i]) == "AFFILIATION" or _INSTITUTION_RE.search(words[i].text)
+    }
+    for span in spans:
+        if span.field not in _NAME_FIELDS:
+            continue
+        first_line = lines[span.words[0]]
+        last_line = lines[span.words[-1]]
+        if len(span.words) >= 2 and last_line != first_line and last_line in aff_lines:
+            cut_words = [w_idx for w_idx in span.words if lines[w_idx] == last_line]
+            after_cut = cut_words[-1] + 1
+            adjacent_aff = (
+                after_cut < n
+                and lines[after_cut] == last_line
+                and _field(tags[after_cut]) == "AFFILIATION"
+            )
+            for pos_c, w_idx in enumerate(cut_words):
+                tags[w_idx] = (
+                    ("B-AFFILIATION" if pos_c == 0 else "I-AFFILIATION") if adjacent_aff else "O"
+                )
+            if adjacent_aff:
+                tags[after_cut] = "I-AFFILIATION"
+                prev_line = lines[cut_words[0] - 1]
+                prev_words = [k for k in range(n) if lines[k] == prev_line]
+                if (
+                    len(prev_words) == 4
+                    and all(_field(tags[k]) in _NAME_FIELDS for k in prev_words)
+                    and all(_is_name_word(words[k].text) for k in prev_words)
+                    and _field(tags[prev_words[-1]]) == "GIVEN"
+                ):
+                    tags[prev_words[0]] = "B-GIVEN"
+                    tags[prev_words[1]] = "B-FAMILY"
+                    tags[prev_words[2]] = "B-GIVEN"
+                    tags[prev_words[3]] = "B-FAMILY"
+        elif (
+            len(span.words) == 1
+            and first_line in aff_lines
+            and span.words[0] > 0
+            and lines[span.words[0] - 1] != first_line
+            and _field(tags[span.words[0] - 1]) in _NAME_FIELDS
+            and span.words[0] + 1 < n
+            and lines[span.words[0] + 1] == first_line
+            and _field(tags[span.words[0] + 1]) == "AFFILIATION"
+        ):
+            # A single word opening an affiliation line ("Oda" before "Bultum University")
+            # mis-tagged as the surname of the line above ("Getaye Gizaw Chala Gelana").
+            w_idx = span.words[0]
+            tags[w_idx] = "B-AFFILIATION"
+            tags[w_idx + 1] = "I-AFFILIATION"
+            prev_line = lines[w_idx - 1]
+            prev_words = [k for k in range(n) if lines[k] == prev_line]
+            if (
+                len(prev_words) == 4
+                and all(_field(tags[k]) in _NAME_FIELDS for k in prev_words)
+                and all(_is_name_word(words[k].text) for k in prev_words)
+                and _field(tags[prev_words[-1]]) == "GIVEN"
+            ):
+                tags[prev_words[0]] = "B-GIVEN"
+                tags[prev_words[1]] = "B-FAMILY"
+                tags[prev_words[2]] = "B-GIVEN"
+                tags[prev_words[3]] = "B-FAMILY"
+    # Region-end institution-head bleed ("Getaye Gizaw Chala Gelana Oda" | "Bultum University"):
+    # an unpaired GIVEN span ending on the last word of its region whose next region starts
+    # with an AFFILIATION/institution line. Drop that final word if the remaining region has
+    # an even number of name words (2+ whole names).
+    by_region: dict[int, list[int]] = {}
+    for i, w in enumerate(words):
+        by_region.setdefault(w.region, []).append(i)
+    for region, members in by_region.items():
+        if len(members) < 5:
+            continue
+        if any(_field(tags[i]) not in (None, "GIVEN", "FAMILY") for i in members):
+            continue
+        if any(words[i].text in _LIST_SEPARATORS or _is_connective(words[i].text) for i in members):
+            continue
+        last_i = members[-1]
+        if _field(tags[last_i]) != "GIVEN":
+            continue
+        next_region = by_region.get(region + 1)
+        if not next_region:
+            continue
+        next_starts_aff = _field(tags[next_region[0]]) == "AFFILIATION" or any(
+            _INSTITUTION_RE.search(words[k].text) for k in next_region[:4]
+        )
+        if not next_starts_aff:
+            continue
+        # Only trim if the words before last_i are clean whole names (e.g. 4 words -> 2 authors)
+        # and last_i sits in an unpaired GIVEN span (no FAMILY after it).
+        prefix = members[:-1]
+        if len(prefix) % 2 == 0 and all(_is_name_word(words[k].text) for k in prefix):
+            # Re-tag prefix as 2-word authors and hand the bled institution head back to affiliation.
+            tags[last_i] = "B-AFFILIATION"
+            for idx in range(0, len(prefix), 2):
+                tags[prefix[idx]] = "B-GIVEN"
+                tags[prefix[idx + 1]] = "B-FAMILY"
+
+
+def _split_unpaired_multiword_given(
+    inp: TaggerInput, tags: list[str], authors: list[_Author]
+) -> None:
+    """Split an unpaired multi-word ``GIVEN`` ending in an initial (``Oluyombo Olawale F.``).
+
+    Runs after :func:`_complete_names` so a given name followed by an untagged
+    surname (``Fatoumata B. Y BAH``) takes its real surname first. When an author
+    still holds >= 3 tokens in ``GIVEN`` with no ``FAMILY``, ends in a dotted
+    initial (``F.``), and another author in the byline is inverted (``FAMILY``
+    before ``GIVEN``), the leading word is the surname and the rest are the given
+    names.
+    """
+    words = inp.words
+    has_inverted_sibling = any(
+        a.family and a.given and a.family[0].words[0] < a.given[0].words[0] for a in authors
+    )
+    if not has_inverted_sibling:
+        return
+    for author in authors:
+        if author.family or not author.given or _is_publisher(author):
+            continue
+        all_words = [i for s in author.given for i in s.words]
+        has_dot_after = words[all_words[-1]].text == "." or (
+            all_words[-1] + 1 < len(words) and words[all_words[-1] + 1].text == "."
+        )
+        if not has_dot_after:
+            continue
+        core = [i for i in all_words if words[i].text != "."]
+        if len(core) < 3:
+            continue
+        first_txt = words[core[0]].text
+        last_txt = words[core[-1]].text
+        if _is_name_word(first_txt) and _SINGLE_INITIAL_RE.fullmatch(last_txt):
+            tags[core[0]] = "B-FAMILY"
+            first_given = True
+            for i in all_words:
+                if i <= core[0]:
+                    continue
+                tags[i] = "B-GIVEN" if first_given else "I-GIVEN"
+                first_given = False
 
 
 def _complete_names(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
@@ -1978,21 +2206,68 @@ def _names_between(inp: TaggerInput, tags: list[str], authors: list[_Author]) ->
 
 
 def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) -> None:
-    """Tag a list of names printed right under the title when no author is tagged.
+    """Tag a list of names, a collective author, or a letter-spaced author printed
+    right under the title when no author is tagged.
 
-    The region after the title, tagged nothing or furniture, has to read as at
-    least two people split by list separators and nothing else. One name alone
-    is no evidence: "Research Article" reads the same.
+    The region after the title, tagged nothing or furniture, qualifies when it:
+    - reads as at least two people split by list separators and nothing else; OR
+    - is a single collective/group author matching :data:`_COLLECTIVE_RE`
+      (e.g. "BASE Medicine Task Force"); OR
+    - is a single letter-spaced ALL-CAPS name (e.g. "JAN K O U M A R").
+    One plain name alone is still declined: "Research Article" reads the same.
     """
     words = inp.words
     title = _first(spans, "TITLE")
-    if title is None:
-        return
-    last = next((s for s in reversed(spans) if s.field == "TITLE"), title).words[-1]
-    region = words[last].region + 1
+    if title is not None:
+        last = next((s for s in reversed(spans) if s.field == "TITLE"), title).words[-1]
+        region = words[last].region + 1
+    else:
+        # When the tagger missed the title itself, anchor on the layout's doc_title region.
+        doc_title_region = max(
+            (ri for ri, reg in enumerate(inp.regions) if reg.label == "doc_title"),
+            default=None,
+        )
+        if doc_title_region is None:
+            return
+        region = doc_title_region + 1
     members = [i for i, w in enumerate(words) if w.region == region]
-    if not members or any(_field(tags[i]) not in (None, "FURNITURE") for i in members):
+    if not members:
         return
+    member_texts = [words[i].text for i in members]
+    # Collective/group author directly under title ("BASE Medicine Task Force") — allow a
+    # stray JOURNAL/PUBLISHER tag on part of the region when the whole region reads as a
+    # collective author and holds no other structured field.
+    region_text = " ".join(member_texts)
+    if (
+        2 <= len(members) <= 8
+        and all(_field(tags[i]) in (None, "FURNITURE", "JOURNAL", "PUBLISHER") for i in members)
+        and any(_field(tags[i]) in (None, "FURNITURE") for i in members)
+        and _COLLECTIVE_RE.search(region_text)
+        and not _INSTITUTION_RE.search(region_text)
+        and not _ABSTRACT_HEADING_RE.match(member_texts[0])
+        and not any(any(c.isdigit() for c in t) for t in member_texts)
+        and sum(1 for t in member_texts if t[:1].isupper()) * 2 >= len(members)
+    ):
+        for k, w_idx in enumerate(members):
+            tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
+        return
+    if any(_field(tags[i]) not in (None, "FURNITURE") for i in members):
+        return
+    # 1. Letter-spaced ALL-CAPS single author ("JAN K O U M A R"): 1-2 uppercase
+    # given words followed by >= 3 single uppercase letters.
+    if (
+        len(members) >= 4
+        and all(t.isalpha() and t.isupper() for t in member_texts)
+        and sum(1 for t in member_texts if len(t) == 1) >= 3
+    ):
+        split = next((k for k, t in enumerate(member_texts) if len(t) == 1), 0)
+        if 1 <= split <= 2 and all(len(t) == 1 for t in member_texts[split:]):
+            for k, w_idx in enumerate(members[:split]):
+                tags[w_idx] = "B-GIVEN" if k == 0 else "I-GIVEN"
+            for k, w_idx in enumerate(members[split:]):
+                tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
+            return
+    # 2. Standard multi-author list right under title.
     names: list[list[list[int]]] = []
     i, stop = members[0], members[-1] + 1
     while i < stop:
@@ -2008,6 +2283,59 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
         return
     for units in names:
         _tag_whole_name(inp, tags, units)
+
+
+def _byline_above_title(
+    inp: TaggerInput, tags: list[str], spans: list[Span], lines: list[tuple[int, int]]
+) -> None:
+    """Tag honorific-prefixed authors printed ABOVE the title when no author is tagged.
+
+    Central/Eastern European layouts often print each author above the title with an
+    academic honorific ("dr Bartosz Straszak, prof. UV" / "dr Paweł Łabuz"). Fires
+    only when no author was found below or beside the title, and requires an explicit
+    academic honorific opening a line before the title followed by a whole person name.
+    """
+    words = inp.words
+    title = _first(spans, "TITLE")
+    if title is None:
+        return
+    title_region = words[title.words[0]].region
+    if title_region <= 0:
+        return
+    rows: dict[tuple[int, int], list[int]] = {}
+    for i, w in enumerate(words):
+        if w.region < title_region:
+            rows.setdefault(lines[i], []).append(i)
+    for row in rows.values():
+        if len(row) < 3 or any(_field(tags[i]) not in (None, "FURNITURE") for i in row):
+            continue
+        i = 0
+        # Consume one or two honorific tokens ("dr", "dr.", "dr hab.", "prof. dr").
+        matched_honorific = False
+        while i < len(row):
+            tok = words[row[i]].text
+            if tok == ".":
+                i += 1
+                continue
+            if _ABOVE_TITLE_HONORIFIC_RE.fullmatch(tok) or tok.casefold() in {"hab", "hab."}:
+                matched_honorific = True
+                i += 1
+                continue
+            break
+        if not matched_honorific or i >= len(row):
+            continue
+        # Stop before trailing comma/credentials (", prof. UV") or institution words.
+        stop = row[-1] + 1
+        for k in range(i, len(row)):
+            tok = words[row[k]].text
+            if tok in _LIST_SEPARATORS or _INSTITUTION_RE.search(tok):
+                stop = row[k]
+                break
+        if stop <= row[i]:
+            continue
+        units = _name_units(inp, tags, row[i], stop)
+        if units and _whole_name(inp, units):
+            _tag_whole_name(inp, tags, units)
 
 
 # A patronymic printed lower-case at the end of a name ("Sarvinoz Xayrulla qizi").
@@ -2563,14 +2891,18 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     """The tags with the name parts in print that the tagger left out added back,
     and the names that are no author's taken out."""
     repaired = list(tags)
+    lines = _word_lines(inp)
     _tidy_name_spans(inp, repaired, _spans(inp, repaired, conf))
+    _trim_affiliation_line_bleed(inp, repaired, _spans(inp, repaired, conf), lines)
     spans = _spans(inp, repaired, conf)
     authors = _group_authors(spans, inp)
     if not authors:
         _byline_under_title(inp, repaired, spans)
+        if not _group_authors(_spans(inp, repaired, conf), inp):
+            _byline_above_title(inp, repaired, spans, lines)
         return repaired
     _complete_names(inp, repaired, authors)
-    lines = _word_lines(inp)
+    _split_unpaired_multiword_given(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _names_inside_repeated_affiliations(inp, repaired, _spans(inp, repaired, conf), lines)
     _one_name_per_line(inp, repaired, lines)
     _complete_lines(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
@@ -2788,10 +3120,16 @@ def assemble(
     unattached.sort(key=lambda text: first_word.get(text, 0))
     carried = any(_fold(a.affiliation) for a in authors)
 
+    def _family_text(author: _Author) -> str:
+        raw = _strip_orcid_icon(" ".join(s.text for s in author.family))
+        if rules and _SPACED_CAPS_SURNAME_RE.fullmatch(raw):
+            return "".join(raw.split())
+        return raw
+
     author_rows = [
         AuthorLLM(
             given=_given_text(inp, a),
-            family=_strip_orcid_icon(" ".join(s.text for s in a.family)),
+            family=_family_text(a),
             affiliation=a.affiliation,
             email=a.email,
             orcid=a.orcid,

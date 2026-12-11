@@ -537,24 +537,65 @@ _TRANSLATOR_CREDIT_WINDOW = 8
 _BYLINE_SUFFIX_STOP_WORDS = _TRANSLATOR_CREDIT_WORDS | frozenset(
     {
         "abstract",
+        "academic",
+        "accepted",
         "affiliation",
+        "akademia",
+        "associate",
+        "author",
+        "authors",
+        "abteilung",
+        "citation",
         "college",
+        "copyright",
         "correspondence",
         "corresponding",
         "department",
         "doi",
+        "edited",
+        "editor",
+        "editors",
         "email",
+        "facultad",
+        "faculdade",
+        "faculte",
         "faculty",
-        "hospital",
-        "institute",
-        "laboratory",
+        "fakultat",
+        "forschungszentrum",
+        "gmbh",
+        "guest",
+        "handling",
         "health",
+        "hospital",
+        "institut",
+        "institute",
+        "instytut",
+        "katedra",
+        "klinik",
+        "klinikum",
+        "laboratory",
+        "lehrstuhl",
         "national",
         "nhs",
+        "online",
         "orcid",
+        "politechnika",
+        "published",
+        "received",
+        "reviewed",
+        "revised",
         "school",
         "service",
+        "submitted",
+        "universidad",
+        "universidade",
+        "universita",
+        "universitat",
+        "universite",
         "university",
+        "uniwersytet",
+        "wydzial",
+        "zentrum",
     }
 )
 _NAME_PUNCTUATION_TRANSLATION = str.maketrans(
@@ -645,12 +686,28 @@ def _drop_letter_marker(match: re.Match[str]) -> str:
     return "" if match.string[match.start(1) - 1].islower() else letter
 
 
+def _drop_attached_marker_list(match: re.Match[str]) -> str:
+    """Keep the surname's final letter when a single marker follows a comma ("Xiao Li,a").
+
+    Glued multi-letter superscript lists ("Yeea,b,c", "Tana,b,d,e") carry strictly
+    ascending single-letter markers and are stripped in full; otherwise the character
+    before the first comma is the surname's own final letter ("Li,a" -> "Li").
+    """
+    text = match.group(0)
+    letters = [ch for ch in text if ch.isalpha()]
+    if len(letters) >= 2 and all(a < b for a, b in zip(letters, letters[1:], strict=False)):
+        return ""
+    return text[0]
+
+
 def _strip_attached_markers(value: str) -> str:
     """Remove printed affiliation markers glued to a name by OCR/NFKC folding."""
 
     return _ATTACHED_MARKER_LETTER_RE.sub(
         _drop_letter_marker,
-        _ATTACHED_MARKER_DIGITS_RE.sub("", _ATTACHED_MARKER_LIST_RE.sub("", value)),
+        _ATTACHED_MARKER_DIGITS_RE.sub(
+            "", _ATTACHED_MARKER_LIST_RE.sub(_drop_attached_marker_list, value)
+        ),
     )
 
 
@@ -854,7 +911,12 @@ def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list
                 (
                     k
                     for k in range(2, len(tokens) - 1)
-                    if tokens[:k] in printed and tokens[k:] in printed
+                    if tokens[:k] in printed
+                    and tokens[k:] in printed
+                    # Never split a name wrapped between middle initials ("Angus I." / "G. Ramsay")
+                    # where the first half's last token would become a 1-letter initial surname.
+                    and len(tokens[k - 1]) >= 2
+                    and not words[k - 1].endswith(".")
                 ),
                 None,
             )
@@ -1192,7 +1254,7 @@ def _has_unmatched_author_evidence(
 # The new words match in lower or upper case only, so a capitalised given name
 # ("Dan", "En") is never taken for one.
 _BYLINE_CONJUNCTION_RE = re.compile(
-    r"\s*(?:;|&|\b(?i:and)\b|\b(?:et|en|und|og|och|dan|ET|EN|UND|OG|OCH)\b)\s*"
+    r"\s*(?:;|&|[•·⋅・|]|\b(?i:and)\b|\b(?:et|en|und|og|och|dan|ET|EN|UND|OG|OCH)\b)\s*"
 )
 # Spanish "y", Portuguese/Italian "e" and Catalan/Polish "i" also join one
 # person's two surnames ("Ramón y Cajal", "Puig i Cadafalch"). They split only
@@ -4104,47 +4166,26 @@ class CoreMetadataExtractor:
             )
             return pt, l1, l2, None, None
 
+        from bibr.structure.paper_classifier_common import apply_paper_classification_gates
+
         oecd_l1, l1_score, oecd_l2, l2_score, paper_type, pt_score = result
         self._paper_type_source = "classifier"
-        paper_type_confidence: float | None = pt_score
-        oecd_confidence: float | None = l1_score
-
-        # Optional OECD L1 confidence gate (default 0.0 = disabled); below the
-        # gate, abstain on both domain and subdomain.
-        l1_gate = float(self._settings.ml.paper_classifier_l1_min_confidence)
-        if oecd_l1 and l1_score < l1_gate:
-            oecd_l1 = ""
-            oecd_l2 = ""
-            oecd_confidence = None
-
-        # OECD L2 is the most ambiguous head; below the gate, emit null rather
-        # than a low-confidence subdomain (no LLM fallback for OECD labels).
-        l2_gate = float(self._settings.ml.paper_classifier_l2_min_confidence)
-        if oecd_l2 and l2_score < l2_gate:
-            oecd_l2 = ""
-
-        # The two heads are independent softmaxes over disjoint label spaces
-        # sharing one encoding — nothing ties the L2 argmax to the L1 argmax,
-        # so the pair can violate the taxonomy. Each L2 belongs to exactly one
-        # L1: backfill an empty L1 from it, and otherwise apply the same
-        # preference the gate above states — null beats a wrong subdomain.
-        if oecd_l2:
-            from bibr.structure.paper_classifier import OECD_L2_TO_L1
-
-            parent = OECD_L2_TO_L1.get(oecd_l2)
-            if parent is None:
-                oecd_l2 = ""
-            elif not oecd_l1:
-                oecd_l1 = parent
-            elif parent != oecd_l1:
-                logger.info(
-                    "classifier heads disagree: OECD L2 '%s' belongs to '%s', not '%s'; "
-                    "dropping the subdomain",
-                    oecd_l2,
-                    parent,
-                    oecd_l1,
-                )
-                oecd_l2 = ""
+        (
+            paper_type,
+            oecd_l1,
+            oecd_l2,
+            paper_type_confidence,
+            oecd_confidence,
+        ) = apply_paper_classification_gates(
+            oecd_l1,
+            l1_score,
+            oecd_l2,
+            l2_score,
+            paper_type,
+            pt_score,
+            l1_min_confidence=float(self._settings.ml.paper_classifier_l1_min_confidence),
+            l2_min_confidence=float(self._settings.ml.paper_classifier_l2_min_confidence),
+        )
 
         threshold = float(self._settings.ml.paper_classifier_min_confidence)
         if (

@@ -363,25 +363,39 @@ def _resize_u8_hwc(
             fut.result()
 
     out = np.empty((out_h, out_w, c), dtype=np.uint8)
-    y_buf_h = min(_U8_RESIZE_BLOCK, out_h)
-    y_acc_buf = np.empty((y_buf_h, out_w, c), dtype=np.float32)
-    y_term_buf = np.empty_like(y_acc_buf)
-    for lo in range(0, out_h, _U8_RESIZE_BLOCK):
-        hi = min(lo + _U8_RESIZE_BLOCK, out_h)
-        bh = hi - lo
-        acc = y_acc_buf[:bh]
-        term = y_term_buf[:bh]
-        for k in range(4):
-            taps = np.take(mid, iy[lo:hi, k], axis=0)
-            weight = wy[lo:hi, k, None, None]
-            if k == 0:
-                np.multiply(taps, weight, out=acc)
-            else:
-                np.multiply(taps, weight, out=term)
-                acc += term
-        np.rint(acc, out=acc)
-        np.clip(acc, 0, 255, out=acc)
-        out[lo:hi] = acc
+
+    def _y_range(row_lo: int, row_hi: int) -> None:
+        buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
+        if buf_h <= 0:
+            return
+        y_acc_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
+        y_term_buf = np.empty_like(y_acc_buf)
+        for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
+            hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
+            bh = hi - lo
+            acc = y_acc_buf[:bh]
+            term = y_term_buf[:bh]
+            for k in range(4):
+                taps = np.take(mid, iy[lo:hi, k], axis=0)
+                weight = wy[lo:hi, k, None, None]
+                if k == 0:
+                    np.multiply(taps, weight, out=acc)
+                else:
+                    np.multiply(taps, weight, out=term)
+                    acc += term
+            np.rint(acc, out=acc)
+            np.clip(acc, 0, 255, out=acc)
+            out[lo:hi] = acc
+
+    y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
+    if y_workers == 1:
+        _y_range(0, out_h)
+    else:
+        y_bounds = [round(out_h * i / y_workers) for i in range(y_workers + 1)]
+        pool = _get_resize_pool()
+        futures = [pool.submit(_y_range, y_bounds[b], y_bounds[b + 1]) for b in range(y_workers)]
+        for fut in futures:
+            fut.result()
     return out
 
 
@@ -401,10 +415,9 @@ def _resize_float_from_u8_hwc(
     """
     in_h, in_w, c = hwc.shape
     src = np.ascontiguousarray(hwc)
+    rescale_lut = np.arange(256, dtype=np.float32) * factor
     if (in_h, in_w) == (out_h, out_w):
-        out = src.astype(np.float32)
-        out *= factor
-        return out
+        return rescale_lut[src]
     ix, wx = _resize_plan(in_w, out_w, float_kernel=True)
     iy, wy = _resize_plan(in_h, out_h, float_kernel=True)
 
@@ -419,8 +432,7 @@ def _resize_float_from_u8_hwc(
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
             bh = hi - lo
-            src_block = src[lo:hi].astype(np.float32)
-            src_block *= factor
+            src_block = rescale_lut[src[lo:hi]]
             acc = acc_buf[:bh]
             term = term_buf[:bh]
             acc.fill(np.float32(0.0))
@@ -441,20 +453,34 @@ def _resize_float_from_u8_hwc(
             fut.result()
 
     out = np.empty((out_h, out_w, c), dtype=np.float32)
-    y_buf_h = min(_U8_RESIZE_BLOCK, out_h)
-    y_acc_buf = np.empty((y_buf_h, out_w, c), dtype=np.float32)
-    y_term_buf = np.empty_like(y_acc_buf)
-    for lo in range(0, out_h, _U8_RESIZE_BLOCK):
-        hi = min(lo + _U8_RESIZE_BLOCK, out_h)
-        bh = hi - lo
-        acc = y_acc_buf[:bh]
-        term = y_term_buf[:bh]
-        acc.fill(np.float32(0.0))
-        for k in range(4):
-            taps = np.take(mid, iy[lo:hi, k], axis=0)
-            np.multiply(taps, wy[lo:hi, k, None, None], out=term)
-            acc += term
-        out[lo:hi] = acc
+
+    def _y_range(row_lo: int, row_hi: int) -> None:
+        buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
+        if buf_h <= 0:
+            return
+        y_acc_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
+        y_term_buf = np.empty_like(y_acc_buf)
+        for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
+            hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
+            bh = hi - lo
+            acc = y_acc_buf[:bh]
+            term = y_term_buf[:bh]
+            acc.fill(np.float32(0.0))
+            for k in range(4):
+                taps = np.take(mid, iy[lo:hi, k], axis=0)
+                np.multiply(taps, wy[lo:hi, k, None, None], out=term)
+                acc += term
+            out[lo:hi] = acc
+
+    y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
+    if y_workers == 1:
+        _y_range(0, out_h)
+    else:
+        y_bounds = [round(out_h * i / y_workers) for i in range(y_workers + 1)]
+        pool = _get_resize_pool()
+        futures = [pool.submit(_y_range, y_bounds[b], y_bounds[b + 1]) for b in range(y_workers)]
+        for fut in futures:
+            fut.result()
     return out
 
 
@@ -466,6 +492,7 @@ def preprocess_images(
     image_mean: list[float],
     image_std: list[float],
     rescale_before_resize: bool = False,
+    allow_inner_parallel: bool = True,
 ) -> np.ndarray:
     """PIL images → ``(B, 3, H, W)`` float32 ``pixel_values``.
 
@@ -484,9 +511,18 @@ def preprocess_images(
     std = np.asarray(image_std, dtype=np.float32)[:, None, None]
     factor = np.float32(rescale_factor)
     upper = np.float32(255.0 * rescale_factor)
+    identity_norm = bool(np.all(mean == np.float32(0.0)) and np.all(std == np.float32(1.0)))
+    v3_luts = (
+        None
+        if rescale_before_resize
+        else [
+            (np.arange(256, dtype=np.float32) * factor - mean[c, 0, 0]) / std[c, 0, 0]
+            for c in range(3)
+        ]
+    )
     # Parallelize across pages for multi-page batches, or across row blocks for a single page.
     batch_parallel = n > 1 and _RESIZE_THREADS > 1
-    inner_parallel = not batch_parallel and _RESIZE_THREADS > 1
+    inner_parallel = allow_inner_parallel and not batch_parallel and _RESIZE_THREADS > 1
 
     # Ensure lazy PIL images are decoded before concurrent worker threads touch them.
     rgb_images = [img if img.mode == "RGB" else img.convert("RGB") for img in images]
@@ -500,11 +536,15 @@ def preprocess_images(
             resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, factor, parallel=inner_parallel)
             np.clip(resized, np.float32(0.0), upper, out=resized)
             chw = resized.transpose(2, 0, 1)
-            batch[i] = (chw - mean) / std
+            if identity_norm:
+                batch[i] = chw
+            else:
+                batch[i] = (chw - mean) / std
         else:
             resized = _resize_u8_hwc(hwc, out_h, out_w, parallel=inner_parallel)
-            chw_f = resized.transpose(2, 0, 1).astype(np.float32)
-            batch[i] = (chw_f * factor - mean) / std
+            assert v3_luts is not None
+            for c in range(3):
+                batch[i, c] = v3_luts[c][resized[:, :, c]]
 
     if batch_parallel:
         pool = _get_resize_pool()
@@ -979,7 +1019,13 @@ class OnnxLayoutBackend:
         """``run`` on a CPU session: for a page the GPU has no memory left for."""
         return self.run(images, session=self._session_on_cpu())
 
-    def run(self, images: list[Image.Image], *, session=None) -> list[dict[str, Any]]:
+    def run(
+        self,
+        images: list[Image.Image],
+        *,
+        session=None,
+        allow_inner_parallel: bool = True,
+    ) -> list[dict[str, Any]]:
         """Detect on PIL page images; one HF-shaped result dict per image."""
         if not images:
             return []
@@ -991,6 +1037,7 @@ class OnnxLayoutBackend:
             image_mean=self.image_mean,
             image_std=self.image_std,
             rescale_before_resize=self.rescale_before_resize,
+            allow_inner_parallel=allow_inner_parallel,
         )
         outputs = self.forward(pixel_values, session=session)
         if self.architecture == PP_DOCLAYOUT_V4:

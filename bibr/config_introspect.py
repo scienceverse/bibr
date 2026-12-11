@@ -14,6 +14,7 @@ from pydantic import AliasChoices
 from pydantic_settings import BaseSettings
 
 from bibr.config import GlobalSettings
+from bibr.maturity import FeatureMaturity, setting_maturity
 
 # Anchored at the end of the env name: real credential fields are always
 # named "..._key" / "..._token" / "..._password" / "..._secret" (e.g.
@@ -34,10 +35,15 @@ class SettingDoc:
     description: str
     aliases: tuple[str, ...] = field(default=())
     annotation: object = None
+    maturity: FeatureMaturity = FeatureMaturity.BETA
 
     @property
     def is_secret(self) -> bool:
         return bool(_SECRET_RE.search(self.env_name))
+
+    @property
+    def is_internal(self) -> bool:
+        return self.maturity is FeatureMaturity.INTERNAL
 
 
 def _type_repr(annotation) -> str:
@@ -94,11 +100,17 @@ def _field_doc(finfo, name: str, prefix: str) -> SettingDoc:
         description=finfo.description or "",
         aliases=aliases[1:],
         annotation=finfo.annotation,
+        maturity=setting_maturity(env_name),
     )
 
 
-def iter_setting_docs() -> list[SettingDoc]:
-    """All settings, sections first (declaration order), then top-level fields."""
+def iter_setting_docs(*, include_internal: bool = True) -> list[SettingDoc]:
+    """All settings, sections first (declaration order), then top-level fields.
+
+    Pass ``include_internal=False`` for public-facing surfaces (generated docs,
+    default ``bibr config example --full``) so unimplemented and internal
+    experiment flags stay hidden from end users.
+    """
     docs: list[SettingDoc] = []
     section_fields: list[tuple[str, type[BaseSettings]]] = []
     for name, finfo in GlobalSettings.model_fields.items():
@@ -114,4 +126,6 @@ def iter_setting_docs() -> list[SettingDoc]:
         if fname in section_attach_names:
             continue
         docs.append(_field_doc(finfo, fname, ""))
+    if not include_internal:
+        return [d for d in docs if not d.is_internal]
     return docs

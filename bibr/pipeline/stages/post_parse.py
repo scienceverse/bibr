@@ -920,6 +920,144 @@ async def _resolve_preparsed_references(
     return paper_metadata
 
 
+async def _classify_preparsed_metadata(
+    contents,
+    paper_metadata,
+    file_hash: str,
+    *,
+    settings: GlobalSettings,
+    classifier_resources: ClassifierResources | None = None,
+) -> None:
+    """Run the local trained paper classifier on native-metadata inputs (JATS/HTML/ePub).
+
+    Native formats skip the core LLM extractor, so without this step their
+    ``paper_type``, ``oecd_l1``, and ``oecd_l2`` stay empty even though the
+    multilingual ``mmBERT-small`` classifier is already configured and loaded.
+    Runs locally with no LLM fallback or escalation, preserving the guarantee
+    that native front matter makes zero core LLM calls.
+    """
+    if not settings.ml.paper_classifier_model_id:
+        return
+    if paper_metadata.paper_type or paper_metadata.oecd_l1:
+        return
+
+    import inspect
+
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.extract.field_decisions import (
+        Classification,
+        FieldCandidate,
+        apply_decision,
+        decide_classification,
+    )
+    from bibr.structure import paper_classifier
+    from bibr.structure.paper_classifier_common import (
+        _build_input_text,
+        apply_paper_classification_gates,
+        extract_paper_classification_input,
+    )
+    from bibr.utils.model_overrides import note_inference_failure, note_inference_success
+
+    title = (paper_metadata.title or "").strip()
+    abstract = (paper_metadata.abstract or "").strip()
+    if not _build_input_text(title, abstract):
+        return
+
+    paper_input = extract_paper_classification_input(
+        contents,
+        title=title,
+        abstract=abstract,
+        keywords=tuple(paper_metadata.keywords),
+        journal=paper_metadata.journal,
+        article_type=getattr(paper_metadata, "article_type", None),
+    )
+
+    fn = paper_classifier.classify_paper_async
+    try:
+        params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        accepts_paper_input = has_var_kw or "paper_input" in params
+        accepts_resources = has_var_kw or "classifier_resources" in params
+        accepts_settings = has_var_kw or "settings" in params
+    except (TypeError, ValueError):
+        accepts_paper_input = accepts_resources = accepts_settings = False
+
+    result = None
+    degraded_reason: str | None = None
+    try:
+        kwargs: dict[str, object] = {}
+        if accepts_resources:
+            kwargs["classifier_resources"] = classifier_resources
+        if accepts_settings:
+            kwargs["settings"] = settings
+        if accepts_paper_input:
+            kwargs["paper_input"] = paper_input
+        result = await fn(title, abstract, **kwargs)
+    except (ProcessingError, ModelOverrideError):
+        raise
+    except Exception as exc:  # noqa: BLE001 — degrade cleanly like CoreMetadataExtractor
+        logger.warning("Trained paper classifier unavailable on native input: %s", exc)
+        degraded_reason = type(exc).__name__
+        override_warning = note_inference_failure(
+            settings, "ML_PAPER_CLASSIFIER_MODEL_ID", exc, paper=file_hash
+        )
+        if override_warning is not None:
+            contents.processing_warnings.append(
+                ProcessingWarning(WarningCode(override_warning.code), override_warning.message)
+            )
+    else:
+        note_inference_success(settings, "ML_PAPER_CLASSIFIER_MODEL_ID", paper=file_hash)
+
+    if result is None:
+        contents.processing_warnings.append(
+            ProcessingWarning(
+                WarningCode.PAPER_CLASSIFIER_DEGRADED,
+                (
+                    f"trained classifier raised {degraded_reason}"
+                    if degraded_reason
+                    else "trained classifier unavailable"
+                )
+                + "; native input has no LLM classification fallback",
+            )
+        )
+        contents.processing_warnings.append(
+            ProcessingWarning(
+                WarningCode.PAPER_CLASSIFICATION_FAILED,
+                "the trained classifier did not answer for native input",
+            )
+        )
+        return
+
+    oecd_l1, l1_score, oecd_l2, l2_score, paper_type, pt_score = result
+    (
+        paper_type,
+        oecd_l1,
+        oecd_l2,
+        paper_type_confidence,
+        oecd_confidence,
+    ) = apply_paper_classification_gates(
+        oecd_l1,
+        l1_score,
+        oecd_l2,
+        l2_score,
+        paper_type,
+        pt_score,
+        l1_min_confidence=float(settings.ml.paper_classifier_l1_min_confidence),
+        l2_min_confidence=float(settings.ml.paper_classifier_l2_min_confidence),
+    )
+
+    is_notice, notice_type = CoreMetadataExtractor._apply_correction_notice_guard(title)
+    notice = notice_type if is_notice else None
+    candidates = [
+        FieldCandidate(
+            "paper_type",
+            "classifier",
+            Classification(paper_type, paper_type_confidence, oecd_l1, oecd_l2, oecd_confidence),
+        )
+    ]
+    apply_decision(paper_metadata, decide_classification(candidates, notice=notice))
+
+
 async def _extract_metadata_and_equations(
     contents,
     file_hash: str,
@@ -975,17 +1113,29 @@ async def _extract_metadata_and_equations(
         return PaperMetadata(doi="", title="")
 
     if preparsed is not None:
-        meta_coro = _resolve_preparsed_references(
-            contents,
-            preparsed,
-            file_hash,
-            llm_client,
-            ref_seg_strategy,
-            ref_parse_strategy,
-            settings=effective_settings,
-            on_references_ready=on_references_ready,
-            memory_mode=memory_mode,
-        )
+
+        async def _resolve_preparsed():
+            resolved = await _resolve_preparsed_references(
+                contents,
+                preparsed,
+                file_hash,
+                llm_client,
+                ref_seg_strategy,
+                ref_parse_strategy,
+                settings=effective_settings,
+                on_references_ready=on_references_ready,
+                memory_mode=memory_mode,
+            )
+            await _classify_preparsed_metadata(
+                contents,
+                resolved,
+                file_hash,
+                settings=effective_settings,
+                classifier_resources=classifier_resources,
+            )
+            return resolved
+
+        meta_coro = _resolve_preparsed()
     else:
         extractor = MetadataExtractor(
             contents,
@@ -1169,21 +1319,22 @@ def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None
             paper_metadata,
             decide_value(name, incumbent_candidate(paper_metadata, name, source=source)),
         )
-    apply_decision(
-        paper_metadata,
-        FieldDecision(
-            "paper_type",
-            Classification(
-                paper_metadata.paper_type,
-                paper_metadata.paper_type_confidence,
-                paper_metadata.oecd_l1,
-                paper_metadata.oecd_l2,
-                paper_metadata.oecd_confidence,
+    if ledger is None or "paper_type" not in ledger:
+        apply_decision(
+            paper_metadata,
+            FieldDecision(
+                "paper_type",
+                Classification(
+                    paper_metadata.paper_type,
+                    paper_metadata.paper_type_confidence,
+                    paper_metadata.oecd_l1,
+                    paper_metadata.oecd_l2,
+                    paper_metadata.oecd_confidence,
+                ),
+                None,
+                "not_classified",
             ),
-            None,
-            "not_classified",
-        ),
-    )
+        )
 
 
 def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = False) -> None:
@@ -1233,8 +1384,16 @@ def _body_text_excluding_references(contents) -> str:
     return " ".join(s.text for s in contents.sentences if s.section_id not in ref_section_ids)
 
 
-def _abstract_suspicion_reasons(contents, abstract_text, selection) -> tuple[str, ...]:
+def _abstract_suspicion_reasons(
+    contents,
+    abstract_text,
+    selection,
+    *,
+    incumbent_source: str | None = None,
+    resolution=None,
+) -> tuple[str, ...]:
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.implicit_sections import _first_processed_page, _selected_body_anchor
     from bibr.validation import abstract_suspicion_reasons
 
     section_types = {section.section_id: section.section_type for section in contents.sections}
@@ -1244,14 +1403,44 @@ def _abstract_suspicion_reasons(contents, abstract_text, selection) -> tuple[str
         if section_type in {CanonicalSection.REFERENCES, CanonicalSection.ENDNOTE}
     }
     selected_ids = frozenset(selection.text_ids)
+    source_text = selection.text
     prose_sentences = [
         sentence
         for sentence in contents.sentences
         if sentence.section_id not in reference_ids and not sentence.is_display_formula
     ]
+    # When the abstract came verbatim from the front-matter tagger on a paper with
+    # an unheaded abstract (so select_abstract_span returned empty), ground against
+    # the selected block's pre-body front matter instead of an empty string. Body
+    # spillover and oversized (>2500 / >20%) abstracts are still caught.
+    if not source_text and incumbent_source == "front_tagger" and resolution is not None:
+        allowed_ids = frozenset(getattr(resolution, "allowed_text_ids", ()))
+        if allowed_ids:
+            body_anchor = _selected_body_anchor(contents, allowed_ids)
+            front_page = _first_processed_page(contents)
+            fm_sents = [
+                sentence
+                for sentence in prose_sentences
+                if sentence.text_id in allowed_ids
+                and (
+                    (body_anchor is not None and sentence.text_id < body_anchor)
+                    or (
+                        body_anchor is None
+                        and (
+                            front_page is None
+                            or sentence.page_number in {front_page, front_page + 1}
+                        )
+                    )
+                )
+            ]
+            if fm_sents:
+                selected_ids = frozenset(sentence.text_id for sentence in fm_sents)
+                source_text = " ".join(
+                    sentence.text.strip() for sentence in fm_sents if sentence.text.strip()
+                )
     return abstract_suspicion_reasons(
         abstract_text,
-        source_text=selection.text,
+        source_text=source_text,
         outside_texts=(
             sentence.text for sentence in prose_sentences if sentence.text_id not in selected_ids
         ),
@@ -1397,7 +1586,13 @@ def _finalize_abstract_and_keywords(
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
 
     if abstract_text and selection is not None and validation_issue_sink is not None:
-        reasons = _abstract_suspicion_reasons(contents, abstract_text, selection)
+        reasons = _abstract_suspicion_reasons(
+            contents,
+            abstract_text,
+            selection,
+            incumbent_source=abstract_incumbent.source if extracted_abstract else None,
+            resolution=resolution,
+        )
         if reasons:
             from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -1452,6 +1647,7 @@ async def _link_citations(
     from bibr.structure.citation_linker import detect_bib_xrefs
 
     receipt_sink = []
+    native_bib = getattr(contents, "native_bib_xrefs", None) or None
     bib_xrefs = await detect_bib_xrefs(
         sentences=contents.sentences,
         sections=contents.sections,
@@ -1461,6 +1657,7 @@ async def _link_citations(
         receipt_sink=receipt_sink,
         references_from_notes=_references_from_notes(contents),
         rule_tier3=rule_tier3,
+        existing_bib_xrefs=native_bib,
     )
     contents.xrefs.extend(bib_xrefs)
     contents.citation_receipt = receipt_sink[0] if receipt_sink else None
@@ -1734,6 +1931,7 @@ async def post_parse(
     usage_key = new_usage_context_key(file_hash)
     terminal_processing_error: ProcessingError | None = None
     stmt_task: asyncio.Task | None = None
+    cite_task: asyncio.Task | None = None
     with usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
@@ -1775,18 +1973,31 @@ async def post_parse(
                 on_references_ready=on_references_ready,
                 memory_mode=memory_mode,
             )
-            # Start the statement tagger's CPU ONNX forward pass now, so it
-            # overlaps the printed-citation read, the title decision and the
-            # integrity rules below. Not earlier: content_blocks(contents)
-            # skips REFERENCES sections, and reference extraction retypes
-            # sections to and from REFERENCES (RefLocator), so a snapshot taken
-            # while it runs depends on thread timing. From here to the await
-            # below nothing changes a section's type or a sentence's text.
+            # Start the statement tagger's CPU ONNX forward pass and inline
+            # citation linking now, so both overlap the printed-citation read,
+            # the title decision and the integrity rules below. Not earlier:
+            # content_blocks(contents) skips REFERENCES sections, and reference
+            # extraction retypes sections to and from REFERENCES (RefLocator),
+            # so a snapshot taken while it runs depends on thread timing.
+            # ``cite_task`` is awaited before ``apply_statement_tagger`` because
+            # the tagger can retype or split sections.
+            cite_issues: list[ValidationIssue] = []
             if effective_settings.ml.statement_tagger_model_id and not no_llm:
                 from bibr.statement_tagger.pipeline import predict_statement_tags
 
                 stmt_task = asyncio.create_task(
                     asyncio.to_thread(predict_statement_tags, contents, effective_settings)
+                )
+            if not no_llm:
+                cite_task = asyncio.create_task(
+                    _link_citations(
+                        contents,
+                        paper_metadata,
+                        file_hash,
+                        llm_client,
+                        rule_tier3=effective_settings.CITATION_RULE_TIER3,
+                        validation_issue_sink=cite_issues,
+                    )
                 )
             # The paper's own printed citation, parsed now with the reference
             # parser that just parsed its reference list (it may be unloaded
@@ -1887,6 +2098,12 @@ async def post_parse(
                     (author.given, author.family) for author in paper_metadata.authors
                 ),
             )
+            # Citation linking must finish before ``apply_statement_tagger`` can
+            # mutate ``contents.sections`` and before late text cleaning strips
+            # superscript markers.
+            if cite_task is not None:
+                await cite_task
+                cite_task = None
             if stmt_task is not None:
                 # The statement tagger: its statements join the resolution
                 # (bibr/statement_tagger/pipeline.py). Null, nothing loads; a
@@ -1906,18 +2123,8 @@ async def post_parse(
                         precomputed=precomputed,
                     )
 
-            # Citation linking must see the raw superscript/LaTeX patterns.
-            # Structured integrity is intentionally sequenced later because it
-            # must render selected IDs after final text cleaning.
-            if not no_llm:
-                await _link_citations(
-                    contents,
-                    paper_metadata,
-                    file_hash,
-                    llm_client,
-                    rule_tier3=effective_settings.CITATION_RULE_TIER3,
-                    validation_issue_sink=metadata_issues,
-                )
+            if cite_issues:
+                metadata_issues.extend(cite_issues)
 
             # The abstract and keywords are decided here (extracted values,
             # section and doc-info fallbacks) — the export layer serializes
@@ -1990,10 +2197,12 @@ async def post_parse(
             terminal_processing_error = exc
             raise
         finally:
-            if stmt_task is not None and not stmt_task.done():
-                stmt_task.cancel()
+            pending = [t for t in (stmt_task, cite_task) if t is not None and not t.done()]
+            for t in pending:
+                t.cancel()
+            if pending:
                 try:
-                    await asyncio.gather(stmt_task, return_exceptions=True)
+                    await asyncio.gather(*pending, return_exceptions=True)
                 except asyncio.CancelledError:
                     pass
             # Post-parse failed (or was cancelled) after the reference task

@@ -40,6 +40,7 @@ from bibr.ocr.ref_geometry import (
 )
 from bibr.ocr.ref_patterns import _REF_HEADER_RE
 from bibr.ocr.utils import pdfium_lock
+from bibr.utils.link_targets import LinkTargets
 
 if TYPE_CHECKING:
     from bibr.document.harvest import LayerBuilder, RenderBudget
@@ -224,6 +225,23 @@ def inspect_pdf(
                     walk: list[tuple] | None = None
                     trace = records = page_chars = doi_printed = None
                     page_cache: dict[str, object] = {}
+                    page_links_raw: list[PdfUriLink] | None = None
+                    uri_links_failed = False
+                    page_link_targets: LinkTargets | None = None
+                    if (
+                        include_ref_geometry
+                        or collect_doi_page
+                        or fill_native_text
+                        or text_layer is not None
+                    ):
+                        try:
+                            page_links_raw = page_uri_links(doc, page, page_index)
+                            if page_links_raw:
+                                page_link_targets = LinkTargets(link.uri for link in page_links_raw)
+                        except Exception as exc:  # noqa: BLE001 - best-effort component
+                            uri_links_failed = True
+                            if include_ref_geometry:
+                                component_errors[f"uri_links:{page_index}"] = _error_text(exc)
                     if needs_text:
                         if layer_builder is None:
                             textpage = (
@@ -284,6 +302,7 @@ def inspect_pdf(
                                         records=records,
                                         page=page,
                                         page_cache=page_cache,
+                                        links=page_link_targets,
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
@@ -291,7 +310,12 @@ def inspect_pdf(
                                 # font sampling failure never discards the fill.
                                 try:
                                     _sample_page_font_metadata(
-                                        textpage, crop_box, char_count, regions, rotation
+                                        textpage,
+                                        crop_box,
+                                        char_count,
+                                        regions,
+                                        rotation,
+                                        page_cache=page_cache,
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"font_metadata:{page_index}"] = _error_text(
@@ -314,9 +338,10 @@ def inspect_pdf(
                                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
                             if include_ref_geometry and not invisible_text_layer:
                                 try:
-                                    full_text = textpage.get_text_range() or ""
-                                    if header_page is None and _REF_HEADER_RE.search(full_text):
-                                        header_page = page_index
+                                    if header_page is None:
+                                        full_text = textpage.get_text_range() or ""
+                                        if _REF_HEADER_RE.search(full_text):
+                                            header_page = page_index
                                     chars = page_chars = _extract_page_chars(
                                         textpage,
                                         codes=page_cache.get("codes"),  # type: ignore[arg-type]
@@ -338,10 +363,20 @@ def inspect_pdf(
                                     )
                             if collect_doi_page:
                                 try:
+                                    has_inv = page_cache.get("has_invisible_text")
+                                    if has_inv is None:
+                                        from bibr.ocr.native_text import (
+                                            _page_has_invisible_text_objects,
+                                        )
+
+                                        has_inv = _page_has_invisible_text_objects(page)
+                                        if has_inv is not None:
+                                            page_cache["has_invisible_text"] = has_inv
                                     doi_printed = _printed_char_records(
                                         textpage,
                                         codes=page_cache.get("codes"),  # type: ignore[arg-type]
                                         char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
+                                        has_invisible_text=has_inv,  # type: ignore[arg-type]
                                     )
                                 except Exception:  # noqa: BLE001
                                     doi_evidence_failed = True
@@ -371,6 +406,7 @@ def inspect_pdf(
                                     chars=page_chars,
                                     page_cache=page_cache,
                                     copy_regions=False,
+                                    links=page_link_targets,
                                 )
                         finally:
                             textpage.close()
@@ -378,11 +414,14 @@ def inspect_pdf(
                         # Nothing else reads this page's text layer; the layer
                         # still does, through the same furniture strip.
                         _harvest_unread_page(layer_builder, page, page_index, crop_box, rotation)
-                    page_links_raw: list[PdfUriLink] | None = None
-                    uri_links_failed = False
                     if include_ref_geometry:
-                        try:
-                            page_links_raw = page_uri_links(doc, page, page_index)
+                        if page_links_raw is None and not uri_links_failed:
+                            try:
+                                page_links_raw = page_uri_links(doc, page, page_index)
+                            except Exception as exc:  # noqa: BLE001 - best-effort component
+                                uri_links_failed = True
+                                component_errors[f"uri_links:{page_index}"] = _error_text(exc)
+                        if page_links_raw is not None:
                             uri_links.extend(
                                 _uri_link_dicts(
                                     page_links_raw,
@@ -391,9 +430,6 @@ def inspect_pdf(
                                     rotation,
                                 )
                             )
-                        except Exception as exc:  # noqa: BLE001 - best-effort component
-                            uri_links_failed = True
-                            component_errors[f"uri_links:{page_index}"] = _error_text(exc)
                     if collect_doi_page and not doi_evidence_failed and doi_printed is not None:
                         if uri_links_failed:
                             doi_evidence_failed = True
@@ -443,9 +479,14 @@ def inspect_pdf(
     broken_lines_by_slot: dict[int, list[LineRecord]] = {}
     for layout_slot, page_index, crop_box, rotation, chars, capture_ref in pending_ref_pages:
         try:
+            broken_chars = _break_wrapped_lines(chars)
+            broken_lines = group_chars_into_lines(broken_chars, page_index)
             if capture_ref:
-                page_lines[page_index] = group_chars_into_lines(chars, page_index)
-            broken_lines = group_chars_into_lines(_break_wrapped_lines(chars), page_index)
+                page_lines[page_index] = (
+                    broken_lines
+                    if broken_chars is chars
+                    else group_chars_into_lines(chars, page_index)
+                )
             broken_lines_by_slot[layout_slot] = broken_lines
             stream_lines.extend(_page_line_dicts(broken_lines, page_index + 1, crop_box, rotation))
         except Exception as exc:  # noqa: BLE001
@@ -593,18 +634,21 @@ def _break_wrapped_lines(
     """
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     previous: tuple[float, float, float, float] | None = None
+    changed = False
     for char, box in chars:
         if char in ("\n", "\r"):
             previous = None
         else:
             if char == "\ufffe":
                 char = "-"
+                changed = True
             if not char.isspace():
                 if previous is not None and box[3] <= previous[1] and box[0] < previous[0]:
                     out.append(("\n", box))
+                    changed = True
                 previous = box
         out.append((char, box))
-    return out
+    return out if changed else chars
 
 
 def _layout_box(

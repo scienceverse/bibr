@@ -21,12 +21,12 @@ from bibr.pipeline.state import FileState
 from bibr.structure.html_table import TableBudget, html_table_frame
 
 
-def test_html_parser_setting_defaults_to_html5lib_and_accepts_lxml(monkeypatch) -> None:
+def test_html_parser_setting_defaults_to_lxml_and_accepts_html5lib(monkeypatch) -> None:
     monkeypatch.delenv("PIPELINE_HTML_PARSER", raising=False)
-    assert PipelineOptions().html_parser == "html5lib"
-
-    monkeypatch.setenv("PIPELINE_HTML_PARSER", "lxml")
     assert PipelineOptions().html_parser == "lxml"
+
+    monkeypatch.setenv("PIPELINE_HTML_PARSER", "html5lib")
+    assert PipelineOptions().html_parser == "html5lib"
 
 
 def test_invalid_html_parser_name_raises() -> None:

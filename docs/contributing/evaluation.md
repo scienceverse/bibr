@@ -27,8 +27,10 @@ uv run python -m evaluation.evaluate \
 ```
 
 Gold directories contain one bibr-shaped JSON export per paper. The harness
-matches predictions by normalized DOI, falling back to filename, and prints
-aggregate metrics. Keep gold independent of the predictions being evaluated;
+matches predictions by filename (exact basename or stem) first, falling back to
+normalized DOI only when filename matching fails, with strict 1-to-1 gold
+consumption so a hallucinated DOI can never mis-join onto another paper's gold.
+Keep gold independent of the predictions being evaluated;
 copying an extraction into gold would preserve the same errors on both sides.
 
 ### Fixed cohorts and regression gates
@@ -48,10 +50,13 @@ with zero scores on the paper-level floor metrics. Otherwise, missing files
 would disappear from the denominator. `--ids-file` separately restricts scoring
 to prediction filenames listed one per line (without `.json`).
 
-The `--threshold` flag exits with status 1 if any primary metric's non-null
-mean is below the supplied value. It does not gate missing/unmatched counts,
-abstention rate, or paper-level pass rate. Inspect those fields too when
-comparing runs. Choose a threshold from a recorded baseline scored with the
+The `--threshold` flag exits with status 1 if any primary metric's mean
+(using `mean_incl_abstained` whenever front-matter abstentions occurred) is
+`NaN` or drops below the supplied value. Pair it with `--min-pass-rate`,
+`--max-missing-rate`, `--max-abstention-rate`, and `--max-unmatched` for full
+cohort gating, or use `python -m evaluation.compare_runs` for paired A/B
+statistical regression gating with 95% confidence intervals and subgroup
+`--facets` slicing. Choose a threshold from a recorded baseline scored with the
 same metric version and cohort; `0.80` above is only an example.
 
 Public CI tests the evaluator using small synthetic examples. It checks scoring
@@ -86,15 +91,21 @@ records (`outcomes.jsonl`, `runs.jsonl`, `tables/`) are not `*.json` files.
 
 Metric scores are in [0, 1], with higher being better. A metric can be `null`
 when gold provides nothing to score; those entries are excluded from its mean.
-The current definitions are **`metrics_version: 7`**, recorded in every saved
+The current definitions are **`metrics_version: 8`**, recorded in every saved
 evaluation, including section-text results. Re-score predictions when
 definitions change rather than comparing means from different versions:
-scores with `metrics_version` 4, 5 and 7 do not compare. Version 5 skips a
+scores with `metrics_version` 4, 5, 7, and 8 do not compare. Version 5 skips a
 batch's `run_info.json`, counts the gold references of a paper with no matched
 pair carrying a field as misses in the micro-averaged reference scores, and
 tokenizes section text in every script (see below). Version 7 matches reference
 lists printed without titles and sets aside gold references that carry nothing
-to match on: see `ref_matching_f1` below. There is no version 6.
+to match on: see `ref_matching_f1` below. Version 8 normalizes NFKC/diacritics
+across title/abstract/affiliation scorers, applies Unicode/CJK tokenization to
+`abstract_rouge_l`, closes `authors_fullname_f1` token-coverage bypasses, aligns
+DOI normalization with `bibr.utils.text`, enforces deterministic reference tie-breaking
+and 1-to-1 filename-first gold joins, hardens `--threshold` and cohort gates,
+and records simple explanatory companions alongside advanced metrics. There is
+no version 6.
 
 ### Title
 
@@ -208,6 +219,22 @@ on runs of non-word characters (`[\W_]+`), so letters and digits of every
 script count. "Straße" is one token, and combining marks on letters of other
 scripts stay inside their word. Scripts written without spaces between words
 (Han, hiragana and katakana, Thai) give one token per character.
+
+### Paired A/B comparisons, tables, and aspect scorers
+
+- **Paired comparisons (`evaluation.compare_runs`)**: compares two saved
+  `evaluate.py` JSON artifacts on their paired paper intersection with simple
+  win/loss/tie counts, top-N paper regressions, paired bootstrap 95% CIs, exact
+  McNemar p-values, optional `--facets` stratified slicing, and
+  `--fail-on-regression` exit gating.
+- **Table extraction (`evaluation.table_metrics`)**: scores Schema 12.6
+  `table[]` exports using simple metrics (detection F1, exact row/column/shape
+  and header-row accuracy, cell text F1, numeric cell F1, raw LaTeX residue
+  rate) paired with TEDS, TEDS-Struct, GriTS-Top, and GriTS-Con.
+- **Additional aspects (`evaluation.aspect_metrics`)**: gold-free scorers for
+  URLs (`score_urls`), cross-references (`score_xrefs`), research-integrity
+  statements (`score_statements`), equations & statistical triples
+  (`score_equations`), and structured affiliations (`score_affiliations`).
 
 ## Scoring GROBID output
 

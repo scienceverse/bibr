@@ -461,13 +461,15 @@ def _without_active_scheme(url: str | None) -> str | None:
 
 
 def _normalize_export_url(url: str) -> str:
-    """Strip PDF line-wrap artifacts from an extracted URL.
+    """Strip PDF line-wrap artifacts and invisible wrap characters from an extracted URL.
 
     A URL broken across a line in the source picks up the wrap whitespace when
     the text is re-joined, and a sentence-final period gets absorbed into the
     href. metacheck patched both downstream; fix them here instead.
     """
-    cleaned = "".join(url.split())
+    cleaned = "".join(url.split()).translate(
+        str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff\u00ad")
+    )
     return cleaned.rstrip(".")
 
 

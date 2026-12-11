@@ -429,6 +429,7 @@ class ChunkProcessor:
     output_path: Path | None = None
     json_kwargs: dict | None = None
     stage_labels: dict[str, str] | None = None
+    companion_pdfs: dict[Path, Path] | None = None
 
     async def run(
         self,
@@ -465,6 +466,7 @@ class ChunkProcessor:
                 content_sha256=(
                     manifest_record.content_sha256 if manifest_record is not None else None
                 ),
+                companion_pdf_path=(self.companion_pdfs.get(fp) if self.companion_pdfs else None),
             )
             requested_output = None
             if manifest_record is not None:
@@ -593,6 +595,42 @@ async def _run_process(args) -> None:
     # directory holding one paper still writes <dir>/<stem>.json, as it does
     # with two, instead of a file named after the directory.
     is_batch = source_mode == "manifest" or len(files) > 1 or _names_a_batch(args.input)
+
+    # JATS + PDF multimodal fusion:
+    # - single-file explicit ``--pdf paper.pdf`` alongside ``paper.xml``;
+    # - batch/directory automatic stem-matched pairing (unless ``--no-pair-pdf``).
+    companion_pdfs: dict[Path, Path] = {}
+    explicit_pdf = getattr(args, "companion_pdf", None)
+    if explicit_pdf is not None:
+        if is_batch or len(files) != 1:
+            ui.error(
+                console,
+                "--pdf is only valid for a single JATS .xml input, not for a directory, "
+                "glob, manifest, or several inputs.",
+            )
+            sys.exit(2)
+        if files[0].suffix.lower() != ".xml":
+            ui.error(
+                console,
+                f"--pdf can only be paired with a JATS .xml input, got {escape(files[0].name)}.",
+            )
+            sys.exit(2)
+        pdf_path = Path(explicit_pdf)
+        if not pdf_path.is_file():
+            ui.error(console, f"Companion PDF not found: {escape(str(pdf_path))}")
+            sys.exit(2)
+        companion_pdfs[files[0]] = pdf_path
+    elif is_batch and source_mode != "manifest" and not getattr(args, "no_pair_pdf", False):
+        from bibr.fusion.pairing import pair_companion_pdfs
+
+        files, companion_pdfs = pair_companion_pdfs(files, auto_pair=True)
+        work_items = list(files)
+        if companion_pdfs and not args.dry_run:
+            console.print(
+                f"  [dim]paired {len(companion_pdfs)} JATS XML "
+                f"file{'s' if len(companion_pdfs) != 1 else ''} with sibling PDFs[/dim]"
+            )
+
     if is_batch:
         # PIPELINE_MALLOC_ARENAS, before the pipeline starts any thread.
         from bibr.utils.heap import limit_arenas_for_batch
@@ -818,6 +856,7 @@ async def _run_process(args) -> None:
         stage_labels=(
             {"ocr": "Reading the PDF text layer"} if config.ocr_backend == "text-layer" else None
         ),
+        companion_pdfs=companion_pdfs or None,
     )
 
     llm_usage: dict[str, dict[str, int]] = {}

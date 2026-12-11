@@ -76,7 +76,8 @@ class TestProcess:
         record = process(
             Job("a", pdfs / "a.pdf"), tmp_path, client=client, attempts=3, sleep=slept.append
         )
-        assert (record["status"], record["attempts"], slept) == ("ok", 2, [2.0])
+        assert (record["status"], record["attempts"]) == ("ok", 2)
+        assert len(slept) == 1 and 1.0 <= slept[0] <= 2.0
 
     def test_connection_errors_are_retried(self, pdfs, tmp_path):
         client = grobid(httpx.ConnectError("refused"), httpx.Response(200, content=TEI))

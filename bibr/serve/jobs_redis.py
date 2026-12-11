@@ -345,7 +345,7 @@ class RedisJobStore:
         lease_ttl_seconds: int = LEASE_TTL_SECONDS,
         transition_retry_seconds: float = TRANSITION_RETRY_SECONDS,
         client_factory: Callable[[str], Any] | None = None,
-        compress_level: int = 6,
+        compress_level: int = 3,
     ) -> None:
         self._prefix = key_prefix.rstrip(":") or DEFAULT_KEY_PREFIX
         self._replica_id = replica_id or default_replica_id()

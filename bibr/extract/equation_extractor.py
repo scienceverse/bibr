@@ -845,6 +845,7 @@ def repair_statistic_glitches(text: str) -> str:
 # \r\n0.42]" "[0.30, 0.42]", which a consumer folding names or reading values
 # would miss. A display formula's LaTeX, where a line break is a space too,
 # is exported on one line as well. Otherwise they stay as printed.
+_ANY_DIGIT_RE = re.compile(r"[0-9]")
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 
 
@@ -917,8 +918,9 @@ class EquationExtractor:
         equations: list[PaperEquation] = []
 
         for sent in sentences:
-            text = printed = _single_char_line_breaks(sent.text)
-            if repair_glitches:
+            raw_text = sent.text
+            text = printed = _single_char_line_breaks(raw_text) if "\n" in raw_text else raw_text
+            if repair_glitches and (not printed.isascii() or _ANY_DIGIT_RE.search(printed)):
                 text = repair_statistic_glitches(printed)
             if not sent.is_display_formula and not _EQ_FAST_PRESCAN_RE.search(text):
                 continue

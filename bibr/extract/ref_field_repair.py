@@ -1082,6 +1082,276 @@ def _rule_title_quoted_after_byline(fields: dict[str, Any], text: str) -> bool:
     return True
 
 
+# Trailing issue/volume/status noise glued onto the end of a container span
+# ("NIHR Open Res. in progress", "die hochschule. No.").
+_CONTAINER_TRAILING_NOISE_RE = re.compile(
+    r"[.,;:]?\s+(?:in\s+progress|in\s+press|forthcoming|No\.?|Nr\.?|Vol\.?|Issue|Bd\.?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _rule_container_trailing_noise(fields: dict[str, Any], _text: str) -> bool:
+    """Strip trailing status or volume/issue labels glued onto ``container``."""
+    container = fields.get("container")
+    if not isinstance(container, str) or not container.strip():
+        return False
+    m = _CONTAINER_TRAILING_NOISE_RE.search(container)
+    if m is None:
+        return False
+    cut = container[: m.start()].rstrip(" ,;:")
+    if not _has_word(cut, 2):
+        return False
+    fields["container"] = cut
+    return True
+
+
+# Signals that a gap between title and container is NOT a missing journal prefix
+# (editors, book-chapter introducers, years, URLs, brackets, or ISBD slashes).
+_GAP_DISQUALIFIER_RE = re.compile(
+    r"(?:\b(?:eds?\.?|editors?|pod\s+red|ред\.?|org\.?|in|w|в|vol\.?|no\.?|pp?\.?)\b"
+    r"|https?://|www\.|\bdoi\b|(?<!\d)(?:19|20)\d{2}(?!\d)|[\[\]/])",
+    re.IGNORECASE,
+)
+_ABBREV_JOURNAL_WORD_RE = re.compile(r"^[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ]{1,12}\.$")
+_TITLE_TRAILING_ABBREV_RE = re.compile(r"[,.;]\s+(?P<prefix>[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ]{1,12}\.)\s*$")
+_TITLE_TRAILING_TITLECASE_RE = re.compile(
+    r"\.\s+(?P<prefix>[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ]+(?:\s+[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ]+){1,4})\s*$"
+)
+
+
+def _rule_container_leading_prefix(fields: dict[str, Any], text: str) -> bool:
+    """Restore a leading journal prefix stranded before ``container`` or at the end of ``title``.
+
+    Handles both untagged gaps ("...monsoon, Atmos. Chem. Phys." where NER tagged only
+    "Chem. Phys.", "...environment Microbiol. review" where NER tagged only "review",
+    "...European Practices, Vestnik ..., Ser. 6: Politologiya. Mezhdunarodnye otnosheniya")
+    and title bleed ("Principal components. Applied Multivariate Statistical" + "Analysis").
+    """
+    container = fields.get("container")
+    title = fields.get("title")
+    if not isinstance(container, str) or not container.strip():
+        return False
+    if not isinstance(title, str) or not title.strip():
+        return False
+    c_clean = container.strip()
+    t_clean = title.strip()
+    t_at = text.find(t_clean)
+    if t_at < 0:
+        return False
+    t_end = t_at + len(t_clean)
+    c_at = text.find(c_clean, t_end)
+    if c_at < 0:
+        return False
+    raw_gap = text[t_end:c_at]
+    gap_with_dot = raw_gap.strip(" \t\n,;:\"“”'’")
+    gap = raw_gap.strip(" \t\n,.;:()\"“”'’")
+    if gap:
+        words = gap.split()
+        has_title_boundary = raw_gap.lstrip()[:1] in '.,;?!"”'
+        is_single_abbrev = bool(_ABBREV_JOURNAL_WORD_RE.fullmatch(gap_with_dot))
+        if (
+            (has_title_boundary or is_single_abbrev)
+            and 1 <= len(words) <= 10
+            and gap[0].isupper()
+            and not _GAP_DISQUALIFIER_RE.search(gap)
+        ):
+            # Preserve the exact punctuation linking gap -> container in text.
+            gap_at = text.find(gap, t_end, c_at)
+            if gap_at >= 0:
+                joined = text[gap_at : c_at + len(c_clean)].strip()
+                # Do not pull an already-tagged author/publisher/editor into container.
+                dup = any(
+                    isinstance(fields.get(k), str) and gap.lower() in fields[k].lower()
+                    for k in ("authors", "editors", "publisher")
+                )
+                if not dup and joined != c_clean:
+                    fields["container"] = joined
+                    return True
+        return False
+
+    # No untagged gap: check if the tail of ``title`` swallowed the journal's leading token(s).
+    m = _TITLE_TRAILING_ABBREV_RE.search(t_clean)
+    if m is not None:
+        head = _clean_cut(t_clean[: m.start()])
+        if len(head.split()) >= 3:
+            fields["title"] = head
+            fields["container"] = f"{m.group('prefix')} {c_clean}"
+            return True
+    if len(c_clean.split()) == 1:
+        m = _TITLE_TRAILING_TITLECASE_RE.search(t_clean)
+        if m is not None:
+            head = _clean_cut(t_clean[: m.start()])
+            if len(head.split()) >= 2:
+                sep = ". " if "." in raw_gap else " "
+                fields["title"] = head
+                fields["container"] = f"{m.group('prefix')}{sep}{c_clean}"
+                return True
+    return False
+
+
+# Preprint server identifiers ("arXiv preprint arXiv:2301.04275", "bioRxiv preprint").
+_ARXIV_CONTAINER_RE = re.compile(
+    r"\b((?:arXiv|bioRxiv|medRxiv|chemRxiv)\s+preprint"
+    r"(?:\s+(?:arXiv|bioRxiv|medRxiv|chemRxiv)\s*:\s*[\w./-]+)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _rule_container_arxiv(fields: dict[str, Any], text: str) -> bool:
+    """Fill missing ``container`` from an explicit preprint-server citation outside the title."""
+    if fields.get("container"):
+        return False
+    title = _title_span(fields, text)
+    for m in _ARXIV_CONTAINER_RE.finditer(text):
+        if title is not None and title[0] <= m.start() < title[1]:
+            continue
+        fields["container"] = m.group(1).strip().rstrip(".")
+        return True
+    return False
+
+
+# "In <Venue> vol. 2 505-514" / "In: USENIX annual technical conference, Santa Clara, CA; 2007."
+_IN_VENUE_START_RE = re.compile(r"(?:^|[.?!,”\"])\s*(?:In:?|in)\s+")
+_IN_EDITORS_SKIP_RE = re.compile(
+    r"^(?:[^.]{1,120}?\(\s*(?:eds?\.?|editors?|pod\s+red\.?|org\.?|ред\.?)\s*\)[.,:;]?\s+)",
+    re.IGNORECASE,
+)
+_VENUE_STOP_RE = re.compile(
+    r"(?:\s*\b(?:vol\.?|pp?\.?|pages?|no\.?)\s*\d"
+    r"|\s+\d{1,4}\s*[-–—]\s*\d{1,4}\b"
+    r"|\s*[(;]\s*(?:19|20)\d{2}\b"
+    r"|\s+https?://|\s+www\.|\s+doi\b)",
+    re.IGNORECASE,
+)
+
+
+def _rule_container_in_venue(fields: dict[str, Any], text: str) -> bool:
+    """Fill missing ``container`` from an explicit ``In[:] <Venue>`` clause after the title."""
+    if fields.get("container"):
+        return False
+    title = _title_span(fields, text)
+    if title is None:
+        return False
+    tail = text[title[1] :]
+    m = _IN_VENUE_START_RE.search(tail)
+    if m is None:
+        return False
+    after_in = tail[m.end() :]
+    ed = _IN_EDITORS_SKIP_RE.match(after_in)
+    if ed is not None:
+        after_in = after_in[ed.end() :]
+    stop = _VENUE_STOP_RE.search(after_in)
+    venue = after_in[: stop.start()] if stop is not None else after_in
+    venue = _clean_cut(venue).rstrip(".").strip()
+    words = venue.split()
+    if not (2 <= len(words) <= 18) or not _has_word(venue, 3):
+        return False
+    if _URL_RE.search(venue) or _WEB_PHRASE_RE.match(venue):
+        return False
+    pub = fields.get("publisher")
+    if isinstance(pub, str) and pub.strip().lower() == venue.lower():
+        return False
+    fields["container"] = venue
+    return True
+
+
+_QUOTED_TITLE_CLOSE_RE = re.compile(r"^\s*[,.]?\s*[”\"]\s*[,.:]?\s*")
+_AFTER_QUOTE_VENUE_STOP_RE = re.compile(
+    r"(?:,\s*\d+"
+    r"|\s+\d+\s*(?:\(\d+\)|[:,])"
+    r"|[.;]\s*(?:available|retrieved|https?://|www\.|doi\b|(?:19|20)\d{2}\b)"
+    r"|\s*\(\s*(?:19|20)\d{2}\s*\)"
+    r"|\s+https?://|\s+www\.|\s+doi\b)",
+    re.IGNORECASE,
+)
+_SERIAL_NOUN_RE = re.compile(
+    r"\b(?:Journal|Review|Reviews|Quarterly|Magazine|Bulletin|Annals|Proceedings|"
+    r"Letters|Reports|Archives|Transactions|Science|Studies|Research|Medicine|"
+    r"Psychology|Economics|Management|Policy|Law|Gazette|Times|Herald|Weekly|"
+    r"Monthly|Chronicle)\b"
+)
+_TITLE_COLON_SERIAL_RE = re.compile(r"[:.]\s+(?P<journal>[A-Z][A-Za-z&,\s-]{4,60})$")
+
+
+def _rule_container_after_quote_or_before_vol(fields: dict[str, Any], text: str) -> bool:
+    """Fill missing ``container`` right after a quoted title or before ``volume``/``first_page``."""
+    if fields.get("container"):
+        return False
+    title = _title_span(fields, text)
+    if title is None:
+        return False
+    tail = text[title[1] :]
+    pub = fields.get("publisher")
+    pub_low = pub.strip().lower() if isinstance(pub, str) else ""
+
+    # 1. Closing quote right after the title ("“Title,” European Treaty Series, 104.").
+    qm = _QUOTED_TITLE_CLOSE_RE.match(tail)
+    if qm is not None:
+        after_q = tail[qm.end() :]
+        if after_q.lower().startswith(("in ", "in: ")):
+            after_q = re.sub(r"^in:?\s+", "", after_q, flags=re.IGNORECASE)
+        stop = _AFTER_QUOTE_VENUE_STOP_RE.search(after_q)
+        if stop is not None:
+            cand = _clean_cut(after_q[: stop.start()]).rstrip(".").strip()
+            if (
+                cand
+                and cand[0].isupper()
+                and 1 <= len(cand.split()) <= 16
+                and _has_word(cand, 2)
+                and not _WEB_PHRASE_RE.match(cand)
+                and not _URL_RE.search(cand)
+                and cand.lower() != pub_low
+            ):
+                fields["container"] = cand
+                return True
+
+    # 2. Volume or first_page anchored after the title.
+    vol = str(fields.get("volume") or "").strip()
+    fp = str(fields.get("first_page") or "").strip()
+    if not (vol or fp):
+        return False
+    anchor = None
+    if vol:
+        anchor = re.search(rf"(?<!\d){re.escape(vol)}\s*(?:\(\s*[\w-]+\s*\)|[:,])", tail)
+    if anchor is None and fp:
+        anchor = re.search(
+            rf"(?:\(\s*(?:19|20)\d{{2}}\s*\)[,\s]*)?(?:pp?\.\s*)?(?<!\d){re.escape(fp)}(?:\s*[-–—]\s*\d+)?\b",
+            tail,
+            re.IGNORECASE,
+        )
+    if anchor is None:
+        return False
+    between = tail[: anchor.start()]
+    # Strip leading delimiter and optional standalone publication year.
+    between = re.sub(r"^[\s.,;:]+", "", between)
+    between = re.sub(r"^\(\s*(?:19|20)\d{2}[a-z]?\s*\)[.,;:\s]*", "", between)
+    between = _clean_cut(between).rstrip(".").strip()
+    if between:
+        words = between.split()
+        if (
+            2 <= len(words) <= 16
+            and _has_word(between, 3)
+            and not _WEB_PHRASE_RE.match(between)
+            and not _URL_RE.search(between)
+            and not _GAP_DISQUALIFIER_RE.search(between)
+            and between.lower() != pub_low
+        ):
+            fields["container"] = between
+            return True
+    elif vol and anchor.start() <= 6:
+        # Title swallowed ": Compensation and Benefits Review" immediately before "32(4), 65-72".
+        t_clean = fields["title"].strip()
+        sm = _TITLE_COLON_SERIAL_RE.search(t_clean)
+        if sm is not None:
+            journal = sm.group("journal").strip()
+            head = _clean_cut(t_clean[: sm.start()])
+            if len(head.split()) >= 3 and _SERIAL_NOUN_RE.search(journal):
+                fields["title"] = head
+                fields["container"] = journal
+                return True
+    return False
+
+
 _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("author_final_initial", _rule_author_final_initial),
     ("author_trailing_colon", _rule_author_trailing_colon),
@@ -1102,6 +1372,11 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("title_imprint_tail", _rule_title_imprint_tail),
     ("year_not_access_date", _rule_year_not_access_date),
     ("year_from_text", _rule_year_from_text),
+    ("container_trailing_noise", _rule_container_trailing_noise),
+    ("container_leading_prefix", _rule_container_leading_prefix),
+    ("container_arxiv", _rule_container_arxiv),
+    ("container_in_venue", _rule_container_in_venue),
+    ("container_after_quote_or_before_vol", _rule_container_after_quote_or_before_vol),
     ("editorial_note", _rule_editorial_note),
 )
 

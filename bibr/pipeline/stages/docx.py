@@ -28,7 +28,7 @@ class DocxHandlingStage:
         ctx.progress.stage_start(self.name)
         from bibr.input.docx_native import DocxParser
 
-        for fs in docx_files:
+        async def _process_one(fs) -> None:
             fs_t0 = time.monotonic()
             try:
                 if fs.pdf_bytes is None:
@@ -51,4 +51,9 @@ class DocxHandlingStage:
                 )
                 fs.free_all()
                 logger.warning("Native DOCX parse failed for %s", fs.path.name, exc_info=True)
+
+        if len(docx_files) == 1:
+            await _process_one(docx_files[0])
+        else:
+            await asyncio.gather(*(_process_one(fs) for fs in docx_files))
         ctx.progress.stage_end(self.name)

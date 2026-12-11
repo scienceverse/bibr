@@ -22,6 +22,8 @@ classifiers = [
 dependencies = [
     "beautifulsoup4>=4.14.3",
     "html5lib>=1.1",
+    "lxml>=5.0.0",
+    "orjson>=3.10.0",
     "httpx[http2]>=0.28.1",
     # Instructor is the structured-output layer for every LLM provider, local
     # OpenAI-compatible servers included; its own dependency is the openai SDK.

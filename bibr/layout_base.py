@@ -360,14 +360,32 @@ class BaseLayoutDetector:
             self._compiled = compiled
 
     def _detect_onnx(
-        self, pil_images: list, orig_sizes: list[tuple[int, int]], *, on_cpu: bool = False
+        self,
+        pil_images: list,
+        orig_sizes: list[tuple[int, int]],
+        *,
+        on_cpu: bool = False,
+        allow_inner_parallel: bool = True,
     ) -> list[list[dict]]:
         """ONNX Runtime inference path: numpy pre/post-processing around one session run."""
-        results = self._model.run_on_cpu(pil_images) if on_cpu else self._model.run(pil_images)
+        if on_cpu:
+            results = self._model.run_on_cpu(pil_images)
+        elif not allow_inner_parallel:
+            try:
+                results = self._model.run(pil_images, allow_inner_parallel=False)
+            except TypeError:
+                results = self._model.run(pil_images)
+        else:
+            results = self._model.run(pil_images)
         return [
             self._postprocess(result, orig_w, orig_h)
             for result, (orig_h, orig_w) in zip(results, orig_sizes, strict=True)
         ]
+
+    def _detect_single_cpu_dp(self, image) -> list[dict]:
+        """Run one page on a CPU ONNX session inside a data-parallel worker thread."""
+        orig_sizes = [(image.height, image.width)]
+        return self._detect_onnx([image], orig_sizes, allow_inner_parallel=False)[0]
 
     def _detect_pytorch(
         self, pil_images: list, orig_sizes: list[tuple[int, int]]

@@ -37,10 +37,14 @@ def test_unapproved_material_cannot_bypass_directory_or_payload_rules(name):
 def test_current_public_scorer_and_explicit_fixtures_are_allowed():
     names = [
         "evaluation/__init__.py",
+        "evaluation/aspect_metrics.py",
+        "evaluation/compare_runs.py",
         "evaluation/evaluate.py",
         "evaluation/grobid_run.py",
         "evaluation/grobid_tei.py",
         "evaluation/section_metrics.py",
+        "evaluation/stats.py",
+        "evaluation/table_metrics.py",
         "evaluation/validation_metrics.py",
         "evaluation/README.md",
         "bibr/data/sample_paper.pdf",

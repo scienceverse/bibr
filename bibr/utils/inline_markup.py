@@ -283,18 +283,19 @@ class StyleAligner:
     identical sentences in a paragraph then each find their own copy).
     """
 
-    __slots__ = ("_cursor", "_index", "_norm", "_plain", "_styles")
+    __slots__ = ("_cursor", "_has_styled", "_index", "_norm", "_plain", "_styles")
 
     def __init__(self, source_markup: str) -> None:
         plain, styles = parse(source_markup)
         self._plain = plain
         self._styles = _without_block_style(plain, styles)
+        self._has_styled = any(self._styles)
         self._norm, self._index = _collapse(plain)
         self._cursor = 0
 
     @property
     def styled(self) -> bool:
-        return any(self._styles)
+        return self._has_styled
 
     def styles_for(self, text: str) -> list[int] | None:
         """One style per character of *text*, or None when *text* does not
@@ -310,9 +311,13 @@ class StyleAligner:
         if found < 0:
             found = self._norm.find(target_fold)
         if found >= 0:
-            for k in range(len(target_norm)):
-                matched[k] = self._index[found + k]
             self._cursor = found + len(target_norm)
+            src_styles = self._styles
+            src_index = self._index
+            styles = [0] * len(text)
+            for k, pos in enumerate(target_index):
+                styles[pos] = src_styles[src_index[found + k]]
+            return _settle_whitespace(text, styles)
         else:
             # First align inside a local window around self._cursor so
             # multi-sentence paragraphs with repeated phrasing match in reading

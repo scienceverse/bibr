@@ -5082,7 +5082,7 @@
       "description": "How one bibliography, figure or table xref was linked.",
       "properties": {
         "tier": {
-          "description": "How the link was made: for a bib reference, the citation detector that found it; for a figure or table reference, 'label' (matched against the printed labels) or 'position' (no float of that kind has a label, so the printed number was taken as a position).",
+          "description": "How the link was made: 'native' when declared directly by input markup (such as JATS <xref>); for a detected bib reference, the citation detector that found it; for a detected figure or table reference, 'label' (matched against the printed labels) or 'position' (no float of that kind has a label, so the printed number was taken as a position).",
           "examples": [
             "numeric",
             "paren_numeric",
@@ -5090,7 +5090,8 @@
             "author_year",
             "llm",
             "label",
-            "position"
+            "position",
+            "native"
           ],
           "title": "Tier",
           "type": "string"

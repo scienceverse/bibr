@@ -145,21 +145,25 @@ def diff_exports(
     return list(_walk(canonical_export(a), canonical_export(b), "", float_tolerance))
 
 
-def _load_exports(folder: Path) -> dict[str, dict[str, Any]]:
-    """The exports in ``folder`` by file name; other JSON files are left out.
+def _load_exports(folder: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """The exports in ``folder`` by file name plus any unreadable/corrupt JSON files.
 
     A batch output folder also holds ``run_info.json`` and may hold other JSON
     files; an export is a JSON object with ``schema_version`` and ``extraction``.
+    Corrupt or unreadable ``*.json`` files are recorded rather than silently
+    skipped so a broken export cannot look like a clean comparison.
     """
     exports: dict[str, dict[str, Any]] = {}
+    corrupt: list[str] = []
     for path in sorted(folder.glob("*.json")):
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            corrupt.append(path.name)
             continue
         if isinstance(doc, dict) and "schema_version" in doc and "extraction" in doc:
             exports[path.name] = doc
-    return exports
+    return exports, corrupt
 
 
 @dataclass
@@ -170,6 +174,9 @@ class DirComparison:
     papers: int = 0
     only_a: list[str] = field(default_factory=list)
     only_b: list[str] = field(default_factory=list)
+    #: Unreadable or malformed ``*.json`` files in each folder.
+    corrupt_a: list[str] = field(default_factory=list)
+    corrupt_b: list[str] = field(default_factory=list)
     #: File name to its differences, for the papers that differ.
     changed: dict[str, list[Difference]] = field(default_factory=dict)
 
@@ -179,8 +186,8 @@ class DirComparison:
 
     @property
     def same(self) -> bool:
-        """Both folders hold the same papers with the same content."""
-        return not (self.changed or self.only_a or self.only_b)
+        """Both folders hold the same readable papers with the same content."""
+        return not (self.changed or self.only_a or self.only_b or self.corrupt_a or self.corrupt_b)
 
     @property
     def changed_outside_extraction(self) -> list[str]:
@@ -216,6 +223,8 @@ class DirComparison:
             "changed_outside_extraction": len(self.changed_outside_extraction),
             "only_a": self.only_a,
             "only_b": self.only_b,
+            "corrupt_a": self.corrupt_a,
+            "corrupt_b": self.corrupt_b,
             "by_path": [
                 {"path": path, "kind": kind, "papers": papers, "places": places}
                 for path, kind, papers, places in self.by_path()
@@ -234,11 +243,13 @@ def compare_export_dirs(
     float_tolerance: float = DEFAULT_FLOAT_TOLERANCE,
 ) -> DirComparison:
     """Compare the exports of two folders, matched by file name."""
-    exports_a = _load_exports(Path(dir_a))
-    exports_b = _load_exports(Path(dir_b))
+    exports_a, corrupt_a = _load_exports(Path(dir_a))
+    exports_b, corrupt_b = _load_exports(Path(dir_b))
     result = DirComparison(
         only_a=sorted(exports_a.keys() - exports_b.keys()),
         only_b=sorted(exports_b.keys() - exports_a.keys()),
+        corrupt_a=corrupt_a,
+        corrupt_b=corrupt_b,
     )
     for name in sorted(exports_a.keys() & exports_b.keys()):
         result.papers += 1
@@ -256,7 +267,12 @@ def _report(result: DirComparison, limit: int) -> str:
         f"{len(result.changed)} differ "
         f"({len(result.changed_outside_extraction)} outside the extraction record)"
     ]
-    for label, names in (("only in A", result.only_a), ("only in B", result.only_b)):
+    for label, names in (
+        ("only in A", result.only_a),
+        ("only in B", result.only_b),
+        ("corrupt in A", result.corrupt_a),
+        ("corrupt in B", result.corrupt_b),
+    ):
         if names:
             shown = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
             lines.append(f"{len(names)} {label}: {shown}")

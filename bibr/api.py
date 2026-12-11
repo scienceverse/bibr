@@ -542,6 +542,24 @@ def _require_input(path: object) -> None:
         raise InputFileNotFoundError(path)
 
 
+def _require_companion_pdf(path: object, pdf: str | Path | None) -> Path | None:
+    """Validate an explicit companion PDF paired with a single JATS XML input."""
+    if pdf is None:
+        return None
+    if isinstance(path, str | Path) and Path(path).suffix.lower() != ".xml":
+        raise ValueError(
+            f"pdf companion can only be paired with a JATS .xml input, got {Path(path).name!r}"
+        )
+    pdf_path = Path(pdf)
+    if not pdf_path.exists():
+        from bibr.exceptions import InputFileNotFoundError
+
+        raise InputFileNotFoundError(pdf_path)
+    if pdf_path.is_dir():
+        raise IsADirectoryError(f"pdf companion must be a file, got directory: {pdf_path}")
+    return pdf_path
+
+
 def _library_wording(message: str, error_code: str | None) -> str:
     """A scanned-PDF refusal with the library's option names in place of CLI flags."""
     if error_code != "scan_needs_ocr":
@@ -558,6 +576,8 @@ async def _process_batch(
     progress: ProgressTracker | None = None,
     *,
     library_wording: bool = True,
+    pair_pdf: bool = True,
+    companion_pdfs: Mapping[Path, Path] | None = None,
 ) -> list[Result | ChewFailure]:
     """Run *files* through one pipeline in chunks; order-aligned results.
 
@@ -571,6 +591,7 @@ async def _process_batch(
     is the run's failure, not a file's: it is raised, and no file gets a result.
     """
     from bibr.batch.manifest import assign_paper_ids
+    from bibr.fusion.pairing import pair_companion_pdfs
     from bibr.local.pipeline import _auto_batch_size
     from bibr.pipeline.state import FileState
     from bibr.utils.heap import limit_arenas_for_batch
@@ -581,8 +602,18 @@ async def _process_batch(
     limit_arenas_for_batch(getattr(pipeline, "settings", None))
     if not batch_size or batch_size < 1:
         batch_size = _auto_batch_size(getattr(pipeline, "memory_mode", "balanced"))
+    if companion_pdfs is not None:
+        companion_map = dict(companion_pdfs)
+    elif pair_pdf:
+        files, companion_map = pair_companion_pdfs(files, auto_pair=True)
+    else:
+        companion_map = {}
     states = [
-        FileState(path=item.path, paper_id=item.paper_id if item.disambiguated else None)
+        FileState(
+            path=item.path,
+            paper_id=item.paper_id if item.disambiguated else None,
+            companion_pdf_path=companion_map.get(item.path),
+        )
         for item in assign_paper_ids(files)
     ]
     for start in range(0, len(states), batch_size):
@@ -614,7 +645,11 @@ async def _process_batch(
         for offset, fs in enumerate(chunk):
             if _settled(fs):
                 continue
-            alone = FileState(path=fs.path, paper_id=fs.paper_id)
+            alone = FileState(
+                path=fs.path,
+                paper_id=fs.paper_id,
+                companion_pdf_path=fs.companion_pdf_path,
+            )
             states[start + offset] = alone
             try:
                 await pipeline.process_chunk([alone], progress=progress)
@@ -654,6 +689,9 @@ async def _chew_on(
     path: str | Path | list[str | Path] | tuple[str | Path, ...],
     *,
     paper_id: str | None = None,
+    pdf: str | Path | None = None,
+    pair_pdf: bool = True,
+    companion_pdfs: Mapping[Path, Path] | None = None,
     batch_size: int | None = None,
     progress: ProgressTracker | None = None,
     library_wording: bool = True,
@@ -666,21 +704,33 @@ async def _chew_on(
     batch = _collect_batch(path)
     if batch is not None and paper_id is not None:
         raise TypeError("paper_id only applies to single-file calls")
+    if batch is not None and pdf is not None:
+        raise TypeError("pdf only applies to single-file JATS XML calls")
     if batch is not None and not batch:
         return []
     if batch is None:
         _require_input(path)
+        companion = _require_companion_pdf(path, pdf)
         from bibr.exceptions import ProcessingError
 
         try:
-            data = await pipeline.process_file(path, paper_id=paper_id, progress=progress)
+            call_kwargs: dict[str, Any] = {"paper_id": paper_id, "progress": progress}
+            if companion is not None:
+                call_kwargs["companion_pdf"] = companion
+            data = await pipeline.process_file(path, **call_kwargs)
         except ProcessingError as exc:
             if library_wording and exc.args:
                 exc.args = (_library_wording(str(exc.args[0]), exc.error_code), *exc.args[1:])
             raise
         return Result(data)
     return await _process_batch(
-        pipeline, batch, batch_size, progress, library_wording=library_wording
+        pipeline,
+        batch,
+        batch_size,
+        progress,
+        library_wording=library_wording,
+        pair_pdf=pair_pdf,
+        companion_pdfs=companion_pdfs,
     )
 
 
@@ -776,6 +826,8 @@ async def achew(
     path: str | Path | list[str | Path] | tuple[str | Path, ...],
     *,
     paper_id: str | None = None,
+    pdf: str | Path | None = None,
+    pair_pdf: bool = True,
     refs: str | bool | None = None,
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
@@ -785,18 +837,28 @@ async def achew(
     batch = _collect_batch(path)
     if batch is not None and paper_id is not None:
         raise TypeError("paper_id only applies to single-file calls")
+    if batch is not None and pdf is not None:
+        raise TypeError("pdf only applies to single-file JATS XML calls")
     if batch is not None and not batch:
         return []
     kwargs = {**_pipeline_kwargs(options), **_refs_kwargs(refs)}
     if batch is None:
         _require_input(path)
+        _require_companion_pdf(path, pdf)
 
     from bibr.local.pipeline import LocalPipeline
 
     kwargs["mode"] = _preflight_llm(settings, kwargs)
     pipeline = LocalPipeline(settings=settings, **kwargs)
     try:
-        return await _chew_on(pipeline, path, paper_id=paper_id, batch_size=batch_size)
+        return await _chew_on(
+            pipeline,
+            path,
+            paper_id=paper_id,
+            pdf=pdf,
+            pair_pdf=pair_pdf,
+            batch_size=batch_size,
+        )
     finally:
         await pipeline.aclose()
 
@@ -863,6 +925,8 @@ class Chewer:
         path: str | Path | list[str | Path] | tuple[str | Path, ...],
         *,
         paper_id: str | None = None,
+        pdf: str | Path | None = None,
+        pair_pdf: bool = True,
         batch_size: int | None = None,
         progress: ProgressTracker | None = None,
     ) -> Result | list[Result | ChewFailure]:
@@ -872,16 +936,42 @@ class Chewer:
         (e.g. ``RichProgress``) to observe stage transitions and per-region
         OCR progress; default is silent.
         """
-        if _collect_batch(path) is None:
+        batch = _collect_batch(path)
+        if batch is not None and pdf is not None:
+            raise TypeError("pdf only applies to single-file JATS XML calls")
+        if batch is None:
             _require_input(path)  # before a cold Chewer loads its models
+            _require_companion_pdf(path, pdf)
         pipeline = self._ensure_pipeline()
         return await _chew_on(
             pipeline,
             path,
             paper_id=paper_id,
+            pdf=pdf,
+            pair_pdf=pair_pdf,
             batch_size=batch_size,
             progress=progress,
             library_wording=self._library_wording,
+        )
+
+    async def _achew_batch_with_companions(
+        self,
+        paths: list[Path],
+        *,
+        batch_size: int | None = None,
+        progress: ProgressTracker | None = None,
+        companion_pdfs: Mapping[Path, Path] | None = None,
+    ) -> list[Result | ChewFailure]:
+        """Internal hook for ``bibr batch`` carrying pre-paired JATS+PDF companions."""
+        pipeline = self._ensure_pipeline()
+        return await _process_batch(
+            pipeline,
+            paths,
+            batch_size,
+            progress,
+            library_wording=self._library_wording,
+            pair_pdf=False,
+            companion_pdfs=companion_pdfs,
         )
 
     async def achew_file(
@@ -889,11 +979,12 @@ class Chewer:
         path: str | Path,
         *,
         paper_id: str | None = None,
+        pdf: str | Path | None = None,
         progress: ProgressTracker | None = None,
     ) -> Result:
         """Process exactly one file and return one typed result."""
         _require_file_path(path, api_name="Chewer.achew_file")
-        result = await self.achew(path, paper_id=paper_id, progress=progress)
+        result = await self.achew(path, paper_id=paper_id, pdf=pdf, progress=progress)
         if not isinstance(result, Result):
             raise RuntimeError("single-file processing returned a batch result")
         return result
@@ -902,10 +993,11 @@ class Chewer:
         self,
         paths: Sequence[str | Path],
         *,
+        pair_pdf: bool = True,
         batch_size: int | None = None,
     ) -> list[Result | ChewFailure]:
         """Process an explicit sequence and return an order-aligned batch."""
-        result = await self.achew(list(paths), batch_size=batch_size)
+        result = await self.achew(list(paths), pair_pdf=pair_pdf, batch_size=batch_size)
         if isinstance(result, Result):
             raise RuntimeError("batch processing returned a single-file result")
         return result
@@ -915,12 +1007,21 @@ class Chewer:
         path: str | Path | list[str | Path] | tuple[str | Path, ...],
         *,
         paper_id: str | None = None,
+        pdf: str | Path | None = None,
+        pair_pdf: bool = True,
         batch_size: int | None = None,
         progress: ProgressTracker | None = None,
     ) -> Result | list[Result | ChewFailure]:
         """Process paper(s) on the warm pipeline; semantics match :func:`chew`."""
         return self._run_sync(
-            lambda: self.achew(path, paper_id=paper_id, batch_size=batch_size, progress=progress)
+            lambda: self.achew(
+                path,
+                paper_id=paper_id,
+                pdf=pdf,
+                pair_pdf=pair_pdf,
+                batch_size=batch_size,
+                progress=progress,
+            )
         )
 
     def _run_sync(self, make: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
@@ -962,10 +1063,11 @@ class Chewer:
         path: str | Path,
         *,
         paper_id: str | None = None,
+        pdf: str | Path | None = None,
     ) -> Result:
         """Synchronous :meth:`achew_file`."""
         _require_file_path(path, api_name="Chewer.chew_file")
-        result = self.chew(path, paper_id=paper_id)
+        result = self.chew(path, paper_id=paper_id, pdf=pdf)
         if not isinstance(result, Result):
             raise RuntimeError("single-file processing returned a batch result")
         return result
@@ -974,10 +1076,11 @@ class Chewer:
         self,
         paths: Sequence[str | Path],
         *,
+        pair_pdf: bool = True,
         batch_size: int | None = None,
     ) -> list[Result | ChewFailure]:
         """Synchronous :meth:`achew_many`."""
-        result = self.chew(list(paths), batch_size=batch_size)
+        result = self.chew(list(paths), pair_pdf=pair_pdf, batch_size=batch_size)
         if isinstance(result, Result):
             raise RuntimeError("batch processing returned a single-file result")
         return result
@@ -1040,6 +1143,8 @@ def chew(
     path: str | Path | list[str | Path] | tuple[str | Path, ...],
     *,
     paper_id: str | None = None,
+    pdf: str | Path | None = None,
+    pair_pdf: bool = True,
     refs: str | bool | None = None,
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
@@ -1088,6 +1193,8 @@ def chew(
         achew(
             path,
             paper_id=paper_id,
+            pdf=pdf,
+            pair_pdf=pair_pdf,
             refs=refs,
             batch_size=batch_size,
             settings=settings,
@@ -1106,13 +1213,14 @@ async def achew_file(
     path: str | Path,
     *,
     paper_id: str | None = None,
+    pdf: str | Path | None = None,
     refs: str | bool | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
 ) -> Result:
     """Process exactly one file asynchronously."""
     _require_file_path(path, api_name="achew_file")
-    result = await achew(path, paper_id=paper_id, refs=refs, settings=settings, **options)
+    result = await achew(path, paper_id=paper_id, pdf=pdf, refs=refs, settings=settings, **options)
     if not isinstance(result, Result):
         raise RuntimeError("single-file processing returned a batch result")
     return result
@@ -1122,13 +1230,14 @@ def chew_file(
     path: str | Path,
     *,
     paper_id: str | None = None,
+    pdf: str | Path | None = None,
     refs: str | bool | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
 ) -> Result:
     """Process exactly one file synchronously."""
     _require_file_path(path, api_name="chew_file")
-    result = chew(path, paper_id=paper_id, refs=refs, settings=settings, **options)
+    result = chew(path, paper_id=paper_id, pdf=pdf, refs=refs, settings=settings, **options)
     if not isinstance(result, Result):
         raise RuntimeError("single-file processing returned a batch result")
     return result
@@ -1137,6 +1246,7 @@ def chew_file(
 async def achew_many(
     paths: Sequence[str | Path],
     *,
+    pair_pdf: bool = True,
     refs: str | bool | None = None,
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
@@ -1144,7 +1254,12 @@ async def achew_many(
 ) -> list[Result | ChewFailure]:
     """Process an explicit sequence asynchronously."""
     result = await achew(
-        list(paths), refs=refs, batch_size=batch_size, settings=settings, **options
+        list(paths),
+        pair_pdf=pair_pdf,
+        refs=refs,
+        batch_size=batch_size,
+        settings=settings,
+        **options,
     )
     if isinstance(result, Result):
         raise RuntimeError("batch processing returned a single-file result")
@@ -1154,13 +1269,21 @@ async def achew_many(
 def chew_many(
     paths: Sequence[str | Path],
     *,
+    pair_pdf: bool = True,
     refs: str | bool | None = None,
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
 ) -> list[Result | ChewFailure]:
     """Process an explicit sequence synchronously."""
-    result = chew(list(paths), refs=refs, batch_size=batch_size, settings=settings, **options)
+    result = chew(
+        list(paths),
+        pair_pdf=pair_pdf,
+        refs=refs,
+        batch_size=batch_size,
+        settings=settings,
+        **options,
+    )
     if isinstance(result, Result):
         raise RuntimeError("batch processing returned a single-file result")
     return result

@@ -282,16 +282,51 @@ def _stx_digit_compound_end(text: str, i: int) -> tuple[str, int] | None:
     return "-", resume
 
 
-def _resolve_stx_marks(text: str) -> str:
+def _stx_link_prefix(resolved_so_far: str, token_buf: str) -> str:
+    """Build the URL prefix reaching *token_buf* across preceding line breaks for link lookup."""
+    if DOI_URL_CONTEXT_RE.search(token_buf):
+        return token_buf
+    cur = len(resolved_so_far) - len(token_buf)
+    if cur <= 0:
+        return token_buf
+    prefix = token_buf
+    for _ in range(5):
+        # Only bridge backward across a line break, never across a mid-line space.
+        k = cur
+        while k > 0 and resolved_so_far[k - 1] in " \t":
+            k -= 1
+        if k <= 0 or resolved_so_far[k - 1] not in "\r\n":
+            break
+        while k > 0 and resolved_so_far[k - 1] in "\r\n \t":
+            k -= 1
+        if k <= 0:
+            break
+        prev_start = k
+        while prev_start > 0 and resolved_so_far[prev_start - 1] not in _WORD_END:
+            prev_start -= 1
+        prev_tok = resolved_so_far[prev_start:k]
+        if not prev_tok:
+            break
+        prefix = prev_tok + prefix
+        cur = prev_start
+        if DOI_URL_CONTEXT_RE.search(prefix) or len(prefix) >= _URL_TOKEN_WINDOW:
+            break
+    return prefix[-_URL_TOKEN_WINDOW:]
+
+
+def _resolve_stx_marks(text: str, links: "LinkTargets | None" = None) -> str:
     """Resolve GLM-OCR STX (``\\x02``) line-end soft-hyphen marks.
 
     GLM-OCR emits STX at line-end soft-hyphen positions without joining the
     broken word. Plain hyphenated words re-join without the hyphen
     ("off\\x02line" \u2192 "offline"). Inside a DOI/URL token the printed
     hyphen is literal and is restored \u2014 stripping it corrupts the identifier
-    ("annurev-psych\\x02113011" must become "annurev-psych-113011").  The same
-    holds between digits: numbers are never syllable-hyphenated, so the
-    printed hyphen in bare ORCID iDs, year ranges, and page ranges is literal
+    ("annurev-psych\\x02113011" must become "annurev-psych-113011") \u2014 unless
+    the document's own link targets (*links*) prove the break has no hyphen
+    ("white\\x02house.gov" \u2192 "whitehouse.gov") or the mark sits right after
+    a query delimiter ("&\\x02docid=" \u2192 "&docid="). The same holds between
+    digits: numbers are never syllable-hyphenated, so the printed hyphen in
+    bare ORCID iDs, year ranges, and page ranges is literal
     ("0000-0002\\x020247" must become "0000-0002-0247"), and next to one: a
     letter-and-number code keeps it ("XQ\\x0212" must become "XQ-12"; see
     :func:`_stx_digit_compound_end`).  Between word
@@ -309,20 +344,61 @@ def _resolve_stx_marks(text: str) -> str:
     # token for every mark is quadratic in a long one. Neither a DOI/URL
     # starter nor a letter run can span a mark.
     token_start = 0
+    token_buf = ""
     in_doi_or_url = False
     while (i := text.find("\x02", pos)) != -1:
         space = max(text.rfind(" ", pos, i), text.rfind("\n", pos, i), text.rfind("\t", pos, i))
         if space >= 0:
             token_start = space + 1
+            token_buf = text[token_start:i]
             in_doi_or_url = False
+        else:
+            token_buf += text[pos:i]
         lo = max(token_start, pos)
         in_doi_or_url = in_doi_or_url or bool(DOI_URL_CONTEXT_RE.search(text, lo, i))
         resume = i + 1
         keep = in_doi_or_url
         hyphen = "-"
-        if not keep and (number := _stx_digit_compound_end(text, i)) is not None:
+        decided_by_links = False
+        if links is not None and token_buf:
+            brk = _STX_LINE_BREAK_RE.match(text, i + 1)
+            after_pos = brk.end() if brk is not None else i + 1
+            after_tok = _next_token(text, after_pos)
+            if after_tok:
+                # If a second STX sits inside the following word, test both joined/hyphenated forms.
+                after_clean = after_tok.split("\x02", 1)[0]
+                if after_clean:
+                    after_end = after_pos + len(after_tok)
+                    line_ends = after_end >= len(text) or text[after_end] in "\r\n"
+                    if in_doi_or_url:
+                        link_buf = token_buf
+                    else:
+                        link_buf = _stx_link_prefix("".join(parts) + text[pos:i], token_buf)
+                    spans_joined = links.spans(link_buf, after_clean, line_ends=line_ends)
+                    spans_hyphen = links.spans(link_buf + "-", after_clean, line_ends=line_ends)
+                    if spans_joined and not spans_hyphen:
+                        keep = False
+                        if brk is not None:
+                            resume = after_pos
+                        decided_by_links = True
+                    elif spans_hyphen and not spans_joined:
+                        keep = True
+                        if brk is not None:
+                            resume = after_pos
+                        decided_by_links = True
+        if not decided_by_links and i > 0 and text[i - 1] in "&?":
+            # A typeset break hyphen right after '&' or '?' in a URL query is never literal.
+            keep = False
+            if (brk := _STX_LINE_BREAK_RE.match(text, i + 1)) is not None:
+                resume = brk.end()
+            decided_by_links = True
+        if (
+            not decided_by_links
+            and not keep
+            and (number := _stx_digit_compound_end(text, i)) is not None
+        ):
             keep, (hyphen, resume) = True, number
-        if not keep:
+        if not decided_by_links and not keep:
             before = _STX_ALPHA_BEFORE_RE.search(text, lo, i)
             after = _STX_ALPHA_AFTER_RE.match(text, i + 1)
             if before and after:
@@ -331,8 +407,10 @@ def _resolve_stx_marks(text: str) -> str:
                     after.group(),
                     _lang_candidates(before.group() + after.group(), context_langs),
                 )
+        replacement = hyphen if keep else ""
         parts.append(text[pos:i])
-        parts.append(hyphen if keep else "")
+        parts.append(replacement)
+        token_buf = (token_buf + replacement)[-_URL_TOKEN_WINDOW:]
         pos = resume
     parts.append(text[pos:])
     return "".join(parts)
@@ -354,16 +432,18 @@ _URL_LINEWRAP_RE = re.compile(rf"{_HYPHEN}[ \t]*\r?\n[ \t]*(?=\S)|[ \t]*\r?\n[ \
 _HYPHEN_AT_LINEBREAK_RE = re.compile(rf"{_HYPHEN}[ \t]*\r?\n|\n[ \t]*{_HYPHEN}")
 
 
-def _bridge_url_linewraps(text: str) -> str:
+def _bridge_url_linewraps(text: str, links: "LinkTargets | None" = None) -> str:
     """Re-join literal line wraps at hyphens inside URL/DOI/numeric tokens.
 
     Counterpart of :func:`_resolve_stx_marks` for wraps the OCR did not
     STX-mark.  Same keep-hyphen policy: inside a URL/DOI token the printed
-    hyphen is treated as literal ("Lak-\\nens" → "Lak-ens"), and a hyphen
-    between digits is always literal — numbers are never syllable-hyphenated
-    (bare ORCID iDs, year ranges, page ranges).  Plain-word wraps are left
-    untouched.  A URL wrapped across several lines re-joins fully: the token
-    a wrap looks back over runs through the wraps bridged before it.
+    hyphen is treated as literal ("Lak-\\nens" → "Lak-ens") unless *links*
+    proves the target has no hyphen at the break or the hyphen follows a query
+    delimiter ("&-\\ndocid=" → "&docid="), and a hyphen between digits is
+    always literal — numbers are never syllable-hyphenated (bare ORCID iDs,
+    year ranges, page ranges).  Plain-word wraps are left untouched.  A URL
+    wrapped across several lines re-joins fully: the token a wrap looks back
+    over runs through the wraps bridged before it.
     """
     if not _HYPHEN_AT_LINEBREAK_RE.search(text):
         return text
@@ -374,23 +454,47 @@ def _bridge_url_linewraps(text: str) -> str:
     # so each stretch between two wraps is searched once; repeated passes over
     # the whole text bridged one more wrap of a long token each. No DOI/URL
     # starter has a "-", so none spans a bridged wrap.
+    token = ""
     in_doi_or_url = False
     for m in _URL_LINEWRAP_RE.finditer(text):
         start, end = m.span()
-        space = max(
-            text.rfind(" ", pos, start), text.rfind("\n", pos, start), text.rfind("\t", pos, start)
-        )
+        piece = text[pos:start]
+        space = max(piece.rfind(" "), piece.rfind("\n"), piece.rfind("\t"))
         if space >= 0:
             in_doi_or_url = False
-        lo = max(space + 1, pos)
+            token = piece[space + 1 :]
+        else:
+            token = (token + piece)[-_URL_TOKEN_WINDOW:]
+        lo = max(pos + space + 1, pos) if space >= 0 else pos
         in_doi_or_url = in_doi_or_url or bool(DOI_URL_CONTEXT_RE.search(text, lo, start))
-        parts.append(text[pos:start])
+        parts.append(piece)
+        if links is not None and token:
+            after_tok = _next_token(text, end)
+            if after_tok:
+                after_end = end + len(after_tok)
+                line_ends = after_end >= len(text) or text[after_end] in "\r\n"
+                if links.spans(token, after_tok, line_ends=line_ends) and not links.spans(
+                    token + "-", after_tok, line_ends=line_ends
+                ):
+                    pos = end
+                    continue
         # Hyphen between digits across the wrap is always literal.
         if in_doi_or_url or (text[start - 1 : start].isdigit() and text[end : end + 1].isdigit()):
-            parts.append("-")
+            # Artificial wrap hyphen placed right after a query delimiter ("&-\ndocid=").
+            if (
+                in_doi_or_url
+                and start > 0
+                and text[start - 1] in "&?"
+                and m.group(0)[:1] in "-\u2010\u2011"
+            ):
+                pass
+            else:
+                parts.append("-")
+                token = (token + "-")[-_URL_TOKEN_WINDOW:]
         else:
             parts.append(m.group(0))
             in_doi_or_url = False  # the line break it keeps ends the token
+            token = ""
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
@@ -590,31 +694,66 @@ def _bridge_doi_dot_wraps(text: str, reference: bool = True) -> str:
     return text
 
 
-# OCR sometimes serializes a wrap as "10.1136/ vetrec-2018-105253" — a space
-# straight after the registrant slash. Close the gap only when the next token
-# carries a digit, dot or hyphen (DOI tails do; prose words don't).
-_DOI_SLASH_SPACE_RE = re.compile(r"(10\.\d{4,9}/)[ \t]+(?=[A-Za-z0-9][-._;()/:A-Za-z0-9]*[.\d-])")
+# OCR sometimes serializes a wrap as "10.1136/ vetrec-2018-105253" or
+# "http://dx.doi.org/ 10.15354/si.20.re061" — a space straight after the slash.
+# Close the gap only when the next token carries DOI structure, never plain prose.
+_DOI_SLASH_SPACE_RE = re.compile(
+    r"(10\.\d{4,9}/)[ \t]+(?=[A-Za-z0-9][-._;()/:A-Za-z0-9]*[.\d-])"
+    r"|((?:https?://)?(?:dx\.|www\.)?doi\.org/)[ \t]+(?=10\.\d{4,9}/)",
+    re.IGNORECASE,
+)
 
 
 def _bridge_doi_slash_space(text: str) -> str:
-    """Re-join a DOI registrant slash from a following token split by a space.
+    """Re-join a DOI registrant or doi.org slash from a following token split by a space.
 
     See :data:`_DOI_SLASH_SPACE_RE` for the gating that requires the following
     token to carry DOI-tail structure (digit/dot/hyphen), never plain prose.
     """
     if "10." not in text:
         return text
-    return _DOI_SLASH_SPACE_RE.sub(r"\1", text)
+    return _DOI_SLASH_SPACE_RE.sub(lambda m: m.group(1) or m.group(2), text)
+
+
+# Space-serialized URL wrap after a hyphen (".../Age- Based%20Stereotypes.pdf").
+# Only joins when the following token carries explicit link structure (_is_link_text).
+_URL_HYPHEN_SPACE_RE = re.compile(
+    r"((?:https?://|www\.)[^\s<>\"'\]},;@]+-)[ \t]+([^\s<>\"'\]},;@]+)",
+    re.IGNORECASE,
+)
+
+
+def _bridge_url_hyphen_space(text: str) -> str:
+    """Re-join a space-serialized hyphen wrap inside a URL when the tail is link-shaped."""
+    if "-" not in text or ("://" not in text and "www." not in text.lower()):
+        return text
+
+    def _join(m: re.Match[str]) -> str:
+        right = m.group(2)
+        if _is_link_text(right) and not _is_prose_after(right, "", "-"):
+            return m.group(1) + right
+        return m.group(0)
+
+    prev: str | None = None
+    while prev != text:
+        prev = text
+        text = _URL_HYPHEN_SPACE_RE.sub(_join, text)
+    return text
 
 
 # CRLF line-wraps inside a URL/DOI token at positions _bridge_doi_midword_wraps
 # does NOT cover: registrant-internal ("doi.org/1\n0.1038"), after-digit
 # ("acr.21\n979"), after-slash ("rheumatology/\nket317"), host/scheme-split
 # ("https:/\n/doi.org", "…science\n.org"), and www host ("www.sea\nledenvelope").
-# A bare \r\n (no space before it) inside URL context, line-start indentation
-# allowed after it.
+# Trailing spaces/tabs before \r?\n and line-start indentation after it are allowed
+# (PDF text layers frequently emit a trailing space at a line break inside a URL).
 _URL_PATH_CHARS = r"A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-"
-_URL_CRLF_WRAP_RE = re.compile(rf"(?<=[{_URL_PATH_CHARS}])\r?\n[ \t]*(?=[{_URL_PATH_CHARS}])")
+_URL_CRLF_WRAP_RE = re.compile(rf"(?<=[{_URL_PATH_CHARS}])[ \t]*\r?\n[ \t]*(?=[{_URL_PATH_CHARS}])")
+_PCT_HEX2_RE = re.compile(r"[0-9A-Fa-f]{2}")
+_HEX_DIGITS = frozenset("0123456789ABCDEFabcdef")
+_REF_ENUM_TOKEN_RE = re.compile(r"\d{1,3}[.)]?$")
+_YEAR_PUNCT_TOKEN_RE = re.compile(r"(?:19|20)\d{2}[,;:]")
+_STANDALONE_YEAR_TOKEN_RE = re.compile(r"(?:19|20)\d{2}[.,;:)]*$")
 _CAP_WORD_RE = re.compile(r"[A-Z][a-z]")
 _DOI_BODY_RE = re.compile(DOI_BODY)
 # A line that ends on the registrant of a DOI: "10." (the registrant number follows) or
@@ -876,6 +1015,39 @@ def _doi_suffix_wrap(last: str, right: str, following: str) -> bool:
     )
 
 
+def _is_opaque_url_id_continuation(left: str, right: str, following: str) -> bool:
+    """Whether *right* is an opaque mixed-case/alphanumeric URL ID chunk on its own line.
+
+    Handles wrapped random document IDs (e.g., Google Docs/Drive/YouTube IDs such as
+    ``.../d/1j4qSu...796r\\nhKZlhv\\nMtGw/...``) without matching prose words or titles.
+    """
+    core = right.rstrip(".,;:)>]")
+    if len(core) < 4 or not core.isalnum():
+        return False
+    has_mixed_alnum = any(c.isdigit() for c in core) and any(c.isalpha() for c in core)
+    # Require >= 2 case transitions (e.g. h->K->l) when there are no digits, so camelCase
+    # brand names like "iPhone" / "eBay" never qualify.
+    transitions = sum(1 for a, b in zip(core, core[1:], strict=False) if a.islower() != b.islower())
+    has_opaque_case = len(core) >= 5 and transitions >= 2 and any(c.isupper() for c in core[1:])
+    if not (has_mixed_alnum or has_opaque_case):
+        return False
+    if _max_zipf(core.lower(), _SPLIT_WORD_LANGS) >= _ZIPF_VALID_WORD:
+        return False
+    if "/" not in left:
+        return False
+    seg = left.rsplit("/", 1)[-1]
+    seg_is_id = bool(
+        seg
+        and (
+            (any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg))
+            or (any(c.isupper() for c in seg[1:]) and any(c.islower() for c in seg))
+        )
+    )
+    if not seg_is_id:
+        return False
+    return not following or bool(_CITATION_AFTER_RE.match(following))
+
+
 def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -> bool:
     """Decide whether a line break sits inside a URL/DOI token and should be joined.
 
@@ -891,9 +1063,14 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
     """
     if not left or not right:
         return False
-    # URL/DOI context on the JOINED form (handles scheme-splits like https:/ //doi.org).
+    # URL/DOI context on the JOINED form (handles scheme/registrant splits like
+    # "https:/" + "/doi.org" or "doi:10.11" + "77/..."). Reject prose labels before
+    # a complete URL/DOI ("Available on:" + "https://..."), where *right* alone carries
+    # the URL/DOI starter.
     joined_tail = right[:8]
     if not DOI_URL_CONTEXT_RE.search(left + joined_tail):
+        return False
+    if not DOI_URL_CONTEXT_RE.search(left) and DOI_URL_CONTEXT_RE.match(right):
         return False
     last, first = left[-1], right[0]
     # A token whose scheme or registrant lies beyond the last 40 characters is a long
@@ -917,13 +1094,32 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
         elif _DOI_REGISTRANT_NUMBER_RE.match(right):
             return True
     in_doi_body = bool(_DOI_BODY_RE.search(left))
-    # A URL query does not end on "=" or "&": the wrap continues it, whatever the value,
-    # when the value is made like link text or stands alone ("package=" + "BayesFactor").
+    # A URL query does not end on "key=", "&" or "?": the wrap continues it, whatever the
+    # value, when the value is made like link text or stands alone ("package=" + "BayesFactor").
+    # Base64 padding ("id=MTkzOQ==") already has an earlier "=" in the param and is complete.
+    ends_open_query = last in "&?" or (
+        last == "=" and left.rsplit("?", 1)[-1].rsplit("&", 1)[-1].count("=") == 1
+    )
     if (
-        last in "=&"
+        ends_open_query
         and not in_doi_body
         and not _is_prose_after(right, following, last)
         and (_is_link_text(right) or _stands_alone(right, following, name_ok=True))
+    ):
+        return True
+    # Percent-encoding split across a line wrap ("...pharmacies%\n20in..." or "...%2\n0in...").
+    if (
+        not in_doi_body
+        and not _is_prose_after(right, following, last)
+        and (
+            (last == "%" and bool(_PCT_HEX2_RE.match(right)))
+            or (
+                len(left) >= 2
+                and left[-2] == "%"
+                and left[-1] in _HEX_DIGITS
+                and first in _HEX_DIGITS
+            )
+        )
     ):
         return True
     # Veto prose: a capitalized word continuation is a name/sentence, not a URL. A token
@@ -957,11 +1153,44 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
         return True
     # Rule 1: digit -> digit (mid-number / registrant-internal). A complete DOI
     # ending ".x" has a letter before the wrap, so the page-range guard is free.
+    # Guard against swallowing a following numbered reference item (".../2870\n8. D.A. Kosyu")
+    # or a publication year line ("DOI: 10.24425/jwld.2024.151557\n2024, No. 62"),
+    # while still joining URL endings followed by a citation cue (".../16217\n534. Accessed 1 Feb").
     if last.isdigit() and first.isdigit():
-        return True
+        if _YEAR_PUNCT_TOKEN_RE.fullmatch(right):
+            return False
+        if (
+            _STANDALONE_YEAR_TOKEN_RE.fullmatch(right)
+            and re.search(r"\d{4}$", left)
+            and not _CITATION_AFTER_RE.match(following)
+        ):
+            return False
+        return not (
+            _REF_ENUM_TOKEN_RE.fullmatch(right)
+            and following[:1].isupper()
+            and not following.startswith(("PMID", "PMCID", "PubMed"))
+            and not _CITATION_AFTER_RE.match(following)
+            and (not in_doi_body or bool(re.search(r"\d{4}$", left)))
+        )
     # Rule 2: continuation starts with a URL-structural char.
     if first in "./:)":
         return True
+    # Rule 2a: continuation starts with a URL query/fragment/underscore delimiter
+    # ("?page=9&p\n=separate", "year_to=2021\n&local:...", "October\n_2015_report.pdf").
+    if (
+        not in_doi_body
+        and (last.isalnum() or last in "/_-~=+&%?")
+        and not _is_prose_after(right, following, last)
+    ):
+        if first in "=?#_" and len(right) > 1 and (right[1].isalnum() or right[1] in ":~&%/_-"):
+            return True
+        if (
+            first == "&"
+            and len(right) > 1
+            and (right[1].isalnum() or right[1] in "_-")
+            and ("=" in right or "?" in left or "&" in left)
+        ):
+            return True
     # Rule 2b: left ends with a path/scheme separator, and the next word is made like the
     # rest of the path or ends the line. A link does not end on its scheme.
     if left.endswith("://"):
@@ -987,13 +1216,19 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
     # Rule 2d: a wrap after the dot before a file extension ("index." + "php/...").
     if last == "." and not in_doi_body and _URL_EXTENSION_RE.match(right):
         return True
-    # Rule 3: host continuation (letter->letter) OUTSIDE a 10.NNNN/ DOI body. The
-    # continuation carries a host "." or "/", a query or path character, or three words
-    # of a slug ("sults-pbr-arrangements"), or holds the rest of a split word. A word of
-    # two dictionary words with one hyphen ("co-authored") and a label ("E-ISSN") are prose.
-    return (
-        not in_doi_body and last.isalpha() and first.isalpha() and _continues_path_word(right, left)
-    )
+    # Rule 3: host/path continuation OUTSIDE a 10.NNNN/ DOI body.
+    # Letter->letter accepts split path words and link-shaped tokens; digit<->letter
+    # accepts explicit link-shaped tokens ("/d/1j4\nqSuDAiY54...") or opaque random IDs.
+    if not in_doi_body and last.isalnum() and first.isalnum():
+        if _is_prose_after(right, following, last):
+            return False
+        if _is_link_text(right):
+            return True
+        if last.isalpha() and first.isalpha() and _continues_path_word(right, left):
+            return True
+        if _is_opaque_url_id_continuation(left, right, following):
+            return True
+    return False
 
 
 def _bridge_doi_url_crlf_wraps(
@@ -1048,10 +1283,15 @@ def _bridge_url_crlf_pass(
         while rend < len(text) and text[rend] not in _WORD_END:
             rend += 1
         right = text[end:rend]
-        if links is not None and links.spans(
-            token, right, line_ends=rend >= len(text) or text[rend] in "\r\n"
-        ):
-            continue  # a link target runs through the wrap
+        if links is not None:
+            line_ends = rend >= len(text) or text[rend] in "\r\n"
+            if links.spans(token, right, line_ends=line_ends):
+                continue  # a link target runs through the wrap
+            if "\x02" in right and (
+                links.spans(token, right.replace("\x02", ""), line_ends=line_ends)
+                or links.spans(token, right.replace("\x02", "-"), line_ends=line_ends)
+            ):
+                continue
         if shapes and _wrap_joins(token, right, _next_token(text, rend), reference):
             continue  # the token goes on through the wrap
         parts.append(m.group(0))
@@ -1263,20 +1503,32 @@ def fix_ocr_artifacts(
     """
     ref_shapes = reference is not False
     text = normalize_unicode(text)
-    text = _resolve_stx_marks(text)
+    if "\x02" in text:
+        text = _resolve_stx_marks(text, links=links)
     text = CONTROL_CHAR_RE.sub("", text)
-    for artifact, replacement in _OCR_ARTIFACT_MAP.items():
-        text = text.replace(artifact, replacement)
-    text = _bridge_url_linewraps(text)
-    text = _bridge_doi_url_crlf_wraps(text, ref_shapes, links)
-    # Wraps bridged above can bring a hyphen wrap into a URL that began on an earlier line.
-    text = _bridge_url_linewraps(text)
-    text = _bridge_doi_midword_wraps(text, ref_shapes)
-    text = _bridge_doi_dot_wraps(text, ref_shapes)
-    text = _bridge_doi_slash_space(text)
-    text = _bridge_doi_space_wraps(text)
-    text = _bridge_alphanumeric_linewraps(text)
-    return normalize_unicode(_dehyphenate_word_linewraps(text))
+    if not text.isascii():
+        for artifact, replacement in _OCR_ARTIFACT_MAP.items():
+            if artifact in text:
+                text = text.replace(artifact, replacement)
+    if "\n" in text or "\r" in text:
+        text = _bridge_url_linewraps(text, links=links)
+        text = _bridge_doi_url_crlf_wraps(text, ref_shapes, links)
+        # Wraps bridged above can bring a hyphen wrap into a URL that began on an earlier line.
+        text = _bridge_url_linewraps(text, links=links)
+        text = _bridge_doi_midword_wraps(text, ref_shapes)
+        text = _bridge_doi_dot_wraps(text, ref_shapes)
+        text = _bridge_doi_slash_space(text)
+        text = _bridge_doi_space_wraps(text)
+        text = _bridge_url_hyphen_space(text)
+        text = _bridge_alphanumeric_linewraps(text)
+        dehyph = _dehyphenate_word_linewraps(text)
+        return normalize_unicode(dehyph) if dehyph != text else text
+    if "10." in text:
+        text = _bridge_doi_dot_wraps(text, ref_shapes)
+        text = _bridge_doi_slash_space(text)
+        text = _bridge_doi_space_wraps(text)
+    text = _bridge_url_hyphen_space(text)
+    return text
 
 
 def strip_markdown_fences(text: str) -> str:

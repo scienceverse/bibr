@@ -869,3 +869,124 @@ def test_ner_parse_path_applies_the_repairs(monkeypatch):
     )
     assert refs[0] is not None
     assert refs[0].title == "AWS Wavelength"
+
+
+# --- container repairs (#321) --------------------------------------------------
+
+
+def test_container_trailing_status_and_issue_noise_stripped():
+    fields, fired = _repair(
+        {"container": "NIHR Open Res. in progress", "title": "Protocol for a meta-analysis"},
+        "Howick J. Protocol for a meta-analysis. NIHR Open Res. in progress",
+    )
+    assert fields["container"] == "NIHR Open Res"
+    assert "container_trailing_noise" in fired
+
+    fields2, fired2 = _repair(
+        {"container": "die hochschule. No.", "title": "Some study"},
+        "Author. Some study. die hochschule. No. 2.",
+    )
+    assert fields2["container"] == "die hochschule"
+    assert "container_trailing_noise" in fired2
+
+
+def test_container_leading_prefix_restored_from_gap_and_title():
+    text1 = (
+        "Vogel, B.: Fast transport from Southeast Asia boundary layer sources, "
+        "Atmos. Chem. Phys., 14, 123-130, 2014."
+    )
+    fields1, fired1 = _repair(
+        {
+            "title": "Fast transport from Southeast Asia boundary layer sources",
+            "container": "Chem. Phys.,",
+        },
+        text1,
+    )
+    assert fields1["container"] == "Atmos. Chem. Phys.,"
+    assert "container_leading_prefix" in fired1
+
+    text2 = (
+        "Leahy JG, Colwell RP (1996) Microbial degradation of hydrocarbon in the "
+        "environment Microbiol. review, 55: 305-540."
+    )
+    fields2, _ = _repair(
+        {
+            "title": "Microbial degradation of hydrocarbon in the environment",
+            "container": "review",
+        },
+        text2,
+    )
+    assert fields2["container"] == "Microbiol. review"
+
+    text3 = "Johnson R, Wichern D (1998) Principal components. Applied Multivariate Statistical. Analysis 6:430–481"
+    fields3, _ = _repair(
+        {
+            "title": "Principal components. Applied Multivariate Statistical",
+            "container": "Analysis",
+        },
+        text3,
+    )
+    assert fields3["title"] == "Principal components"
+    assert fields3["container"] == "Applied Multivariate Statistical. Analysis"
+
+    # Editors in the gap must NOT be absorbed into container.
+    text4 = (
+        "Schreiterer, U. (2010). Die überforderte Universität. "
+        "In J. Kaube (Ed.), Soziale Systeme, 16(2)."
+    )
+    fields4, fired4 = _repair(
+        {"title": "Die überforderte Universität", "container": "Soziale Systeme"},
+        text4,
+    )
+    assert fields4["container"] == "Soziale Systeme"
+    assert "container_leading_prefix" not in fired4
+
+
+def test_container_arxiv_and_in_venue_and_quote_or_vol_recovered():
+    # arXiv preprint
+    text1 = "Ding, B. (2023). Lenet: Lightweight segmentation. arXiv preprint arXiv:2301.04275."
+    f1, _ = _repair({"title": "Lenet: Lightweight segmentation"}, text1)
+    assert f1["container"] == "arXiv preprint arXiv:2301.04275"
+
+    # In <Venue> vol. 2
+    text2 = (
+        "Ghazvinian, A. Mycelium-Based Bio-Composites for Architecture. "
+        "In The eCAADe and SIGraDi Conference vol. 2 505–514 (2019)."
+    )
+    f2, _ = _repair(
+        {
+            "title": "Mycelium-Based Bio-Composites for Architecture",
+            "volume": "2",
+            "first_page": "505",
+        },
+        text2,
+    )
+    assert f2["container"] == "The eCAADe and SIGraDi Conference"
+
+    # In: USENIX ...
+    text3 = "Van Rossum G. Python programming language. In: USENIX annual technical conference, Santa Clara, CA; 2007."
+    f3, _ = _repair({"title": "Python programming language"}, text3)
+    assert f3["container"] == "USENIX annual technical conference, Santa Clara, CA"
+
+    # Quoted title -> venue
+    text4 = (
+        "Convention (1982) “Convention on the conservation of European wild life,” "
+        "European Treaty Series, 104. Available at: https://rm.coe.int/1680078aff"
+    )
+    f4, _ = _repair(
+        {"title": "Convention on the conservation of European wild life", "volume": "104"}, text4
+    )
+    assert f4["container"] == "European Treaty Series"
+
+    # Title-swallowed serial before volume(issue), pages
+    text5 = "Lake, S. (2000). Low Cost Strategies for employee retention: Compensation and Benefits Review. 32(4), 65-72"
+    f5, _ = _repair(
+        {
+            "title": "Low Cost Strategies for employee retention: Compensation and Benefits Review",
+            "volume": "32",
+            "first_page": "65",
+        },
+        text5,
+    )
+    assert f5["title"] == "Low Cost Strategies for employee retention"
+    assert f5["container"] == "Compensation and Benefits Review"

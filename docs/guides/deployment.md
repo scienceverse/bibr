@@ -148,7 +148,7 @@ Scale concurrency with these settings:
 | `LAYOUT_BATCH_TIMEOUT_MS` | `5` | Coalescing window for the layout `GpuBatcher` — how long it waits for more concurrent pages before flushing a partial batch. |
 | `SEGMENTER_BATCH_TIMEOUT_MS` | `5` | Same coalescing window for the sentence segmenter's `GpuBatcher`. |
 | `LLM_MAX_CONCURRENCY` | `6` in serve | Shared limit for concurrent LLM calls. An explicit setting overrides the server default. |
-| `JOBS_MAX_RUNNING` | `2` | Maximum async jobs dispatched to inference at once. |
+| `JOBS_MAX_RUNNING` | `8` | Maximum async jobs dispatched to inference at once. |
 | `JOBS_MAX_ACTIVE` | `32` | Maximum queued plus running async jobs. |
 | `JOBS_MAX_RETAINED` | `128` | Maximum completed job results held in memory; oldest completed records are evicted. |
 | `JOBS_DEDUPE_INFLIGHT` | `false` | Answer an upload whose file, filename and options match a job this replica still has queued or running with that job. Single-tenant deployments only: every caller shares the one API key. |

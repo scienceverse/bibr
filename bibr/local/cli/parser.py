@@ -461,6 +461,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="JSONL manifest carrying per-file source identity and output identity",
     )
     chew.add_argument(
+        "--pdf",
+        dest="companion_pdf",
+        help=(
+            "Companion PDF to fuse with a single JATS .xml input (adds page numbers, "
+            "bounding boxes, cropped figures, image-only table recovery, and XML-vs-PDF "
+            "discrepancy checks)"
+        ),
+    )
+    chew.add_argument(
+        "--no-pair-pdf",
+        action="store_true",
+        help=(
+            "Disable automatic stem-matched pairing of sibling .xml and .pdf files "
+            "in directory/batch mode"
+        ),
+    )
+    chew.add_argument(
         "-o",
         "--output",
         "--out",
@@ -597,6 +614,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Do not write <out>/tables/: the corpus as one Parquet file per table, "
             "rebuilt from every successful paper at the end of each run"
+        ),
+    )
+    batch.add_argument(
+        "--no-pair-pdf",
+        action="store_true",
+        help=(
+            "Disable automatic stem-matched pairing of sibling .xml and .pdf files "
+            "for JATS+PDF multimodal fusion"
         ),
     )
     batch.add_argument(
@@ -1064,7 +1089,12 @@ def _build_parser() -> argparse.ArgumentParser:
     config_example.add_argument(
         "--full",
         action="store_true",
-        help="Print every setting, grouped by section, commented out",
+        help="Print every public setting, grouped by section, commented out",
+    )
+    config_example.add_argument(
+        "--include-internal",
+        action="store_true",
+        help="With --full: also include internal and unimplemented research flags",
     )
 
     return parser

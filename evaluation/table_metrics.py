@@ -1,0 +1,847 @@
+"""Gold-free table extraction evaluator over bibr Schema 12.6 ``table[]`` exports.
+
+Always reports BOTH:
+- **Simple explanatory metrics**: table detection F1 & counts, exact row/col/
+  shape/header-row match rates, normalized cell text F1, numeric cell F1
+  (critical for scientific statistics), and raw LaTeX residue rate.
+- **Advanced structural benchmarks**:
+  - **TEDS** & **TEDS-Struct** (Zhong et al., ECCV 2020 / PubTabNet) via exact
+    Zhang-Shasha tree edit distance over the table HTML DOM.
+  - **GriTS-Topology** & **GriTS-Content** (Smock et al., 2022 / PubTables-1M)
+    via factored 2D-LCS over canonicalized 2D cell grids.
+
+No external dependencies beyond ``rapidfuzz`` and the Python standard library.
+Accepts either HTML strings (``table[].html``), 2D cell arrays
+(``table[].contents`` + ``table[].header_rows``), or full bibr export dicts.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from rapidfuzz.distance import Levenshtein
+
+from evaluation.stats import summarize_metric
+from evaluation.validation_metrics import _greedy_match_pairs
+
+# Independent per-family scorer version so table-scorer adjustments do not
+# invalidate metadata compare_runs comparisons.
+TABLE_METRICS_VERSION = 1
+
+# ---------------------------------------------------------------------------
+# Normalization & numeric / LaTeX residue detection
+# ---------------------------------------------------------------------------
+
+_WS_RE = re.compile(r"\s+")
+_NUMERIC_CELL_RE = re.compile(
+    r"^[<>≤≥≈~±+\-−]?\s*\d+(?:[.,]\d+)?(?:\s*(?:%|×\s*10\^?[+\-−]?\d+|e[+\-]?\d+|±\s*\d+(?:[.,]\d+)?))?(?:\s*[*†‡]+)?$"
+)
+_LATEX_RESIDUE_RE = re.compile(
+    r"\\(?:text(?:bf|it|rm|tt)?|mathrm|mathbf|mathit|multicolumn|multirow|hline|cline|toprule|midrule|bottomrule|pm|leq|geq|times|cdot|alpha|beta|gamma|sigma|mu)\b"
+    r"|\$[^$]{1,80}\$"
+    r"|\\\\"
+)
+
+
+def normalize_cell_text(text: str) -> str:
+    """NFKC + collapse whitespace + normalize minus signs for fair cell scoring."""
+    if not text:
+        return ""
+    cleaned = unicodedata.normalize("NFKC", str(text))
+    cleaned = cleaned.replace("\u2212", "-").replace("\u2013", "-").replace("\u00a0", " ")
+    return _WS_RE.sub(" ", cleaned).strip()
+
+
+def is_numeric_cell(text: str) -> bool:
+    """True when a normalized cell primarily represents a numeric measurement."""
+    norm = normalize_cell_text(text)
+    if not norm:
+        return False
+    # Strip surrounding parentheses like "(0.04)" or "[12.3]"
+    if (norm.startswith("(") and norm.endswith(")")) or (
+        norm.startswith("[") and norm.endswith("]")
+    ):
+        norm = norm[1:-1].strip()
+    return bool(_NUMERIC_CELL_RE.match(norm))
+
+
+def has_latex_residue(text: str) -> bool:
+    """True when a cell leaks raw LaTeX formatting commands instead of clean text."""
+    return bool(text and _LATEX_RESIDUE_RE.search(text))
+
+
+# ---------------------------------------------------------------------------
+# Canonical Table Representation (DOM tree + 2D Grid)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class TableNode:
+    tag: str
+    text: str = ""
+    rowspan: int = 1
+    colspan: int = 1
+    children: list[TableNode] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GridCell:
+    row_start: int
+    col_start: int
+    rowspan: int
+    colspan: int
+    text: str
+    is_header: bool
+
+
+@dataclass(frozen=True)
+class ParsedTable:
+    root: TableNode
+    grid: tuple[tuple[GridCell, ...], ...]
+    n_rows: int
+    n_cols: int
+    header_rows: int
+    caption: str = ""
+    raw_cells: tuple[str, ...] = ()
+
+    @property
+    def non_empty_cells(self) -> list[str]:
+        seen: set[tuple[int, int]] = set()
+        out: list[str] = []
+        for row in self.grid:
+            for cell in row:
+                key = (cell.row_start, cell.col_start)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if cell.text:
+                    out.append(cell.text)
+        return out
+
+
+class _HtmlTableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[tuple[bool, list[tuple[str, int, int, str]]]] = []
+        self._in_thead = False
+        self._in_row = False
+        self._cur_row: list[tuple[str, int, int, str]] = []
+        self._in_cell = False
+        self._cell_tag = "td"
+        self._cell_rowspan = 1
+        self._cell_colspan = 1
+        self._cell_chunks: list[str] = []
+
+    @staticmethod
+    def _parse_span(attrs: list[tuple[str, str | None]], name: str) -> int:
+        for k, v in attrs:
+            if k.lower() == name and v is not None:
+                try:
+                    val = int(v.strip())
+                    if val >= 1:
+                        return min(val, 100)
+                except ValueError:
+                    pass
+        return 1
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "thead":
+            self._in_thead = True
+        elif t == "tr":
+            self._in_row = True
+            self._cur_row = []
+        elif t in ("td", "th"):
+            if not self._in_row:
+                self._in_row = True
+                self._cur_row = []
+            self._in_cell = True
+            self._cell_tag = t
+            self._cell_rowspan = self._parse_span(attrs, "rowspan")
+            self._cell_colspan = self._parse_span(attrs, "colspan")
+            self._cell_chunks = []
+        elif t == "br" and self._in_cell:
+            self._cell_chunks.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "thead":
+            self._in_thead = False
+        elif t in ("td", "th") and self._in_cell:
+            raw = "".join(self._cell_chunks)
+            self._cur_row.append((self._cell_tag, self._cell_rowspan, self._cell_colspan, raw))
+            self._in_cell = False
+            self._cell_chunks = []
+        elif t == "tr" and self._in_row:
+            if self._in_cell:
+                raw = "".join(self._cell_chunks)
+                self._cur_row.append((self._cell_tag, self._cell_rowspan, self._cell_colspan, raw))
+                self._in_cell = False
+                self._cell_chunks = []
+            if self._cur_row:
+                is_hdr = self._in_thead or all(c[0] == "th" for c in self._cur_row)
+                self.rows.append((is_hdr, self._cur_row))
+            self._in_row = False
+            self._cur_row = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._cell_chunks.append(data)
+
+
+def _rows_to_parsed_table(
+    rows: list[tuple[bool, list[tuple[str, int, int, str]]]],
+    *,
+    header_rows_override: int | None = None,
+    caption: str = "",
+) -> ParsedTable:
+    root = TableNode(tag="table")
+    thead = TableNode(tag="thead")
+    tbody = TableNode(tag="tbody")
+
+    raw_cells: list[str] = []
+    # Expand spans into a dense rectangular 2D grid.
+    occupied: dict[tuple[int, int], GridCell] = {}
+    max_row = 0
+    max_col = 0
+    leading_headers = 0
+    in_leading_header = True
+
+    for r_idx, (is_hdr_row, cells) in enumerate(rows):
+        if header_rows_override is not None:
+            is_hdr_row = r_idx < header_rows_override
+        if is_hdr_row and in_leading_header:
+            leading_headers += 1
+        else:
+            in_leading_header = False
+
+        tr = TableNode(tag="tr")
+        col = 0
+        for tag, rspan, cspan, raw_text in cells:
+            while (r_idx, col) in occupied:
+                col += 1
+            raw_cells.append(raw_text)
+            norm = normalize_cell_text(raw_text)
+            cell_tag = "th" if (is_hdr_row or tag == "th") else "td"
+            tr.children.append(
+                TableNode(tag=cell_tag, text=norm, rowspan=rspan, colspan=cspan)
+            )
+            gcell = GridCell(
+                row_start=r_idx,
+                col_start=col,
+                rowspan=rspan,
+                colspan=cspan,
+                text=norm,
+                is_header=(cell_tag == "th"),
+            )
+            for rr in range(r_idx, r_idx + rspan):
+                for cc in range(col, col + cspan):
+                    occupied[(rr, cc)] = gcell
+                    max_row = max(max_row, rr + 1)
+                    max_col = max(max_col, cc + 1)
+            col += cspan
+
+        if is_hdr_row:
+            thead.children.append(tr)
+        else:
+            tbody.children.append(tr)
+
+    if thead.children:
+        root.children.append(thead)
+    if tbody.children:
+        root.children.append(tbody)
+
+    grid_rows: list[tuple[GridCell, ...]] = []
+    for r in range(max_row):
+        row_cells: list[GridCell] = []
+        for c in range(max_col):
+            cell = occupied.get((r, c))
+            if cell is None:
+                cell = GridCell(r, c, 1, 1, "", r < leading_headers)
+            row_cells.append(cell)
+        grid_rows.append(tuple(row_cells))
+
+    hdr_count = header_rows_override if header_rows_override is not None else leading_headers
+    return ParsedTable(
+        root=root,
+        grid=tuple(grid_rows),
+        n_rows=max_row,
+        n_cols=max_col,
+        header_rows=hdr_count,
+        caption=normalize_cell_text(caption),
+        raw_cells=tuple(raw_cells),
+    )
+
+
+def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
+    """Parse an HTML string or Schema 12.6 ``table[]`` dict into a ``ParsedTable``."""
+    if isinstance(table, str):
+        parser = _HtmlTableParser()
+        parser.feed(table)
+        parser.close()
+        return _rows_to_parsed_table(parser.rows)
+
+    caption = str(table.get("caption") or "")
+    header_rows_val = table.get("header_rows")
+    header_override = int(header_rows_val) if isinstance(header_rows_val, int) else None
+
+    html = table.get("html")
+    if isinstance(html, str) and "<tr" in html.lower():
+        parser = _HtmlTableParser()
+        parser.feed(html)
+        parser.close()
+        if parser.rows:
+            return _rows_to_parsed_table(
+                parser.rows, header_rows_override=header_override, caption=caption
+            )
+
+    contents = table.get("contents") or []
+    rows: list[tuple[bool, list[tuple[str, int, int, str]]]] = []
+    hdr_n = header_override if header_override is not None else 0
+    for r_idx, row in enumerate(contents):
+        if not isinstance(row, Sequence) or isinstance(row, str):
+            continue
+        is_hdr = r_idx < hdr_n
+        tag = "th" if is_hdr else "td"
+        rows.append((is_hdr, [(tag, 1, 1, "" if c is None else str(c)) for c in row]))
+    return _rows_to_parsed_table(rows, header_rows_override=header_override, caption=caption)
+
+
+# ---------------------------------------------------------------------------
+# TEDS (Zhang-Shasha Tree Edit Distance)
+# ---------------------------------------------------------------------------
+
+_MAX_TEDS_NODES = 600
+
+
+def _postorder_index(root: TableNode) -> tuple[list[TableNode], list[int], list[int]]:
+    """Return (postorder nodes, leftmost-leaf index per node, keyroots)."""
+    nodes: list[TableNode] = []
+    lmost: list[int] = []
+
+    def dfs(node: TableNode) -> int:
+        if not node.children:
+            idx = len(nodes)
+            nodes.append(node)
+            lmost.append(idx)
+            return idx
+        first_leaf = -1
+        for child in node.children:
+            leaf = dfs(child)
+            if first_leaf < 0:
+                first_leaf = leaf
+        nodes.append(node)
+        lmost.append(first_leaf)
+        return first_leaf
+
+    dfs(root)
+    # Keyroots: root + every node with a left sibling (distinct lmost values, rightmost owner).
+    by_lmost: dict[int, int] = {}
+    for i, lm in enumerate(lmost):
+        by_lmost[lm] = i
+    keyroots = sorted(by_lmost.values())
+    return nodes, lmost, keyroots
+
+
+def _node_rename_cost(a: TableNode, b: TableNode, *, structure_only: bool) -> float:
+    if a.tag != b.tag:
+        return 1.0
+    if a.tag in ("td", "th"):
+        if a.rowspan != b.rowspan or a.colspan != b.colspan:
+            return 1.0
+        if structure_only or a.text == b.text:
+            return 0.0
+        if not a.text or not b.text:
+            return 1.0
+        return 1.0 - Levenshtein.normalized_similarity(a.text, b.text)
+    return 0.0
+
+
+def _teds_row_fallback(pred: ParsedTable, gold: ParsedTable, *, structure_only: bool) -> float:
+    """Bounded-memory fallback for giant tables exceeding ``_MAX_TEDS_NODES``."""
+    r1, r2 = pred.n_rows, gold.n_rows
+    if r1 == 0 and r2 == 0:
+        return 1.0
+    if r1 == 0 or r2 == 0:
+        return 0.0
+    sim_total = 0.0
+    for r in range(min(r1, r2)):
+        c1, c2 = pred.n_cols, gold.n_cols
+        row_sim = 0.0
+        for c in range(min(c1, c2)):
+            a = pred.grid[r][c]
+            b = gold.grid[r][c]
+            if structure_only:
+                row_sim += 1.0 if (a.rowspan == b.rowspan and a.colspan == b.colspan) else 0.0
+            else:
+                row_sim += (
+                    1.0
+                    if not a.text and not b.text
+                    else Levenshtein.normalized_similarity(a.text, b.text)
+                )
+        sim_total += row_sim / max(c1, c2, 1)
+    return max(0.0, min(1.0, sim_total / max(r1, r2)))
+
+
+def teds_score(
+    pred: ParsedTable, gold: ParsedTable, *, structure_only: bool = False
+) -> float:
+    """Tree-Edit-Distance-based Similarity (Zhong et al., 2020) in [0, 1]."""
+    nodes1, l1, kr1 = _postorder_index(pred.root)
+    nodes2, l2, kr2 = _postorder_index(gold.root)
+    n1, n2 = len(nodes1), len(nodes2)
+    if n1 == 0 and n2 == 0:
+        return 1.0
+    if n1 == 0 or n2 == 0:
+        return 0.0
+    if max(n1, n2) > _MAX_TEDS_NODES:
+        return _teds_row_fallback(pred, gold, structure_only=structure_only)
+
+    treedist = [[0.0] * n2 for _ in range(n1)]
+
+    for x in kr1:
+        lx = l1[x]
+        m = x - lx + 1
+        nx = nodes1[x]
+        for y in kr2:
+            ly = l2[y]
+            n = y - ly + 1
+            if m == 1 and n == 1:
+                treedist[x][y] = _node_rename_cost(nx, nodes2[y], structure_only=structure_only)
+                continue
+            fd = [[0.0] * (n + 1) for _ in range(m + 1)]
+            for i in range(1, m + 1):
+                fd[i][0] = float(i)
+            for j in range(1, n + 1):
+                fd[0][j] = float(j)
+            for i in range(1, m + 1):
+                ni = lx + i - 1
+                li = l1[ni]
+                node_i = nodes1[ni]
+                fd_i = fd[i]
+                fd_im1 = fd[i - 1]
+                td_ni = treedist[ni]
+                for j in range(1, n + 1):
+                    nj = ly + j - 1
+                    lj = l2[nj]
+                    if li == lx and lj == ly:
+                        cost = _node_rename_cost(
+                            node_i, nodes2[nj], structure_only=structure_only
+                        )
+                        v1 = fd_im1[j] + 1.0
+                        v2 = fd_i[j - 1] + 1.0
+                        v3 = fd_im1[j - 1] + cost
+                        val = v1 if v1 < v2 else v2
+                        if v3 < val:
+                            val = v3
+                        fd_i[j] = val
+                        td_ni[nj] = val
+                    else:
+                        v1 = fd_im1[j] + 1.0
+                        v2 = fd_i[j - 1] + 1.0
+                        v3 = fd[li - lx][lj - ly] + td_ni[nj]
+                        val = v1 if v1 < v2 else v2
+                        if v3 < val:
+                            val = v3
+                        fd_i[j] = val
+
+    dist = treedist[n1 - 1][n2 - 1]
+    return max(0.0, min(1.0, 1.0 - dist / max(n1, n2)))
+
+
+# ---------------------------------------------------------------------------
+# GriTS (Grid Table Similarity — Topology & Content)
+# ---------------------------------------------------------------------------
+
+
+def _cell_rel_bbox_iou(a: GridCell, ra: int, ca: int, b: GridCell, rb: int, cb: int) -> float:
+    """Relative bounding-box IoU of cells ``a`` and ``b`` anchored at ``(ra, ca)``/``(rb, cb)``."""
+    ax0 = a.col_start - ca
+    ay0 = a.row_start - ra
+    ax1 = ax0 + a.colspan
+    ay1 = ay0 + a.rowspan
+
+    bx0 = b.col_start - cb
+    by0 = b.row_start - rb
+    bx1 = bx0 + b.colspan
+    by1 = by0 + b.rowspan
+
+    ix = max(0, min(ax1, bx1) - max(ax0, bx0))
+    iy = max(0, min(ay1, by1) - max(ay0, by0))
+    inter = ix * iy
+    if inter == 0:
+        return 0.0
+    union = a.rowspan * a.colspan + b.rowspan * b.colspan - inter
+    return inter / union if union > 0 else 0.0
+
+
+_MAX_GRITS_OPS = 500_000
+
+
+def _row_lcs_score(
+    row_a: tuple[GridCell, ...],
+    ra: int,
+    row_b: tuple[GridCell, ...],
+    rb: int,
+    *,
+    mode: str,
+) -> float:
+    ca_n = len(row_a)
+    cb_n = len(row_b)
+    if ca_n == 0 or cb_n == 0:
+        return 0.0
+    prev = [0.0] * (cb_n + 1)
+    for ca in range(1, ca_n + 1):
+        curr = [0.0] * (cb_n + 1)
+        cell_a = row_a[ca - 1]
+        a_txt = cell_a.text
+        for cb in range(1, cb_n + 1):
+            cell_b = row_b[cb - 1]
+            if mode == "topology":
+                sim = _cell_rel_bbox_iou(cell_a, ra, ca - 1, cell_b, rb, cb - 1)
+            else:
+                b_txt = cell_b.text
+                if a_txt == b_txt:
+                    sim = 1.0
+                elif not a_txt or not b_txt:
+                    sim = 0.0
+                else:
+                    sim = Levenshtein.normalized_similarity(a_txt, b_txt)
+            v1 = prev[cb]
+            v2 = curr[cb - 1]
+            v3 = prev[cb - 1] + sim
+            val = v1 if v1 > v2 else v2
+            curr[cb] = v3 if v3 > val else val
+        prev = curr
+    return prev[cb_n]
+
+
+def grits_score(pred: ParsedTable, gold: ParsedTable, *, mode: str = "topology") -> float:
+    """Factored 2D-LCS Grid Table Similarity (Smock et al., 2022) in [0, 1].
+
+    ``mode="topology"`` computes GriTS-Top; ``mode="content"`` computes GriTS-Con.
+    Uses exact factored 2D-LCS up to ``_MAX_GRITS_OPS`` cell-pair comparisons and
+    falls back to banded row alignment for giant multi-page tables.
+    """
+    r1, c1 = pred.n_rows, pred.n_cols
+    r2, c2 = gold.n_rows, gold.n_cols
+    if r1 == 0 and r2 == 0:
+        return 1.0
+    if r1 == 0 or r2 == 0 or c1 == 0 or c2 == 0:
+        return 0.0
+
+    use_band = (r1 * r2 * c1 * c2) > _MAX_GRITS_OPS
+    band = max(16, abs(r1 - r2) + 16) if use_band else max(r1, r2)
+
+    prev = [0.0] * (r2 + 1)
+    for i in range(1, r1 + 1):
+        curr = [0.0] * (r2 + 1)
+        if use_band:
+            j_lo = max(1, i - band)
+            j_hi = min(r2, i + band)
+            for j in range(1, j_lo):
+                curr[j] = prev[j]
+        else:
+            j_lo, j_hi = 1, r2
+        row_a = pred.grid[i - 1]
+        for j in range(j_lo, j_hi + 1):
+            row_sim = _row_lcs_score(row_a, i - 1, gold.grid[j - 1], j - 1, mode=mode)
+            v1 = prev[j]
+            v2 = curr[j - 1]
+            v3 = prev[j - 1] + row_sim
+            val = v1 if v1 > v2 else v2
+            curr[j] = v3 if v3 > val else val
+        if use_band:
+            for j in range(j_hi + 1, r2 + 1):
+                curr[j] = curr[j - 1] if curr[j - 1] > prev[j] else prev[j]
+        prev = curr
+
+    matched_sim = prev[r2]
+    precision = matched_sim / (r1 * c1)
+    recall = matched_sim / (r2 * c2)
+    if precision + recall == 0.0:
+        return 0.0
+    return max(0.0, min(1.0, 2.0 * precision * recall / (precision + recall)))
+
+
+# ---------------------------------------------------------------------------
+# Simple cell-multiset & pair scoring
+# ---------------------------------------------------------------------------
+
+
+def _multiset_prf(pred_items: list[str], gold_items: list[str]) -> tuple[float | None, float | None, float | None]:
+    if not pred_items and not gold_items:
+        return (None, None, None)
+    if not gold_items:
+        return (0.0, None, 0.0)
+    if not pred_items:
+        return (0.0, 0.0, 0.0)
+    pc = Counter(pred_items)
+    gc = Counter(gold_items)
+    tp = sum((pc & gc).values())
+    p = tp / len(pred_items)
+    r = tp / len(gold_items)
+    f1 = 0.0 if (p + r) == 0 else 2.0 * p * r / (p + r)
+    return (p, r, f1)
+
+
+def score_table_pair(pred: ParsedTable | str | Mapping[str, Any], gold: ParsedTable | str | Mapping[str, Any]) -> dict[str, Any]:
+    """Score one matched (predicted, gold) table pair with simple + advanced metrics."""
+    pt = pred if isinstance(pred, ParsedTable) else parse_table(pred)
+    gt = gold if isinstance(gold, ParsedTable) else parse_table(gold)
+
+    pred_cells = pt.non_empty_cells
+    gold_cells = gt.non_empty_cells
+    cell_p, cell_r, cell_f1 = _multiset_prf(
+        [c.casefold() for c in pred_cells], [c.casefold() for c in gold_cells]
+    )
+
+    pred_nums = [c.casefold() for c in pred_cells if is_numeric_cell(c)]
+    gold_nums = [c.casefold() for c in gold_cells if is_numeric_cell(c)]
+    num_p, num_r, num_f1 = _multiset_prf(pred_nums, gold_nums)
+
+    non_empty_raw = [c for c in pt.raw_cells if c and c.strip()]
+    latex_hits = sum(1 for c in non_empty_raw if has_latex_residue(c))
+    latex_rate = latex_hits / len(non_empty_raw) if non_empty_raw else 0.0
+
+    row_exact = 1.0 if pt.n_rows == gt.n_rows else 0.0
+    col_exact = 1.0 if pt.n_cols == gt.n_cols else 0.0
+    shape_exact = 1.0 if (pt.n_rows == gt.n_rows and pt.n_cols == gt.n_cols) else 0.0
+    hdr_exact = 1.0 if pt.header_rows == gt.header_rows else 0.0
+
+    return {
+        # Simple human-explanatory metrics
+        "pred_rows": pt.n_rows,
+        "gold_rows": gt.n_rows,
+        "pred_cols": pt.n_cols,
+        "gold_cols": gt.n_cols,
+        "exact_row_count_acc": row_exact,
+        "exact_col_count_acc": col_exact,
+        "exact_shape_acc": shape_exact,
+        "header_rows_exact_acc": hdr_exact,
+        "cell_text_precision": cell_p,
+        "cell_text_recall": cell_r,
+        "cell_text_f1": cell_f1,
+        "numeric_cell_precision": num_p,
+        "numeric_cell_recall": num_r,
+        "numeric_cell_f1": num_f1,
+        "latex_residue_rate": latex_rate,
+        # Advanced structural metrics
+        "teds": teds_score(pt, gt, structure_only=False),
+        "teds_struct": teds_score(pt, gt, structure_only=True),
+        "grits_top": grits_score(pt, gt, mode="topology"),
+        "grits_con": grits_score(pt, gt, mode="content"),
+    }
+
+
+def _table_match_affinity(pred: ParsedTable, gold: ParsedTable) -> float:
+    """Fast affinity in [0, 1] for bipartite table matching within one paper."""
+    _, _, cell_f1 = _multiset_prf(
+        [c.casefold() for c in pred.non_empty_cells],
+        [c.casefold() for c in gold.non_empty_cells],
+    )
+    cap_sim = (
+        Levenshtein.normalized_similarity(pred.caption.casefold(), gold.caption.casefold())
+        if pred.caption and gold.caption
+        else None
+    )
+    shape_sim = 0.0
+    if max(pred.n_rows, gold.n_rows) > 0 and max(pred.n_cols, gold.n_cols) > 0:
+        r_ratio = min(pred.n_rows, gold.n_rows) / max(pred.n_rows, gold.n_rows)
+        c_ratio = min(pred.n_cols, gold.n_cols) / max(pred.n_cols, gold.n_cols)
+        shape_sim = 0.5 * (r_ratio + c_ratio)
+
+    score = 0.7 * (cell_f1 or 0.0) + 0.3 * shape_sim
+    if cap_sim is not None:
+        score = 0.6 * (cell_f1 or 0.0) + 0.25 * cap_sim + 0.15 * shape_sim
+    return score
+
+
+def score_paper_tables(
+    pred_tables: Sequence[str | Mapping[str, Any]],
+    gold_tables: Sequence[str | Mapping[str, Any]],
+    *,
+    min_match_affinity: float = 0.15,
+) -> dict[str, Any]:
+    """Match and score all tables in one paper (simple + advanced metrics)."""
+    pts = [parse_table(t) for t in pred_tables]
+    gts = [parse_table(t) for t in gold_tables]
+    n_pred = len(pts)
+    n_gold = len(gts)
+
+    if n_pred == 0 and n_gold == 0:
+        return {
+            "n_pred_tables": 0,
+            "n_gold_tables": 0,
+            "n_matched_tables": 0,
+            "tables_found_precision": None,
+            "tables_found_recall": None,
+            "tables_found_f1": None,
+            "matched_pairs": [],
+        }
+
+    scored_pairs: list[tuple[float, int, int]] = []
+    for gi, gt in enumerate(gts):
+        for pi, pt in enumerate(pts):
+            aff = _table_match_affinity(pt, gt)
+            if aff >= min_match_affinity:
+                scored_pairs.append((aff, gi, pi))
+    matched = _greedy_match_pairs(scored_pairs)
+    tp = len(matched)
+    det_p = tp / n_pred if n_pred else 0.0
+    det_r = tp / n_gold if n_gold else 0.0
+    det_f1 = 0.0 if (det_p + det_r) == 0.0 else 2.0 * det_p * det_r / (det_p + det_r)
+
+    pair_scores = [
+        {"gold_idx": gi, "pred_idx": pi, **score_table_pair(pts[pi], gts[gi])}
+        for gi, pi in matched
+    ]
+
+    def _mean(key: str) -> float | None:
+        vals = [float(p[key]) for p in pair_scores if p.get(key) is not None]
+        if not vals:
+            return 0.0 if n_gold > 0 and tp == 0 else None
+        return sum(vals) / len(vals)
+
+    out: dict[str, Any] = {
+        "n_pred_tables": n_pred,
+        "n_gold_tables": n_gold,
+        "n_matched_tables": tp,
+        "tables_found_precision": det_p if n_pred > 0 else (0.0 if n_gold > 0 else None),
+        "tables_found_recall": det_r if n_gold > 0 else None,
+        "tables_found_f1": det_f1,
+        "matched_pairs": pair_scores,
+    }
+    for key in (
+        "exact_row_count_acc",
+        "exact_col_count_acc",
+        "exact_shape_acc",
+        "header_rows_exact_acc",
+        "cell_text_f1",
+        "numeric_cell_f1",
+        "latex_residue_rate",
+        "teds",
+        "teds_struct",
+        "grits_top",
+        "grits_con",
+    ):
+        out[key] = _mean(key)
+    return out
+
+
+def evaluate_table_exports(
+    pred_dir: Path,
+    gold_dir: Path,
+    *,
+    ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate table extraction across a directory of bibr JSON exports vs gold JSONs."""
+    per_paper: list[dict[str, Any]] = []
+    pair_rows: list[tuple[str, dict[str, Any]]] = []
+    missing_pred: list[str] = []
+
+    for gold_path in sorted(gold_dir.glob("*.json")):
+        if gold_path.name.startswith("_"):
+            continue
+        pid = gold_path.stem
+        if ids is not None and pid not in ids:
+            continue
+        gold_doc = json.loads(gold_path.read_text(encoding="utf-8"))
+        raw_gold = gold_doc.get("table") if "table" in gold_doc else (gold_doc.get("tables") or [])
+        gold_tables = [
+            t
+            for t in (raw_gold or [])
+            if not (isinstance(t, Mapping) and t.get("exclusion") is not None)
+        ]
+        pred_path = pred_dir / gold_path.name
+        if not pred_path.is_file():
+            missing_pred.append(pid)
+            continue
+        pred_doc = json.loads(pred_path.read_text(encoding="utf-8"))
+        pred_tables = pred_doc.get("table") or []
+        res = score_paper_tables(pred_tables, gold_tables)
+        per_paper.append({"paper_id": pid, **res})
+        for pair in res["matched_pairs"]:
+            pair_rows.append((pid, pair))
+
+    total_pred = sum(r["n_pred_tables"] for r in per_paper)
+    total_gold = sum(r["n_gold_tables"] for r in per_paper)
+    total_matched = sum(r["n_matched_tables"] for r in per_paper)
+    micro_p = total_matched / total_pred if total_pred else None
+    micro_r = total_matched / total_gold if total_gold else None
+    micro_f1 = (
+        0.0
+        if micro_p is not None and micro_r is not None and (micro_p + micro_r) == 0
+        else (
+            2.0 * micro_p * micro_r / (micro_p + micro_r)
+            if micro_p is not None and micro_r is not None
+            else None
+        )
+    )
+
+    metric_summaries: dict[str, Any] = {}
+    for key in (
+        "exact_row_count_acc",
+        "exact_col_count_acc",
+        "exact_shape_acc",
+        "header_rows_exact_acc",
+        "cell_text_f1",
+        "numeric_cell_f1",
+        "latex_residue_rate",
+        "teds",
+        "teds_struct",
+        "grits_top",
+        "grits_con",
+    ):
+        vals = [pair[key] for _pid, pair in pair_rows if pair.get(key) is not None]
+        cids = [pid for pid, pair in pair_rows if pair.get(key) is not None]
+        metric_summaries[key] = summarize_metric(vals, cluster_ids=cids)
+
+    return {
+        "metric_family": "tables",
+        "table_metrics_version": TABLE_METRICS_VERSION,
+        "papers_scored": len(per_paper),
+        "papers_missing": len(missing_pred),
+        "missing_ids": missing_pred,
+        "simple_summary": {
+            "gold_tables": total_gold,
+            "pred_tables": total_pred,
+            "matched_tables": total_matched,
+            "tables_found_precision": round(micro_p, 4) if micro_p is not None else None,
+            "tables_found_recall": round(micro_r, 4) if micro_r is not None else None,
+            "tables_found_f1": round(micro_f1, 4) if micro_f1 is not None else None,
+            "exact_shape_acc": metric_summaries["exact_shape_acc"]["mean"],
+            "numeric_cell_f1": metric_summaries["numeric_cell_f1"]["mean"],
+            "latex_residue_rate": metric_summaries["latex_residue_rate"]["mean"],
+        },
+        "metrics": metric_summaries,
+        "per_paper": per_paper,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Evaluate bibr table extraction (simple shape/cell/numeric + TEDS & GriTS)."
+    )
+    parser.add_argument("--results-dir", type=Path, required=True)
+    parser.add_argument("--gold-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+    report = evaluate_table_exports(args.results_dir, args.gold_dir)
+    print(json.dumps(report["simple_summary"], indent=2))
+    if args.output:
+        args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

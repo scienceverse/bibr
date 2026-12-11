@@ -204,8 +204,21 @@ def _token_fit(text: str, budget: int) -> int:
     return len(text)
 
 
+_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]+")
+_ASCII_DIGIT_RE = re.compile(r"[0-9]+")
+
+
 def _token_cost(text: str) -> int:
     """Tokens *text* is estimated to cost, counted as :func:`_token_fit` counts."""
+    if not text:
+        return 0
+    if text.isascii():
+        # Exact match for _char_tokens on ASCII: alpha=0.25, digit=1.0, other=0.5.
+        n = len(text)
+        n_alpha = sum(len(m.group(0)) for m in _ASCII_ALPHA_RE.finditer(text))
+        n_digit = sum(len(m.group(0)) for m in _ASCII_DIGIT_RE.finditer(text))
+        n_other = n - n_alpha - n_digit
+        return math.ceil(0.25 * n_alpha + n_digit + 0.5 * n_other)
     return math.ceil(sum(_char_tokens(ch) for ch in text))
 
 
@@ -2631,7 +2644,7 @@ class LLMClient:
             max_tokens=max_tokens,
         )
         if cache is not None and cache_key is not None:
-            hit = self._cached_result(cache, cache_key, response_model)
+            hit = await asyncio.to_thread(self._cached_result, cache, cache_key, response_model)
             if hit is not None:
                 return hit
 
@@ -2655,7 +2668,7 @@ class LLMClient:
                 max_tokens=max_tokens,
             )
             if cache is not None and cache_key is not None:
-                self._cache_store(cache, cache_key, result, response_model)
+                await asyncio.to_thread(self._cache_store, cache, cache_key, result, response_model)
             return result
         except NuExtractInvalidOutput as native_error:
             diagnostics = SafeLlmDiagnostics.from_native_error(native_error)

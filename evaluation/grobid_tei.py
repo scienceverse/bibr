@@ -321,7 +321,13 @@ def _header(
     """(metadata, authors, affiliations, abstract element) from ``teiHeader``."""
     bibl = _find(header, "tei:fileDesc/tei:sourceDesc/tei:biblStruct")
     analytic = _find(bibl, "tei:analytic")
-    title = _text(_find(header, "tei:fileDesc/tei:titleStmt/tei:title[@type='main']"))
+    main_title = _text(_find(header, "tei:fileDesc/tei:titleStmt/tei:title[@type='main']"))
+    sub_title = _text(_find(header, "tei:fileDesc/tei:titleStmt/tei:title[@type='sub']"))
+    if main_title and sub_title and sub_title.casefold() not in main_title.casefold():
+        sep = " " if main_title.endswith((":", "?", "!", "—", "–", "-")) else ": "
+        title: str | None = f"{main_title}{sep}{sub_title}"
+    else:
+        title = main_title
     title = title or _text(_find(header, "tei:fileDesc/tei:titleStmt/tei:title"))
     title = title or _text(_find(analytic, "tei:title"))
     doi = _first_doi([bibl, analytic, _find(bibl, "tei:monogr")], warnings, "header")
@@ -439,6 +445,13 @@ def _reference(bibl: Any, warnings: list[dict[str, str]], bib_id: int) -> dict[s
     date = _find(imprint, "tei:date[@type='published'][@when]")
     date = date if date is not None else _find(bibl, ".//tei:date[@when]")
     when = collapse_ws(date.get("when") or "") if date is not None else ""
+    if not _YEAR_RE.match(when):
+        text_date = _find(imprint, "tei:date[@type='published']")
+        text_date = text_date if text_date is not None else _find(bibl, ".//tei:date")
+        date_text = _text(text_date) or ""
+        year_match = re.search(r"\b((?:1[5-9]|20)\d{2})\b", date_text)
+        if year_match:
+            when = year_match.group(1)
     first_page, last_page = _pages(_find(imprint, "tei:biblScope[@unit='page']"))
     notes = [
         text
@@ -603,7 +616,17 @@ class _Document:
     def add_float(self, figure: Any) -> None:
         """A figure or table: its caption becomes a text row after the body."""
         label = _text(_find(figure, "tei:label"))
-        caption = _text(_find(figure, "tei:figDesc")) or _text(_find(figure, "tei:head"))
+        head = _text(_find(figure, "tei:head"))
+        fig_desc = _text(_find(figure, "tei:figDesc"))
+        if head and fig_desc:
+            if head.casefold() in fig_desc.casefold():
+                caption: str | None = fig_desc
+            elif fig_desc.casefold() in head.casefold():
+                caption = head
+            else:
+                caption = f"{head}: {fig_desc}"
+        else:
+            caption = fig_desc or head
         text_id = self.add_text(caption, None) if caption else None
         row = {
             "label": re.sub(r"\s+", "", label) if label else None,
@@ -944,7 +967,14 @@ def convert_directory(
                 root, source=source, converter_build_sha=converter_build_sha, warnings=notes
             )
             target = out_dir / f"{payload['paper_id']}.json"
-            target.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+            encoded = json.dumps(payload, ensure_ascii=False, indent=1)
+            tmp = target.with_name(f".{target.name}.tmp")
+            try:
+                tmp.write_text(encoded, encoding="utf-8")
+                tmp.replace(target)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         except TeiError as error:
             summary.failed[paper_id] = str(error)
             continue

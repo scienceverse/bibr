@@ -450,47 +450,64 @@ class CrossrefClient:
                 if not wanted:
                     return 0
 
-        seeded = 0
-        for start in range(0, len(wanted), _BULK_DOI_CHUNK):
-            chunk = wanted[start : start + _BULK_DOI_CHUNK]
-            try:
-                data = await self._request(
-                    "/works",
-                    params={
-                        "filter": ",".join(f"doi:{d}" for d in chunk),
-                        # Without an explicit rows the default (20) would
-                        # silently truncate a full chunk's results.
-                        "rows": len(chunk),
-                        "select": _CROSSREF_SELECT,
-                    },
-                )
-            except Exception as e:  # noqa: BLE001 — degrade to the per-ref path
-                logger.debug("Crossref bulk DOI prefetch failed for %d DOIs: %s", len(chunk), e)
-                continue
-            batch_entries: dict[str, dict[str, Any]] = {}
+        chunks = [
+            wanted[start : start + _BULK_DOI_CHUNK]
+            for start in range(0, len(wanted), _BULK_DOI_CHUNK)
+        ]
+        # Bound concurrent bulk-DOI fetches so large bibliographies (150-250+
+        # refs) overlap RTTs without hammering Crossref's polite pool.
+        chunk_sem = asyncio.Semaphore(4)
+
+        async def _fetch_chunk(chunk: list[str]) -> dict[str, dict[str, Any]]:
+            async with chunk_sem:
+                try:
+                    data = await self._request(
+                        "/works",
+                        params={
+                            "filter": ",".join(f"doi:{d}" for d in chunk),
+                            # Without an explicit rows the default (20) would
+                            # silently truncate a full chunk's results.
+                            "rows": len(chunk),
+                            "select": _CROSSREF_SELECT,
+                        },
+                    )
+                except Exception as e:  # noqa: BLE001 — degrade to the per-ref path
+                    logger.debug("Crossref bulk DOI prefetch failed for %d DOIs: %s", len(chunk), e)
+                    return {}
+            entries: dict[str, dict[str, Any]] = {}
             for item in (data.get("message") or {}).get("items") or []:
                 item_doi = item.get("DOI")
                 if not item_doi:
                     continue
                 # Store the single-work shape so the cached value is
                 # indistinguishable from what /works/{doi} would have returned.
-                batch_entries[f"works:{item_doi.casefold()}"] = {"message": item}
-                seeded += 1
-            if batch_entries:
-                if redis_cache is not None and hasattr(redis_cache, "set_many"):
-                    await redis_cache.set_many(batch_entries)
-                    l1_size = self._settings.crossref.cache_size
-                    if l1_size > 0:
-                        cache = self.__dict__.get("_response_cache")
-                        if cache is None:
-                            cache = self.__dict__["_response_cache"] = OrderedDict()
-                        for key, payload in batch_entries.items():
-                            cache[key] = payload
-                            while len(cache) > l1_size:
-                                cache.popitem(last=False)
-                else:
-                    for key, payload in batch_entries.items():
-                        await self._cache_store(key, payload)
+                entries[f"works:{item_doi.casefold()}"] = {"message": item}
+            return entries
+
+        chunk_results = (
+            [await _fetch_chunk(chunks[0])]
+            if len(chunks) == 1
+            else await asyncio.gather(*(_fetch_chunk(c) for c in chunks))
+        )
+        all_entries: dict[str, dict[str, Any]] = {}
+        for entries in chunk_results:
+            all_entries.update(entries)
+        seeded = len(all_entries)
+        if all_entries:
+            if redis_cache is not None and hasattr(redis_cache, "set_many"):
+                await redis_cache.set_many(all_entries)
+                l1_size = self._settings.crossref.cache_size
+                if l1_size > 0:
+                    cache = self.__dict__.get("_response_cache")
+                    if cache is None:
+                        cache = self.__dict__["_response_cache"] = OrderedDict()
+                    for key, payload in all_entries.items():
+                        cache[key] = payload
+                        while len(cache) > l1_size:
+                            cache.popitem(last=False)
+            else:
+                for key, payload in all_entries.items():
+                    await self._cache_store(key, payload)
         if seeded:
             logger.debug(
                 "Crossref bulk DOI prefetch seeded %d/%d works in %d request(s)",
