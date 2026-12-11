@@ -80,10 +80,17 @@ def _build_engines(ctx: PipelineContext, paper=None) -> tuple[dict | None, dict 
 
     llm = None
     if not ctx.config.skips_llm:
+        cfg_backend = getattr(ctx.config, "llm_backend", None)
+        sett_backend = getattr(ctx.settings.llm, "backend", None)
+        backend = (
+            cfg_backend
+            if (cfg_backend and cfg_backend != "cloud")
+            else (sett_backend or cfg_backend)
+        )
         llm = {
             "provider": ctx.settings.llm.provider,
             "model": ctx.settings.llm.model,
-            "backend": getattr(ctx.settings.llm, "backend", None),
+            "backend": backend,
         }
     return ocr, llm
 

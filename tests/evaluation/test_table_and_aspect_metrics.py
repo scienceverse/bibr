@@ -216,6 +216,12 @@ class TestAspectMetrics:
         )
         assert res["author_affil_pair_f1"] == 1.0
 
+    def test_affiliations_reads_schema12_ror_and_normalizes_url_prefix(self):
+        gold_affs = [{"text": "MIT", "ror_id": "042nb2s44"}]
+        pred_affs = [{"text": "MIT", "ror": "https://ror.org/042nb2s44/"}]
+        res = score_affiliations(pred_affs, gold_affs)
+        assert res["ror_exact_f1"] == 1.0
+
     def test_per_family_metric_versions_are_stamped(self, tmp_path):
         from evaluation.aspect_metrics import ASPECT_FAMILY_VERSIONS, ASPECT_METRICS_VERSION
         from evaluation.section_metrics import SECTION_METRICS_VERSION

@@ -187,16 +187,17 @@ Run `bibr setup --advanced` to choose another model, or set `LLM_LOCAL_MODEL`
 ### Builds and revisions
 
 bibr pins each 4B and 2B build to a commit on the Hugging Face Hub, so an update to a
-repository does not change what a bibr version runs. The current builds are on
-each repository's `tranche3-v2` branch; `front-rows-v1` (bf16 `06651e93`),
-`pointer-v1` (bf16 `9199424d`), and `main` (bf16 `6ab47a4e`) remain immutable.
+repository does not change what a bibr version runs. The current 4B builds are
+on each repository's `front-rows-v1` branch (`06651e93`) and the current 2B
+builds are on `tranche3-v2` (`8ab4c42b`); `pointer-v1` (bf16 `9199424d`) and
+`main` (bf16 `6ab47a4e`) remain immutable.
 
 | 4B build | Revision bibr uses | How bibr gets it |
 |---|---|---|
-| bf16 | [`162de02a`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/162de02a6e5c3eaefc2812e5fe6d1b6e60343706) | vLLM downloads it (`--revision`) |
-| W4A16 | [`e4e1f835`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-W4A16/tree/e4e1f835b7fb2a3f260d1b6e13d5207540635a79) | vLLM downloads it (`--revision`) |
-| GGUF Q8_0, Q4_K_M | [`e8b8b8c8`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-GGUF/tree/e8b8b8c8921383967b5b9dacad0a76a81abd362f) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
-| MLX 8-bit | [`4c549dcc`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-mlx-8bit/tree/4c549dcc520a4051a6ce35087741223a5d6a1860) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
+| bf16 | [`06651e93`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/06651e932b939cbe57b8a84c74b42249d6cc6469) | vLLM downloads it (`--revision`) |
+| W4A16 | [`9c4d7ba2`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-W4A16/tree/9c4d7ba23cda4f3c98f226ee70778d5fc413315a) | vLLM downloads it (`--revision`) |
+| GGUF Q8_0, Q4_K_M | [`7c51c0de`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-GGUF/tree/7c51c0dea14a64a17ed0731cd673aca39e0b8d5b) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
+| MLX 8-bit | [`f4836df6`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-mlx-8bit/tree/f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
 | FP8-Dynamic | [`df315f29`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-FP8-Dynamic/tree/df315f29f04464cf3ce0a8331c285e30a1ad6e85) | not in bibr's registry; see [local model runtime](model-runtime.md#pinned-model-revisions) |
 
 | 2B build | Revision bibr uses | How bibr gets it |

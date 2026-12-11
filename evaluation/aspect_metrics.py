@@ -591,6 +591,15 @@ def _extract_author_affil_pairs(
     return pairs
 
 
+def _norm_ror(value: object) -> str:
+    raw = str(value or "").strip().lower().rstrip("/")
+    for prefix in ("https://ror.org/", "http://ror.org/"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix) :]
+            break
+    return raw.strip("/")
+
+
 def score_affiliations(
     pred_affiliations: Sequence[Mapping[str, Any]],
     gold_affiliations: Sequence[Mapping[str, Any]],
@@ -626,13 +635,13 @@ def score_affiliations(
     )
     bleed_rate = round(bleed_hits / len(raw_p), 4) if raw_p else 0.0
 
-    # Country & ROR set F1
+    # Country & ROR set F1 (Schema 12 exports ``ror``; retain ``ror_id`` fallback for legacy gold)
     p_countries = {_norm_affil(str(a.get("country") or "")) for a in pred_affiliations} - {""}
     g_countries = {_norm_affil(str(a.get("country") or "")) for a in gold_affiliations} - {""}
     _, _, country_f1 = _set_prf(p_countries, g_countries)
 
-    p_rors = {str(a.get("ror_id") or "").strip().lower() for a in pred_affiliations} - {""}
-    g_rors = {str(a.get("ror_id") or "").strip().lower() for a in gold_affiliations} - {""}
+    p_rors = {_norm_ror(a.get("ror") or a.get("ror_id")) for a in pred_affiliations} - {""}
+    g_rors = {_norm_ror(a.get("ror") or a.get("ror_id")) for a in gold_affiliations} - {""}
     _, _, ror_f1 = _set_prf(p_rors, g_rors)
 
     # Author-affiliation linkage F1 over (normalized_family, normalized_affiliation) pairs

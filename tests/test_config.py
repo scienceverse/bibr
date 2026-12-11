@@ -1422,9 +1422,9 @@ def test_front_tagger_names_the_published_repo_and_stays_off_for_full_runs(monke
     from bibr.run_mode import lite_settings
 
     s = GlobalSettings()
-    assert s.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger-v2"
+    assert s.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger"
     assert s.ml.front_tagger_mode == "off"
     lite = lite_settings(s)
     assert lite.ml.front_tagger_mode == "only"
-    assert lite.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger-v2"
+    assert lite.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger"
     assert s.ml.front_tagger_mode == "off"
