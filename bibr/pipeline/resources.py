@@ -618,6 +618,8 @@ class ResourceManager:
 
             if local_runtime_unavailable_reason(primary.backend) is not None:
                 return
+            if primary.backend == "paddle-mlx-vlm" and importlib.util.find_spec("mlx_vlm") is None:
+                return
         if self._llm_server_blocks_ocr(primary.backend):
             # await_ocr stops the LLM server first; a preload would start beside it.
             return

@@ -25,7 +25,7 @@ def _session_providers(available: list[str], device: str | None) -> list:
     mock_ort.InferenceSession.return_value.get_providers.return_value = ["CPUExecutionProvider"]
     with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
         onnx_providers.create_session("model.onnx", device=device, model_name="layout")
-    return mock_ort.InferenceSession.call_args.kwargs["providers"]
+    return mock_ort.InferenceSession.call_args_list[0].kwargs["providers"]
 
 
 def test_cpu_device_keeps_coreml_out_of_the_session():
@@ -41,7 +41,8 @@ def test_only_an_mps_request_puts_coreml_in_the_session(device):
     available = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
 
     assert _session_providers(available, device) == ["CPUExecutionProvider"]
-    assert _session_providers(available, "mps") == available
+    mps_providers = _session_providers(available, "mps")
+    assert [p[0] if isinstance(p, tuple) else p for p in mps_providers] == available
 
 
 def test_cuda_index_selects_the_cuda_provider_device():
