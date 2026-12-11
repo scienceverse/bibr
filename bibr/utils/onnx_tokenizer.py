@@ -9,6 +9,7 @@ without importing transformers (or torch).
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import threading
 from collections import OrderedDict
@@ -17,8 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import orjson
 
+from bibr.utils.json_fast import dumps_bytes, loads_bytes
 from bibr.utils.text import strip_lone_surrogates
 
 # Bounded process-wide cache of parsed ``tokenizers.Tokenizer`` objects keyed by
@@ -485,7 +486,7 @@ def _extract_bos_eos(post_processor: Any) -> tuple[int | None, int | None] | Non
 def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict[str, Any] | None]:
     """Build a canonical cache key (and optional base JSON dict) from ``tokenizer.json`` bytes."""
     try:
-        data = orjson.loads(raw_bytes)
+        data = loads_bytes(raw_bytes)
     except Exception:  # noqa: BLE001 — fall back to raw byte digest for non-JSON files
         digest = hashlib.blake2b(raw_bytes, digest_size=16).hexdigest()
         return _TokenizerSpec(cache_key=f"raw:{len(raw_bytes)}:{digest}"), None
@@ -552,7 +553,10 @@ def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict
     if hash_model is not model:
         hash_obj["model"] = hash_model
     digest = hashlib.blake2b(
-        orjson.dumps(hash_obj, option=orjson.OPT_SORT_KEYS), digest_size=16
+        json.dumps(hash_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        ),
+        digest_size=16,
     ).hexdigest()
 
     spec = _TokenizerSpec(
@@ -595,7 +599,7 @@ def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _Tokenizer
     if base_data is not None:
         # Serialize canonical base (without overlay tokens) so every model with
         # the same base vocab shares this single Rust Tokenizer instance.
-        parsed = Tokenizer.from_str(orjson.dumps(base_data).decode("utf-8"))
+        parsed = Tokenizer.from_str(dumps_bytes(base_data).decode("utf-8"))
     else:
         parsed = Tokenizer.from_file(str(resolved))
     entry = (parsed, threading.Lock())
