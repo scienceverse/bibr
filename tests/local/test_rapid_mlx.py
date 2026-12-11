@@ -1268,7 +1268,7 @@ def test_spawn_and_wait_shuts_down_on_task_cancellation(monkeypatch):
 _PINNED_MLX = "scienceverse/bibr-extract-qwen35-4b-mlx-8bit"
 _PINNED_MLX_SNAPSHOT = (
     "models--scienceverse--bibr-extract-qwen35-4b-mlx-8bit/snapshots/"
-    "4c549dcc520a4051a6ce35087741223a5d6a1860"
+    "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
 )
 
 

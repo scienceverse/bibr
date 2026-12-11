@@ -9,10 +9,12 @@ import os
 import secrets
 import signal
 import socket
+import sys
 import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -78,14 +80,24 @@ def env_with_api_key(variable: str, api_key: str) -> dict[str, str]:
 
 
 def vllm_server_env(api_key: str) -> dict[str, str]:
-    """Environment for a managed vLLM server: its key, and vLLM's usage stats off.
+    """Environment for a managed vLLM server: its key, venv bin on PATH, and usage stats off.
 
     vLLM reports anonymous usage statistics to its maintainers unless
     ``VLLM_NO_USAGE_STATS`` is set. bibr turns that off for the servers it
     starts; a value already in the environment wins.
+
+    Prepending ``sys.executable``'s bin directory to ``PATH`` ensures helpers
+    installed beside vLLM (such as ``ninja`` for FlashInfer JIT compilation)
+    are found even when ``bibr`` is invoked via ``/path/to/.venv/bin/bibr``
+    without activating the virtual environment.
     """
     env = env_with_api_key("VLLM_API_KEY", api_key)
     env.setdefault("VLLM_NO_USAGE_STATS", "1")
+    bin_dir = str(Path(sys.executable).parent)
+    current_path = env.get("PATH", "")
+    parts = current_path.split(os.pathsep) if current_path else []
+    if bin_dir and bin_dir not in parts:
+        env["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
     return env
 
 

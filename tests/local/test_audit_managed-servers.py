@@ -1152,3 +1152,18 @@ def test_managed_vllm_servers_keep_a_usage_stats_choice_from_the_environment(mon
     env = vllm_server_env("k" * 32)
     assert env["VLLM_NO_USAGE_STATS"] == "0"
     assert env["VLLM_API_KEY"] == "k" * 32
+
+
+def test_managed_vllm_server_env_prepends_venv_bin_to_path(monkeypatch):
+    import os
+    import sys
+    from pathlib import Path
+
+    from bibr.local.http_runtime import vllm_server_env
+
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    env = vllm_server_env("k" * 32)
+    parts = env["PATH"].split(os.pathsep)
+    assert parts[0] == str(Path(sys.executable).parent)
+    assert "/usr/bin" in parts

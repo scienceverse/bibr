@@ -2228,13 +2228,13 @@ class MlOptions(_BibrSettings):
         "'off' always asks the LLM.",
     )
     front_tagger_model_id: str | None = Field(
-        "scienceverse/bibr-front-tagger-v2",
+        "scienceverse/bibr-front-tagger",
         description="HF Hub repo id or local directory of the front-matter tagger's ONNX bundle "
         "(an onnx/ directory with bibr_onnx.json). Only read when ML_FRONT_TAGGER_MODE is "
         "'primary' or 'only'; null leaves the tagger off.",
     )
     front_tagger_revision: str | None = Field(
-        "1c9ef559525d826a849c804ce5fd9c48afc89a2c",
+        "13a0f5c386ea9325e9197d789a93c2c39fdf336a",
         description="Pinned revision of the front-matter tagger bundle on the Hub.",
     )
     # Statement tagger (bibr/statement_tagger/): a small encoder that types the

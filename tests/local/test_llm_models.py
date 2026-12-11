@@ -127,15 +127,13 @@ def test_budget_floors_and_tiers():
     }
 
 
-#: The 4B and 2B Tranche 3 v2.2 builds on each repository's ``tranche3-v2``
-#: branch (2026-12-11). ``front-rows-v1``, ``pointer-v1`` and ``main`` remain
-#: immutable.
-_TRANCHE3_V2_4B_REVISIONS = {
-    "scienceverse/bibr-extract-qwen35-4b": "162de02a6e5c3eaefc2812e5fe6d1b6e60343706",
-    "scienceverse/bibr-extract-qwen35-4b-W4A16": "e4e1f835b7fb2a3f260d1b6e13d5207540635a79",
-    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0": "e8b8b8c8921383967b5b9dacad0a76a81abd362f",
-    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q4_K_M": "e8b8b8c8921383967b5b9dacad0a76a81abd362f",
-    "scienceverse/bibr-extract-qwen35-4b-mlx-8bit": "4c549dcc520a4051a6ce35087741223a5d6a1860",
+#: The 4B ``front-rows-v1`` builds and 2B ``tranche3-v2`` builds.
+_FRONT_ROWS_V1_4B_REVISIONS = {
+    "scienceverse/bibr-extract-qwen35-4b": "06651e932b939cbe57b8a84c74b42249d6cc6469",
+    "scienceverse/bibr-extract-qwen35-4b-W4A16": "9c4d7ba23cda4f3c98f226ee70778d5fc413315a",
+    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0": "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
+    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q4_K_M": "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
+    "scienceverse/bibr-extract-qwen35-4b-mlx-8bit": "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa",
 }
 _TRANCHE3_V2_2B_REVISIONS = {
     "scienceverse/bibr-extract-qwen35-2b": "8ab4c42bea24aedfa38692ea76f2ed9369539476",
@@ -145,12 +143,12 @@ _TRANCHE3_V2_2B_REVISIONS = {
 }
 
 
-def test_every_4b_and_2b_build_is_pinned_to_its_tranche3_v2_commit():
+def test_every_4b_and_2b_build_is_pinned_to_its_verified_commit():
     from bibr.local.llm_models import variant_revision
 
     assert {
         v.hf_id: variant_revision(v) for v in get_model("bibr-extract-4b").variants
-    } == _TRANCHE3_V2_4B_REVISIONS
+    } == _FRONT_ROWS_V1_4B_REVISIONS
     assert {
         v.hf_id: variant_revision(v) for v in get_model("bibr-extract-2b").variants
     } == _TRANCHE3_V2_2B_REVISIONS
@@ -242,7 +240,7 @@ def test_w4a16_build_is_listed_at_its_published_revision():
     assert (variant.platform, variant.quant, variant.runtime) == ("cuda", "w4a16", "vllm")
     assert variant.approx_download_gb == 3.8
     args = registry_server_args(variant.hf_id)
-    assert args[:2] == ("--revision", "e4e1f835b7fb2a3f260d1b6e13d5207540635a79")
+    assert args[:2] == ("--revision", "9c4d7ba23cda4f3c98f226ee70778d5fc413315a")
     assert args[-2:] == ("--max-num-seqs", "64")
 
 

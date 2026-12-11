@@ -523,7 +523,7 @@ These bundles are published, so a core install needs no configuration (the front
 | Geometry line tagger | `scienceverse/bibr-ref-line-tagger-v2` | `e22fe891` |
 | Text reference segmenter | `scienceverse/bibr-ref-text-segmenter-v2` | `529dd7e4` |
 | Statement tagger | `scienceverse/bibr-statement-tagger-v2` | `2c6cf05a` |
-| Front-matter tagger | `scienceverse/bibr-front-tagger-v2` | `1c9ef559` |
+| Front-matter tagger | `scienceverse/bibr-front-tagger` | `13a0f5c3` |
 
 `--device cpu` runs these models on the CPU. Loading rules, earlier model
 versions, GPU and Mac execution, CPU threads and memory, and how to try a

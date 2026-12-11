@@ -133,6 +133,13 @@ def test_llm_engine_is_named_only_when_the_run_could_call_one(config, has_llm):
     assert (llm is not None) is has_llm
 
 
+def test_llm_engine_records_resolved_local_backend_over_cloud_default():
+    _ocr, llm = _build_engines(_ctx([], config=RunConfig(mode="full", llm_backend="vllm")))
+
+    assert llm is not None
+    assert llm["backend"] == "vllm"
+
+
 def test_ocr_engine_uses_concrete_runtime_identity_from_scratch():
     from bibr.ocr.profiles import OcrRuntimeIdentity
 
