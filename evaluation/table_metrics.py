@@ -358,10 +358,10 @@ def _node_rename_cost(a: TableNode, b: TableNode, *, structure_only: bool) -> fl
     if a.tag in ("td", "th"):
         if a.rowspan != b.rowspan or a.colspan != b.colspan:
             return 1.0
-        if structure_only:
+        if structure_only or a.text == b.text:
             return 0.0
-        if not a.text and not b.text:
-            return 0.0
+        if not a.text or not b.text:
+            return 1.0
         return 1.0 - Levenshtein.normalized_similarity(a.text, b.text)
     return 0.0
 
@@ -409,40 +409,50 @@ def teds_score(
     treedist = [[0.0] * n2 for _ in range(n1)]
 
     for x in kr1:
+        lx = l1[x]
+        m = x - lx + 1
+        nx = nodes1[x]
         for y in kr2:
-            lx = l1[x]
             ly = l2[y]
-            m = x - lx + 1
             n = y - ly + 1
+            if m == 1 and n == 1:
+                treedist[x][y] = _node_rename_cost(nx, nodes2[y], structure_only=structure_only)
+                continue
             fd = [[0.0] * (n + 1) for _ in range(m + 1)]
             for i in range(1, m + 1):
-                fd[i][0] = fd[i - 1][0] + 1.0
+                fd[i][0] = float(i)
             for j in range(1, n + 1):
-                fd[0][j] = fd[0][j - 1] + 1.0
-
+                fd[0][j] = float(j)
             for i in range(1, m + 1):
                 ni = lx + i - 1
                 li = l1[ni]
+                node_i = nodes1[ni]
+                fd_i = fd[i]
+                fd_im1 = fd[i - 1]
+                td_ni = treedist[ni]
                 for j in range(1, n + 1):
                     nj = ly + j - 1
                     lj = l2[nj]
                     if li == lx and lj == ly:
                         cost = _node_rename_cost(
-                            nodes1[ni], nodes2[nj], structure_only=structure_only
+                            node_i, nodes2[nj], structure_only=structure_only
                         )
-                        val = min(
-                            fd[i - 1][j] + 1.0,
-                            fd[i][j - 1] + 1.0,
-                            fd[i - 1][j - 1] + cost,
-                        )
-                        fd[i][j] = val
-                        treedist[ni][nj] = val
+                        v1 = fd_im1[j] + 1.0
+                        v2 = fd_i[j - 1] + 1.0
+                        v3 = fd_im1[j - 1] + cost
+                        val = v1 if v1 < v2 else v2
+                        if v3 < val:
+                            val = v3
+                        fd_i[j] = val
+                        td_ni[nj] = val
                     else:
-                        fd[i][j] = min(
-                            fd[i - 1][j] + 1.0,
-                            fd[i][j - 1] + 1.0,
-                            fd[li - lx][lj - ly] + treedist[ni][nj],
-                        )
+                        v1 = fd_im1[j] + 1.0
+                        v2 = fd_i[j - 1] + 1.0
+                        v3 = fd[li - lx][lj - ly] + td_ni[nj]
+                        val = v1 if v1 < v2 else v2
+                        if v3 < val:
+                            val = v3
+                        fd_i[j] = val
 
     dist = treedist[n1 - 1][n2 - 1]
     return max(0.0, min(1.0, 1.0 - dist / max(n1, n2)))
@@ -474,6 +484,9 @@ def _cell_rel_bbox_iou(a: GridCell, ra: int, ca: int, b: GridCell, rb: int, cb: 
     return inter / union if union > 0 else 0.0
 
 
+_MAX_GRITS_OPS = 500_000
+
+
 def _row_lcs_score(
     row_a: tuple[GridCell, ...],
     ra: int,
@@ -490,18 +503,24 @@ def _row_lcs_score(
     for ca in range(1, ca_n + 1):
         curr = [0.0] * (cb_n + 1)
         cell_a = row_a[ca - 1]
+        a_txt = cell_a.text
         for cb in range(1, cb_n + 1):
             cell_b = row_b[cb - 1]
             if mode == "topology":
                 sim = _cell_rel_bbox_iou(cell_a, ra, ca - 1, cell_b, rb, cb - 1)
             else:
-                if not cell_a.text and not cell_b.text:
+                b_txt = cell_b.text
+                if a_txt == b_txt:
                     sim = 1.0
-                elif not cell_a.text or not cell_b.text:
+                elif not a_txt or not b_txt:
                     sim = 0.0
                 else:
-                    sim = Levenshtein.normalized_similarity(cell_a.text, cell_b.text)
-            curr[cb] = max(prev[cb], curr[cb - 1], prev[cb - 1] + sim)
+                    sim = Levenshtein.normalized_similarity(a_txt, b_txt)
+            v1 = prev[cb]
+            v2 = curr[cb - 1]
+            v3 = prev[cb - 1] + sim
+            val = v1 if v1 > v2 else v2
+            curr[cb] = v3 if v3 > val else val
         prev = curr
     return prev[cb_n]
 
@@ -510,6 +529,8 @@ def grits_score(pred: ParsedTable, gold: ParsedTable, *, mode: str = "topology")
     """Factored 2D-LCS Grid Table Similarity (Smock et al., 2022) in [0, 1].
 
     ``mode="topology"`` computes GriTS-Top; ``mode="content"`` computes GriTS-Con.
+    Uses exact factored 2D-LCS up to ``_MAX_GRITS_OPS`` cell-pair comparisons and
+    falls back to banded row alignment for giant multi-page tables.
     """
     r1, c1 = pred.n_rows, pred.n_cols
     r2, c2 = gold.n_rows, gold.n_cols
@@ -518,12 +539,30 @@ def grits_score(pred: ParsedTable, gold: ParsedTable, *, mode: str = "topology")
     if r1 == 0 or r2 == 0 or c1 == 0 or c2 == 0:
         return 0.0
 
+    use_band = (r1 * r2 * c1 * c2) > _MAX_GRITS_OPS
+    band = max(16, abs(r1 - r2) + 16) if use_band else max(r1, r2)
+
     prev = [0.0] * (r2 + 1)
     for i in range(1, r1 + 1):
         curr = [0.0] * (r2 + 1)
-        for j in range(1, r2 + 1):
-            row_sim = _row_lcs_score(pred.grid[i - 1], i - 1, gold.grid[j - 1], j - 1, mode=mode)
-            curr[j] = max(prev[j], curr[j - 1], prev[j - 1] + row_sim)
+        if use_band:
+            j_lo = max(1, i - band)
+            j_hi = min(r2, i + band)
+            for j in range(1, j_lo):
+                curr[j] = prev[j]
+        else:
+            j_lo, j_hi = 1, r2
+        row_a = pred.grid[i - 1]
+        for j in range(j_lo, j_hi + 1):
+            row_sim = _row_lcs_score(row_a, i - 1, gold.grid[j - 1], j - 1, mode=mode)
+            v1 = prev[j]
+            v2 = curr[j - 1]
+            v3 = prev[j - 1] + row_sim
+            val = v1 if v1 > v2 else v2
+            curr[j] = v3 if v3 > val else val
+        if use_band:
+            for j in range(j_hi + 1, r2 + 1):
+                curr[j] = curr[j - 1] if curr[j - 1] > prev[j] else prev[j]
         prev = curr
 
     matched_sim = prev[r2]
@@ -717,7 +756,12 @@ def evaluate_table_exports(
         if ids is not None and pid not in ids:
             continue
         gold_doc = json.loads(gold_path.read_text(encoding="utf-8"))
-        gold_tables = gold_doc.get("table") or []
+        raw_gold = gold_doc.get("table") if "table" in gold_doc else (gold_doc.get("tables") or [])
+        gold_tables = [
+            t
+            for t in (raw_gold or [])
+            if not (isinstance(t, Mapping) and t.get("exclusion") is not None)
+        ]
         pred_path = pred_dir / gold_path.name
         if not pred_path.is_file():
             missing_pred.append(pid)

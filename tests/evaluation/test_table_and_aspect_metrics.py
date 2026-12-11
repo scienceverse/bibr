@@ -264,3 +264,25 @@ class TestAspectMetrics:
         assert res["xref_table_f1"] == 1.0
         assert res["xref_figure_f1"] == 1.0
         assert res["xref_target_acc"] == 1.0
+
+    def test_evaluate_table_exports_supports_table_cells_v1_schema(self, tmp_path):
+        gold_dir = tmp_path / "gold"
+        pred_dir = tmp_path / "pred"
+        gold_dir.mkdir()
+        pred_dir.mkdir()
+        html = "<table><thead><tr><th>Var</th><th>M</th></tr></thead><tbody><tr><td>Age</td><td>24.5</td></tr></tbody></table>"
+        gold_doc = {
+            "schema": "table-cells/1",
+            "tables": [
+                {"gold_id": "T1", "caption": "Demographics", "html": html, "header_rows": 1, "exclusion": None},
+                {"gold_id": "T2", "caption": "Nested", "html": None, "exclusion": "nested_table"},
+            ],
+        }
+        pred_doc = {"table": [{"table_id": 1, "caption": "Demographics", "html": html}]}
+        (gold_dir / "p1.json").write_text(json.dumps(gold_doc), encoding="utf-8")
+        (pred_dir / "p1.json").write_text(json.dumps(pred_doc), encoding="utf-8")
+        out = evaluate_table_exports(pred_dir, gold_dir)
+        assert out["simple_summary"]["gold_tables"] == 1
+        assert out["simple_summary"]["matched_tables"] == 1
+        assert out["metrics"]["teds"]["mean"] == pytest.approx(1.0)
+        assert out["metrics"]["grits_con"]["mean"] == pytest.approx(1.0)
