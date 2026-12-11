@@ -297,12 +297,12 @@ class BaseLayoutDetector:
         """Take ownership of the loaded, eval-mode model."""
         raise NotImplementedError
 
-    def _detect_images(self, images: list) -> list[list[dict]]:
+    def _detect_images(self, images: list, *, pixel_values=None) -> list[list[dict]]:
         """Run detection on a batch of PIL images (orig sizes from image dims)."""
         orig_sizes = [(img.height, img.width) for img in images]  # (h, w) for post_process
         try:
             if getattr(self, "_runtime", "torch") == "onnx":
-                return self._detect_onnx(images, orig_sizes)
+                return self._detect_onnx(images, orig_sizes, pixel_values=pixel_values)
             return self._detect_pytorch(images, orig_sizes)
         except Exception as exc:
             on_gpu = self._runs_on_gpu()
@@ -366,10 +366,13 @@ class BaseLayoutDetector:
         *,
         on_cpu: bool = False,
         allow_inner_parallel: bool = True,
+        pixel_values=None,
     ) -> list[list[dict]]:
         """ONNX Runtime inference path: numpy pre/post-processing around one session run."""
         if on_cpu:
             results = self._model.run_on_cpu(pil_images)
+        elif pixel_values is not None and hasattr(self._model, "run_preprocessed"):
+            results = self._model.run_preprocessed(pixel_values, orig_sizes)
         elif not allow_inner_parallel:
             try:
                 results = self._model.run(pil_images, allow_inner_parallel=False)

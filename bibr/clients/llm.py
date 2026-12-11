@@ -3574,6 +3574,8 @@ class LLMClient:
         ambiguous_citations: list[tuple[int, str]],
         reference_summary: list[dict],
         file_hash: str = "unknown",
+        *,
+        boundary: str | None = None,
     ) -> list:
         """Resolve ambiguous inline citations against the reference list using LLM.
 
@@ -3612,7 +3614,11 @@ class LLMClient:
                 [ref_block, cite_block], self._settings, max_tokens=max_tokens
             )
             # One boundary fences both blocks, so neither may contain it.
-            boundary = fence_boundary("citation_resolution", ref_block, cite_block)
+            # When the caller fans out multiple Tier-3 batches for one paper,
+            # passing a shared boundary keeps the cached references prefix
+            # byte-identical across batches so prompt caching hits.
+            if boundary is None or boundary in ref_block or boundary in cite_block:
+                boundary = fence_boundary("citation_resolution", ref_block, cite_block)
             prompt = spec.build_user(boundary=boundary, ref_block=ref_block, cite_block=cite_block)
 
             result = await self._invoke_structured(

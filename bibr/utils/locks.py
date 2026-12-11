@@ -17,7 +17,9 @@ LOCAL_INFERENCE_LOCK = threading.RLock()
 # documented thread-safe and touches neither torch nor OpenMP, so such a
 # session runs without it. Every other provider (CUDA, CoreML, DirectML, ...)
 # and every torch model keeps the lock.
-_CONCURRENT_SAFE_ORT_PROVIDERS = frozenset({"CPUExecutionProvider"})
+_CONCURRENT_SAFE_ORT_PROVIDERS = frozenset(
+    {"CPUExecutionProvider", "OpenVINOExecutionProvider", "MLXExecutionProvider"}
+)
 
 
 def inference_lock_for(session) -> contextlib.AbstractContextManager:

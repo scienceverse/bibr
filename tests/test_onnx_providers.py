@@ -57,6 +57,7 @@ def test_cuda_provider_chain():
     cuda_opts = providers[0][1]
     assert cuda_opts["arena_extend_strategy"] == "kSameAsRequested"
     assert cuda_opts["do_copy_in_default_stream"] is True
+    assert cuda_opts["cudnn_conv_algo_search"] == "HEURISTIC"
     assert providers[1] == "CPUExecutionProvider"
 
 
@@ -91,7 +92,13 @@ def test_coreml_included_only_when_asked_for():
         asked_for = get_ort_providers(enable_cuda=False, enable_coreml=True)
 
     assert default == ["CPUExecutionProvider"]
-    assert asked_for == ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    assert len(asked_for) == 2
+    assert isinstance(asked_for[0], tuple)
+    assert asked_for[0][0] == "CoreMLExecutionProvider"
+    assert asked_for[0][1]["ModelFormat"] == "MLProgram"
+    assert asked_for[0][1]["MLComputeUnits"] == "ALL"
+    assert "ModelCacheDirectory" in asked_for[0][1]
+    assert asked_for[1] == "CPUExecutionProvider"
 
 
 def test_cuda_provider_available_true():

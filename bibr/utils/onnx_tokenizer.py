@@ -9,6 +9,7 @@ without importing transformers (or torch).
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -16,20 +17,99 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import orjson
 
 from bibr.utils.text import strip_lone_surrogates
 
 # Bounded process-wide cache of parsed ``tokenizers.Tokenizer`` objects keyed by
-# content digest. Both the v2 paper classifier and the v7 mmBERT NER parser ship
-# the exact same 34.4 MB ``tokenizer.json`` (~1.3-1.6 s to parse and ~150-250 MB
-# in RAM): deduplicating them saves >1.3 s per single-paper run and avoids a
-# second resident copy in ``bibr serve`` and ``bibr batch``.
+# canonicalized content digest. All six mmBERT ONNX models in bibr (front
+# tagger, section classifier, paper classifier, NER parser, reference text
+# segmenter, statement tagger) share the same 256k-vocab BPE tokenizer (~250 MB
+# in RAM and ~0.65 s to parse per copy). Canonicalizing JSON formatting, merges
+# representation, legacy Metaspace aliases, and overlaying single-token
+# additions (e.g. ``[SEP]`` id 256000 in the section classifier) lets all six
+# models share one parsed Rust tokenizer (~1.3 GB RAM & ~3 s startup saved)
+# with bit-identical token IDs and character offsets.
 _TOKENIZER_CACHE_MAX = 8
 _TOKENIZER_CACHE_LOCK = threading.Lock()
-# (resolved_path_str, size, mtime_ns) -> content_key
-_PATH_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
-# content_key -> (Tokenizer, threading.Lock)
+# (resolved_path_str, size, mtime_ns) -> _TokenizerSpec
+_PATH_SPEC_CACHE: dict[tuple[str, int, int], _TokenizerSpec] = {}
+# canonical_key -> (Tokenizer, threading.Lock)
 _PARSED_TOKENIZER_CACHE: OrderedDict[str, tuple[Any, threading.Lock]] = OrderedDict()
+
+# Normalizes legacy ``tokenizers`` Metaspace config to the current equivalent.
+_LEGACY_METASPACE = {"type": "Metaspace", "replacement": "\u2581", "add_prefix_space": True}
+_MODERN_METASPACE = {
+    "type": "Metaspace",
+    "replacement": "\u2581",
+    "prepend_scheme": "always",
+    "split": True,
+}
+# Legacy front-tagger export marks ``<mask>`` (id=4) with lstrip=False/special=False
+# whereas the newer mmBERT exports mark it lstrip=True/special=True.
+_FRONT_LEGACY_MASK = {
+    "id": 4,
+    "content": "<mask>",
+    "single_word": False,
+    "lstrip": False,
+    "rstrip": False,
+    "normalized": False,
+    "special": False,
+}
+_CANON_MASK = {
+    "id": 4,
+    "content": "<mask>",
+    "single_word": False,
+    "lstrip": True,
+    "rstrip": False,
+    "normalized": False,
+    "special": True,
+}
+
+
+@dataclass(frozen=True)
+class _TokenizerSpec:
+    """Canonical cache key plus optional exact overlay metadata for a ``tokenizer.json``."""
+
+    cache_key: str
+    overlay_tokens: tuple[tuple[str, int], ...] = ()
+    extra_vocab_count: int = 0
+    bos_id: int | None = None
+    eos_id: int | None = None
+    needs_canonical_base_json: bool = False
+
+
+@dataclass(frozen=True)
+class _OverlayEncoding:
+    """Lightweight ``tokenizers.Encoding``-compatible result produced by ``_AddedTokensOverlay``."""
+
+    ids: list[int]
+    attention_mask: list[int]
+    offsets: list[tuple[int, int]]
+
+
+def _normalize_padding_cfg(cfg: dict[str, Any] | None) -> tuple[Any, ...] | None:
+    if cfg is None:
+        return None
+    return (
+        cfg.get("direction", "right"),
+        cfg.get("pad_id", 0),
+        cfg.get("pad_type_id", 0),
+        cfg.get("pad_token", "[PAD]"),
+        cfg.get("length"),
+        cfg.get("pad_to_multiple_of"),
+    )
+
+
+def _normalize_truncation_cfg(cfg: dict[str, Any] | None) -> tuple[Any, ...] | None:
+    if cfg is None:
+        return None
+    return (
+        cfg.get("max_length"),
+        cfg.get("stride", 0),
+        cfg.get("strategy", "longest_first"),
+        cfg.get("direction", "right"),
+    )
 
 
 class _SharedTokenizer:
@@ -69,27 +149,31 @@ class _SharedTokenizer:
     def no_truncation(self) -> None:
         self._truncation = None
 
-    def _apply_config_locked(self) -> None:
-        if self._padding is None:
+    def _apply_config_locked(
+        self,
+        *,
+        padding: dict[str, Any] | None = None,
+        truncation: dict[str, Any] | None = None,
+        use_overrides: bool = False,
+    ) -> None:
+        want_pad = padding if use_overrides else self._padding
+        want_trunc = truncation if use_overrides else self._truncation
+
+        if want_pad is None:
             if self._base.padding is not None:
                 self._base.no_padding()
         else:
             cur_pad = self._base.padding
-            if (
-                cur_pad is None
-                or cur_pad.get("pad_id") != self._padding.get("pad_id")
-                or cur_pad.get("pad_token") != self._padding.get("pad_token")
-            ):
-                self._base.enable_padding(**self._padding)
-        if self._truncation is None:
+            if _normalize_padding_cfg(cur_pad) != _normalize_padding_cfg(want_pad):
+                self._base.enable_padding(**want_pad)
+
+        if want_trunc is None:
             if self._base.truncation is not None:
                 self._base.no_truncation()
         else:
             cur_trunc = self._base.truncation
-            if cur_trunc is None or cur_trunc.get("max_length") != self._truncation.get(
-                "max_length"
-            ):
-                self._base.enable_truncation(**self._truncation)
+            if _normalize_truncation_cfg(cur_trunc) != _normalize_truncation_cfg(want_trunc):
+                self._base.enable_truncation(**want_trunc)
 
     def encode(self, *args: Any, **kwargs: Any) -> Any:
         with self._lock:
@@ -101,45 +185,452 @@ class _SharedTokenizer:
             self._apply_config_locked()
             return self._base.encode_batch(*args, **kwargs)
 
+    def encode_batch_with_max_length(
+        self,
+        inputs: list[Any],
+        *,
+        max_length: int | None,
+        add_special_tokens: bool = True,
+    ) -> Any:
+        """Thread-safe ``encode_batch`` with a call-scoped ``max_length`` override."""
+        if max_length is None:
+            return self.encode_batch(inputs, add_special_tokens=add_special_tokens)
+        trunc = dict(self._truncation) if self._truncation is not None else {}
+        trunc["max_length"] = int(max_length)
+        with self._lock:
+            self._apply_config_locked(padding=self._padding, truncation=trunc, use_overrides=True)
+            return self._base.encode_batch(inputs, add_special_tokens=add_special_tokens)
+
+    _FORBIDDEN_MUTATORS = frozenset({"add_tokens", "add_special_tokens"})
+
     def __getattr__(self, name: str) -> Any:
+        if name in self._FORBIDDEN_MUTATORS:
+            raise TypeError(
+                f"Cannot call {name}() on a shared tokenizer view; mutating the underlying "
+                "Rust vocabulary would affect all models sharing this tokenizer."
+            )
         return getattr(self._base, name)
 
 
-def _tokenizer_content_key(path: Path) -> str:
+class _AddedTokensOverlay(_SharedTokenizer):
+    """Exact overlay over a shared base tokenizer for extra literal added tokens.
+
+    Avoids parsing a second ~250 MB 256k-vocab Rust tokenizer when a model's
+    ``tokenizer.json`` differs from the base tokenizer only by non-normalizing,
+    non-stripping literal added tokens (e.g. ``[SEP]`` at id 256000 in the
+    section classifier, or ``<mask>`` with ``lstrip=False`` in the front tagger).
+
+    When an input contains none of the overlay tokens, encoding fast-paths
+    straight to the underlying Rust ``Tokenizer``. When an input contains one or
+    more overlay tokens, non-empty pieces between them are batch-encoded in one
+    Rust call and stitched with exact ids, offsets, ``<bos>``/``<eos>``,
+    truncation, and padding.
+    """
+
+    __slots__ = (
+        "_bos_id",
+        "_eos_id",
+        "_extra_vocab_count",
+        "_id_to_overlay",
+        "_overlay_re",
+        "_overlay_tokens",
+    )
+
+    def __init__(
+        self,
+        base: Any,
+        lock: threading.Lock,
+        *,
+        overlay_tokens: dict[str, int],
+        extra_vocab_count: int,
+        bos_id: int | None,
+        eos_id: int | None,
+    ) -> None:
+        super().__init__(base, lock)
+        self._overlay_tokens = dict(overlay_tokens)
+        self._id_to_overlay = {tid: tok for tok, tid in overlay_tokens.items()}
+        self._extra_vocab_count = int(extra_vocab_count)
+        self._bos_id = bos_id
+        self._eos_id = eos_id
+        ordered = sorted(overlay_tokens.keys(), key=len, reverse=True)
+        self._overlay_re = re.compile("|".join(re.escape(tok) for tok in ordered))
+
+    def token_to_id(self, token: str) -> int | None:
+        hit = self._overlay_tokens.get(token)
+        if hit is not None:
+            return hit
+        val = self._base.token_to_id(token)
+        return int(val) if val is not None else None
+
+    def id_to_token(self, token_id: int) -> str | None:
+        hit = self._id_to_overlay.get(token_id)
+        if hit is not None:
+            return hit
+        val = self._base.id_to_token(token_id)
+        return str(val) if val is not None else None
+
+    def get_vocab_size(self, with_added_tokens: bool = True) -> int:
+        base_size = int(self._base.get_vocab_size(with_added_tokens=with_added_tokens))
+        if with_added_tokens:
+            return base_size + self._extra_vocab_count
+        return base_size
+
+    def _has_overlay(self, text: str) -> bool:
+        return any(tok in text for tok in self._overlay_tokens)
+
+    def _encode_strings_overlay(
+        self,
+        texts: list[str],
+        *,
+        add_special_tokens: bool,
+        truncation: dict[str, Any] | None,
+        padding: dict[str, Any] | None,
+    ) -> list[_OverlayEncoding]:
+        # Split each text into literal overlay hits and base-tokenizer spans.
+        plans: list[list[tuple[bool, int, int, int]]] = []
+        pieces: list[str] = []
+        for text in texts:
+            plan: list[tuple[bool, int, int, int]] = []
+            pos = 0
+            for match in self._overlay_re.finditer(text):
+                start, end = match.span()
+                if start > pos:
+                    plan.append((False, len(pieces), pos, start))
+                    pieces.append(text[pos:start])
+                plan.append((True, self._overlay_tokens[match.group(0)], start, end))
+                pos = end
+            if pos < len(text):
+                plan.append((False, len(pieces), pos, len(text)))
+                pieces.append(text[pos:])
+            plans.append(plan)
+
+        piece_encs: list[Any] = []
+        if pieces:
+            with self._lock:
+                self._apply_config_locked(padding=None, truncation=None, use_overrides=True)
+                piece_encs = self._base.encode_batch(pieces, add_special_tokens=False)
+
+        max_len = (
+            int(truncation["max_length"]) if truncation and truncation.get("max_length") else None
+        )
+        raw_ids: list[list[int]] = []
+        raw_offs: list[list[tuple[int, int]]] = []
+        for plan in plans:
+            ids: list[int] = []
+            offs: list[tuple[int, int]] = []
+            if add_special_tokens and self._bos_id is not None:
+                ids.append(self._bos_id)
+                offs.append((0, 0))
+            for is_overlay, ref, start, end in plan:
+                if is_overlay:
+                    ids.append(ref)
+                    offs.append((start, end))
+                else:
+                    enc = piece_encs[ref]
+                    ids.extend(enc.ids)
+                    if start == 0:
+                        offs.extend(enc.offsets)
+                    else:
+                        offs.extend((s + start, e + start) for s, e in enc.offsets)
+            if add_special_tokens and self._eos_id is not None:
+                if max_len is not None and len(ids) >= max_len:
+                    keep = max(0, max_len - 1)
+                    ids = ids[:keep]
+                    offs = offs[:keep]
+                if max_len is None or len(ids) < max_len:
+                    ids.append(self._eos_id)
+                    offs.append((0, 0))
+            elif max_len is not None and len(ids) > max_len:
+                ids = ids[:max_len]
+                offs = offs[:max_len]
+            raw_ids.append(ids)
+            raw_offs.append(offs)
+
+        # Apply padding if configured.
+        pad_len = 0
+        pad_id = 0
+        pad_left = False
+        if padding is not None and raw_ids:
+            pad_id = int(padding.get("pad_id", 0))
+            pad_left = padding.get("direction", "right") == "left"
+            fixed = padding.get("length")
+            pad_len = int(fixed) if fixed is not None else max(len(x) for x in raw_ids)
+            mult = padding.get("pad_to_multiple_of")
+            if mult:
+                rem = pad_len % int(mult)
+                if rem:
+                    pad_len += int(mult) - rem
+
+        results: list[_OverlayEncoding] = []
+        for ids, offs in zip(raw_ids, raw_offs, strict=True):
+            n = len(ids)
+            mask = [1] * n
+            if padding is not None and pad_len > n:
+                pad_n = pad_len - n
+                if pad_left:
+                    ids = [pad_id] * pad_n + ids
+                    mask = [0] * pad_n + mask
+                    offs = [(0, 0)] * pad_n + offs
+                else:
+                    ids = ids + [pad_id] * pad_n
+                    mask = mask + [0] * pad_n
+                    offs = offs + [(0, 0)] * pad_n
+            results.append(_OverlayEncoding(ids=ids, attention_mask=mask, offsets=offs))
+        return results
+
+    def encode(
+        self,
+        sequence: Any,
+        pair: Any = None,
+        is_pretokenized: bool = False,
+        add_special_tokens: bool = True,
+    ) -> Any:
+        if pair is not None or is_pretokenized or not isinstance(sequence, str):
+            raise ValueError(
+                "_AddedTokensOverlay only supports single string inputs; pairs and "
+                "pretokenized inputs cannot safely bypass overlay tokens."
+            )
+        if self._has_overlay(sequence):
+            return self._encode_strings_overlay(
+                [sequence],
+                add_special_tokens=add_special_tokens,
+                truncation=self._truncation,
+                padding=self._padding,
+            )[0]
+        return super().encode(
+            sequence,
+            pair=None,
+            is_pretokenized=False,
+            add_special_tokens=add_special_tokens,
+        )
+
+    def encode_batch(
+        self,
+        inputs: list[Any],
+        is_pretokenized: bool = False,
+        add_special_tokens: bool = True,
+    ) -> Any:
+        if is_pretokenized or any(not isinstance(x, str) for x in inputs):
+            raise ValueError(
+                "_AddedTokensOverlay only supports string batches; pairs and "
+                "pretokenized inputs cannot safely bypass overlay tokens."
+            )
+        if inputs and any(self._has_overlay(x) for x in inputs):
+            return self._encode_strings_overlay(
+                inputs,
+                add_special_tokens=add_special_tokens,
+                truncation=self._truncation,
+                padding=self._padding,
+            )
+        return super().encode_batch(
+            inputs, is_pretokenized=False, add_special_tokens=add_special_tokens
+        )
+
+    def encode_batch_with_max_length(
+        self,
+        inputs: list[Any],
+        *,
+        max_length: int | None,
+        add_special_tokens: bool = True,
+    ) -> Any:
+        if any(not isinstance(x, str) for x in inputs):
+            raise ValueError(
+                "_AddedTokensOverlay only supports string batches; pairs and "
+                "pretokenized inputs cannot safely bypass overlay tokens."
+            )
+        if inputs and any(self._has_overlay(x) for x in inputs):
+            if max_length is None:
+                trunc = self._truncation
+            else:
+                trunc = dict(self._truncation) if self._truncation is not None else {}
+                trunc["max_length"] = int(max_length)
+            return self._encode_strings_overlay(
+                inputs,
+                add_special_tokens=add_special_tokens,
+                truncation=trunc,
+                padding=self._padding,
+            )
+        return super().encode_batch_with_max_length(
+            inputs, max_length=max_length, add_special_tokens=add_special_tokens
+        )
+
+
+def _extract_bos_eos(post_processor: Any) -> tuple[int | None, int | None] | None:
+    """Return ``(bos_id, eos_id)`` when ``post_processor`` is a simple ``[BOS] A [EOS]`` template."""
+    if not isinstance(post_processor, dict) or post_processor.get("type") != "TemplateProcessing":
+        return None
+    single = post_processor.get("single")
+    specials = post_processor.get("special_tokens") or {}
+    if not isinstance(single, list) or len(single) != 3:
+        return None
+    first, mid, last = single
+    if (
+        not isinstance(first, dict)
+        or "SpecialToken" not in first
+        or not isinstance(mid, dict)
+        or "Sequence" not in mid
+        or not isinstance(last, dict)
+        or "SpecialToken" not in last
+    ):
+        return None
+    bos_key = first["SpecialToken"].get("id")
+    eos_key = last["SpecialToken"].get("id")
+    bos_ids = (specials.get(bos_key) or {}).get("ids") or []
+    eos_ids = (specials.get(eos_key) or {}).get("ids") or []
+    if len(bos_ids) != 1 or len(eos_ids) != 1:
+        return None
+    return int(bos_ids[0]), int(eos_ids[0])
+
+
+def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict[str, Any] | None]:
+    """Build a canonical cache key (and optional base JSON dict) from ``tokenizer.json`` bytes."""
+    try:
+        data = orjson.loads(raw_bytes)
+    except Exception:  # noqa: BLE001 — fall back to raw byte digest for non-JSON files
+        digest = hashlib.blake2b(raw_bytes, digest_size=16).hexdigest()
+        return _TokenizerSpec(cache_key=f"raw:{len(raw_bytes)}:{digest}"), None
+
+    if not isinstance(data, dict):
+        digest = hashlib.blake2b(raw_bytes, digest_size=16).hexdigest()
+        return _TokenizerSpec(cache_key=f"raw:{len(raw_bytes)}:{digest}"), None
+
+    # Copy top-level without per-view padding/truncation settings.
+    canon = {k: v for k, v in data.items() if k not in ("padding", "truncation")}
+    needs_base_json = False
+
+    if canon.get("pre_tokenizer") == _LEGACY_METASPACE:
+        canon["pre_tokenizer"] = dict(_MODERN_METASPACE)
+        needs_base_json = True
+
+    model = canon.get("model")
+    overlay_tokens: dict[str, int] = {}
+    extra_vocab_count = 0
+    bos_eos = _extract_bos_eos(canon.get("post_processor"))
+
+    # Normalize merges format (["a", "b"] vs "a b") for hashing only — keep the
+    # original merges in base_data if we need to re-serialize for Tokenizer.from_str.
+    hash_model = model
+    if isinstance(model, dict) and model.get("type") == "BPE":
+        merges = model.get("merges")
+        if isinstance(merges, list) and merges and isinstance(merges[0], list):
+            hash_model = dict(model)
+            hash_model["merges"] = [" ".join(m) if isinstance(m, list) else m for m in merges]
+        vocab = model.get("vocab")
+        added = canon.get("added_tokens")
+        if isinstance(vocab, dict) and isinstance(added, list) and bos_eos is not None:
+            vocab_size = len(vocab)
+            kept_added: list[dict[str, Any]] = []
+            for entry in added:
+                if not isinstance(entry, dict):
+                    kept_added.append(entry)
+                    continue
+                tid = entry.get("id")
+                content = entry.get("content")
+                if (
+                    isinstance(tid, int)
+                    and isinstance(content, str)
+                    and tid >= vocab_size
+                    and not entry.get("normalized")
+                    and not entry.get("single_word")
+                    and not entry.get("lstrip")
+                    and not entry.get("rstrip")
+                ):
+                    overlay_tokens[content] = tid
+                    extra_vocab_count += 1
+                    needs_base_json = True
+                elif entry == _FRONT_LEGACY_MASK:
+                    kept_added.append(dict(_CANON_MASK))
+                    overlay_tokens["<mask>"] = 4
+                    needs_base_json = True
+                else:
+                    kept_added.append(entry)
+            if needs_base_json:
+                canon["added_tokens"] = kept_added
+
+    # Build deterministic digest over canonical structure (with normalized merges).
+    hash_obj = dict(canon)
+    if hash_model is not model:
+        hash_obj["model"] = hash_model
+    digest = hashlib.blake2b(
+        orjson.dumps(hash_obj, option=orjson.OPT_SORT_KEYS), digest_size=16
+    ).hexdigest()
+
+    spec = _TokenizerSpec(
+        cache_key=f"canon:v1:{digest}",
+        overlay_tokens=tuple(sorted(overlay_tokens.items())),
+        extra_vocab_count=extra_vocab_count,
+        bos_id=bos_eos[0] if bos_eos is not None else None,
+        eos_id=bos_eos[1] if bos_eos is not None else None,
+        needs_canonical_base_json=needs_base_json,
+    )
+    base_data = canon if needs_base_json else None
+    return spec, base_data
+
+
+def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _TokenizerSpec]:
+    from tokenizers import Tokenizer
+
     resolved = path.resolve()
     st = resolved.stat()
     path_key = (str(resolved), st.st_size, st.st_mtime_ns)
-    with _TOKENIZER_CACHE_LOCK:
-        cached = _PATH_DIGEST_CACHE.get(path_key)
-        if cached is not None:
-            return cached
-    digest = hashlib.blake2b(resolved.read_bytes(), digest_size=16).hexdigest()
-    key = f"{st.st_size}:{digest}"
-    with _TOKENIZER_CACHE_LOCK:
-        _PATH_DIGEST_CACHE[path_key] = key
-    return key
 
-
-def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock]:
-    from tokenizers import Tokenizer
-
-    key = _tokenizer_content_key(path)
+    base_data: dict[str, Any] | None = None
     with _TOKENIZER_CACHE_LOCK:
-        hit = _PARSED_TOKENIZER_CACHE.get(key)
+        spec = _PATH_SPEC_CACHE.get(path_key)
+        if spec is not None:
+            hit = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
+            if hit is not None:
+                _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
+                return hit[0], hit[1], spec
+
+    raw_bytes = resolved.read_bytes()
+    spec, base_data = _canonicalize_tokenizer_json(raw_bytes)
+    with _TOKENIZER_CACHE_LOCK:
+        _PATH_SPEC_CACHE[path_key] = spec
+        hit = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
         if hit is not None:
-            _PARSED_TOKENIZER_CACHE.move_to_end(key)
-            return hit
-    parsed = Tokenizer.from_file(str(path))
+            _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
+            return hit[0], hit[1], spec
+
+    if base_data is not None:
+        # Serialize canonical base (without overlay tokens) so every model with
+        # the same base vocab shares this single Rust Tokenizer instance.
+        parsed = Tokenizer.from_str(orjson.dumps(base_data).decode("utf-8"))
+    else:
+        parsed = Tokenizer.from_file(str(resolved))
     entry = (parsed, threading.Lock())
     with _TOKENIZER_CACHE_LOCK:
-        existing = _PARSED_TOKENIZER_CACHE.get(key)
+        existing = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
         if existing is not None:
-            _PARSED_TOKENIZER_CACHE.move_to_end(key)
-            return existing
-        _PARSED_TOKENIZER_CACHE[key] = entry
+            _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
+            return existing[0], existing[1], spec
+        _PARSED_TOKENIZER_CACHE[spec.cache_key] = entry
         while len(_PARSED_TOKENIZER_CACHE) > _TOKENIZER_CACHE_MAX:
             _PARSED_TOKENIZER_CACHE.popitem(last=False)
-    return entry
+    return parsed, entry[1], spec
+
+
+def load_shared_tokenizer(path: str | Path) -> _SharedTokenizer:
+    """Load a ``tokenizer.json`` file as a process-wide deduplicated view.
+
+    Used directly by bundles whose manifest format differs from ``onnx_manifest``
+    (e.g. reference text segmenter, statement tagger) so they share the same
+    parsed Rust tokenizer as the classifiers and NER parser.
+    """
+    tok_path = Path(path)
+    if not tok_path.is_file():
+        raise FileNotFoundError(f"Tokenizer file not found: {tok_path}")
+    base, lock, spec = _get_or_parse_tokenizer(tok_path)
+    if spec.overlay_tokens:
+        return _AddedTokensOverlay(
+            base,
+            lock,
+            overlay_tokens=dict(spec.overlay_tokens),
+            extra_vocab_count=spec.extra_vocab_count,
+            bos_id=spec.bos_id,
+            eos_id=spec.eos_id,
+        )
+    return _SharedTokenizer(base, lock)
 
 
 @dataclass
@@ -154,8 +645,7 @@ def load_tokenizer(bundle_dir: str | Path, manifest: dict[str, Any]):
     path = Path(bundle_dir) / manifest.get("tokenizer_file", "tokenizer.json")
     if not path.is_file():
         raise FileNotFoundError(f"ONNX bundle {bundle_dir} has no tokenizer file {path.name}")
-    base, lock = _get_or_parse_tokenizer(path)
-    tokenizer = _SharedTokenizer(base, lock)
+    tokenizer = load_shared_tokenizer(path)
     pad_id = manifest.get("pad_token_id")
     pad_token = manifest.get("pad_token", "[PAD]")
     if pad_id is None:
@@ -207,15 +697,20 @@ def encode_batch(
     do not consume token offsets (classifiers) can pass ``need_offsets=False``
     to skip building per-token Python offset tuples.
     """
-    if max_length is not None:
-        current = tokenizer.truncation
-        if current is None or current.get("max_length") != max_length:
-            tokenizer.enable_truncation(int(max_length))
     if already_sanitized:
         clean = texts
     else:
         clean = [strip_lone_surrogates(t) if isinstance(t, str) else str(t) for t in texts]
-    encodings = tokenizer.encode_batch(clean, add_special_tokens=add_special_tokens)
+    if max_length is not None and isinstance(tokenizer, _SharedTokenizer):
+        encodings = tokenizer.encode_batch_with_max_length(
+            clean, max_length=int(max_length), add_special_tokens=add_special_tokens
+        )
+    else:
+        if max_length is not None:
+            current = tokenizer.truncation
+            if current is None or current.get("max_length") != max_length:
+                tokenizer.enable_truncation(int(max_length))
+        encodings = tokenizer.encode_batch(clean, add_special_tokens=add_special_tokens)
     ids = np.asarray([e.ids for e in encodings], dtype=np.int64)
     mask = np.asarray([e.attention_mask for e in encodings], dtype=np.int64)
     if need_offsets:

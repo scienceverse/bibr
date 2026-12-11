@@ -69,6 +69,49 @@ def _resolve_spec_decode_args(model: str, spec_decode: str) -> list[str]:
     return ["--no-spec-decode"]
 
 
+def _checkpoint_lacks_mtp(
+    launch_model: str,
+    model: str,
+    *,
+    cache_dir: str | None = None,
+) -> bool:
+    """Return True if a locally available ``config.json`` proves the checkpoint lacks MTP layers.
+
+    Avoids wasting a full server boot + weight load + crash + relaunch on
+    checkpoints like ``mlx-community/Qwen3.5-4B-MLX-4bit`` that ship no MTP
+    heads. Returns False (let Rapid-MLX decide) whenever ``config.json`` is not
+    present locally or cannot be parsed.
+    """
+    cfg_path: Path | None = None
+    candidate = Path(launch_model) / "config.json"
+    if candidate.is_file():
+        cfg_path = candidate
+    else:
+        try:
+            from huggingface_hub import try_to_load_from_cache
+
+            cached = try_to_load_from_cache(model, "config.json", cache_dir=cache_dir)
+            if isinstance(cached, str) and Path(cached).is_file():
+                cfg_path = Path(cached)
+        except Exception:  # noqa: BLE001 — optional fast pre-check only
+            return False
+    if cfg_path is None:
+        return False
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    mtp_layers = data.get("mtp_num_hidden_layers")
+    if mtp_layers is None and isinstance(data.get("text_config"), dict):
+        mtp_layers = data["text_config"].get("mtp_num_hidden_layers")
+    try:
+        return int(mtp_layers or 0) < 1
+    except (TypeError, ValueError):
+        return True
+
+
 def _is_mtp_unsupported_error(exc: BaseException) -> bool:
     # The message excerpt is truncated for readability; match against the full
     # captured stderr tail when present so the marker survives INFO-log noise.
@@ -227,6 +270,17 @@ class RapidMlxServer:
         if not multimodal:
             cmd.extend(["--no-tool-call-parser", "--no-reasoning-parser"])
             spec_args = _resolve_spec_decode_args(model, self._settings.rapid_mlx.spec_decode)
+            if (
+                spec_decode_mode == "auto"
+                and spec_args == ["--spec-decode", "mtp"]
+                and _checkpoint_lacks_mtp(launch_model, model, cache_dir=self._hf_hub_cache())
+            ):
+                logger.info(
+                    "Rapid-MLX checkpoint %s has no MTP layers in config.json — skipping MTP "
+                    "speculative decoding",
+                    model,
+                )
+                spec_args = ["--no-spec-decode"]
             cmd.extend(spec_args)
         if self._settings.rapid_mlx.pin_system_prompt:
             cmd.append("--pin-system-prompt")

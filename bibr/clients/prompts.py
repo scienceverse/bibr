@@ -623,18 +623,16 @@ def _build_references_parse_chunk(*, boundary: str, text: str) -> list[dict]:
 
 
 def _build_citation_resolution(*, boundary: str, ref_block: str, cite_block: str) -> list[dict]:
-    data = f"""
---- {boundary} BEGIN REFERENCES ---
-{ref_block}
---- {boundary} END REFERENCES ---
-
---- {boundary} BEGIN CITATIONS ---
-{cite_block}
---- {boundary} END CITATIONS ---
-"""
+    refs_part = (
+        f"\n--- {boundary} BEGIN REFERENCES ---\n{ref_block}\n--- {boundary} END REFERENCES ---\n"
+    )
+    cites_part = (
+        f"\n--- {boundary} BEGIN CITATIONS ---\n{cite_block}\n--- {boundary} END CITATIONS ---\n"
+    )
     return [
         part(_CITATION_RESOLUTION_PROMPT, cache=True, nuextract_role="instructions"),
-        part(data, nuextract_role="document"),
+        part(refs_part, cache=True, nuextract_role="document"),
+        part(cites_part, nuextract_role="document"),
     ]
 
 

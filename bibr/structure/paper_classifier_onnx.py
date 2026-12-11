@@ -8,6 +8,8 @@ maps, input length and paper_type temperature come from the bundle manifest.
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 from bibr.structure.paper_classifier_common import (
@@ -73,12 +75,15 @@ class OnnxPaperClassifierModel:
         self.tokenizer = load_tokenizer(self.bundle_dir, self.manifest)
         if self.input_template == INPUT_TEMPLATE_V1:
             require_added_token(self.tokenizer, TEMPLATE_SEPARATOR, label="paper classifier")
+        self._model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
         self.session, self.device = create_session(
-            self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL),
+            self._model_path,
             device=device,
             model_name="paper classifier (ONNX)",
         )
         self._input_names = [i.name for i in self.session.get_inputs()]
+        self._cpu_session = None
+        self._cpu_session_lock = threading.Lock()
 
     def check_graph(self) -> None:
         """Run the graph on titles and abstracts, in two shapes ``classify_batch`` sends.
@@ -176,20 +181,63 @@ class OnnxPaperClassifierModel:
                     f"one per class of the manifest's {len(classes)} {key}",
                 )
 
+    def _get_cpu_session(self):
+        """A CPU copy of the model, built on first use (GPU OOM last resort)."""
+        lock = getattr(self, "_cpu_session_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._cpu_session_lock = lock
+        with lock:
+            if getattr(self, "_cpu_session", None) is None:
+                from bibr.utils.onnx_providers import create_session
+
+                self._cpu_session, _ = create_session(
+                    self._model_path,
+                    device="cpu",
+                    model_name="paper classifier (ONNX, CPU)",
+                    disable_cpu_arena=True,
+                    allow_openvino=False,
+                    allow_mlx=False,
+                )
+            return self._cpu_session
+
     def classify_batch(
         self, items: list[PaperClassifierItem]
     ) -> list[PaperClassificationPrediction]:
+        from contextlib import nullcontext
+
+        from bibr.utils.gpu_oom import split_on_gpu_oom
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
         n = len(items)
-        if n <= _MAX_INFERENCE_BATCH:
+        on_gpu = getattr(self, "device", "cpu") == "cuda"
+        step = _MAX_INFERENCE_BATCH if on_gpu else min(_MAX_INFERENCE_BATCH, 8)
+        if n <= step:
             order: list[int] | None = None
             ordered = items
         else:
             order = sorted(range(n), key=lambda i: _item_sort_len(items[i]))
             ordered = [items[i] for i in order]
+        chunks = [ordered[start : start + step] for start in range(0, n, step)]
         results: list[PaperClassificationPrediction] = []
-        for start in range(0, n, _MAX_INFERENCE_BATCH):
-            chunk = ordered[start : start + _MAX_INFERENCE_BATCH]
-            results.extend(self._forward_chunk(chunk))
+        for idx, chunk in enumerate(chunks):
+            is_last = idx == len(chunks) - 1
+            shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self.session)
+            with shrink_ctx:
+                if on_gpu:
+                    results.extend(
+                        split_on_gpu_oom(
+                            chunk,
+                            self._forward_chunk,
+                            label="Paper classifier (ONNX)",
+                            run_on_cpu=lambda one: self._forward_chunk(
+                                one, session=self._get_cpu_session()
+                            ),
+                            on_gpu=True,
+                        )
+                    )
+                else:
+                    results.extend(self._forward_chunk(chunk))
         if order is None:
             return results
         restored: list[PaperClassificationPrediction] = [results[0]] * n
@@ -198,7 +246,7 @@ class OnnxPaperClassifierModel:
         return restored
 
     def _forward_chunk(
-        self, items: list[PaperClassifierItem]
+        self, items: Sequence[PaperClassifierItem], *, session=None
     ) -> list[PaperClassificationPrediction]:
         if not items:
             return []
@@ -206,7 +254,8 @@ class OnnxPaperClassifierModel:
         batch = encode_batch(self.tokenizer, texts, max_length=self.max_length, need_offsets=False)
         feeds = {"input_ids": batch.input_ids, "attention_mask": batch.attention_mask}
         feeds = {k: v for k, v in feeds.items() if k in self._input_names}
-        l1_logits, l2_logits, pt_logits = self.session.run(
+        active = session if session is not None else self.session
+        l1_logits, l2_logits, pt_logits = active.run(
             ["l1_logits", "l2_logits", "paper_type_logits"], feeds
         )
         return decode_paper_logits(

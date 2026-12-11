@@ -170,12 +170,18 @@ def build_tagger_input(
     ones included, so the region features match the region-role model's).
     """
     all_regions = list(regions)
-    region_rows = region_features(all_regions)
+    end_page = first_page_index + max_pages
+    keep_indices = {
+        i
+        for i, r in enumerate(all_regions)
+        if (r.label or "") not in NON_TEXT_LABELS and first_page_index <= r.page < end_page
+    }
+    region_rows = region_features(
+        all_regions, include_indices=keep_indices, include_text_features=False
+    )
     kept: list[tuple[FrontRegion, dict, str]] = []
-    for region, row in zip(all_regions, region_rows, strict=True):
-        if (region.label or "") in NON_TEXT_LABELS:
-            continue
-        if not first_page_index <= region.page < first_page_index + max_pages:
+    for i, (region, row) in enumerate(zip(all_regions, region_rows, strict=True)):
+        if i not in keep_indices:
             continue
         text = _region_text(region)
         if text:

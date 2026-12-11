@@ -175,6 +175,7 @@ class StageSignals:
     preloading_ocr: bool = False
     ocr_init_error: BaseException | None = None
     defer_ocr_teardown: bool = False
+    defer_layout_teardown: bool = False
 
 
 @dataclass

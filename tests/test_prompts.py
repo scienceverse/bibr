@@ -165,9 +165,16 @@ class TestParts:
     def test_every_builder_returns_parts_with_one_cacheable_prefix(self):
         for task, parts in _render_every_prompt().items():
             assert isinstance(parts, list) and len(parts) >= 2, task
-            # Exactly the first part is the cacheable prefix.
+            # Cacheable parts form a contiguous prefix (1-2 breakpoints for
+            # Anthropic / implicit prefix caching) followed by uncached dynamic tail.
             assert parts[0]["cache"] is True, task
-            assert all(item["cache"] is False for item in parts[1:]), task
+            assert parts[-1]["cache"] is False, task
+            seen_uncached = False
+            for item in parts:
+                if not item["cache"]:
+                    seen_uncached = True
+                else:
+                    assert not seen_uncached, f"{task}: cache=True after uncached part"
 
 
 class TestBuilders:

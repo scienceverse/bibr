@@ -86,7 +86,7 @@ def _get_resize_pool() -> concurrent.futures.ThreadPoolExecutor:
             pool = _RESIZE_POOL
             if pool is None:
                 pool = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=max(8, available_cpu_count()),
+                    max_workers=max(1, _RESIZE_THREADS),
                     thread_name_prefix="bibr-resize",
                 )
                 _RESIZE_POOL = pool
@@ -1006,6 +1006,8 @@ class OnnxLayoutBackend:
                     device="cpu",
                     model_name=f"layout ({architecture_label(self.architecture)} ONNX, CPU)",
                     disable_cpu_arena=True,
+                    allow_openvino=False,
+                    allow_mlx=False,
                 )
             return self._cpu_session
 
@@ -1019,6 +1021,36 @@ class OnnxLayoutBackend:
         """``run`` on a CPU session: for a page the GPU has no memory left for."""
         return self.run(images, session=self._session_on_cpu())
 
+    def preprocess(
+        self,
+        images: list[Image.Image],
+        *,
+        allow_inner_parallel: bool = True,
+    ) -> np.ndarray:
+        """Convert PIL page images to ``(B, 3, H, W)`` float32 ``pixel_values``."""
+        return preprocess_images(
+            images,
+            size=self.size,
+            rescale_factor=self.rescale_factor,
+            image_mean=self.image_mean,
+            image_std=self.image_std,
+            rescale_before_resize=self.rescale_before_resize,
+            allow_inner_parallel=allow_inner_parallel,
+        )
+
+    def run_preprocessed(
+        self,
+        pixel_values: np.ndarray,
+        orig_sizes: list[tuple[int, int]],
+        *,
+        session=None,
+    ) -> list[dict[str, Any]]:
+        """Execute forward + decode on pre-resized ``pixel_values``."""
+        outputs = self.forward(pixel_values, session=session)
+        if self.architecture == PP_DOCLAYOUT_V4:
+            return decode_detections_v4(*outputs, orig_sizes, self.threshold)
+        return decode_detections(*outputs, orig_sizes, self.threshold)
+
     def run(
         self,
         images: list[Image.Image],
@@ -1030,16 +1062,5 @@ class OnnxLayoutBackend:
         if not images:
             return []
         orig_sizes = [(img.height, img.width) for img in images]
-        pixel_values = preprocess_images(
-            images,
-            size=self.size,
-            rescale_factor=self.rescale_factor,
-            image_mean=self.image_mean,
-            image_std=self.image_std,
-            rescale_before_resize=self.rescale_before_resize,
-            allow_inner_parallel=allow_inner_parallel,
-        )
-        outputs = self.forward(pixel_values, session=session)
-        if self.architecture == PP_DOCLAYOUT_V4:
-            return decode_detections_v4(*outputs, orig_sizes, self.threshold)
-        return decode_detections(*outputs, orig_sizes, self.threshold)
+        pixel_values = self.preprocess(images, allow_inner_parallel=allow_inner_parallel)
+        return self.run_preprocessed(pixel_values, orig_sizes, session=session)

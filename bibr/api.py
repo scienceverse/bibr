@@ -530,11 +530,14 @@ def _settled(fs: Any) -> bool:
 
 
 async def _release_heap_after_chunk(pipeline: Any) -> None:
-    # Freed page images stay in glibc's malloc arenas, so without this a long
-    # batch keeps each chunk's high-water mark (PIPELINE_HEAP_TRIM, see
-    # bibr.utils.heap). A single-file chew never comes through here.
+    # Collect cyclic garbage from the chunk *before* handing freed pages back
+    # to the OS (PIPELINE_HEAP_TRIM, see bibr.utils.heap). A single-file chew
+    # never comes through here.
+    import gc
+
     from bibr.utils.heap import trim_after_chunk
 
+    gc.collect()
     await trim_after_chunk(getattr(pipeline, "settings", None))
 
 

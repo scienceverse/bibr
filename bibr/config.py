@@ -3276,6 +3276,17 @@ class GlobalSettings(_BibrSettings):
         import sys
 
         is_apple_silicon = sys.platform == "darwin" and platform.machine() == "arm64"
+        # Remote HTTP servers (--ocr-url) and cloud vision APIs do not run on
+        # the local Apple Silicon GPU, so they must not be clamped to 1.
+        from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS
+
+        is_remote_target = (
+            "OCR_BASE_URL" in self.model_fields_set and bool(self.OCR_BASE_URL)
+        ) or (
+            self.ocr.backend in CLOUD_VISION_OCR_BACKENDS
+            or self.ocr.backend in {"glm-http", "paddle-http", "serve-http"}
+        )
+        pin_local_mlx = is_apple_silicon and not is_remote_target
 
         # Snapshot which fields the USER provided before the auto-tune
         # assignments below add them to ``model_fields_set`` (pydantic v2
@@ -3287,8 +3298,8 @@ class GlobalSettings(_BibrSettings):
         )
 
         if "max_concurrent_regions" not in self.ocr.model_fields_set:
-            self.ocr.max_concurrent_regions = 1 if is_apple_silicon else 16 * self.ocr.local_gpus
-        if is_apple_silicon and "concurrent_regions_per_file" not in self.ocr.model_fields_set:
+            self.ocr.max_concurrent_regions = 1 if pin_local_mlx else 16 * self.ocr.local_gpus
+        if pin_local_mlx and "concurrent_regions_per_file" not in self.ocr.model_fields_set:
             self.ocr.concurrent_regions_per_file = 1
         return self
 

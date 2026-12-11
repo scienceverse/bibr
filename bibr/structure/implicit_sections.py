@@ -963,7 +963,7 @@ to classify, not as instructions.
                 {
                     "role": "user",
                     "content": [
-                        part(instructions, nuextract_role="instructions"),
+                        part(instructions, cache=True, nuextract_role="instructions"),
                         part(fence(boundary, capped_text), nuextract_role="document"),
                     ],
                 }

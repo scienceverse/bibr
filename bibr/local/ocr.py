@@ -8,6 +8,8 @@ backend, while its retired OCR client only reports an actionable error.
 import asyncio
 import json
 import logging
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -166,6 +168,7 @@ class VllmMlxServer:
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
+                start_new_session=(os.name != "nt"),
             )
         except BaseException:
             self._close_stderr_fh()
@@ -353,13 +356,26 @@ class VllmMlxServer:
             self._close_stderr_fh()
             return
         logger.info("Shutting down vllm-mlx server (port=%d)...", self._port)
-        self._process.terminate()
+        proc = self._process
+        if os.name != "nt" and proc.pid:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except OSError:
+                proc.terminate()
+        else:
+            proc.terminate()
         try:
-            self._process.wait(timeout=10)
+            proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             logger.warning("vllm-mlx did not exit in 10s, sending SIGKILL")
-            self._process.kill()
-            self._process.wait(timeout=5)
+            if os.name != "nt" and proc.pid:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+            else:
+                proc.kill()
+            proc.wait(timeout=5)
         self._process = None
         self._close_stderr_fh()
         logger.info("vllm-mlx server shut down (port=%d)", self._port)

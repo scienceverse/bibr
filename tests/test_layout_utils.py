@@ -640,6 +640,18 @@ def test_effective_layout_batch_keeps_eight_for_cuda():
     from bibr.layout_utils import effective_layout_batch_size
 
     assert effective_layout_batch_size(GlobalSettings(), "cuda") == 8
+    assert effective_layout_batch_size(GlobalSettings(), "cuda", runtime="torch") == 8
+
+
+def test_effective_layout_batch_uses_one_for_cuda_onnx(monkeypatch):
+    """Unset LAYOUT_BATCH_SIZE on CUDA ONNX resolves to 1 (saves >1.5 GB VRAM
+    and avoids 26% per-page throughput regression vs batch 8), while explicit wins."""
+    from bibr.config import GlobalSettings
+    from bibr.layout_utils import effective_layout_batch_size
+
+    assert effective_layout_batch_size(GlobalSettings(), "cuda", runtime="onnx") == 1
+    monkeypatch.setenv("LAYOUT_BATCH_SIZE", "6")
+    assert effective_layout_batch_size(GlobalSettings(), "cuda", runtime="onnx") == 6
 
 
 def test_effective_layout_batch_unknown_device_keeps_configured():
@@ -698,3 +710,42 @@ def test_local_layout_detect_sync_honors_explicit_batch_on_cpu(monkeypatch):
     det._detect_sync([object()] * 5)
 
     assert seen == [4, 1]
+
+
+def test_local_layout_gpu_onnx_double_buffers_preprocess():
+    """On GPU ONNX with multiple chunks, LayoutDetector overlaps preprocess + run_preprocessed."""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from bibr.config import GlobalSettings
+    from bibr.local.layout import LayoutDetector
+
+    det = object.__new__(LayoutDetector)
+    det._settings = GlobalSettings()
+    det._device = SimpleNamespace(type="cuda")
+    det._runtime = "onnx"
+
+    events: list[str] = []
+
+    class _FakeOnnxModel:
+        device = "cuda"
+
+        def preprocess(self, chunk):
+            events.append(f"pre:{len(chunk)}:{chunk[0].width}")
+            return chunk[0].width
+
+        def run_preprocessed(self, pv, orig_sizes):
+            events.append(f"run:{pv}:{len(orig_sizes)}")
+            return [{"pv": pv} for _ in orig_sizes]
+
+    det._model = _FakeOnnxModel()
+    det._postprocess = lambda res, _w, _h: [res]
+
+    imgs = [Image.new("RGB", (10 + i, 20)) for i in range(3)]
+    out = det._detect_sync(imgs)
+
+    assert [r[0]["pv"] for r in out] == [10, 11, 12]
+    assert events[0] == "pre:1:10"
+    assert sum(1 for e in events if e.startswith("pre:")) == 3
+    assert [e for e in events if e.startswith("run:")] == ["run:10:1", "run:11:1", "run:12:1"]

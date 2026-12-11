@@ -188,7 +188,10 @@ def _text_features(text: str) -> dict:
 
 
 def region_features(
-    regions: list[FrontRegion], *, include_indices: set[int] | None = None
+    regions: list[FrontRegion],
+    *,
+    include_indices: set[int] | None = None,
+    include_text_features: bool = True,
 ) -> list[dict]:
     """Feature dicts for one paper's front-matter regions, in reading order.
 
@@ -196,6 +199,10 @@ def region_features(
     ``page_count``, ``pos``, ``prev``) is still computed over all *regions* for
     exact parity, while expensive regex text features are computed only for
     indices in *include_indices* (unselected slots get empty dicts).
+
+    When *include_text_features* is ``False``, only the layout/geometry keys
+    (``_GEOM_KEYS`` + ``region_label``) are emitted, skipping all regex scans
+    for callers like the front-matter tagger that consume only geometry keys.
     """
 
     page_max_font: dict[int, float] = {}
@@ -218,27 +225,27 @@ def region_features(
         font = float(r.font_size) if r.font_size else 0.0
         prev_font = float(prev.font_size) if (prev and prev.font_size) else 0.0
         max_font = page_max_font.get(r.page, 0.0)
-        feats.append(
-            {
-                "region_label": r.label or "",
-                "x0_rel": r.x0,
-                "y0_rel": r.y0,
-                "width_rel": r.x1 - r.x0,
-                "height_rel": r.y1 - r.y0,
-                # Front matter is typeset centred far more often than body text.
-                "center_offset": abs((r.x0 + r.x1) / 2 - 0.5),
-                "dy_prev": (r.y0 - prev.y1) if same_page else 0.0,
-                "dx_prev": (r.x0 - prev.x0) if same_page else 0.0,
-                "font_size": font,
-                "dfont_prev": (font - prev_font) if same_page else 0.0,
-                # The title is the largest type on page 1; absolute sizes vary
-                # per journal, the ratio does not.
-                "font_rel_max": (font / max_font) if max_font else 0.0,
-                "font_bold": bool(r.font_bold),
-                "is_first_on_page": pos == 0,
-                "index_rel": _ratio(pos, page_count.get(r.page, 0)),
-                "page": r.page,
-                **_text_features(r.text or ""),
-            }
-        )
+        row: dict = {
+            "region_label": r.label or "",
+            "x0_rel": r.x0,
+            "y0_rel": r.y0,
+            "width_rel": r.x1 - r.x0,
+            "height_rel": r.y1 - r.y0,
+            # Front matter is typeset centred far more often than body text.
+            "center_offset": abs((r.x0 + r.x1) / 2 - 0.5),
+            "dy_prev": (r.y0 - prev.y1) if same_page else 0.0,
+            "dx_prev": (r.x0 - prev.x0) if same_page else 0.0,
+            "font_size": font,
+            "dfont_prev": (font - prev_font) if same_page else 0.0,
+            # The title is the largest type on page 1; absolute sizes vary
+            # per journal, the ratio does not.
+            "font_rel_max": (font / max_font) if max_font else 0.0,
+            "font_bold": bool(r.font_bold),
+            "is_first_on_page": pos == 0,
+            "index_rel": _ratio(pos, page_count.get(r.page, 0)),
+            "page": r.page,
+        }
+        if include_text_features:
+            row.update(_text_features(r.text or ""))
+        feats.append(row)
     return feats

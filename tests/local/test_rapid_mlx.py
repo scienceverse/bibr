@@ -1319,3 +1319,34 @@ def test_unpinned_mlx_ids_are_passed_to_rapid_mlx_unchanged(monkeypatch):
     )
 
     assert cmd[2] == "mlx-community/Qwen3.5-4B-MLX-4bit"
+
+
+def test_auto_mtp_skips_when_local_config_lacks_mtp_layers(monkeypatch, tmp_path):
+    """A cached checkpoint whose config.json has no mtp_num_hidden_layers skips
+    --spec-decode mtp up front instead of crashing and relaunching."""
+    from bibr.config import GlobalSettings
+
+    snap_no_mtp = tmp_path / "qwen3.5-no-mtp"
+    snap_no_mtp.mkdir()
+    (snap_no_mtp / "config.json").write_text('{"model_type": "qwen3_5"}', encoding="utf-8")
+
+    snap_with_mtp = tmp_path / "qwen3.5-with-mtp"
+    snap_with_mtp.mkdir()
+    (snap_with_mtp / "config.json").write_text(
+        '{"model_type": "qwen3_5", "mtp_num_hidden_layers": 1}', encoding="utf-8"
+    )
+
+    settings = GlobalSettings()
+    settings.rapid_mlx.spec_decode = "auto"
+
+    cmd_no = _capture_server_cmd(
+        monkeypatch, model=str(snap_no_mtp), multimodal=False, settings=settings
+    )
+    assert "--no-spec-decode" in cmd_no
+    assert "--spec-decode" not in cmd_no
+
+    cmd_yes = _capture_server_cmd(
+        monkeypatch, model=str(snap_with_mtp), multimodal=False, settings=settings
+    )
+    assert "--spec-decode" in cmd_yes
+    assert cmd_yes[cmd_yes.index("--spec-decode") + 1] == "mtp"

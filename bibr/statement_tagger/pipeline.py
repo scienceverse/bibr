@@ -518,6 +518,7 @@ def _load(
         create_session,
         run_cpu_dp_bounded,
     )
+    from bibr.utils.onnx_tokenizer import load_shared_tokenizer
 
     bundle = _bundle_path(value, revision)
     _, model_path, tokenizer_path = bundle_files(bundle)
@@ -547,6 +548,8 @@ def _load(
                         device="cpu",
                         model_name="statement tagger (ONNX, CPU)",
                         disable_cpu_arena=True,
+                        allow_openvino=False,
+                        allow_mlx=False,
                     )
                 return cpu_session[0]
 
@@ -563,7 +566,7 @@ def _load(
             return np.asarray(rows, dtype=np.float32)
 
         run_batch = _cuda_run_batch
-    elif resolved_device == "cpu":
+    elif resolved_device == "cpu" and getattr(session, "_optimal_requests", None) != 1:
 
         def _cpu_run_batches(batch_list, forward):
             workers = min(len(batch_list), cpu_data_parallel_workers(cap=4))
@@ -571,10 +574,16 @@ def _load(
 
         run_batches = _cpu_run_batches
 
+    try:
+        shared_tokenizer = load_shared_tokenizer(tokenizer_path)
+    except Exception as exc:
+        raise StatementTaggerError(f"{tokenizer_path} is not a tokenizer: {exc}") from exc
+
     logger.info("loading statement tagger: %s (device=%s)", value, resolved_device)
     tagger = StatementTagger(
         bundle,
         session=session,
+        tokenizer=shared_tokenizer,
         run_batch=run_batch,
         run_batches=run_batches,
         probe=probe,

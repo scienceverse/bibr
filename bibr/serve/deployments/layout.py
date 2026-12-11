@@ -106,7 +106,9 @@ class LayoutDetector(BaseLayoutDetector):
         return GpuBatcher(
             self._detect_images,
             max_batch_size=effective_layout_batch_size(
-                self._settings, getattr(getattr(self, "_device", None), "type", None)
+                self._settings,
+                getattr(getattr(self, "_device", None), "type", None),
+                runtime=getattr(self, "_runtime", None),
             ),
             batch_timeout=timeout,
             executor=getattr(self, "_gpu_executor", None),
@@ -156,7 +158,9 @@ class LayoutDetector(BaseLayoutDetector):
         if self._runtime == "onnx":
             try:
                 batch_size = effective_layout_batch_size(
-                    self._settings, getattr(getattr(self, "_device", None), "type", None)
+                    self._settings,
+                    getattr(getattr(self, "_device", None), "type", None),
+                    runtime=self._runtime,
                 )
                 self._model.run([Image.new("RGB", (640, 480))] * batch_size)
                 logger.info("Layout model warmup complete (onnxruntime)")
@@ -171,12 +175,21 @@ class LayoutDetector(BaseLayoutDetector):
             inputs = self._image_processor(
                 images=[dummy]
                 * effective_layout_batch_size(
-                    self._settings, getattr(getattr(self, "_device", None), "type", None)
+                    self._settings,
+                    getattr(getattr(self, "_device", None), "type", None),
+                    runtime=self._runtime,
                 ),
                 return_tensors="pt",
             )
             inputs = {k: v.to(self._device) for k, v in inputs.items()}
-            with torch.inference_mode():
+            import contextlib
+
+            autocast_ctx = (
+                torch.autocast(device_type="cuda", dtype=torch.float16)
+                if self._device.type == "cuda"
+                else contextlib.nullcontext()
+            )
+            with torch.inference_mode(), autocast_ctx:
                 self._model(**inputs)
             if self._device.type == "cuda":
                 torch.cuda.empty_cache()

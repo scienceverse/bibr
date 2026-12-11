@@ -201,7 +201,7 @@ class LayoutStage:
                 )
                 logger.warning("Layout failed for %s", fs.path.name, exc_info=True)
 
-        if cfg.memory_mode == "aggressive":
+        if cfg.memory_mode == "aggressive" and not ctx.signals.defer_layout_teardown:
             rm.unload_layout()
 
         logger.debug("Layout stage: %.1fs", time.monotonic() - t0)

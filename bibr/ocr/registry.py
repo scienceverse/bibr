@@ -666,6 +666,16 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
         if find_llama_server() is None:
             return missing_binary_message()
         return None
+    if backend == "paddle-mlx-vlm":
+        import importlib.util
+        import platform as _platform
+        import sys as _sys
+
+        if _sys.platform != "darwin" or _platform.machine() != "arm64":
+            return "paddle-mlx-vlm requires Apple Silicon macOS (darwin/arm64)"
+        if importlib.util.find_spec("mlx_vlm") is None:
+            return "mlx-vlm is not installed (install with: uv sync --extra mlx)"
+        return None
     if backend in {"paddle-rapid-mlx", "glm-rapid-mlx"}:
         from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
 

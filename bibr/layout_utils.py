@@ -107,19 +107,37 @@ _MAX_BATCH_SIZE = _DEFAULT_SETTINGS.layout.batch_size
 # ``LAYOUT_BATCH_SIZE`` explicitly.
 _CPU_LAYOUT_BATCH_SIZE = 1
 
+# Effective page batch for ONNX PP-DocLayout on CUDA. Measured on an L4 24 GB
+# GPU (PP-DocLayoutV4 ONNX): batch 1 is the fastest measured row (19.96 ms/p,
+# 730 MB VRAM) vs batch 2 (21.71 ms/p, 730 MB) and batch 8 (25.23 ms/p,
+# 2,266 MB VRAM — 26% slower and +1.54 GB more VRAM, triggering OOM splits
+# alongside managed vLLM servers). Single-page preprocessing still parallelizes
+# across row blocks via ``_get_resize_pool``.
+_CUDA_ONNX_LAYOUT_BATCH_SIZE = 1
 
-def effective_layout_batch_size(settings: GlobalSettings, device_type: str | None = None) -> int:
-    """Page batch size for layout inference given the resolved device.
+
+def effective_layout_batch_size(
+    settings: GlobalSettings,
+    device_type: str | None = None,
+    *,
+    runtime: str | None = None,
+) -> int:
+    """Page batch size for layout inference given the resolved device and runtime.
 
     An explicitly configured ``LAYOUT_BATCH_SIZE`` always wins. Otherwise CPU
-    resolves to :data:`_CPU_LAYOUT_BATCH_SIZE` and anything else (CUDA, MPS,
+    resolves to :data:`_CPU_LAYOUT_BATCH_SIZE`, CUDA ONNX resolves to
+    :data:`_CUDA_ONNX_LAYOUT_BATCH_SIZE`, and anything else (PyTorch CUDA, MPS,
     or an unknown device) keeps the configured default of 8.
     """
     layout = settings.layout
     if "batch_size" in layout.model_fields_set:
         return layout.batch_size
-    if device_type is not None and str(device_type).lower() == "cpu":
-        return _CPU_LAYOUT_BATCH_SIZE
+    if device_type is not None:
+        dev = str(device_type).lower()
+        if dev == "cpu":
+            return _CPU_LAYOUT_BATCH_SIZE
+        if dev == "cuda" and runtime == "onnx":
+            return _CUDA_ONNX_LAYOUT_BATCH_SIZE
     return layout.batch_size
 
 
