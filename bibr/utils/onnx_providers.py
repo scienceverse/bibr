@@ -17,8 +17,11 @@ import platform
 import sys
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
+from concurrent.futures import wait as _wait_futures
 from pathlib import Path
+from typing import TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -609,6 +612,59 @@ def get_cpu_inference_pool() -> ThreadPoolExecutor:
             )
             _cpu_inference_pool_workers = target
         return _cpu_inference_pool
+
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+def run_cpu_dp_bounded(
+    items: Sequence[_T],
+    fn: Callable[[_T], _R],
+    *,
+    workers: int,
+) -> list[_R]:
+    """Run *fn* over *items* on the shared CPU inference pool with a sliding window.
+
+    Keeps at most *workers* items in flight simultaneously (matching fixed-wave
+    peak activation RAM) while submitting the next item as soon as any worker
+    finishes so straggler pages/chunks never idle sibling threads at wave
+    boundaries. Output order matches *items*.
+    """
+    n = len(items)
+    if n == 0:
+        return []
+    cap = max(1, min(int(workers), n))
+    if cap == 1:
+        return [fn(item) for item in items]
+
+    pool = get_cpu_inference_pool()
+    results: list[_R] = [None] * n  # type: ignore[list-item]
+    in_flight: dict[Future[_R], int] = {}
+    next_idx = 0
+
+    def _fill() -> None:
+        nonlocal next_idx
+        while next_idx < n and len(in_flight) < cap:
+            fut = pool.submit(fn, items[next_idx])
+            in_flight[fut] = next_idx
+            next_idx += 1
+
+    try:
+        _fill()
+        while in_flight:
+            done, _ = _wait_futures(in_flight, return_when=FIRST_COMPLETED)
+            for fut in done:
+                idx = in_flight.pop(fut)
+                results[idx] = fut.result()
+            _fill()
+    except BaseException:
+        for fut in in_flight:
+            fut.cancel()
+        if in_flight:
+            _wait_futures(in_flight)
+        raise
+    return results
 
 
 def _read_onnx_ml_settings() -> tuple[int, bool, bool, bool]:

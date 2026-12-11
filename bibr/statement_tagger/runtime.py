@@ -237,6 +237,14 @@ class StatementTagger:
             np.ndarray,
         ]
         | None = None,
+        run_batches: Callable[
+            [
+                Sequence[Sequence[tuple[str, str]]],
+                Callable[[Sequence[tuple[str, str]]], np.ndarray],
+            ],
+            list[np.ndarray],
+        ]
+        | None = None,
         batch_size: int = DEFAULT_BATCH,
         probe: bool = True,
     ) -> None:
@@ -260,6 +268,7 @@ class StatementTagger:
         self.model_path = model_path
         self.files: tuple[Path, ...] = (self.directory / MANIFEST, model_path, tokenizer_path)
         self._run_batch = run_batch
+        self._run_batches = run_batches
 
         from tokenizers import Tokenizer
 
@@ -379,10 +388,32 @@ class StatementTagger:
         on_gpu = getattr(self, "device", None) == "cuda"
         step = self.batch_size if on_gpu else max(1, min(self.batch_size, 8))
         defer = getattr(self._session, "defer_shrink", None)
-        for begin in range(0, len(order), step):
-            idx = order[begin : begin + step]
-            batch_pairs = [pairs[j] for j in idx]
-            is_last = begin + step >= len(order)
+        chunks = [
+            (order[begin : begin + step], [pairs[j] for j in order[begin : begin + step]])
+            for begin in range(0, len(order), step)
+        ]
+        run_batches = getattr(self, "_run_batches", None)
+        if run_batches is not None and self._run_batch is None and not on_gpu and len(chunks) > 1:
+            has_shrink = callable(defer)
+            parallel_chunks = chunks[:-1] if has_shrink else chunks
+            if len(parallel_chunks) > 1:
+
+                def _forward_chunk(batch_pairs: Sequence[tuple[str, str]]) -> np.ndarray:
+                    if callable(defer):
+                        with defer():
+                            return self._forward(batch_pairs)
+                    return self._forward(batch_pairs)
+
+                batch_outputs = run_batches([bp for _, bp in parallel_chunks], _forward_chunk)
+                for (idx, _), probs in zip(parallel_chunks, batch_outputs, strict=True):
+                    out[idx] = np.asarray(probs, dtype=np.float32)
+                if has_shrink:
+                    last_idx, last_pairs = chunks[-1]
+                    out[last_idx] = np.asarray(self._forward(last_pairs), dtype=np.float32)
+                return out
+
+        for i, (idx, batch_pairs) in enumerate(chunks):
+            is_last = i == len(chunks) - 1
             if not is_last and callable(defer):
                 with defer():
                     if self._run_batch is not None:

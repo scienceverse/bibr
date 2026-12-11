@@ -20,13 +20,13 @@ from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
     _attach_bbox_pdf_pts,
-    _attach_page_dimensions,
     _build_page_char_records,
     _fill_page_regions_from_textpage,
     _is_invisible_text_layer_page_cached,
     _page_crop_box,
     _page_rotation,
     _pdf_points_to_normalized_bbox,
+    _prepare_page_fill_cache,
     _sample_page_font_metadata,
     open_text_page,
 )
@@ -152,19 +152,24 @@ def inspect_pdf(
     outline: list[OutlineItem] = []
     layer_builder = _layer_builder(pdf_bytes, render_budget) if include_doc_layer else None
     document: DocumentLayer | None = None
-    pending_ref_pages: list[
-        tuple[int, int, tuple[float, float, float, float], int, list, bool]
-    ] = []
+    broken_lines_by_slot: dict[int, list[LineRecord]] = {}
+    pending_pages: list[tuple[Any, ...]] = []
     doi_raw_pages: list[
         tuple[int, tuple[float, float, float, float], int, list, list, list[tuple]]
     ] = []
     doi_evidence_failed = False
 
+    # Hold pdfium_lock across the full PdfDocument open -> read -> close
+    # lifetime (PDFium maintains global mutable C state that can be corrupted
+    # if a second document opens while this one is alive), while deferring all
+    # pure-Python work (native text fill, ref-line grouping, URI projection,
+    # text-layer reading, DOI evidence, document layer) until after doc.close().
     with pdfium_lock:
         doc = pypdfium2.PdfDocument(pdf_bytes)
         try:
+            doc_len = len(doc)
             if page_indices is None:
-                page_pairs = list(enumerate(range(len(doc))))
+                page_pairs = list(enumerate(range(doc_len)))
             else:
                 if len(page_indices) != len(layouts):
                     raise ValueError("page_indices must align one-to-one with layout_results")
@@ -172,7 +177,7 @@ def inspect_pdf(
                     raise ValueError("page_indices must not contain duplicates")
                 if any(page_index < 0 for page_index in page_indices):
                     raise ValueError("page_indices must not contain negative values")
-                if any(page_index >= len(doc) for page_index in page_indices):
+                if any(page_index >= doc_len for page_index in page_indices):
                     raise ValueError("page_indices contains an out-of-range PDF page")
                 page_pairs = list(enumerate(page_indices))
 
@@ -200,34 +205,33 @@ def inspect_pdf(
 
             page_heights: dict[int, float] = {}
             for layout_slot, page_index in page_pairs:
+                regions = layouts[layout_slot] if layout_slot < len(layouts) else []
+                needs_text = fill_native_text or include_ref_geometry
+                collect_doi_page = (
+                    needs_text
+                    and page_index in _DOI_EVIDENCE_PAGE_INDICES
+                    and not doi_evidence_failed
+                )
+                char_count = 0
+                invisible_text_layer = False
+                watermarks: list[str] = []
+                furniture: list[tuple] = []
+                walk: list[tuple] | None = None
+                trace = records = page_chars = doi_printed = None
+                page_cache: dict[str, object] = {}
+                page_links_raw: list[PdfUriLink] | None = None
+                uri_links_failed = False
+                page_link_targets: LinkTargets | None = None
+                fill_cache_ready = False
+                fallback_cache: dict[str, object] | None = None
+                capture_ref = False
+
                 page = doc[page_index]
                 try:
                     width, height = page.get_size()
                     page_heights[page_index] = float(height)
                     crop_box = _page_crop_box(page)
                     rotation = _page_rotation(page)
-                    regions = layouts[layout_slot] if layout_slot < len(layouts) else []
-                    _attach_page_dimensions(page, regions)
-                    _attach_bbox_pdf_pts(crop_box, regions, rotation)
-
-                    needs_text = fill_native_text or include_ref_geometry
-                    collect_doi_page = (
-                        needs_text
-                        and page_index in _DOI_EVIDENCE_PAGE_INDICES
-                        and not doi_evidence_failed
-                    )
-                    char_count = 0
-                    invisible_text_layer = False
-                    watermarks: list[str] = []
-                    # The document layer's furniture, and the char records it
-                    # shares with the native fill.
-                    furniture: list[tuple] = []
-                    walk: list[tuple] | None = None
-                    trace = records = page_chars = doi_printed = None
-                    page_cache: dict[str, object] = {}
-                    page_links_raw: list[PdfUriLink] | None = None
-                    uri_links_failed = False
-                    page_link_targets: LinkTargets | None = None
                     if (
                         include_ref_geometry
                         or collect_doi_page
@@ -278,8 +282,6 @@ def inspect_pdf(
                                     or collect_doi_page
                                 )
                             ):
-                                # Built once for the fill, stream, and shared raw
-                                # char cache; a failure is the fill's to report.
                                 raw_out: dict[str, object] = {}
                                 try:
                                     records = _build_page_char_records(textpage, raw_out=raw_out)
@@ -290,20 +292,19 @@ def inspect_pdf(
                                     records = None
                             if fill_native_text and not invisible_text_layer:
                                 try:
-                                    _fill_page_regions_from_textpage(
+                                    records = _prepare_page_fill_cache(
+                                        page,
                                         textpage,
                                         crop_box,
                                         regions,
-                                        min_chars=min_chars,
                                         eligible_labels=eligible_labels,
-                                        min_printable_ratio=min_printable_ratio,
                                         page_idx=page_index,
-                                        rotation=rotation,
-                                        records=records,
-                                        page=page,
                                         page_cache=page_cache,
-                                        links=page_link_targets,
+                                        records=records,
+                                        include_page_furniture=True,
+                                        include_styles=True,
                                     )
+                                    fill_cache_ready = True
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
                                 # Best-effort, as in fill_native_text_and_fonts: a
@@ -323,17 +324,29 @@ def inspect_pdf(
                                     )
                             elif fill_native_text:
                                 try:
-                                    _keep_layer_text_as_ocr_fallback(
+                                    fallback_cache = {}
+                                    if "codes" in page_cache and "boxes" in page_cache:
+                                        fallback_cache["codes"] = page_cache["codes"]
+                                        fallback_cache["boxes"] = page_cache["boxes"]
+                                    if "invisible_share" in page_cache:
+                                        fallback_cache["invisible_share"] = page_cache[
+                                            "invisible_share"
+                                        ]
+                                    records = _prepare_page_fill_cache(
+                                        page,
                                         textpage,
                                         crop_box,
                                         regions,
-                                        min_chars=min_chars,
                                         eligible_labels=eligible_labels,
-                                        min_printable_ratio=min_printable_ratio,
                                         page_idx=page_index,
-                                        rotation=rotation,
+                                        page_cache=fallback_cache,
                                         records=records,
+                                        include_page_furniture=False,
+                                        include_styles=False,
                                     )
+                                    # Fallback text ignores ``_styled``; avoid touching textpage.
+                                    fallback_cache["char_styles"] = {}
+                                    fill_cache_ready = True
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
                             if include_ref_geometry and not invisible_text_layer:
@@ -342,20 +355,11 @@ def inspect_pdf(
                                         full_text = textpage.get_text_range() or ""
                                         if _REF_HEADER_RE.search(full_text):
                                             header_page = page_index
-                                    chars = page_chars = _extract_page_chars(
+                                    capture_ref = header_page is not None
+                                    page_chars = _extract_page_chars(
                                         textpage,
                                         codes=page_cache.get("codes"),  # type: ignore[arg-type]
                                         char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
-                                    )
-                                    pending_ref_pages.append(
-                                        (
-                                            layout_slot,
-                                            page_index,
-                                            crop_box,
-                                            rotation,
-                                            chars,
-                                            header_page is not None,
-                                        )
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"ref_geometry:{page_index}"] = _error_text(
@@ -414,57 +418,71 @@ def inspect_pdf(
                         # Nothing else reads this page's text layer; the layer
                         # still does, through the same furniture strip.
                         _harvest_unread_page(layer_builder, page, page_index, crop_box, rotation)
-                    if include_ref_geometry:
-                        if page_links_raw is None and not uri_links_failed:
-                            try:
-                                page_links_raw = page_uri_links(doc, page, page_index)
-                            except Exception as exc:  # noqa: BLE001 - best-effort component
-                                uri_links_failed = True
-                                component_errors[f"uri_links:{page_index}"] = _error_text(exc)
-                        if page_links_raw is not None:
-                            uri_links.extend(
-                                _uri_link_dicts(
-                                    page_links_raw,
-                                    page_index + 1,
-                                    crop_box,
-                                    rotation,
-                                )
-                            )
-                    if collect_doi_page and not doi_evidence_failed and doi_printed is not None:
-                        if uri_links_failed:
+                    if include_ref_geometry and page_links_raw is None and not uri_links_failed:
+                        try:
+                            page_links_raw = page_uri_links(doc, page, page_index)
+                        except Exception as exc:  # noqa: BLE001 - best-effort component
+                            uri_links_failed = True
+                            component_errors[f"uri_links:{page_index}"] = _error_text(exc)
+                    if (
+                        collect_doi_page
+                        and not doi_evidence_failed
+                        and doi_printed is not None
+                        and not uri_links_failed
+                        and page_links_raw is None
+                    ):
+                        try:
+                            page_links_raw = page_uri_links(doc, page, page_index)
+                        except Exception:  # noqa: BLE001
                             doi_evidence_failed = True
-                        else:
-                            if page_links_raw is None:
-                                try:
-                                    page_links_raw = page_uri_links(doc, page, page_index)
-                                except Exception:  # noqa: BLE001
-                                    doi_evidence_failed = True
-                            if not doi_evidence_failed and page_links_raw is not None:
-                                doi_raw_pages.append(
-                                    (
-                                        page_index + 1,
-                                        crop_box,
-                                        rotation,
-                                        doi_printed,
-                                        page_links_raw,
-                                        furniture,
-                                    )
-                                )
-                    pages.append(
-                        PdfPageInspection(
-                            index=page_index,
-                            width=float(width),
-                            height=float(height),
-                            crop_box=crop_box,
-                            char_count=char_count,
-                            invisible_text_layer=invisible_text_layer,
-                            watermarks=tuple(watermarks),
-                        )
-                    )
                 finally:
                     page.close()
-            # The last page's char records and object walk would otherwise
-            # stay alive through the layer's finish().
+
+                if collect_doi_page and not doi_evidence_failed and doi_printed is not None:
+                    if uri_links_failed:
+                        doi_evidence_failed = True
+                    elif page_links_raw is not None:
+                        doi_raw_pages.append(
+                            (
+                                page_index + 1,
+                                crop_box,
+                                rotation,
+                                doi_printed,
+                                page_links_raw,
+                                furniture,
+                            )
+                        )
+
+                pages.append(
+                    PdfPageInspection(
+                        index=page_index,
+                        width=float(width),
+                        height=float(height),
+                        crop_box=crop_box,
+                        char_count=char_count,
+                        invisible_text_layer=invisible_text_layer,
+                        watermarks=tuple(watermarks),
+                    )
+                )
+                pending_pages.append(
+                    (
+                        layout_slot,
+                        page_index,
+                        width,
+                        height,
+                        crop_box,
+                        rotation,
+                        invisible_text_layer,
+                        fill_cache_ready,
+                        records,
+                        fallback_cache if invisible_text_layer else page_cache,
+                        page_link_targets,
+                        page_chars,
+                        capture_ref,
+                        page_links_raw,
+                    )
+                )
+            # Release last-page temporaries before outline walk.
             trace = records = walk = page_chars = doi_printed = None
 
             if include_outline:
@@ -475,22 +493,95 @@ def inspect_pdf(
         finally:
             doc.close()
 
-    # Pure-Python post-processing runs after releasing the process-wide pdfium_lock.
-    broken_lines_by_slot: dict[int, list[LineRecord]] = {}
-    for layout_slot, page_index, crop_box, rotation, chars, capture_ref in pending_ref_pages:
-        try:
-            broken_chars = _break_wrapped_lines(chars)
-            broken_lines = group_chars_into_lines(broken_chars, page_index)
-            if capture_ref:
-                page_lines[page_index] = (
-                    broken_lines
-                    if broken_chars is chars
-                    else group_chars_into_lines(chars, page_index)
+    # Pure-Python post-processing runs after releasing the process-wide
+    # pdfium_lock so C++ PDFium renders on other threads can overlap it.
+    while pending_pages:
+        (
+            layout_slot,
+            page_index,
+            width,
+            height,
+            crop_box,
+            rotation,
+            invisible_text_layer,
+            fill_cache_ready,
+            records,
+            fill_cache,
+            page_link_targets,
+            page_chars,
+            capture_ref,
+            page_links_raw,
+        ) = pending_pages.pop(0)
+        regions = layouts[layout_slot] if layout_slot < len(layouts) else []
+        page_w_rounded = round(float(width), 2)
+        page_h_rounded = round(float(height), 2)
+        for region in regions:
+            region["_page_w"] = page_w_rounded
+            region["_page_h"] = page_h_rounded
+        _attach_bbox_pdf_pts(crop_box, regions, rotation)
+
+        if fill_native_text and fill_cache_ready:
+            if not invisible_text_layer:
+                try:
+                    _fill_page_regions_from_textpage(
+                        None,
+                        crop_box,
+                        regions,
+                        min_chars=min_chars,
+                        eligible_labels=eligible_labels,
+                        min_printable_ratio=min_printable_ratio,
+                        page_idx=page_index,
+                        rotation=rotation,
+                        records=records,
+                        page=None,
+                        page_cache=fill_cache,
+                        links=page_link_targets,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    component_errors[f"native_text:{page_index}"] = _error_text(exc)
+            else:
+                try:
+                    _keep_layer_text_as_ocr_fallback(
+                        None,
+                        crop_box,
+                        regions,
+                        min_chars=min_chars,
+                        eligible_labels=eligible_labels,
+                        min_printable_ratio=min_printable_ratio,
+                        page_idx=page_index,
+                        rotation=rotation,
+                        records=records,
+                        page_cache=fill_cache,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    component_errors[f"native_text:{page_index}"] = _error_text(exc)
+
+        if include_ref_geometry and not invisible_text_layer and page_chars is not None:
+            try:
+                broken_chars = _break_wrapped_lines(page_chars)
+                broken_lines = group_chars_into_lines(broken_chars, page_index)
+                if capture_ref:
+                    page_lines[page_index] = (
+                        broken_lines
+                        if broken_chars is page_chars
+                        else group_chars_into_lines(page_chars, page_index)
+                    )
+                broken_lines_by_slot[layout_slot] = broken_lines
+                stream_lines.extend(
+                    _page_line_dicts(broken_lines, page_index + 1, crop_box, rotation)
                 )
-            broken_lines_by_slot[layout_slot] = broken_lines
-            stream_lines.extend(_page_line_dicts(broken_lines, page_index + 1, crop_box, rotation))
-        except Exception as exc:  # noqa: BLE001
-            component_errors[f"ref_geometry:{page_index}"] = _error_text(exc)
+            except Exception as exc:  # noqa: BLE001
+                component_errors[f"ref_geometry:{page_index}"] = _error_text(exc)
+
+        if include_ref_geometry and page_links_raw is not None:
+            uri_links.extend(
+                _uri_link_dicts(
+                    page_links_raw,
+                    page_index + 1,
+                    crop_box,
+                    rotation,
+                )
+            )
 
     if text_layer is not None:
         text_layer.process_pending(broken_lines_by_slot=broken_lines_by_slot)

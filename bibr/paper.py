@@ -344,12 +344,13 @@ class Paper:
     # extraction receipt.
     expected_identity: "ExpectedIdentity | None" = None
     doi_selection: "DoiSelection | None" = None
-    # Runtime-only: the in-flight enrichment prefetch task started by
-    # post_parse as soon as references were parsed
-    # (``bibr.pipeline.enrich_prefetch.EnrichmentPrefetchHandle``). Consumed by
-    # ``CrossrefEnricher``, cancelled by every path that skips enrichment.
-    # Never serialized — the export layer does not read it.
+    # Runtime-only: in-flight enrichment prefetch tasks started by post_parse
+    # (``bibr.pipeline.enrich_prefetch.EnrichmentPrefetchHandle`` /
+    # ``RorPrefetchHandle``). Consumed by ``CrossrefEnricher`` /
+    # ``RorEnricher``, cancelled by every path that skips enrichment.
+    # Never serialized — the export layer does not read them.
     enrichment_prefetch: Any = field(default=None, repr=False, compare=False)
+    ror_prefetch: Any = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         internal_issues = (

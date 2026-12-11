@@ -617,22 +617,19 @@ class BaseSentenceSegmenter:
         if getattr(self, "_cpu_session", False) and has_real_ort and len(groups) > 1:
             from bibr.utils.onnx_providers import (
                 cpu_data_parallel_workers,
-                get_cpu_inference_pool,
+                run_cpu_dp_bounded,
             )
 
             workers = min(len(groups), cpu_data_parallel_workers(cap=6))
             if workers > 1:
-                pool = get_cpu_inference_pool()
 
                 def _run_group(positions: list[int]) -> list[list[str]]:
                     return self._split_batch_with_retry([texts[i] for i in positions])
 
-                for start in range(0, len(groups), workers):
-                    wave = groups[start : start + workers]
-                    futs = [pool.submit(_run_group, pos) for pos in wave]
-                    for positions, fut in zip(wave, futs, strict=True):
-                        for position, sentences in zip(positions, fut.result(), strict=True):
-                            results[position] = sentences
+                group_outputs = run_cpu_dp_bounded(groups, _run_group, workers=workers)
+                for positions, split in zip(groups, group_outputs, strict=True):
+                    for position, sentences in zip(positions, split, strict=True):
+                        results[position] = sentences
                 return results
 
         for positions in groups:

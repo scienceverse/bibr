@@ -19,6 +19,7 @@ from bibr.extract.research_integrity import collect_affiliations
 if TYPE_CHECKING:
     from bibr.clients.ror import RorClient
     from bibr.models import PaperMetadata
+    from bibr.pipeline.enrich_prefetch import RorPrefetchHandle
 
 logger = logging.getLogger(__name__)
 
@@ -40,15 +41,23 @@ def affiliation_texts(metadata: PaperMetadata) -> list[str]:
 
 
 async def enrich_organizations(
-    metadata: PaperMetadata, client: RorClient, *, timeout: float
+    metadata: PaperMetadata,
+    client: RorClient,
+    *,
+    timeout: float,
+    prefetch: RorPrefetchHandle | None = None,
 ) -> OrganizationReport:
     """Fill ``metadata.affiliation_match`` and ``metadata.funder_match``.
 
-    Matches found before *timeout* are kept; the rest stay unmatched.
+    Matches found before *timeout* are kept; the rest stay unmatched. When
+    *prefetch* is supplied, strings whose lookups were already started during
+    extraction are awaited directly instead of issuing duplicate HTTP calls.
     """
     affiliations = affiliation_texts(metadata)
     funders = list(dict.fromkeys(f.funder for f in metadata.funding if f.funder))
     if not affiliations and not funders:
+        if prefetch is not None:
+            await prefetch.discard()
         return OrganizationReport()
 
     failures: list[str] = []
@@ -57,23 +66,33 @@ async def enrich_organizations(
     deadline = time.monotonic() + timeout
 
     async def run() -> None:
+        semaphore = asyncio.Semaphore(4)
+
         # Stored as they arrive, so a timeout keeps what was already matched.
         async def one(text: str, into: dict) -> None:
-            result, failure = await client.lookup(text, deadline=deadline)
+            prefetched_task = prefetch.get_task(text) if prefetch is not None else None
+            if prefetched_task is not None:
+                try:
+                    result, failure = await prefetched_task
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                    async with semaphore:
+                        result, failure = await client.lookup(text, deadline=deadline)
+                except Exception as exc:  # noqa: BLE001 — degrade like client.lookup
+                    result, failure = None, type(exc).__name__
+            else:
+                async with semaphore:
+                    result, failure = await client.lookup(text, deadline=deadline)
             if failure is not None:
                 failures.append(failure)
             if result is not None:
                 into[text] = result
 
-        semaphore = asyncio.Semaphore(4)
-
-        async def bounded(text: str, into: dict) -> None:
-            async with semaphore:
-                await one(text, into)
-
         await asyncio.gather(
-            *(bounded(text, metadata.affiliation_match) for text in affiliations),
-            *(bounded(text, metadata.funder_match) for text in funders),
+            *(one(text, metadata.affiliation_match) for text in affiliations),
+            *(one(text, metadata.funder_match) for text in funders),
         )
 
     timed_out = False
@@ -82,6 +101,9 @@ async def enrich_organizations(
     except TimeoutError:
         timed_out = True
         logger.info("ROR matching stopped after %.0fs; remaining strings left unmatched", timeout)
+    finally:
+        if prefetch is not None:
+            await prefetch.discard()
     return OrganizationReport(
         attempted=len(affiliations) + len(funders),
         matched=len(metadata.affiliation_match) + len(metadata.funder_match),

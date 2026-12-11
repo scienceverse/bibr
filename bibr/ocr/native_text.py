@@ -1799,7 +1799,7 @@ def _masthead_needs_ocr(
     if clipped and _union_area(clipped) >= _MASTHEAD_MAX_IMAGE_COVERAGE * area:
         return True
     spans = []
-    n_chars = textpage.count_chars()
+    n_chars = len(boxes) if (textpage is None and boxes is not None) else textpage.count_chars()
     use_boxes = boxes is not None and len(boxes) == n_chars
     for index in range(n_chars):
         if use_boxes:
@@ -1832,13 +1832,20 @@ def _char_geometry(
     boxes: list[tuple[float, float, float, float] | None] | None = None,
 ) -> list[tuple[float, float, float, float, bool]]:
     """``(left, bottom, right, top, blank)`` of every char of *textpage*."""
-    import pypdfium2.raw as pdfium_c
+    if textpage is None and codes is not None and boxes is not None:
+        n_chars = min(len(codes), len(boxes))
+        use_codes = True
+        use_boxes = True
+        get_unicode = None
+        tp_raw = None
+    else:
+        import pypdfium2.raw as pdfium_c
 
-    n_chars = textpage.count_chars()
-    use_codes = codes is not None and len(codes) == n_chars
-    use_boxes = boxes is not None and len(boxes) == n_chars
-    get_unicode = pdfium_c.FPDFText_GetUnicode
-    tp_raw = textpage.raw
+        n_chars = textpage.count_chars()
+        use_codes = codes is not None and len(codes) == n_chars
+        use_boxes = boxes is not None and len(boxes) == n_chars
+        get_unicode = pdfium_c.FPDFText_GetUnicode
+        tp_raw = textpage.raw
     uncounted = _UNCOUNTED_CHAR_CODES
     ascii_ws = _ASCII_WHITESPACE_CODES
     out: list[tuple[float, float, float, float, bool]] = []
@@ -1852,7 +1859,11 @@ def _char_geometry(
                 left, bottom, right, top = box
         else:
             left, bottom, right, top = textpage.get_charbox(index)
-        code = codes[index] if use_codes else get_unicode(tp_raw, index)
+        if use_codes and codes is not None:
+            code = codes[index]
+        else:
+            assert get_unicode is not None  # noqa: S101
+            code = get_unicode(tp_raw, index)
         if code < 128:
             blank = code in ascii_ws or code in uncounted
         else:
@@ -1914,6 +1925,74 @@ def _looks_like_equation_number(compact: str) -> bool:
     )
 
 
+def _prepare_page_fill_cache(
+    page,
+    textpage,
+    crop_box: tuple[float, float, float, float],
+    regions: list[dict],
+    *,
+    eligible_labels: frozenset[str],
+    page_idx: int,
+    page_cache: dict[str, object],
+    records: list[tuple[str, float, float, bool]] | None = None,
+    include_page_furniture: bool = True,
+    include_styles: bool = True,
+) -> list[tuple[str, float, float, bool]]:
+    """Capture all PDFium-backed data needed by :func:`_fill_page_regions_from_textpage`.
+
+    Must run under ``pdfium_lock``. Once populated, calling
+    ``_fill_page_regions_from_textpage(None, ..., records=records, page=None,
+    page_cache=page_cache)`` executes 100% pure-Python work outside the lock.
+    """
+    if records is None:
+        raw_records: dict[str, object] = {}
+        records = _build_page_char_records(textpage, raw_out=raw_records)
+        if "codes" in raw_records:
+            page_cache.setdefault("codes", raw_records["codes"])
+            page_cache.setdefault("boxes", raw_records["boxes"])
+    elif "codes" not in page_cache or "boxes" not in page_cache:
+        raw_records = {}
+        _build_page_char_records(textpage, raw_out=raw_records)
+        if "codes" in raw_records:
+            page_cache.setdefault("codes", raw_records["codes"])
+            page_cache.setdefault("boxes", raw_records["boxes"])
+
+    active_labels = {
+        region.get("label")
+        for region in regions
+        if region.get("bbox_2d") and region.get("label") in eligible_labels
+    }
+    if active_labels & HEADER_FOOTER_LABELS:
+        if "invisible_share" not in page_cache:
+            try:
+                page_cache["invisible_share"] = _invisible_text_share(
+                    textpage,
+                    codes=page_cache.get("codes"),  # type: ignore[arg-type]
+                    page=page,
+                    page_cache=page_cache,
+                )
+            except Exception:  # noqa: BLE001 - without the rule the page reads as visible
+                page_cache["invisible_share"] = None
+        if include_page_furniture and page is not None:
+            if "image_coverage" not in page_cache:
+                try:
+                    page_cache["image_coverage"] = _page_image_coverage(page, crop_box)
+                except Exception:  # noqa: BLE001 - without the rule the page reads as born-digital
+                    page_cache["image_coverage"] = 0.0
+            if page_idx == 0 and "image_boxes" not in page_cache:
+                page_cache["image_boxes"] = _page_image_boxes(page)
+    if include_styles and (active_labels & STYLED_LABELS) and "char_styles" not in page_cache:
+        if not records:
+            page_cache["char_styles"] = {}
+        else:
+            page_cache["char_styles"] = page_char_styles(
+                textpage,
+                codes=page_cache.get("codes"),  # type: ignore[arg-type]
+                boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
+            )
+    return records
+
+
 def _fill_page_regions_from_textpage(
     textpage,
     crop_box: tuple[float, float, float, float],
@@ -1972,11 +2051,11 @@ def _fill_page_regions_from_textpage(
             )
         if furniture_state["invisible"]:
             return True
-        if page is None:
-            return False
         if "scan_like" not in furniture_state:
             if page_cache is not None and "image_coverage" in page_cache:
                 coverage = page_cache["image_coverage"]
+            elif page is None:
+                return False
             else:
                 try:
                     coverage = _page_image_coverage(page, crop_box)
@@ -1990,7 +2069,12 @@ def _fill_page_regions_from_textpage(
         if page_idx != 0:
             return False
         if "images" not in furniture_state:
-            furniture_state["images"] = _page_image_boxes(page)
+            if page_cache is not None and "image_boxes" in page_cache:
+                furniture_state["images"] = page_cache["image_boxes"]
+            elif page is None:
+                return False
+            else:
+                furniture_state["images"] = _page_image_boxes(page)
         box_pts = _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
         return _masthead_needs_ocr(
             textpage,
