@@ -65,7 +65,7 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     # Frozen GBM bundle (bibr-gbm/1: JSON manifest + .npz trees), a few MB.
     "scienceverse/bibr-front-role-v1": "6 MB",
     "scienceverse/bibr-front-role-v2": "8 MB",
-    # Front-matter tagger: encoder + CRF as one ONNX file (fast mode's title,
+    # Front-matter tagger: encoder + CRF as one ONNX file (lite mode's title,
     # author and abstract reader).
     "scienceverse/bibr-front-tagger": "0.3 GB",
     "scienceverse/bibr-front-tagger-v2": "0.55 GB",
@@ -191,8 +191,8 @@ def _dry_run_llm_label(config: ResolvedRunConfig) -> str:
     """LLM provider/model the real run would use, or the disabled marker."""
     if config.no_llm:
         return "disabled (--no-llm)"
-    if config.mode == "fast":
-        return "disabled (fast mode)"
+    if config.mode == "lite":
+        return "disabled (lite mode)"
     from bibr.config import Settings
     from bibr.local.pipeline import LOCAL_LLM_BACKENDS
 
@@ -204,23 +204,23 @@ def _dry_run_llm_label(config: ResolvedRunConfig) -> str:
 
 def _dry_run_mode_label(config: ResolvedRunConfig) -> str:
     """The run mode and what it leaves out, as the real run's mode line puts it."""
-    from bibr.run_mode import FAST_SKIPS
+    from bibr.run_mode import LITE_SKIPS
 
     if config.no_llm:
         return "structure only (--no-llm): skips authors, references, equations and Crossref"
-    if config.mode == "fast":
-        return f"fast: no LLM calls, skips {FAST_SKIPS}"
+    if config.mode == "lite":
+        return f"lite: no LLM calls, skips {LITE_SKIPS}"
     return "full: the configured LLM reads what the local models are unsure of"
 
 
 def _dry_run_ref_strategies(config: ResolvedRunConfig) -> tuple[str, str]:
-    """``(segmentation, parse)`` the run uses, with the LLM ones swapped out in a fast run."""
+    """``(segmentation, parse)`` the run uses, with the LLM ones swapped out in a lite run."""
     from bibr.extract.ref_extractor import _resolve_ref_strategies
     from bibr.run_mode import LLM_PARSE_STRATEGIES
 
     seg, parse = _resolve_ref_strategies(config.ref_seg, config.refs)
-    if config.mode == "fast" and not config.no_llm:
-        # What ``fast_settings`` does to the setting-level strategies; a per-run
+    if config.mode == "lite" and not config.no_llm:
+        # What ``lite_settings`` does to the setting-level strategies; a per-run
         # LLM strategy was refused when the options were resolved.
         if seg == "llm":
             seg = "geom"
@@ -449,8 +449,8 @@ def _dry_run_model_specs(
         ):
             if model_id:
                 specs.append((label, _hub_or_local(model_id)))
-    # Fast mode answers title, authors and abstract from the front-matter tagger.
-    if config.mode == "fast" and not config.no_llm and ml.front_tagger_model_id:
+    # Lite mode answers title, authors and abstract from the front-matter tagger.
+    if config.mode == "lite" and not config.no_llm and ml.front_tagger_model_id:
         specs.append(("front-matter tagger", _hub_or_local(ml.front_tagger_model_id)))
     # The opt-in statement tagger runs in every mode except --no-llm.
     if not config.no_llm and ml.statement_tagger_model_id:
@@ -803,10 +803,10 @@ def _dry_run_blockers(config, files: list, missing_count: int) -> list[str]:
 
     try:
         ov_settings = snapshot_settings(Settings)
-        if getattr(config, "mode", "full") == "fast" and not getattr(config, "no_llm", False):
-            from bibr.run_mode import fast_settings
+        if getattr(config, "mode", "full") == "lite" and not getattr(config, "no_llm", False):
+            from bibr.run_mode import lite_settings
 
-            ov_settings = fast_settings(ov_settings)
+            ov_settings = lite_settings(ov_settings)
         if getattr(config, "refs", None):
             ov_settings.REF_PARSE_STRATEGY = config.refs
         if getattr(config, "ref_seg", None):

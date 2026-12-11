@@ -1,6 +1,6 @@
-"""The LLM client of a fast run: one that makes no call.
+"""The LLM client of a lite run: one that makes no call.
 
-Fast mode hands this to every stage that would take an :class:`LLMClient`. It
+Lite mode hands this to every stage that would take an :class:`LLMClient`. It
 is falsy, so the ``if llm_client:`` gates skip their block, and the sites that
 need more than a gate test :func:`is_skipped` and take their no-LLM path
 without a record of failure. A call that reaches it anyway raises
@@ -15,15 +15,15 @@ from typing import Any
 
 
 class LlmSkipped(RuntimeError):
-    """A call reached the fast-mode client; the site that made it has no fast-mode guard."""
+    """A call reached the lite-mode client; the site that made it has no lite-mode guard."""
 
 
 def _refused(name: str) -> LlmSkipped:
-    return LlmSkipped(f"fast mode makes no LLM calls, but {name}() was called")
+    return LlmSkipped(f"lite mode makes no LLM calls, but {name}() was called")
 
 
 class SkippedLlmClient:
-    """Stands in for :class:`bibr.clients.llm.LLMClient` in a fast run."""
+    """Stands in for :class:`bibr.clients.llm.LLMClient` in a lite run."""
 
     _track_usage = False
 
@@ -106,11 +106,11 @@ class SkippedLlmClient:
 
 
 def is_skipped(client: object) -> bool:
-    """Whether *client* is the fast-mode stand-in (so the run makes no LLM call)."""
+    """Whether *client* is the lite-mode stand-in (so the run makes no LLM call)."""
     return isinstance(client, SkippedLlmClient)
 
 
 def note_skipped(contents: Any, what: str, count: int = 1) -> None:
-    """Add *count* to what this paper's fast run left undone (``PaperContents.llm_skipped``)."""
+    """Add *count* to what this paper's lite run left undone (``PaperContents.llm_skipped``)."""
     if count > 0:
         contents.llm_skipped[what] = contents.llm_skipped.get(what, 0) + count

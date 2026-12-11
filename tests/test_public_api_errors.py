@@ -83,7 +83,7 @@ def test_missing_file_error_pickles():
 
 def test_a_cold_chewer_refuses_a_missing_file_without_loading(tmp_path, monkeypatch):
     _no_pipeline(monkeypatch)
-    chewer = bibr.Chewer(mode="fast")
+    chewer = bibr.Chewer(mode="lite")
     with pytest.raises(FileNotFoundError):
         chewer.chew(tmp_path / "nope.pdf")
     assert chewer._pipeline is None
@@ -119,7 +119,7 @@ def test_unsupported_format_names_the_extension_and_the_supported_ones(tmp_path)
     notes = tmp_path / "notes.txt"
     notes.write_text("plain text")
     with pytest.raises(bibr.ProcessingError) as raised:
-        bibr.chew(notes, mode="fast")
+        bibr.chew(notes, mode="lite")
     assert raised.value.error_code == "unsupported_format"
     message = str(raised.value)
     assert message.startswith("Unsupported file format")
@@ -219,8 +219,8 @@ def test_bibr_batch_keeps_the_cli_wording(monkeypatch):
     from bibr.batch.runner import LocalOptions, WarmChewMany
 
     monkeypatch.setattr("bibr.config.snapshot_settings", lambda settings=None: settings)
-    monkeypatch.setattr("bibr.api._preflight_llm", lambda settings, kwargs: "fast")
-    warm = WarmChewMany(LocalOptions(chew_options={"mode": "fast"}))
+    monkeypatch.setattr("bibr.api._preflight_llm", lambda settings, kwargs: "lite")
+    warm = WarmChewMany(LocalOptions(chew_options={"mode": "lite"}))
     assert warm._chewer._library_wording is False
     warm.close()
 

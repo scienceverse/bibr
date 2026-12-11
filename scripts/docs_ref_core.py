@@ -100,15 +100,15 @@ def _unconfigured_box(docs: list[SettingDoc]) -> str:
     return (
         '!!! info "With nothing configured"\n'
         f"    `PIPELINE_MODE` defaults to `{default['PIPELINE_MODE']}`, which runs in "
-        "**fast mode** while no LLM is configured: bibr's local models only, no LLM call "
-        "and no API key. A fast run with no OCR setting reads PDFs from their text layer "
+        "**lite mode** while no LLM is configured: bibr's local models only, no LLM call "
+        "and no API key. A lite run with no OCR setting reads PDFs from their text layer "
         "(the `text-layer` backend); the `OCR_BACKEND` default "
         f"(`{default['OCR_BACKEND']}`) applies in full mode or once you set an OCR "
         f"option, and `LLM_PROVIDER` (`{default['LLM_PROVIDER']}`) only in full mode. "
         f"Crossref enrichment is off (`CROSSREF_ENRICH` is `{default['CROSSREF_ENRICH']}`). "
         "An LLM key such as `GOOGLE_API_KEY` or `LLM_API_KEY` in the environment counts "
         "as a configured LLM. `bibr setup` writes the settings for an LLM or OCR, and "
-        "`--fast` / `--full` choose the mode for one run.\n"
+        "`--lite` / `--full` choose the mode for one run.\n"
     )
 
 
@@ -160,7 +160,9 @@ def _documented(actions: list[argparse.Action]) -> list[argparse.Action]:
     return [
         a
         for a in actions
-        if not isinstance(a, argparse._SubParsersAction) and a.dest != "help"  # noqa: SLF001
+        if not isinstance(a, argparse._SubParsersAction)  # noqa: SLF001
+        and a.dest != "help"
+        and a.help is not argparse.SUPPRESS
     ]
 
 
@@ -231,7 +233,7 @@ CLI_CHEAT_SHEET: tuple[tuple[str, str], ...] = (
     ("Summarize a result and its warnings", "bibr inspect paper.json"),
     ("Every paper in a folder", "bibr chew papers/ -o results/"),
     ("Only some pages", "bibr chew paper.pdf --pages 1-3"),
-    ("Never call an LLM, even if one is configured", "bibr chew paper.pdf --fast"),
+    ("Never call an LLM, even if one is configured", "bibr chew paper.pdf --lite"),
     ("Use the configured LLM", "bibr chew paper.pdf --full"),
     ("See the plan and what would download, process nothing", "bibr chew paper.pdf --dry-run"),
     ("Skip the reference list", "bibr chew paper.pdf --refs off"),

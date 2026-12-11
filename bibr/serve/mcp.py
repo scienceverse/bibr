@@ -416,7 +416,7 @@ def build_serve_mcp(
         refs (ner|llm|llm-chunked|ref-llm|off), ref_seg (geom|crf|region|llm),
         consolidate (fill|replace), and
         crossref (true runs Crossref/resolver reference enrichment, false skips
-        it; omit for the server default, which is off), and mode (fast makes no
+        it; omit for the server default, which is off), and mode (lite makes no
         LLM call, full uses the server's LLM and is refused where it has none;
         omit for the server's own mode). Large papers can take minutes.
         """

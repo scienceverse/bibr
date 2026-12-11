@@ -2,7 +2,7 @@
 
 Run with ``bibr setup`` after installation for the recommended easy flow, or
 ``bibr setup --advanced`` for the detailed provider/backend picker. Both write
-``PIPELINE_MODE`` (``fast``: local models only, no LLM and no key; ``full``: the
+``PIPELINE_MODE`` (``lite``: local models only, no LLM and no key; ``full``: the
 LLM they configured), so the mode a run takes never depends on which keys happen
 to be set later.
 """
@@ -111,9 +111,9 @@ WTPSPLIT_MODELS: dict[str, str] = {
     "sat-1l-sm": "Fastest, but 3l and lower produce more frequent text artifacts",
 }
 
-# The first question of the easy flow. Yes writes PIPELINE_MODE=fast and finishes;
+# The first question of the easy flow. Yes writes PIPELINE_MODE=lite and finishes;
 # no goes on to the LLM tiers, which write PIPELINE_MODE=full.
-FAST_MODE_PROMPT = "Run in fast mode, with no LLM and no API key?"
+LITE_MODE_PROMPT = "Run in lite mode, with no LLM and no API key?"
 
 # Honest first-run download note per resolved OCR backend, for the smoke-test
 # step. Sizes are approximate. Cloud vision backends and external HTTP servers
@@ -230,7 +230,7 @@ def _caused_by_configuration_error(exc: BaseException) -> bool:
 
 
 SetupPrompt = Literal["install_extras", "cloud_api_key", "private_server_url", "smoke_test"]
-SetupTier = Literal["fast", "fully_local", "mostly_local", "private_server", "cloud_fallback"]
+SetupTier = Literal["lite", "fully_local", "mostly_local", "private_server", "cloud_fallback"]
 
 
 @dataclass(frozen=True)
@@ -530,11 +530,11 @@ def _local_download_summary(env: Mapping[str, str]) -> str:
     return f"downloads {llm}, the OCR weights and bibr's own models on first use, once"
 
 
-def _fast_mode_download_summary() -> str | None:
-    """What a fast run downloads on first use, counted as ``bibr chew --dry-run`` counts it.
+def _lite_mode_download_summary() -> str | None:
+    """What a lite run downloads on first use, counted as ``bibr chew --dry-run`` counts it.
 
     The same model list and Hugging Face cache check as the dry run's Models
-    section, for a fast run on a PDF with no OCR route; nothing is fetched.
+    section, for a lite run on a PDF with no OCR route; nothing is fetched.
     None when the cache cannot be read.
     """
     try:
@@ -551,7 +551,7 @@ def _fast_mode_download_summary() -> str | None:
             ocr_backend=TEXT_LAYER_BACKEND,
             memory_mode="balanced",
             llm_backend="cloud",
-            mode="fast",
+            mode="lite",
             ocr_requested=False,
         )
         seg, parse = _dry_run_ref_strategies(config)
@@ -648,12 +648,12 @@ def _build_recommended_setup(
     machine: str | None = None,
     allow_cloud: bool = False,
     llama_server: SetupLlamaServer | None = None,
-    fast: bool = False,
+    lite: bool = False,
     skip_local: bool = False,
 ) -> RecommendedSetup:
     """Build the easy setup recommendation without touching terminal state.
 
-    ``fast`` asks for fast mode, which runs on any machine: local models, no LLM
+    ``lite`` asks for lite mode, which runs on any machine: local models, no LLM
     and no key. Every other plan is an LLM tier and gets only what the hardware
     allows (``viable_local``). Each plan carries its ``PIPELINE_MODE``, so what
     setup writes says what the user chose whichever keys are set later.
@@ -708,7 +708,7 @@ def _build_recommended_setup(
         )
 
     base_env = {
-        "PIPELINE_MODE": "fast" if fast else "full",
+        "PIPELINE_MODE": "lite" if lite else "full",
         "WTPSPLIT_MODEL": "sat-6l-sm",
         "REF_SEG_STRATEGY": "geom",
         "REF_PARSE_STRATEGY": "ner",
@@ -719,8 +719,8 @@ def _build_recommended_setup(
     viable_local = platform_key in {"cuda", "mlx"} and (
         accelerator_memory_gb is None or accelerator_memory_gb >= 5
     )
-    if fast:
-        # No OCR_BACKEND and no LLM settings: a fast run reads the PDF text layer
+    if lite:
+        # No OCR_BACKEND and no LLM settings: a lite run reads the PDF text layer
         # and calls no LLM. Torch (the ml extra) is not needed either; the web
         # demo is not needed to extract (the closing screen says how to add it).
         extras: set[str] = set()
@@ -730,10 +730,10 @@ def _build_recommended_setup(
         from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
         return RecommendedSetup(
-            tier="fast",
+            tier="lite",
             env=base_env,
             extras=extras,
-            preset_name="recommended-fast",
+            preset_name="recommended-lite",
             privacy_summary=(
                 "no LLM and no key; document contents stay on this machine unless you "
                 "configure a cloud OCR route"
@@ -749,7 +749,7 @@ def _build_recommended_setup(
                 f"Answer no to add an LLM instead ({local}a private server or Claude in "
                 "the cloud); `bibr setup` switches later."
             ),
-            # A fast run: no LLM, the text layer.
+            # A lite run: no LLM, the text layer.
             memory_mode=memory_mode_for(None, TEXT_LAYER_BACKEND),
         )
     if viable_local and not skip_local:
@@ -958,7 +958,7 @@ def _setup_env_file() -> Path:
 
 _MEMORY_MODE_KEY = "PIPELINE_MEMORY_MODE"
 
-# The settings that make a fast run use an OCR route instead of the PDF text layer
+# The settings that make a lite run use an OCR route instead of the PDF text layer
 # (bibr.ocr.registry.ocr_route_chosen).
 _OCR_ROUTE_KEYS = ("OCR_BACKEND", "OCR_MODEL", "OCR_PROFILE")
 
@@ -966,11 +966,11 @@ _OCR_ROUTE_KEYS = ("OCR_BACKEND", "OCR_MODEL", "OCR_PROFILE")
 def _earlier_ocr_route_keys(env_vars: dict[str, str]) -> tuple[str, ...]:
     """The OCR route settings a merge must turn off for *env_vars* to mean what setup said.
 
-    A fast setup that picked no OCR route promises the text layer and no cloud
+    A lite setup that picked no OCR route promises the text layer and no cloud
     calls, but an ``OCR_BACKEND`` left by an earlier setup (the cloud plan
     writes ``anthropic``) would still choose a route.
     """
-    if env_vars.get("PIPELINE_MODE") != "fast" or any(k in env_vars for k in _OCR_ROUTE_KEYS):
+    if env_vars.get("PIPELINE_MODE") != "lite" or any(k in env_vars for k in _OCR_ROUTE_KEYS):
         return ()
     return _OCR_ROUTE_KEYS
 
@@ -1448,18 +1448,18 @@ class SetupWizard:
         system_gb = _get_system_memory_gb()
         self._print_detection(platform_key, accel_gb)
 
-        # Fast mode first: it needs no key, no server and no particular hardware, so
+        # Lite mode first: it needs no key, no server and no particular hardware, so
         # every machine can finish setup with something that works. The LLM tiers
         # below are the optional upgrade.
-        fast = _build_recommended_setup(
+        lite = _build_recommended_setup(
             platform_key=platform_key,
             accelerator_memory_gb=accel_gb,
             system_memory_gb=system_gb,
-            fast=True,
+            lite=True,
         )
-        self._print_recommendation(fast)
-        if Confirm.ask(FAST_MODE_PROMPT, default=True):
-            self._finish_recommended_setup(fast)
+        self._print_recommendation(lite)
+        if Confirm.ask(LITE_MODE_PROMPT, default=True):
+            self._finish_recommended_setup(lite)
             return
 
         llama_server = SetupLlamaServer()
@@ -1517,7 +1517,7 @@ class SetupWizard:
             "extracted text) to Anthropic."
         )
         if not Confirm.ask("Send document-derived content to Anthropic Claude?", default=False):
-            self._handle_decline(fast)
+            self._handle_decline(lite)
             return
 
         cloud_setup = _build_recommended_setup(
@@ -1541,22 +1541,22 @@ class SetupWizard:
             line = "Detected: no NVIDIA GPU or Apple Silicon — the local models run on the CPU."
         self.console.print(f"[dim]{line}[/dim]")
 
-    def _handle_decline(self, fast: RecommendedSetup) -> None:
-        """No LLM route was chosen: hand off to --advanced, or settle on fast mode.
+    def _handle_decline(self, lite: RecommendedSetup) -> None:
+        """No LLM route was chosen: hand off to --advanced, or settle on lite mode.
 
-        ``fast`` is the fast-mode plan the first question offered. Fast mode needs no
+        ``lite`` is the lite-mode plan the first question offered. Lite mode needs no
         LLM, so declining every LLM route leaves it to set up instead of an empty
         configuration; only a user who declines that too leaves nothing saved.
         """
         if Confirm.ask("Switch to the advanced wizard for exact control now?", default=True):
             self.run_advanced(handoff=True)
             return
-        self.console.print("\nNo LLM route chosen. Fast mode needs none.")
-        if Confirm.ask("Set up fast mode instead?", default=True):
-            self._finish_recommended_setup(fast)
+        self.console.print("\nNo LLM route chosen. Lite mode needs none.")
+        if Confirm.ask("Set up lite mode instead?", default=True):
+            self._finish_recommended_setup(lite)
             return
         self.console.print(
-            "[dim]Nothing was saved. bibr still runs in fast mode with no setup; run "
+            "[dim]Nothing was saved. bibr still runs in lite mode with no setup; run "
             "[cyan]bibr setup[/cyan] or [cyan]bibr setup --advanced[/cyan] when you're "
             "ready.[/dim]"
         )
@@ -1730,7 +1730,7 @@ class SetupWizard:
 
     # Lowercase, human tier names for the plan preview (cloud_fallback -> "cloud").
     _TIER_LABELS = {
-        "fast": "fast mode",
+        "lite": "lite mode",
         "fully_local": "fully local",
         "mostly_local": "mostly local",
         "private_server": "private server",
@@ -1790,13 +1790,13 @@ class SetupWizard:
         return f"{names}: offered after saving{size}, not installed yet"
 
     def _plan_download_value(self, setup: RecommendedSetup) -> str:
-        if setup.tier == "fast":
-            return _fast_mode_download_summary() or setup.download_summary
+        if setup.tier == "lite":
+            return _lite_mode_download_summary() or setup.download_summary
         return setup.download_summary
 
     def _plan_ocr_value(self, setup: RecommendedSetup) -> str:
         backend = setup.env.get("OCR_BACKEND", "")
-        if setup.tier == "fast":
+        if setup.tier == "lite":
             return (
                 "none — reads the PDF's text layer; scanned PDFs need an OCR route "
                 "(bibr doctor lists them)"
@@ -1836,8 +1836,8 @@ class SetupWizard:
         return f"{names[0]}, local; falls back to {', '.join(names[1:])}"
 
     def _plan_llm_value(self, setup: RecommendedSetup) -> str:
-        if setup.tier == "fast":
-            return "none (fast mode makes no LLM call)"
+        if setup.tier == "lite":
+            return "none (lite mode makes no LLM call)"
         if setup.tier == "private_server":
             return "your OpenAI-compatible LLM server"
         if setup.tier == "cloud_fallback":
@@ -1906,7 +1906,7 @@ class SetupWizard:
             )
         self.console.print()
         mode = self.env_vars.get("PIPELINE_MODE")
-        mode_text = f" ({mode} mode)" if mode in ("fast", "full") else ""
+        mode_text = f" ({mode} mode)" if mode in ("lite", "full") else ""
         path = escape(str(self.env_path))
         if self._env_written:
             saved = f"Saved to {path}{mode_text}."
@@ -2112,7 +2112,7 @@ class SetupWizard:
     def _step_llm_provider(self) -> None:
         ui.step(self.console, 1, 6, "LLM provider")
         self.console.print(
-            "[dim]none: fast mode, local models only, no LLM and no key (the default).\n"
+            "[dim]none: lite mode, local models only, no LLM and no key (the default).\n"
             "tip: bibr's extraction tasks don't need a frontier model. hosted, the\n"
             "recommended claude-haiku-5-5 is within a point of Qwen3.8-27B on bibr's\n"
             "dev set, at about $0.004 a paper. self-hosting? choose local for bibr's\n"
@@ -2126,7 +2126,7 @@ class SetupWizard:
         # The mode is written whichever way this goes: a later key, or one left in
         # .env by an earlier setup, must not decide it.
         if provider == "none":
-            self.env_vars["PIPELINE_MODE"] = "fast"
+            self.env_vars["PIPELINE_MODE"] = "lite"
             return
         self.env_vars["PIPELINE_MODE"] = "full"
         if provider == "local":
@@ -2342,8 +2342,8 @@ class SetupWizard:
     def _step_test_connection(self) -> None:
         ui.step(self.console, 2, 6, "Test connection")
 
-        if self.env_vars.get("PIPELINE_MODE") == "fast":
-            self.console.print("[dim]Fast mode makes no LLM call — nothing to test.[/dim]")
+        if self.env_vars.get("PIPELINE_MODE") == "lite":
+            self.console.print("[dim]Lite mode makes no LLM call — nothing to test.[/dim]")
             return
         if self.env_vars.get("LLM_BACKEND") in _MANAGED_LLM_BACKENDS:
             blocker = _plan_blocker({"LLM_BACKEND": self.env_vars["LLM_BACKEND"]})
@@ -2520,11 +2520,11 @@ class SetupWizard:
         self._step_ocr_route()
 
         # Reference parsing strategy (mirrors the ``--refs`` chew flag)
-        if self.env_vars.get("PIPELINE_MODE") == "fast":
-            # The llm parser calls an LLM, which fast mode never does.
+        if self.env_vars.get("PIPELINE_MODE") == "lite":
+            # The llm parser calls an LLM, which lite mode never does.
             self.console.print(
                 "\n[dim]Reference parsing: the local ner parser (the llm parser needs an LLM, "
-                "which fast mode never calls).[/dim]"
+                "which lite mode never calls).[/dim]"
             )
             refs = "ner"
         else:
@@ -2622,12 +2622,12 @@ class SetupWizard:
 
         from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
-        fast = self.env_vars.get("PIPELINE_MODE") == "fast"
+        lite = self.env_vars.get("PIPELINE_MODE") == "lite"
         menu = self._ocr_menu()
         blockers = {name: self._ocr_route_blocker(name) for name, _desc in menu}
-        # Fast mode reads the text layer unless a route is chosen; a full run
+        # Lite mode reads the text layer unless a route is chosen; a full run
         # gets the automatic local chain where it can start, else the text layer.
-        default = "paddle" if not fast and blockers.get("paddle") is None else TEXT_LAYER_BACKEND
+        default = "paddle" if not lite and blockers.get("paddle") is None else TEXT_LAYER_BACKEND
         width = max(len(name) for name, _desc in menu)
         self.console.print("\n[dim]OCR route (how bibr reads PDF pages):[/dim]")
         for name, desc in menu:
@@ -2637,8 +2637,8 @@ class SetupWizard:
         ocr_backend = Prompt.ask(
             "OCR route", choices=[name for name, _desc in menu], default=default
         )
-        if ocr_backend == TEXT_LAYER_BACKEND and fast:
-            # As the easy flow: no route chosen, so a fast run reads the text layer.
+        if ocr_backend == TEXT_LAYER_BACKEND and lite:
+            # As the easy flow: no route chosen, so a lite run reads the text layer.
             self.env_vars.pop("OCR_BACKEND", None)
         else:
             self.env_vars["OCR_BACKEND"] = ocr_backend
@@ -2678,7 +2678,7 @@ class SetupWizard:
 
         platform_key, accel_gb = detect_hardware()
         ocr_backend = self.env_vars.get("OCR_BACKEND")
-        if not ocr_backend and self.env_vars.get("PIPELINE_MODE") == "fast":
+        if not ocr_backend and self.env_vars.get("PIPELINE_MODE") == "lite":
             ocr_backend = TEXT_LAYER_BACKEND
         mode = _run_memory_mode(
             platform_key,
@@ -2763,7 +2763,7 @@ class SetupWizard:
         """Merge the answers into the existing .env, turning off only what setup itself wrote.
 
         In a file setup wrote (its header is there), an earlier setup's OCR
-        route and memory pin are commented out, as fast mode and the per-run
+        route and memory pin are commented out, as lite mode and the per-run
         memory rule need. In a hand-written file they are the user's own: an
         OCR route is commented out only when the user says so, and a memory
         mode stays.
@@ -2797,10 +2797,10 @@ class SetupWizard:
                 cloud = present.get("OCR_BACKEND") in CLOUD_VISION_OCR_BACKENDS
                 where = " (a cloud route: page images leave this machine)" if cloud else ""
                 self.console.print(
-                    f"[yellow]Your .env sets {escape(listed)}{where}, so fast runs use that OCR "
+                    f"[yellow]Your .env sets {escape(listed)}{where}, so lite runs use that OCR "
                     "route instead of the PDF's text layer.[/yellow]"
                 )
-                if Confirm.ask("Comment it out so fast mode reads the text layer?", default=False):
+                if Confirm.ask("Comment it out so lite mode reads the text layer?", default=False):
                     route_keys = tuple(present)
                 else:
                     route_keys = ()
@@ -2824,7 +2824,7 @@ class SetupWizard:
         if commented:
             origin = "an OCR route from an earlier setup" if by_setup else "your OCR route"
             self.console.print(
-                f"[yellow]Commented out {', '.join(commented)}, {origin}: fast mode reads "
+                f"[yellow]Commented out {', '.join(commented)}, {origin}: lite mode reads "
                 "the PDF's text layer, so document contents stay on this machine. "
                 "`bibr chew --ocr <route>` picks an OCR route for one run.[/yellow]"
             )
@@ -2887,23 +2887,24 @@ class SetupWizard:
 
         Setup run again over a working configuration (an LLM configured, no
         ``PIPELINE_MODE``) and answered with Enter would otherwise move the
-        user to fast mode without a word. What bibr runs today is the resolver's
+        user to lite mode without a word. What bibr runs today is the resolver's
         answer over the settings this process loaded: ``.env`` files and the shell.
         """
         new = self.env_vars.get("PIPELINE_MODE")
-        if new not in ("fast", "full"):
+        if new not in ("lite", "full"):
             return
         from bibr.config import snapshot_settings
-        from bibr.run_mode import resolve_mode
+        from bibr.run_mode import normalize_mode, resolve_mode
 
         exported = os.environ.get("PIPELINE_MODE", "").strip().lower()
-        if exported and exported != new:
+        norm_exported = normalize_mode(exported) if exported else ""
+        if exported and norm_exported != new:
             # The shell's value beats .env, so saving switches nothing: say which wins.
             self._warned_env_overrides.add("PIPELINE_MODE")
             ui.warn(
                 self.console,
                 f"Your shell exports PIPELINE_MODE={exported}, which overrides .env: bibr keeps "
-                f"running in {exported} mode until you unset it, whatever this setup saves.",
+                f"running in {norm_exported} mode until you unset it, whatever this setup saves.",
             )
             self._record_failure(
                 f"Your shell exports PIPELINE_MODE={exported}, so the {new} mode saved here "
@@ -2916,7 +2917,7 @@ class SetupWizard:
         except Exception:  # noqa: BLE001 — a bad setting is reported where it is used
             return
         if today != new:
-            kept = " Fast mode never calls an LLM; yours stay as they are." if new == "fast" else ""
+            kept = " Lite mode never calls an LLM; yours stay as they are." if new == "lite" else ""
             self.console.print(
                 f"[yellow]With your current settings bibr runs in {today} mode; saving "
                 f"this switches it to {new}.{kept}[/yellow]"
@@ -2925,7 +2926,7 @@ class SetupWizard:
     def _note_mode_not_saved(self) -> None:
         """After a skipped save: the mode this setup chose was not written."""
         mode = self.env_vars.get("PIPELINE_MODE")
-        if mode in ("fast", "full"):
+        if mode in ("lite", "full"):
             self.console.print(
                 f"[yellow]PIPELINE_MODE={mode} was not saved, so bibr keeps the mode your "
                 f"settings already give it. `bibr chew --{mode}` runs one paper in {mode} "
@@ -2970,13 +2971,13 @@ class SetupWizard:
         )
 
     def _warn_exported_ocr_route(self) -> None:
-        """In fast mode, name an OCR route the shell exports: it replaces the text layer.
+        """In lite mode, name an OCR route the shell exports: it replaces the text layer.
 
-        A fast setup chooses no OCR route, so nothing it writes is shadowed, yet an
-        exported ``OCR_BACKEND`` (or model or profile) still picks the route a fast
+        A lite setup chooses no OCR route, so nothing it writes is shadowed, yet an
+        exported ``OCR_BACKEND`` (or model or profile) still picks the route a lite
         run takes, a cloud one included.
         """
-        if self.env_vars.get("PIPELINE_MODE") != "fast" or any(
+        if self.env_vars.get("PIPELINE_MODE") != "lite" or any(
             key in self.env_vars for key in _OCR_ROUTE_KEYS
         ):
             return
@@ -2996,15 +2997,15 @@ class SetupWizard:
         cloud = exported.get("OCR_BACKEND", "").strip().lower() in CLOUD_VISION_OCR_BACKENDS
         ui.warn(
             self.console,
-            f"Your shell exports {escape(listed)}, so fast runs use that OCR route instead "
+            f"Your shell exports {escape(listed)}, so lite runs use that OCR route instead "
             "of the PDF's text layer" + (": page images go to the cloud." if cloud else "."),
             hint="Unset it to keep document contents on this machine, as this plan says."
             if cloud
-            else "Unset it for fast mode to read the text layer.",
+            else "Unset it for lite mode to read the text layer.",
         )
         if cloud:
             self._record_failure(
-                f"Your shell exports {listed}: fast runs send page images to the cloud",
+                f"Your shell exports {listed}: lite runs send page images to the cloud",
                 f"Run: unset {' '.join(exported)}",
             )
 
@@ -3053,10 +3054,10 @@ class SetupWizard:
 
     def _smoke_test_note(self) -> str:
         """Honest first-run download note for what the test extraction runs."""
-        if self.env_vars.get("PIPELINE_MODE") == "fast":
-            downloads = _fast_mode_download_summary() or "downloads bibr's local models, once"
+        if self.env_vars.get("PIPELINE_MODE") == "lite":
+            downloads = _lite_mode_download_summary() or "downloads bibr's local models, once"
             return (
-                "[dim]Reads the sample paper shipped with bibr in fast mode, the pipeline a "
+                "[dim]Reads the sample paper shipped with bibr in lite mode, the pipeline a "
                 f"plain `bibr chew` runs. It {downloads}.[/dim]"
             )
         from bibr.ocr.registry import resolve_backend_name
@@ -3073,13 +3074,13 @@ class SetupWizard:
     def _smoke_test_options(self) -> dict[str, Any]:
         """The ``chew`` options of the test extraction.
 
-        A fast setup runs the real fast pipeline on the whole sample, so the test
+        A lite setup runs the real lite pipeline on the whole sample, so the test
         verifies what a plain ``bibr chew`` will run (references included). The LLM
         tiers keep the structure-only check on page 1: a full run would start the
         LLM server, which ``_run_validation`` tests on its own.
         """
-        if self.env_vars.get("PIPELINE_MODE") == "fast":
-            return {"mode": "fast"}
+        if self.env_vars.get("PIPELINE_MODE") == "lite":
+            return {"mode": "lite"}
         return {"pages": "1", "no_llm": True, "refs": "off"}
 
     def _ocr_unreachable_hint(self) -> str:
@@ -3234,9 +3235,9 @@ usage: bibr setup [--advanced] [--global]
 
 Configure bibr for this machine in a few questions.
 
-bibr works without any setup: with nothing configured it runs in fast mode,
+bibr works without any setup: with nothing configured it runs in lite mode,
 where bibr's local models read born-digital PDFs with no LLM, no API key and
-nothing sent off this machine. Setup recommends fast mode. Answer "no" to add
+nothing sent off this machine. Setup recommends lite mode. Answer "no" to add
 an LLM instead: a local model, your own server, or Claude Haiku 5.5 in the
 cloud (you are asked before any document content leaves this machine).
 
@@ -3259,7 +3260,7 @@ Afterwards: bibr doctor checks the setup; bibr chew paper.pdf -o result.json
 #: Printed instead of the interview when stdin is not a terminal.
 _NOT_A_TERMINAL = (
     "bibr setup asks questions, so it needs a terminal (stdin is not one).\n"
-    "bibr already works without setup: with nothing configured it runs in fast mode "
+    "bibr already works without setup: with nothing configured it runs in lite mode "
     "(local models, no LLM, no API key).\n"
     "To configure bibr without a terminal: bibr config set KEY VALUE, or "
     "bibr config example > .env and edit the file."

@@ -470,7 +470,7 @@ class StreamingRenderOcrStage(InterleavedRenderOcrStage):
         sem = self._backhalf_sems.get(loop)
         if sem is None:
             cap = self._MAX_CONCURRENT_BACKHALF_WINDOWS
-            # Fast / text_layer mode frees page images immediately after layout +
+            # Lite / text_layer mode frees page images immediately after layout +
             # text layer and has no GPU/remote OCR bottleneck, so let back-half
             # windows scale up to max_concurrent_post_parse instead of capping at 2.
             if ctx is not None:

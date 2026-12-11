@@ -466,10 +466,10 @@ def _no_llm_at_all(monkeypatch):
     return GlobalSettings()
 
 
-async def test_a_server_with_no_llm_configured_extracts_in_fast_mode(
+async def test_a_server_with_no_llm_configured_extracts_in_lite_mode(
     monkeypatch, caplog, chews, root
 ):
-    """Nothing to call is a fast server, not an unavailable one."""
+    """Nothing to call is a lite server, not an unavailable one."""
     paper = root / "paper.pdf"
     paper.write_bytes(b"%PDF-1.4 stub")
     with caplog.at_level(logging.WARNING, logger="bibr.mcp_server"):
@@ -499,10 +499,10 @@ def test_an_explicit_full_mode_with_no_llm_keeps_extraction_unavailable(monkeypa
         build_server(allowed_dirs=[root], settings=_no_llm_at_all(monkeypatch), mode="full")
     assert "extraction is unavailable" in caplog.text
     assert "API key required" in caplog.text
-    assert "mode='fast'" in caplog.text
+    assert "mode='lite'" in caplog.text
 
 
-def test_the_fallback_build_for_a_server_with_no_llm_is_a_fast_run(monkeypatch, root):
+def test_the_fallback_build_for_a_server_with_no_llm_is_a_lite_run(monkeypatch, root):
     built = []
 
     class _Recorder:
@@ -521,10 +521,10 @@ def test_the_fallback_build_for_a_server_with_no_llm_is_a_fast_run(monkeypatch, 
         refs="llm",
     )
 
-    # The check that decides whether extraction is unavailable builds in fast mode,
-    # without the options that name an LLM (a fast run refuses them).
+    # The check that decides whether extraction is unavailable builds in lite mode,
+    # without the options that name an LLM (a lite run refuses them).
     _, fallback = built
-    assert fallback["mode"] == "fast"
+    assert fallback["mode"] == "lite"
     assert fallback["refs"] is None
     assert "llm" not in fallback
     assert "ref_seg" not in fallback or fallback["ref_seg"] != "llm"
@@ -545,7 +545,7 @@ def test_an_llm_option_does_not_keep_a_server_with_no_llm_from_starting(monkeypa
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
-    [(["--fast"], "fast"), (["--full"], "full"), ([], None)],
+    [(["--lite"], "lite"), (["--fast"], "lite"), (["--full"], "full"), ([], None)],
 )
 def test_the_mcp_flags_pass_the_run_mode_to_the_server(monkeypatch, flags, expected):
     from bibr.local.cli.parser import _build_parser
@@ -567,7 +567,8 @@ def test_the_mcp_flags_pass_the_run_mode_to_the_server(monkeypatch, flags, expec
 
 
 @pytest.mark.parametrize(
-    "pair", [["--fast", "--full"], ["--fast", "--no-llm"], ["--full", "--no-llm"]]
+    "pair",
+    [["--lite", "--full"], ["--fast", "--full"], ["--lite", "--no-llm"], ["--full", "--no-llm"]],
 )
 def test_the_mcp_run_mode_flags_are_mutually_exclusive(capsys, pair):
     from bibr.local.cli.parser import _build_parser
@@ -583,7 +584,8 @@ def test_mcp_no_llm_is_relabelled_structure_only():
 
     help_text = _build_parser()._subparsers._group_actions[0].choices["mcp"].format_help()
     assert "Structure only" in help_text
-    assert "--fast" in help_text
+    assert "--lite" in help_text
+    assert "--fast" not in help_text
 
 
 @pytest.mark.parametrize("credentials", [True, False])

@@ -42,7 +42,7 @@ def chew_options_from_config(config: Any) -> dict[str, Any]:
     field, through the public option names ``bibr.api`` accepts.
     """
     options: dict[str, Any] = {
-        # An OCR route nobody chose stays unset, so a fast run can tell the
+        # An OCR route nobody chose stays unset, so a lite run can tell the
         # automatic chain from a request to bootstrap vLLM. After the text-layer
         # fallback the pipeline gets the automatic backend back, so it marks the
         # files it reads from the text layer (ResolvedRunConfig).
@@ -62,8 +62,8 @@ def chew_options_from_config(config: Any) -> dict[str, Any]:
         "end_page": config.end_page,
     }
     options["mode"] = config.mode
-    if config.mode != "fast":
-        # A fast run starts no LLM; naming a backend beside it would be refused.
+    if config.mode != "lite":
+        # A lite run starts no LLM; naming a backend beside it would be refused.
         options["llm_backend"] = config.llm_backend
     if config.consolidate:
         options["consolidate"] = config.consolidate
@@ -112,10 +112,10 @@ def _form_fields(args: Any, console: Any) -> dict[str, str] | None:
         form["ref_seg"] = args.ref_seg
     if args.consolidate:
         form["consolidate"] = args.consolidate
-    # The serve runs each request in its own mode when asked: --fast / --full
+    # The serve runs each request in its own mode when asked: --lite / --full
     # become the form field, and neither leaves it to the serve's PIPELINE_MODE.
-    if getattr(args, "fast", False):
-        form["mode"] = "fast"
+    if getattr(args, "lite", False) or getattr(args, "fast", False):
+        form["mode"] = "lite"
     elif getattr(args, "full", False):
         form["mode"] = "full"
     # The serve honours a per-request enrichment switch; forward an explicit

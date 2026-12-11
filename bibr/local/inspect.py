@@ -241,7 +241,7 @@ def _validation_lines(data: dict) -> list[str]:
 def _processing_note_lines(data: dict) -> list[str]:
     """``extraction.warnings`` (``ExtractionInfo.warnings``): what the run did
     differently from the plain path — a fallback taken, a field recovered, what
-    fast mode left out."""
+    lite mode left out."""
     notes = processing_notes(data)
     if not notes:
         return ["  none"]

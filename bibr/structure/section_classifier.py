@@ -52,19 +52,19 @@ SECTION_CLASSIFIER_DEGRADED_WARNING = ProcessingWarning(
     "The trained section classifier is configured but did not answer; the LLM tier classified "
     "the section headers",
 )
-# A fast run has no LLM tier to take over. With no trained classifier set up, the
+# A lite run has no LLM tier to take over. With no trained classifier set up, the
 # alias table and its prior are the whole classifier, which is a setting, not a
 # failure: the export stays final.
-SECTION_CLASSIFIER_DEGRADED_FAST_WARNING = ProcessingWarning(
+SECTION_CLASSIFIER_DEGRADED_LITE_WARNING = ProcessingWarning(
     WarningCode.SECTION_CLASSIFIER_DEGRADED,
-    "No trained section classifier is set up and fast mode has no LLM tier; headers the alias "
+    "No trained section classifier is set up and lite mode has no LLM tier; headers the alias "
     "table does not settle keep their alias prior or stay unknown",
 )
 # With one set up that did not answer (an outage, a failed load), nothing took its
 # place, so the export is not final and serve does not cache it.
 SECTION_CLASSIFIER_FAILED_WARNING = ProcessingWarning(
     WarningCode.SECTION_CLASSIFIER_FAILED,
-    "The trained section classifier is configured but did not answer, and fast mode has no LLM "
+    "The trained section classifier is configured but did not answer, and lite mode has no LLM "
     "tier; headers the alias table does not settle keep their alias prior or stay unknown",
 )
 
@@ -83,7 +83,7 @@ def _note_section_classifier_degraded(
 
     Whatever the cause — a core install without torch, weights that failed
     to load, a serve-side classifier resource in its degraded state, or an
-    inference error — the LLM tier decides instead (*llm_tier*). A fast run has
+    inference error — the LLM tier decides instead (*llm_tier*). A lite run has
     none, so nothing covered the gap and the failure is recorded as one.
     """
     _note_once(
@@ -751,7 +751,7 @@ async def classify_headers_batch_async(
     """
     effective = settings if settings is not None else snapshot_settings()
     explicit_runtime = classifier_resources is not None or settings is not None
-    # A fast run asks no LLM: the trained model and the alias table decide.
+    # A lite run asks no LLM: the trained model and the alias table decide.
     llm_tier = not is_skipped(llm_client)
     n = len(header_texts)
     results: list[tuple[CanonicalSection, float, bool | None, str | None] | None] = [None] * n
@@ -1001,7 +1001,7 @@ async def classify_headers_batch_async(
                 # No trained model and no LLM: the alias prior below is all there is.
                 # A configured model that did not answer was recorded above.
                 if not effective.ml.section_classifier_model_id:
-                    _note_once(degradation_warnings, SECTION_CLASSIFIER_DEGRADED_FAST_WARNING)
+                    _note_once(degradation_warnings, SECTION_CLASSIFIER_DEGRADED_LITE_WARNING)
                 llm_results_unique = [(CanonicalSection.UNKNOWN, 0.0)] * len(unique_texts)
             unique_map_by_text = {
                 text: (canon, score, None, "llm" if canon != CanonicalSection.UNKNOWN else None)

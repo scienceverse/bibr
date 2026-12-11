@@ -19,9 +19,9 @@ result.references        # list of dicts (alias for the schema's "bib" table)
 result.save("paper.json")
 ```
 
-## Fast mode and the text layer
+## Lite mode and the text layer
 
-With nothing configured, `chew()` runs in fast mode: local models only, no LLM
+With nothing configured, `chew()` runs in lite mode: local models only, no LLM
 call and no API key. A PDF is read from its own text layer, so no OCR model,
 GPU or OCR server is needed (the export records this as
 `extraction.ocr.backend == "text-layer"`). That works for born-digital PDFs.
@@ -31,12 +31,12 @@ A scanned PDF has no usable text layer and fails with the error code
 
 An LLM key already set in the environment (`GOOGLE_API_KEY`, or the `LLM_*`
 settings that `bibr setup` writes) makes the default full mode, which also
-asks the LLM. Pass `mode="fast"` to pin fast mode whatever is configured, or
+asks the LLM. Pass `mode="lite"` to pin lite mode whatever is configured, or
 `mode="full"` to require the LLM. `ocr="text-layer"` reads the text layer in
 either mode. `bibr setup` is optional: it adds an LLM, an OCR backend or both.
 
 ```python
-result = bibr.chew("paper.pdf", mode="fast")
+result = bibr.chew("paper.pdf", mode="lite")
 result.extraction["ocr"]["backend"]    # "text-layer"
 ```
 
@@ -167,13 +167,13 @@ chew` CLI flags:
 
 | Option | CLI equivalent | Description |
 |---|---|---|
-| `mode` | `--fast` / `--full` | `"fast"`: local models only, no LLM call and no key; `"full"`: the configured LLM too (raises when none is configured); `"auto"` / omitted: `PIPELINE_MODE`, which is fast when no LLM is configured |
-| `ocr` | `--ocr` | OCR backend: `"text-layer"` (the PDF's own text, no OCR model; what a fast run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
+| `mode` | `--lite` / `--full` | `"lite"`: local models only, no LLM call and no key; `"full"`: the configured LLM too (raises when none is configured); `"auto"` / omitted: `PIPELINE_MODE`, which is lite when no LLM is configured |
+| `ocr` | `--ocr` | OCR backend: `"text-layer"` (the PDF's own text, no OCR model; what a lite run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
 | `llm` | `--llm` | LLM backend: `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
 | `refs` | `--refs` | Reference parser: `"ner"` (default), `"llm"` (batched LLM), `"llm-chunked"` (region-aligned chunk parsing), `"ref-llm"` (dedicated fine-tuned parser), or `"off"` / `False` to skip references |
 | `ref_seg` | `--ref-seg` | Reference segmentation strategy: `"geom"` (default), `"region"`, `"llm"`, `"crf"` |
-| `no_llm` | `--no-llm` | Structure only: no LLM call, and no authors or references for a PDF or DOCX; equation extraction, citation linking and Crossref are off too. A PDF still needs an OCR backend. To avoid the LLM and keep the metadata, use `mode="fast"` |
+| `no_llm` | `--no-llm` | Structure only: no LLM call, and no authors or references for a PDF or DOCX; equation extraction, citation linking and Crossref are off too. A PDF still needs an OCR backend. To avoid the LLM and keep the metadata, use `mode="lite"` |
 | `device` | `--device` | Force compute device: `"cuda"`, `"mps"`, `"cpu"` |
 | `crossref` | `--crossref` / `--no-crossref` | Tri-state: `True` runs Crossref/resolver reference enrichment for this call, `False` skips it, omitted/`None` follows `CROSSREF_ENRICH` (off by default) |
 | `equations` | `--no-equations` (inverted) | Enable/disable equation extraction |
@@ -426,7 +426,7 @@ example `logging.basicConfig(level=logging.INFO)`.
 ## OCR runtime selection and diagnostics
 
 `ocr="paddle"` asks for a local OCR model and lets bibr pick the runtime. It
-is what a full run uses when no OCR backend is set; a fast run reads the text
+is what a full run uses when no OCR backend is set; a lite run reads the text
 layer instead. It chooses one runtime at startup. Linux x86_64 tries `paddle-vllm` when an NVIDIA GPU with at least
 8 GB VRAM is detected, followed by `glm-llama`; other Linux machines go
 directly to `glm-llama`. Apple Silicon tries `paddle-rapid-mlx`,

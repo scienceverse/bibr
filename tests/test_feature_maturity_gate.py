@@ -95,7 +95,7 @@ def test_capability_registry_pairs_simple_and_advanced_metrics_for_every_public_
 
 
 def test_validation_module_ids_are_canonical_unique_and_arm_free():
-    """bibr owns canonical bibr.* IDs; full/fast arms live in `system`, not IDs."""
+    """bibr owns canonical bibr.* IDs; full/lite arms live in `system`, not IDs."""
     ids = validation_module_ids()
     assert ids == PUBLIC_VALIDATION_MODULE_IDS
     assert len(ids) == len(set(ids)), f"duplicate validation_module_id in {ids}"
@@ -115,7 +115,7 @@ def test_validation_module_ids_are_canonical_unique_and_arm_free():
     }
     for mid in ids:
         assert mid.startswith("bibr.")
-        assert not mid.endswith((".full", ".fast")), f"arm suffix baked into {mid}"
+        assert not mid.endswith((".full", ".lite", ".fast")), f"arm suffix baked into {mid}"
     by_mid = {cap.validation_module_id: cap for cap in public_capabilities()}
-    assert set(by_mid["bibr.paper"].supported_systems) == {"full", "fast"}
-    assert set(by_mid["bibr.front"].supported_systems) == {"full", "fast"}
+    assert set(by_mid["bibr.paper"].supported_systems) == {"full", "lite"}
+    assert set(by_mid["bibr.front"].supported_systems) == {"full", "lite"}

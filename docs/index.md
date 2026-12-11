@@ -23,7 +23,7 @@ bibr chew --sample -o sample.json   # the sample paper that ships with bibr
 bibr inspect sample.json
 ```
 
-There is nothing to configure: with no settings, bibr runs in fast mode, with local
+There is nothing to configure: with no settings, bibr runs in lite mode, with local
 models only. The first run downloads about 1.5 GB of models once.
 
 [Get started](getting-started/quickstart.md){ .md-button .md-button--primary }

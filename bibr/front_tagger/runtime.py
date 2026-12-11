@@ -319,11 +319,11 @@ def load_front_tagger(
 ) -> OnnxFrontTagger | None:
     """The configured tagger, or ``None`` when it is off or cannot be loaded.
 
-    ``settings`` are the run's (a fast run turns the tagger on for itself) and
+    ``settings`` are the run's (a lite run turns the tagger on for itself) and
     ``device`` is its ``--device``; macOS always uses the CPU provider, as CoreML
     is untested on this model. Like the region-role classifier, the tagger is
     optional: a missing bundle logs once and the run goes on without its answer,
-    which a full run covers with the LLM and a fast run reports as a warning. A
+    which a full run covers with the LLM and a lite run reports as a warning. A
     network failure is not remembered, so the next paper tries again. An
     overridden bundle (:mod:`bibr.utils.model_overrides`) that cannot be loaded,
     for any reason, raises :class:`~bibr.exceptions.ModelOverrideError` instead.

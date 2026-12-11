@@ -1,7 +1,7 @@
 """Local Gradio demo for bibr.
 
 Runs the bibr pipeline in-process: no separate API server. With nothing
-configured it runs in fast mode (local models only, no LLM, PDFs read from
+configured it runs in lite mode (local models only, no LLM, PDFs read from
 their text layer); ``bibr demo --help`` lists the options.
 """
 
@@ -835,8 +835,8 @@ _CHECK_FIELDS: dict[str, str] = {
 }
 
 
-def _fast_mode_note(message: str) -> str:
-    """The fast-mode note, keeping the list of what was left undone."""
+def _lite_mode_note(message: str) -> str:
+    """The lite-mode note, keeping the list of what was left undone."""
     match = re.search(r"Not produced:\s*(.+?)\.?\s*$", message or "")
     if match:
         left = match.group(1)
@@ -852,11 +852,11 @@ def _fast_mode_note(message: str) -> str:
             left,
         )
         return (
-            "This run used local models only (fast mode, no AI language model), so these "
+            "This run used local models only (lite mode, no AI language model), so these "
             f"were left out: {_md_text(left)}."
         )
     return (
-        "This run used local models only (fast mode, no AI language model), so some "
+        "This run used local models only (lite mode, no AI language model), so some "
         "details a language model adds are missing."
     )
 
@@ -873,7 +873,7 @@ def _build_notes_md(paper_json: dict) -> str:
         if code in seen:
             continue
         if code == "LLM_SKIPPED":
-            notes.append(_fast_mode_note(warning.get("message") or ""))
+            notes.append(_lite_mode_note(warning.get("message") or ""))
         elif code == "FRONT_TAGGER_FLAGGED":
             # The title page was hard to read: said once, with the fields below.
             fields.extend(f for f in ("the authors", "the affiliations") if f not in fields)
@@ -1243,8 +1243,8 @@ def _effective_refs(refs: str | None, settings, mode: str) -> str:
     from bibr.run_mode import LLM_PARSE_STRATEGIES
 
     strategy = refs or settings.REF_PARSE_STRATEGY or "ner"
-    # Fast mode makes no LLM call, so a setting that names one runs as the local parser.
-    return "ner" if mode == "fast" and strategy in LLM_PARSE_STRATEGIES else strategy
+    # Lite mode makes no LLM call, so a setting that names one runs as the local parser.
+    return "ner" if mode == "lite" and strategy in LLM_PARSE_STRATEGIES else strategy
 
 
 _LOCAL_LLM_BACKENDS = ("local", "vllm", "vllm-mlx", "rapid-mlx", "llama-cpp", "llmster")
@@ -1252,8 +1252,8 @@ _LOCAL_LLM_BACKENDS = ("local", "vllm", "vllm-mlx", "rapid-mlx", "llama-cpp", "l
 
 def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str | None) -> str:
     """One plain sentence on how this demo reads papers, for under the header."""
-    if mode == "fast":
-        how = "**Fast mode:** local models only, no AI language model"
+    if mode == "lite":
+        how = "**Lite mode:** local models only, no AI language model"
     elif llm_backend in _LOCAL_LLM_BACKENDS:
         how = "**Full mode:** local models, plus a language model running on this machine"
     else:
@@ -1279,9 +1279,9 @@ def _build_status_md(
     mode: str = "full",
 ) -> str:
     """The settings this demo runs with, for the "Settings in use" panel."""
-    if mode == "fast":
-        mode_line = "fast (local models only, no LLM call)"
-        llm = "none in fast mode"
+    if mode == "lite":
+        mode_line = "lite (local models only, no LLM call)"
+        llm = "none in lite mode"
     else:
         mode_line = "full (local models, plus an LLM for what they are unsure of)"
         backend = f" via `{llm_backend}`" if llm_backend else ""
@@ -1321,13 +1321,13 @@ def _pending_demo_downloads(
 
     from bibr.local.cli.dry_run import pending_downloads
 
-    resolved_llm = "cloud" if mode == "fast" else (llm_backend or settings.llm.backend)
+    resolved_llm = "cloud" if mode == "lite" else (llm_backend or settings.llm.backend)
     config = SimpleNamespace(
         ref_seg=None,
         refs=refs,
         mode=mode,
         no_llm=False,
-        uses_llm=mode != "fast",
+        uses_llm=mode != "lite",
         llm_backend=resolved_llm,
         ocr_backend=ocr_backend or "text-layer",
         ocr_model=None,
@@ -1371,24 +1371,24 @@ def _mode_toggle_state(
     *,
     llm_backend: str | None,
     current_mode: str,
-    locked_fast: bool,
+    locked_lite: bool,
 ) -> tuple[bool, str]:
-    """Return ``(interactive, info_text)`` for the demo's Fast/Full mode toggle."""
+    """Return ``(interactive, info_text)`` for the demo's Lite/Full mode toggle."""
     from bibr.run_mode import llm_configured
 
-    if locked_fast:
+    if locked_lite:
         return (
             False,
-            "Started with --fast (no LLM calls). Restart without --fast to switch modes.",
+            "Started with --lite (no LLM calls). Restart without --lite to switch modes.",
         )
-    if not llm_configured(settings, llm_backend) and current_mode == "fast":
+    if not llm_configured(settings, llm_backend) and current_mode == "lite":
         return (
             False,
             "Full mode needs an LLM — run `bibr setup` or set an API key to enable it.",
         )
     return (
         True,
-        "Fast uses local models only; Full also asks the configured LLM for uncertain fields.",
+        "Lite uses local models only; Full also asks the configured LLM for uncertain fields.",
     )
 
 
@@ -1400,13 +1400,15 @@ async def _switch_demo_mode(
     pipeline_factory,
     refs: str | None,
 ) -> str:
-    """Switch the demo between ``fast`` and ``full`` mode, atomically replacing the pipeline."""
-    from bibr.run_mode import LLM_PARSE_STRATEGIES, llm_configured
+    """Switch the demo between ``lite`` and ``full`` mode, atomically replacing the pipeline."""
+    from bibr.run_mode import LLM_PARSE_STRATEGIES, llm_configured, normalize_mode
 
-    if target_mode not in ("fast", "full"):
-        raise ValueError(f"Unknown run mode {target_mode!r}. Expected 'fast' or 'full'.")
-    if target_mode == "full" and pipeline_state.get("locked_fast"):
-        raise ValueError("This demo was started with --fast, so Full mode is disabled.")
+    norm_target = normalize_mode(target_mode)
+    if norm_target not in ("lite", "full"):
+        raise ValueError(f"Unknown run mode {target_mode!r}. Expected 'lite' or 'full'.")
+    target_mode = norm_target
+    if target_mode == "full" and pipeline_state.get("locked_lite"):
+        raise ValueError("This demo was started with --lite, so Full mode is disabled.")
     if (
         target_mode == "full"
         and not llm_configured(settings, pipeline_state.get("llm_backend"))
@@ -1436,10 +1438,10 @@ async def _switch_demo_mode(
     base_ocr = pipeline_state.get("base_ocr_backend", pipeline_state["ocr_backend"])
     new_llm = (
         None
-        if target_mode == "fast"
+        if target_mode == "lite"
         else (pipeline_state.get("llm_backend") or settings.llm.backend)
     )
-    effective_ref_arg = None if target_mode == "fast" and refs in LLM_PARSE_STRATEGIES else refs
+    effective_ref_arg = None if target_mode == "lite" and refs in LLM_PARSE_STRATEGIES else refs
     replacement = pipeline_factory(
         memory_mode=pipeline_state["memory_mode"],
         ocr_backend=base_ocr,
@@ -1489,7 +1491,7 @@ async def _replace_demo_pipeline_with_preset(
         unknown = manager.apply_to_settings(name, settings)
         if unknown:
             logger.warning("Preset %s has unknown settings: %s", name, ", ".join(sorted(unknown)))
-        # A preset that names no OCR route leaves it unchosen, so a fast run
+        # A preset that names no OCR route leaves it unchosen, so a lite run
         # reads the PDF text layer as it does without a preset.
         return normalize_ocr_backend(settings.ocr.backend) if ocr_route_chosen(settings) else None
 
@@ -1561,7 +1563,7 @@ async def _swap_demo_pipeline(
             ocr_backend=new_ocr,
             llm_backend=new_llm,
             ref_parse_strategy=refs,
-            # Only an explicit --fast / --full is carried over; otherwise the
+            # Only an explicit --lite / --full is carried over; otherwise the
             # replacement resolves it afresh from the preset's settings.
             **({"mode": pipeline_state["mode"]} if pipeline_state.get("mode") else {}),
         )
@@ -1578,7 +1580,7 @@ async def _swap_demo_pipeline(
         raise
 
     old_pipeline = pipeline_state["pipeline"]
-    # The route the pipeline resolved: the text layer for a fast run with no OCR
+    # The route the pipeline resolved: the text layer for a lite run with no OCR
     # route chosen, else the chosen or platform-default backend.
     effective_ocr = getattr(replacement, "ocr_backend", None) or new_ocr
     pipeline_state["pipeline"] = replacement
@@ -1612,19 +1614,20 @@ def create_local_demo(
 ) -> gr.Blocks:
     """Create a Gradio demo that runs the bibr pipeline locally.
 
-    ``mode`` is ``"fast"`` (no LLM call, no key), ``"full"`` (the configured LLM)
-    or ``None``/``"auto"`` (``PIPELINE_MODE``, which is fast when no LLM is configured).
+    ``mode`` is ``"lite"`` (no LLM call, no key), ``"full"`` (the configured LLM)
+    or ``None``/``"auto"`` (``PIPELINE_MODE``, which is lite when no LLM is configured).
     """
     from bibr.config import Settings
     from bibr.local.cli import normalize_ocr_backend
     from bibr.local.pipeline import LocalPipeline
-    from bibr.run_mode import LLM_PARSE_STRATEGIES, resolve_run_mode
+    from bibr.run_mode import LLM_PARSE_STRATEGIES, normalize_mode, resolve_run_mode
 
+    mode = normalize_mode(mode)
     # Read first, so a bad DEMO_CACHE_TTL_SECONDS or DEMO_MAX_FILE_SIZE_MB
     # fails before models load.
     cache_lifetime = _cache_lifetime()
     _max_file_size_mb()
-    # No --ocr stays unset: the pipeline then reads the PDF text layer in fast
+    # No --ocr stays unset: the pipeline then reads the PDF text layer in lite
     # mode unless OCR_BACKEND, OCR_MODEL or OCR_PROFILE names a route, and takes
     # the platform default OCR backend otherwise.
     ocr_backend = normalize_ocr_backend(ocr_backend) if ocr_backend else None
@@ -1639,7 +1642,7 @@ def create_local_demo(
         logger.info("Local demo — enabling OCR disk cache (CACHE_OCR) by default")
 
     # Like `bibr chew`: --llm or --refs llm under auto ask for an LLM (full mode),
-    # and in an explicit fast mode they are refused.
+    # and in an explicit lite mode they are refused.
     llm_flags = [f"--llm {llm_backend}"] if llm_backend else []
     if refs in LLM_PARSE_STRATEGIES:
         llm_flags.append(f"--refs {refs}")
@@ -1666,7 +1669,7 @@ def create_local_demo(
     )
     # What the pipeline resolved, for the log and the status line.
     effective_ocr = getattr(pipeline, "ocr_backend", None) or ocr_backend
-    locked_fast = mode == "fast"
+    locked_lite = mode == "lite"
     pipeline_state: dict[str, Any] = {
         "pipeline": pipeline,
         "ocr_backend": effective_ocr,
@@ -1677,14 +1680,14 @@ def create_local_demo(
         # configures an LLM turns an automatic demo into a full one.
         "mode": None if mode == "auto" else mode,
         "explicit_mode": None if mode == "auto" else mode,
-        "locked_fast": locked_fast,
+        "locked_lite": locked_lite,
     }
     pipeline_lock = asyncio.Lock()
     logger.info(
         "Local pipeline ready (mode=%s, ocr=%s, llm=%s, memory=%s)",
         run_mode,
         effective_ocr,
-        "none" if run_mode == "fast" else llm_backend or Settings.llm.backend,
+        "none" if run_mode == "lite" else llm_backend or Settings.llm.backend,
         getattr(pipeline, "memory_mode", memory_mode),
     )
     status_md = _build_status_md(
@@ -1733,7 +1736,7 @@ def create_local_demo(
         Settings,
         llm_backend=llm_backend,
         current_mode=run_mode,
-        locked_fast=locked_fast,
+        locked_lite=locked_lite,
     )
 
     with gr.Blocks(title="bibr demo", delete_cache=cache_lifetime) as demo:
@@ -1746,7 +1749,7 @@ def create_local_demo(
         )
         mode_toggle = gr.Radio(
             choices=[
-                ("Fast (local models only)", "fast"),
+                ("Lite (local models only)", "lite"),
                 ("Full (with LLM)", "full"),
             ],
             value=run_mode,
@@ -1770,7 +1773,7 @@ def create_local_demo(
                 Settings,
                 llm_backend=pipeline_state["llm_backend"],
                 current_mode=cur_mode,
-                locked_fast=pipeline_state["locked_fast"],
+                locked_lite=pipeline_state["locked_lite"],
             )
             return gr.Radio(value=cur_mode, interactive=interactive, info=info)
 

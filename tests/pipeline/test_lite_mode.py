@@ -1,4 +1,4 @@
-"""Fast mode makes no LLM call: one test per guard, under a tripwire.
+"""Lite mode makes no LLM call: one test per guard, under a tripwire.
 
 Every site that would call a model in a full run is handed the stand-in client
 (or tested for it) and must take its no-LLM path without reaching a model. A
@@ -36,20 +36,20 @@ from bibr.schemas import CoreMetadataLLM
 
 @pytest.fixture(autouse=True)
 def tripwire(monkeypatch):
-    """Every way a fast run could reach a model; the test ends on an empty list."""
+    """Every way a lite run could reach a model; the test ends on an empty list."""
     reached: list[str] = []
 
     def construct(self, *args, **kwargs):
         reached.append("LLMClient()")
-        raise AssertionError("fast mode built an LLMClient")
+        raise AssertionError("lite mode built an LLMClient")
 
     async def invoke(self, *args, **kwargs):
         reached.append("LLMClient._invoke_structured()")
-        raise AssertionError("fast mode reached the model")
+        raise AssertionError("lite mode reached the model")
 
     async def parse_batch(*args, **kwargs):
         reached.append("ref_llm.parse_batch()")
-        raise AssertionError("fast mode reached the reference parser server")
+        raise AssertionError("lite mode reached the reference parser server")
 
     refused = skipped._refused
 
@@ -129,16 +129,16 @@ async def test_empty_authors_skip_the_recovery_and_leave_no_trace():
 
 
 def _tagger_alone_extractor(tagged, *, paged: bool = True):
-    """A real extractor under fast settings: the tagger's answer, no client to ask."""
+    """A real extractor under lite settings: the tagger's answer, no client to ask."""
     from bibr.extract.extractor import MetadataExtractor
-    from bibr.run_mode import fast_settings
+    from bibr.run_mode import lite_settings
 
     ext = _core_extractor(SkippedLlmClient())
     ext.contents.front_tagger_result = tagged
     ext.contents.region_summaries = (
         [RegionSummary(page=1, index=0, label="text", bbox=None)] if paged else []
     )
-    settings = fast_settings(GlobalSettings())
+    settings = lite_settings(GlobalSettings())
     ext = MetadataExtractor(ext.contents, llm_client=SkippedLlmClient(), settings=settings)
     return ext
 
@@ -164,7 +164,7 @@ def _tagged(*, conf: float = 0.99, problems=(), title="A Tagged Title"):
     )
 
 
-async def test_fast_settings_take_the_core_metadata_from_the_tagger_alone():
+async def test_lite_settings_take_the_core_metadata_from_the_tagger_alone():
     ext = _tagger_alone_extractor(_tagged())
 
     await ext.extract_core_metadata()
@@ -177,7 +177,7 @@ async def test_fast_settings_take_the_core_metadata_from_the_tagger_alone():
     assert _codes(ext.contents.processing_warnings) == []
 
 
-async def test_a_fast_run_withholds_the_tagged_issue_and_publisher():
+async def test_a_lite_run_withholds_the_tagged_issue_and_publisher():
     tagged = _tagged()
     ext = _tagger_alone_extractor(tagged)
 
@@ -238,7 +238,7 @@ async def test_the_full_run_settings_still_ask_the_client_for_the_core_call():
     assert WarningCode.FRONT_TAGGER_FLAGGED not in _codes(ext.contents.processing_warnings)
 
 
-async def test_the_credit_statement_still_recovers_authors_in_fast_mode():
+async def test_the_credit_statement_still_recovers_authors_in_lite_mode():
     ext = _core_extractor(SkippedLlmClient())
 
     with mock.patch(
@@ -283,11 +283,11 @@ async def test_an_unavailable_paper_classifier_leaves_the_class_empty_and_the_ex
 
     warnings = {w.code: w.message for w in ext.contents.processing_warnings}
     assert warnings[WarningCode.PAPER_CLASSIFIER_DEGRADED] == (
-        f"{reason}; fast mode has no LLM fallback"
+        f"{reason}; lite mode has no LLM fallback"
     )
     # With no LLM to cover the gap, an outage is a failure, not a final answer.
     assert warnings[WarningCode.PAPER_CLASSIFICATION_FAILED] == (
-        "the trained classifier did not answer and fast mode has no LLM fallback"
+        "the trained classifier did not answer and lite mode has no LLM fallback"
     )
     assert warnings.keys() & NOT_FINAL_CODES == {WarningCode.PAPER_CLASSIFICATION_FAILED}
     assert not ext.metadata.paper_type
@@ -409,7 +409,7 @@ _HEADERS = ["limitations of existing theories", "wholly unfamiliar heading"]
     ("model_id", "warning", "final"),
     [
         # A setting, not an outage: the alias table is the classifier, and the answer is final.
-        (None, "SECTION_CLASSIFIER_DEGRADED_FAST_WARNING", True),
+        (None, "SECTION_CLASSIFIER_DEGRADED_LITE_WARNING", True),
         # A classifier that is set up and did not load, with no LLM tier to take over.
         ("some/model", "SECTION_CLASSIFIER_FAILED_WARNING", False),
     ],
@@ -440,9 +440,9 @@ async def test_headers_with_no_trained_model_keep_their_alias_prior(
 
 
 async def _classify_with_the_model_set_up(sc, *, classifier_resources=None):
-    from bibr.run_mode import fast_settings
+    from bibr.run_mode import lite_settings
 
-    settings = fast_settings(GlobalSettings(ml={"section_classifier_model_id": _SHIPPED_SECTION}))
+    settings = lite_settings(GlobalSettings(ml={"section_classifier_model_id": _SHIPPED_SECTION}))
     warnings: list = []
     results = await sc.classify_headers_batch_async(
         _HEADERS,
@@ -454,7 +454,7 @@ async def _classify_with_the_model_set_up(sc, *, classifier_resources=None):
     return results, warnings
 
 
-async def test_a_trained_classifier_that_fails_to_classify_is_a_failure_in_fast(monkeypatch):
+async def test_a_trained_classifier_that_fails_to_classify_is_a_failure_in_lite(monkeypatch):
     from bibr.structure.section_classifier import SECTION_CLASSIFIER_FAILED_WARNING
 
     sc, calls = await _trained_model_gives_unknown(monkeypatch, model_available=True)
@@ -471,7 +471,7 @@ async def test_a_trained_classifier_that_fails_to_classify_is_a_failure_in_fast(
     assert warnings == [SECTION_CLASSIFIER_FAILED_WARNING]
 
 
-async def test_a_degraded_serve_classifier_resource_is_a_failure_in_fast():
+async def test_a_degraded_serve_classifier_resource_is_a_failure_in_lite():
     from bibr.structure import section_classifier as sc
 
     class Degraded:
@@ -532,7 +532,7 @@ async def test_implicit_sections_take_the_positional_fallback_without_a_failure(
     with mock.patch(
         "bibr.structure.implicit_sections._detect_via_llm",
         new_callable=AsyncMock,
-        side_effect=AssertionError("fast mode must not detect with the LLM"),
+        side_effect=AssertionError("lite mode must not detect with the LLM"),
     ) as detect:
         await detect_implicit_sections(fast, llm_client=SkippedLlmClient())
 
@@ -598,7 +598,7 @@ async def test_reference_segmentation_has_no_llm_tier_in_its_fallback_chain(monk
     ]
     [warning] = extractor.contents.processing_warnings
     assert warning.code == WarningCode.REF_SEG_CRF_FALLBACK
-    assert warning.message == "fast mode has no LLM tier"
+    assert warning.message == "lite mode has no LLM tier"
 
 
 async def test_an_explicit_llm_segmentation_strategy_falls_through_to_the_crf(monkeypatch):
@@ -610,7 +610,7 @@ async def test_an_explicit_llm_segmentation_strategy_falls_through_to_the_crf(mo
     assert segments == ["crf segment"]
     assert _attempts(extractor) == [("llm_anchor", ("tier_disabled",)), ("crf", ())]
     assert [w.message for w in extractor.contents.processing_warnings] == [
-        "fast mode has no LLM tier"
+        "lite mode has no LLM tier"
     ]
 
 
@@ -641,12 +641,12 @@ def test_an_llm_parse_strategy_is_coerced_to_the_local_parser(asked):
         "geom",
         "ner",
     )
-    # Not in fast mode: the strategy is what was asked.
+    # Not in lite mode: the strategy is what was asked.
     assert _resolve_ref_strategies("geom", asked, settings=settings)[1] == asked.lower()
 
 
 @pytest.mark.parametrize("asked", ["ner", "off"])
-def test_the_local_parse_strategies_are_kept_in_fast_mode(asked):
+def test_the_local_parse_strategies_are_kept_in_lite_mode(asked):
     from bibr.extract.ref_extractor import _resolve_ref_strategies
 
     assert _resolve_ref_strategies(None, asked, settings=GlobalSettings(), llm_skipped=True)[1] == (
@@ -883,7 +883,7 @@ async def test_research_integrity_keeps_the_statements_unparsed():
     assert metadata.funding == []
     assert contents.llm_skipped == {"integrity": 1}
     assert contents.processing_warnings == []
-    assert field_decisions_of(metadata).rules()["funding"] == "skipped_fast_mode"
+    assert field_decisions_of(metadata).rules()["funding"] == "skipped_lite_mode"
 
 
 async def test_the_funding_rules_read_the_funders_and_leave_the_rest_unparsed():
@@ -926,11 +926,11 @@ async def test_the_funding_rules_read_the_funders_and_leave_the_rest_unparsed():
     ledger = field_decisions_of(metadata)
     assert ledger.sources()["funding"] == "rules"
     assert ledger.superseded == []  # decided once, by the rules
-    assert ledger.rules()["affiliations"] == "skipped_fast_mode"
+    assert ledger.rules()["affiliations"] == "skipped_lite_mode"
     assert metadata.affiliations == []
     assert contents.llm_skipped == {"integrity_parts": 1, "integrity_affiliations": 1}
     assert _llm_skipped_warning(contents).message == (
-        "Fast mode made no LLM calls. Not produced: author roles and affiliation parts."
+        "Lite mode made no LLM calls. Not produced: author roles and affiliation parts."
     )
 
 
@@ -1028,7 +1028,7 @@ async def test_the_affiliation_rules_read_the_city_and_country_of_each_row():
     assert field_decisions_of(metadata).superseded == []
     assert contents.llm_skipped == {"integrity_parts": 1, "integrity_institutions": 1}
     assert _llm_skipped_warning_message(contents) == (
-        "Fast mode made no LLM calls. Not produced: author roles and affiliation institutions "
+        "Lite mode made no LLM calls. Not produced: author roles and affiliation institutions "
         "and departments."
     )
 
@@ -1098,7 +1098,7 @@ async def test_nothing_to_parse_is_not_counted_as_skipped():
 async def test_post_parse_runs_end_to_end_on_the_stand_in_client():
     from bibr.extract import ref_extractor
     from bibr.pipeline.stages.post_parse import post_parse
-    from bibr.structure.section_classifier import SECTION_CLASSIFIER_DEGRADED_FAST_WARNING
+    from bibr.structure.section_classifier import SECTION_CLASSIFIER_DEGRADED_LITE_WARNING
 
     contents = PaperContents(
         sentences=[],
@@ -1138,14 +1138,14 @@ async def test_post_parse_runs_end_to_end_on_the_stand_in_client():
     assert [parse for _seg, parse in resolved] == ["ner"]
     flurbulations = next(s for s in paper.contents.sections if s.header == "Flurbulations")
     assert flurbulations.section_type == CanonicalSection.UNKNOWN
-    assert SECTION_CLASSIFIER_DEGRADED_FAST_WARNING in paper.contents.processing_warnings
+    assert SECTION_CLASSIFIER_DEGRADED_LITE_WARNING in paper.contents.processing_warnings
     assert paper.contents.llm_skipped == {}
 
 
-def _fast_settings() -> GlobalSettings:
-    from bibr.run_mode import fast_settings
+def _lite_settings() -> GlobalSettings:
+    from bibr.run_mode import lite_settings
 
-    return fast_settings(GlobalSettings())
+    return lite_settings(GlobalSettings())
 
 
 def _segmented(parser) -> PaperContents:
@@ -1215,7 +1215,7 @@ def _epub_bytes() -> bytes:
     return buf.getvalue()
 
 
-async def _fast_post_parse(contents, name, **kwargs):
+async def _lite_post_parse(contents, name, **kwargs):
     from bibr.pipeline.stages.post_parse import post_parse
 
     return await post_parse(
@@ -1223,7 +1223,7 @@ async def _fast_post_parse(contents, name, **kwargs):
         name,
         "deadbeef",
         llm_client=SkippedLlmClient(),
-        settings=_fast_settings(),
+        settings=_lite_settings(),
         **kwargs,
     )
 
@@ -1232,7 +1232,7 @@ async def test_a_docx_has_no_layout_for_the_tagger_and_says_so():
     contents = _docx_contents(_titled_docx)
     assert contents.region_summaries == [] and contents.front_tagger_result is None
 
-    paper = await _fast_post_parse(contents, "x.docx")
+    paper = await _lite_post_parse(contents, "x.docx")
 
     codes = _codes(paper.contents.processing_warnings)
     assert WarningCode.FRONT_MATTER_NOT_READ in codes
@@ -1246,7 +1246,7 @@ async def test_a_docx_has_no_layout_for_the_tagger_and_says_so():
 async def test_doc_info_fills_what_a_docx_without_a_layout_leaves_empty():
     doc_info = {"title": "Properties Title", "keywords": ["memory"]}
 
-    paper = await _fast_post_parse(
+    paper = await _lite_post_parse(
         _docx_contents(_headingless_docx), "x.docx", ocr_metadata=doc_info
     )
 
@@ -1263,7 +1263,7 @@ async def test_a_paged_input_the_tagger_missed_keeps_the_front_matter_record_in_
     contents = _docx_contents(_headingless_docx)
     contents.region_summaries.append(RegionSummary(page=1, index=0, label="text", bbox=None))
 
-    paper = await _fast_post_parse(
+    paper = await _lite_post_parse(
         contents, "x.pdf", ocr_metadata={"title": "Properties Title", "keywords": ["memory"]}
     )
 
@@ -1280,7 +1280,7 @@ async def test_an_epub_takes_its_metadata_from_the_package_and_never_asks_the_ta
     contents = _segmented(EpubParser(_epub_bytes()))
     assert contents.preparsed_metadata is not None
 
-    paper = await _fast_post_parse(contents, "x.epub")
+    paper = await _lite_post_parse(contents, "x.epub")
 
     codes = _codes(paper.contents.processing_warnings)
     assert paper.metadata.title == "Memory and Attention in Toddlers"
@@ -1302,8 +1302,8 @@ def _ctx(resources, config, *papers):
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
-        (RunConfig(mode="fast"), "skipped"),
-        (RunConfig(mode="fast", no_llm=True), None),
+        (RunConfig(mode="lite"), "skipped"),
+        (RunConfig(mode="lite", no_llm=True), None),
         (RunConfig(mode="full", no_llm=True), None),
         (RunConfig(mode="full"), "resources"),
     ],
@@ -1330,12 +1330,12 @@ async def test_post_parse_is_given_the_client_the_mode_calls_for(config, expecte
         assert client is None
 
 
-async def test_a_fast_run_never_asks_the_resources_for_a_client():
+async def test_a_lite_run_never_asks_the_resources_for_a_client():
     from bibr.pipeline.stages.post_parse import PostParseStage
 
     resources = MagicMock()
     type(resources).llm_client = mock.PropertyMock(side_effect=AssertionError("built a client"))
-    ctx = _ctx(resources, RunConfig(mode="fast"))
+    ctx = _ctx(resources, RunConfig(mode="lite"))
     ctx.file_states[0].contents = MagicMock(layout_hints=None)
 
     with mock.patch(
@@ -1346,11 +1346,11 @@ async def test_a_fast_run_never_asks_the_resources_for_a_client():
     assert ctx.file_states[0].error is None
 
 
-def test_a_fast_run_reports_no_usage_and_builds_no_client():
+def test_a_lite_run_reports_no_usage_and_builds_no_client():
     from bibr.local.pipeline import LocalPipeline
 
     pipeline = object.__new__(LocalPipeline)
-    pipeline._config = RunConfig(mode="fast")
+    pipeline._config = RunConfig(mode="lite")
     pipeline._resources = MagicMock()
     type(pipeline._resources).llm_client = mock.PropertyMock(
         side_effect=AssertionError("built a client")
@@ -1360,7 +1360,7 @@ def test_a_fast_run_reports_no_usage_and_builds_no_client():
 
 
 # ---------------------------------------------------------------------------
-# A whole fast run: the pipeline's stages from a PDF to the export
+# A whole lite run: the pipeline's stages from a PDF to the export
 # ---------------------------------------------------------------------------
 
 _TITLE = "Cues and Recall in Toddlers"
@@ -1468,7 +1468,7 @@ class _ReferenceParser:
         ][: len(segments)]
 
 
-async def fast_page_run(
+async def lite_page_run(
     tmp_path,
     monkeypatch,
     *,
@@ -1479,7 +1479,7 @@ async def fast_page_run(
     tagger_loads=None,
     config=None,
 ):
-    """The pipeline's stages over a one-page PDF in fast mode, with the models faked.
+    """The pipeline's stages over a one-page PDF in lite mode, with the models faked.
 
     The layout detector, the sentence splitter, the reference segmenter and parser
     and the front-matter tagger's session (*tagger*; ``None`` is a bundle that
@@ -1556,7 +1556,7 @@ async def fast_page_run(
     pipeline._resources = rm
     try:
         return await pipeline.process_file(
-            path, config=dataclasses.replace(pipeline._config, **{"mode": "fast", **(config or {})})
+            path, config=dataclasses.replace(pipeline._config, **{"mode": "lite", **(config or {})})
         )
     finally:
         tagger_runtime.reset_front_tagger_cache()
@@ -1564,7 +1564,7 @@ async def fast_page_run(
 
 
 def _count_llm_reaches(monkeypatch) -> list[str]:
-    """Record every way a fast run could reach a model: a call the stand-in refuses, or a
+    """Record every way a lite run could reach a model: a call the stand-in refuses, or a
     real client built. The list stays empty when no stage went near an LLM."""
     reached: list[str] = []
     refuse = skipped._refused
@@ -1575,7 +1575,7 @@ def _count_llm_reaches(monkeypatch) -> list[str]:
 
     def building(self, *args, **kwargs):
         reached.append("LLMClient()")
-        raise AssertionError("a fast run built an LLM client")
+        raise AssertionError("a lite run built an LLM client")
 
     monkeypatch.setattr(skipped, "_refused", counting_refuse)
     monkeypatch.setattr(LLMClient, "__init__", building)
@@ -1589,31 +1589,31 @@ def _export_codes(result) -> list[str]:
     ]
 
 
-async def test_a_fast_run_end_to_end(tmp_path, monkeypatch):
+async def test_a_lite_run_end_to_end(tmp_path, monkeypatch):
     from bibr.export import PaperExport
     from bibr.export.json_export import validate_export
     from bibr.serve.final_results import is_final_result as _is_final_result
 
     reached = _count_llm_reaches(monkeypatch)
-    result = await fast_page_run(tmp_path, monkeypatch, tagger=PageTagger())
+    result = await lite_page_run(tmp_path, monkeypatch, tagger=PageTagger())
 
     # Not one call reached the stand-in, and no client was built; the export says so too.
     assert reached == []
     assert validate_export(result) == []
     PaperExport.model_validate(result)
     assert result["extraction"]["llm"] is None
-    assert result["extraction"]["settings"]["mode"] == "fast"
+    assert result["extraction"]["settings"]["mode"] == "lite"
     assert "usage" not in result["extraction"]
 
     codes = _export_codes(result)
     assert not [c for c in codes if c.endswith("_LLM_FAILED") or c.endswith("_DEGRADED")]
     [skipped] = [w for w in result["extraction"]["warnings"] if w["code"] == "LLM_SKIPPED"]
     assert skipped["message"] == (
-        "Fast mode made no LLM calls. Not produced: author roles; 1 ambiguous citation left "
+        "Lite mode made no LLM calls. Not produced: author roles; 1 ambiguous citation left "
         "unlinked; statistics in 1 sentence left to the regex pass."
     )
     assert "FRONT_TAGGER_UNAVAILABLE" not in codes
-    # Serve may cache it: a fast run's skips are not the kind of failure a retry cures.
+    # Serve may cache it: a lite run's skips are not the kind of failure a retry cures.
     assert _is_final_result(result)
 
     # What the run did produce.
@@ -1644,14 +1644,14 @@ async def test_a_fast_run_end_to_end(tmp_path, monkeypatch):
     }
 
 
-async def test_a_fast_run_loads_the_tagger_from_its_own_settings_and_device(tmp_path, monkeypatch):
+async def test_a_lite_run_loads_the_tagger_from_its_own_settings_and_device(tmp_path, monkeypatch):
     from bibr.config import GlobalSettings
     from bibr.local.pipeline import LocalPipeline
 
     loads: list[tuple] = []
-    result = await fast_page_run(tmp_path, monkeypatch, tagger=PageTagger(), tagger_loads=loads)
+    result = await lite_page_run(tmp_path, monkeypatch, tagger=PageTagger(), tagger_loads=loads)
 
-    # The pipeline's settings have the tagger off; the fast overlay turned it on, with the
+    # The pipeline's settings have the tagger off; the lite overlay turned it on, with the
     # configured model, and the session opened on the device the run uses (on macOS the
     # tagger always runs on the CPU).
     import sys
@@ -1673,12 +1673,12 @@ class _BrokenTagger:
         raise RuntimeError("CUDA out of memory")
 
 
-async def test_a_fast_run_whose_tagger_failed_on_the_paper_says_it_did_not_answer(
+async def test_a_lite_run_whose_tagger_failed_on_the_paper_says_it_did_not_answer(
     tmp_path, monkeypatch
 ):
     from bibr.serve.final_results import is_final_result as _is_final_result
 
-    result = await fast_page_run(tmp_path, monkeypatch, tagger=_BrokenTagger())
+    result = await lite_page_run(tmp_path, monkeypatch, tagger=_BrokenTagger())
 
     [unavailable] = [
         w for w in result["extraction"]["warnings"] if w["code"] == "FRONT_TAGGER_UNAVAILABLE"
@@ -1689,12 +1689,12 @@ async def test_a_fast_run_whose_tagger_failed_on_the_paper_says_it_did_not_answe
     assert not _is_final_result(result)
 
 
-async def test_a_fast_run_whose_tagger_did_not_load_says_so(tmp_path, monkeypatch):
+async def test_a_lite_run_whose_tagger_did_not_load_says_so(tmp_path, monkeypatch):
     from bibr.export.json_export import validate_export
     from bibr.serve.final_results import is_final_result as _is_final_result
 
     reached = _count_llm_reaches(monkeypatch)
-    result = await fast_page_run(tmp_path, monkeypatch, tagger=None)
+    result = await lite_page_run(tmp_path, monkeypatch, tagger=None)
 
     assert reached == []
     assert validate_export(result) == []
@@ -1778,7 +1778,7 @@ def _section_types(result) -> dict[str, str]:
     return {s["header"]: s["section_type"] for s in result["section"]}
 
 
-async def test_fast_run_with_trained_classifiers_keeps_their_answers_at_the_fast_threshold(
+async def test_lite_run_with_trained_classifiers_keeps_their_answers_at_the_lite_threshold(
     tmp_path, monkeypatch
 ):
     from bibr.export.json_export import validate_export
@@ -1786,7 +1786,7 @@ async def test_fast_run_with_trained_classifiers_keeps_their_answers_at_the_fast
 
     reached = _count_llm_reaches(monkeypatch)
 
-    result = await fast_page_run(
+    result = await lite_page_run(
         tmp_path,
         monkeypatch,
         tagger=PageTagger(),
@@ -1797,7 +1797,7 @@ async def test_fast_run_with_trained_classifiers_keeps_their_answers_at_the_fast
 
     assert reached == []
     assert validate_export(result) == []
-    # 0.6 is under the 0.9 a run with an LLM to escalate to asks for, and over fast mode's 0.5.
+    # 0.6 is under the 0.9 a run with an LLM to escalate to asks for, and over lite mode's 0.5.
     types = _section_types(result)
     assert types["Wholly unfamiliar heading"] == "ethics"
     assert types["Another odd heading"] == "unknown"
@@ -1808,14 +1808,14 @@ async def test_fast_run_with_trained_classifiers_keeps_their_answers_at_the_fast
     assert _is_final_result(result)
 
 
-async def test_fast_run_whose_trained_classifiers_did_not_load_is_not_final(tmp_path, monkeypatch):
+async def test_lite_run_whose_trained_classifiers_did_not_load_is_not_final(tmp_path, monkeypatch):
     from bibr.export.json_export import validate_export
     from bibr.serve.final_results import is_final_result as _is_final_result
 
     reached = _count_llm_reaches(monkeypatch)
     outage = RuntimeError("the bundle is not there")
 
-    result = await fast_page_run(
+    result = await lite_page_run(
         tmp_path,
         monkeypatch,
         tagger=PageTagger(),

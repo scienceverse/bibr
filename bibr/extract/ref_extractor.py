@@ -990,7 +990,7 @@ def _resolve_ref_strategies(
     segmenter with ``REF_SEG_STRATEGY=llm``; the CRF segmenter is opt-in via
     ``=crf``.
 
-    A run with no LLM (*llm_skipped*, fast mode) parses with the local parser
+    A run with no LLM (*llm_skipped*, lite mode) parses with the local parser
     whatever was asked; the entry points refuse an LLM parse flag there, so
     this only catches a setting or a direct caller.
     """
@@ -2115,7 +2115,7 @@ class ReferenceExtractor:
         self.file_hash = file_hash
         self._settings = settings if settings is not None else snapshot_settings()
         self._memory_mode = memory_mode
-        # ``is None``, not ``or``: the fast-mode client is falsy and must be kept.
+        # ``is None``, not ``or``: the lite-mode client is falsy and must be kept.
         self.llm_client = (
             llm_client if llm_client is not None else LLMClient(settings=self._settings)
         )
@@ -2133,7 +2133,7 @@ class ReferenceExtractor:
 
     @property
     def _llm_skipped(self) -> bool:
-        """Whether this is a fast run, which asks no LLM (read live: the client can be swapped)."""
+        """Whether this is a lite run, which asks no LLM (read live: the client can be swapped)."""
         return is_skipped(self.llm_client)
 
     # Class-attribute seams so tests can patch capture without touching the
@@ -2660,7 +2660,7 @@ class ReferenceExtractor:
         )
         self._record_warning(
             WarningCode.REF_SEG_CRF_FALLBACK,
-            "fast mode has no LLM tier"
+            "lite mode has no LLM tier"
             if self._llm_skipped
             else "LLM seg tier disabled (REF_SEG_LLM_FALLBACK=false)",
         )
@@ -2938,11 +2938,11 @@ class ReferenceExtractor:
         shortfall; it is preferred over the CRF last resort if the LLM fails.
         """
         if self._llm_skipped:
-            # A fast run reaches here only through an explicit ``llm`` strategy.
+            # A lite run reaches here only through an explicit ``llm`` strategy.
             self._record_segmentation_attempt(
                 "llm_anchor", ref_text, selected=False, reason_flags=("tier_disabled",)
             )
-            self._record_warning(WarningCode.REF_SEG_CRF_FALLBACK, "fast mode has no LLM tier")
+            self._record_warning(WarningCode.REF_SEG_CRF_FALLBACK, "lite mode has no LLM tier")
             return await self._segment_after_llm(ref_text, try_region, reserve)
         try:
             anchors = await self.llm_client.segment_references(ref_text, file_hash=self.file_hash)
@@ -3119,7 +3119,7 @@ class ReferenceExtractor:
         except Exception as e:  # noqa: BLE001 — a CRF load/inference failure must not 0 the refs
             ref_strings = []
             if self._llm_skipped and isinstance(e, ImportError):
-                # A fast run on an install without the torch extra: the CRF was never
+                # A lite run on an install without the torch extra: the CRF was never
                 # going to be there, so this is a missing optional dependency, not an error.
                 failure_reason = "crf_unavailable"
                 logger.info("CRF segmenter not installed; falling through (%s)", e)

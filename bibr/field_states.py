@@ -25,7 +25,7 @@ class FieldState(StrEnum):
     ABSENT = "absent"  # the extractor ran and found none
     ABSTAINED = "abstained"  # the extractor declined to choose between candidates
     FAILED = "failed"  # the step that produces it failed; the value is missing
-    NOT_ATTEMPTED = "not_attempted"  # the run did not try (no LLM, fast mode, references off)
+    NOT_ATTEMPTED = "not_attempted"  # the run did not try (no LLM, lite mode, references off)
 
 
 # Export name of each tracked field: a ``metadata`` key, or a root table.
@@ -49,7 +49,7 @@ _FRONT_MATTER_FIELDS = frozenset(
 )
 # Produced by LLM calls unless the input declares them (JATS, HTML meta tags).
 _LLM_FIELDS = _FRONT_MATTER_FIELDS | {"funding"}
-# Read by the front-matter tagger of a fast run. The paper type is not: the
+# Read by the front-matter tagger of a lite run. The paper type is not: the
 # paper classifier decides it.
 _TAGGER_FIELDS = frozenset({"title", "author", "abstract", "keywords", "published", "journal"})
 
@@ -63,7 +63,7 @@ _FAILURE_CODES: Mapping[str, frozenset[str]] = {
     "VAL_REFERENCES_INCOMPLETE": frozenset({"bib"}),
     "REF_SEG_FAILED": frozenset({"bib"}),
 }
-# Codes whose presence means the run did not try a field. A fast run made no
+# Codes whose presence means the run did not try a field. A lite run made no
 # LLM call, so it parsed no structured funding; an input with no page layout
 # gave the tagger nothing to read.
 _NOT_ATTEMPTED_CODES: Mapping[str, frozenset[str]] = {
@@ -71,7 +71,7 @@ _NOT_ATTEMPTED_CODES: Mapping[str, frozenset[str]] = {
     "FRONT_MATTER_NOT_READ": _TAGGER_FIELDS,
 }
 # The rule a field's record carries when such a code, not a decision, says so.
-_NOT_ATTEMPTED_RULES: Mapping[str, str] = {"LLM_SKIPPED": "skipped_fast_mode"}
+_NOT_ATTEMPTED_RULES: Mapping[str, str] = {"LLM_SKIPPED": "skipped_lite_mode"}
 # Codes that qualify a field's state without deciding it.
 _QUALIFYING_CODES: Mapping[str, frozenset[str]] = {
     "AUTHORS_EMPTY": frozenset({"author"}),

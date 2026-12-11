@@ -27,7 +27,7 @@ examples:
   bibr chew paper.pdf --dry-run                # show the plan, process nothing
   cat paper.pdf | bibr chew -                  # read from stdin
 
-  bibr chew paper.pdf --fast                   # local models only: no LLM, no API key
+  bibr chew paper.pdf --lite                   # local models only: no LLM, no API key
   bibr chew paper.pdf --full                   # also use the configured LLM
   bibr chew paper.pdf --refs off               # skip the reference list
   bibr chew paper.pdf --refs llm               # parse references with the LLM
@@ -216,17 +216,24 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
     """
     mode = parser.add_argument_group(
         "run mode",
-        "Default: full when an LLM is configured ('bibr setup'), otherwise fast.",
+        "Default: full when an LLM is configured ('bibr setup'), otherwise lite.",
     )
     run_mode = mode.add_mutually_exclusive_group()
     run_mode.add_argument(
-        "--fast",
+        "--lite",
         action="store_true",
         help=(
             "No LLM call and no API key: local models read the title, authors, abstract "
             "and references. What a run with no LLM configured does anyway. "
             "Overrides PIPELINE_MODE."
         ),
+    )
+    run_mode.add_argument(
+        "--fast",
+        dest="lite",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     run_mode.add_argument(
         "--full",
@@ -243,7 +250,7 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
             "Structure only: sections and text, but no authors, references, citation "
             "links, equations or Crossref for PDF and DOCX (JATS and HTML keep the "
             "metadata they carry). OCR still runs. To keep authors and references "
-            "without an LLM, use --fast."
+            "without an LLM, use --lite."
         ),
     )
     mode.add_argument(
@@ -333,7 +340,7 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
     ocr = parser.add_argument_group(
         "OCR (PDF pages)",
         # Hand-wrapped: the commands use RawDescriptionHelpFormatter.
-        "With no OCR setting, a fast run reads the PDF's own text layer, and a scan\n"
+        "With no OCR setting, a lite run reads the PDF's own text layer, and a scan\n"
         "needs one of these. 'bibr doctor' shows what this machine can run.",
     )
     ocr.add_argument(
@@ -436,7 +443,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "references and citation links, tables, figures and equations.\n"
             "\n"
             "The JSON goes to stdout unless -o is given; progress and messages go to\n"
-            "stderr. With nothing configured this is a fast run: local models only, no\n"
+            "stderr. With nothing configured this is a lite run: local models only, no\n"
             "LLM and no API key. Run 'bibr setup' to add an LLM, or OCR for scans."
         ),
         epilog=_EXAMPLES,
@@ -826,10 +833,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mcp_run_mode = mcp_parser.add_mutually_exclusive_group()
     mcp_run_mode.add_argument(
-        "--fast",
+        "--lite",
         action="store_true",
-        help="Fast mode: no LLM call and no API key, local models only (as for 'bibr chew'). "
+        help="Lite mode: no LLM call and no API key, local models only (as for 'bibr chew'). "
         "What the server does with no LLM configured, without the flag.",
+    )
+    mcp_run_mode.add_argument(
+        "--fast",
+        dest="lite",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     mcp_run_mode.add_argument(
         "--full",
@@ -841,7 +855,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-llm",
         action="store_true",
         help="Structure only: skip downstream LLM extraction and Crossref; OCR remains active "
-        "(as for 'bibr chew'). For authors and references without an LLM, use --fast.",
+        "(as for 'bibr chew'). For authors and references without an LLM, use --lite.",
     )
     mcp_parser.add_argument(
         "--consolidate",

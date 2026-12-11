@@ -866,26 +866,26 @@ def test_dry_run_with_a_warm_cache_has_no_download_total(
     assert "Would download" not in out
 
 
-def test_dry_run_without_a_key_plans_a_fast_run(fresh_machine, tmp_path, capsys):
+def test_dry_run_without_a_key_plans_a_lite_run(fresh_machine, tmp_path, capsys):
     out = _plan(["--ocr", "glm-llama"], tmp_path, capsys)
 
-    assert re.search(r"^  mode\s+fast: no LLM calls, skips ", out, re.MULTILINE)
-    assert re.search(r"^  llm\s+disabled \(fast mode\)", out, re.MULTILINE)
+    assert re.search(r"^  mode\s+lite: no LLM calls, skips ", out, re.MULTILINE)
+    assert re.search(r"^  llm\s+disabled \(lite mode\)", out, re.MULTILINE)
     assert "API key" not in out  # no credential blocker for a run that calls no LLM
     assert "Blockers" not in out
 
 
-def test_dry_run_fast_lists_the_front_matter_tagger(fresh_machine, tmp_path, capsys):
+def test_dry_run_lite_lists_the_front_matter_tagger(fresh_machine, tmp_path, capsys):
     out = _plan(["--ocr", "glm-llama"], tmp_path, capsys)
 
     assert "front-matter tagger: scienceverse/bibr-front-tagger-v2 — will download" in out
 
 
-def test_dry_run_fast_swaps_the_llm_reference_strategies_for_local_ones(
+def test_dry_run_lite_swaps_the_llm_reference_strategies_for_local_ones(
     fresh_machine, tmp_path, capsys
 ):
     fresh_machine  # noqa: B018 - the fixture sets up the keyless machine
-    out = _plan(["--ocr", "glm-llama", "--fast"], tmp_path, capsys)
+    out = _plan(["--ocr", "glm-llama", "--lite"], tmp_path, capsys)
 
     assert not re.search(r"^  refs\s+seg llm", out, re.MULTILINE)
     assert not re.search(r"parse (llm|llm-chunked|ref-llm)\b", out)

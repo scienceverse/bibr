@@ -12,7 +12,7 @@ Install bibr once, as in the [quickstart](../getting-started/quickstart.md)
 (`uv tool install --python 3.12 bibr`, which puts `bibr` directly on your
 `PATH`; if you instead added bibr inside a uv project folder with `uv add bibr`,
 prefix the commands below with `uv run`). With nothing configured, bibr runs in
-fast mode: local models only, no LLM and no API key.
+lite mode: local models only, no LLM and no API key.
 
 In R you need:
 
@@ -165,7 +165,7 @@ Zotero imports all three formats. Values are as the paper printed them; see
 bibr serve
 ```
 
-It listens on `http://127.0.0.1:8000` and, with nothing configured, runs in fast
+It listens on `http://127.0.0.1:8000` and, with nothing configured, runs in lite
 mode. Send a paper to `POST /papers/extract` as the multipart field `file`; the
 response is the same JSON as `bibr chew` writes:
 

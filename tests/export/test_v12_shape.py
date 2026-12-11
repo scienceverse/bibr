@@ -971,14 +971,14 @@ def _recorded_settings_and_llm(**config):
 @pytest.mark.parametrize(
     ("config", "mode", "has_llm"),
     [
-        ({"mode": "fast"}, "fast", False),
+        ({"mode": "lite"}, "lite", False),
         ({}, "full", True),
         ({"mode": "full"}, "full", True),
         # A structure-only run is a full run that skips its LLM stages: its export says
         # "full" and tells it apart by the missing engine.
         ({"no_llm": True}, "full", False),
     ],
-    ids=["fast", "default", "full", "no-llm"],
+    ids=["lite", "default", "full", "no-llm"],
 )
 def test_the_export_records_the_run_mode(config, mode, has_llm):
     from bibr.export.json_export import export_paper_to_json, validate_export
@@ -1005,10 +1005,23 @@ def test_the_run_mode_is_left_out_when_absent_and_is_one_of_two_values():
     # the pipeline.
     assert "mode" not in ExtractionSettingsExport(**base).model_dump()
     assert "mode" not in ExtractionSettingsExport(**base, mode=None).model_dump()
-    for mode in ("fast", "full"):
+    for mode in ("lite", "full"):
         assert ExtractionSettingsExport(**base, mode=mode).model_dump()["mode"] == mode
     with pytest.raises(ValidationError):
         ExtractionSettingsExport(**base, mode="auto")
+
+
+def test_reader_still_accepts_legacy_fast_mode_from_12_4_exports(demo_paper):
+    """Schema 12.4–12.5 exports wrote mode='fast'; PaperExportReader keeps reading them."""
+    import json
+
+    from bibr.export import PaperExportReader, export_paper_to_json
+
+    payload = json.loads(json.dumps(export_paper_to_json(demo_paper)))
+    payload["schema_version"] = "12.5"
+    payload["extraction"]["settings"]["mode"] = "fast"
+    parsed = PaperExportReader.model_validate(payload)
+    assert parsed.extraction.settings.mode == "fast"
 
 
 def test_a_region_names_how_the_text_layer_read_it_only_when_it_did():
@@ -1030,7 +1043,7 @@ def test_both_12_4_keys_are_optional_in_the_strict_schema():
 
     defs = build_export_schema()["$defs"]
     assert "mode" not in defs["ExtractionSettingsExport"]["required"]
-    assert defs["ExtractionSettingsExport"]["properties"]["mode"]["enum"] == ["fast", "full", None]
+    assert defs["ExtractionSettingsExport"]["properties"]["mode"]["enum"] == ["lite", "full", None]
     assert "read_as" not in defs["RegionExport"]["required"]
     assert defs["RegionExport"]["properties"]["read_as"]["enum"] == [
         "text",

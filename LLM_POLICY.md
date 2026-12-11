@@ -31,8 +31,8 @@ Claude Haiku 5.5, is within a point of the 27B. These are development-set result
 [choosing an extraction model](docs/guides/extraction-models.md) has the
 numbers and their limits.
 
-- With nothing configured, bibr runs in fast mode and makes no LLM call: its
-  own local models read the paper. `--fast` keeps a run that way even when an
+- With nothing configured, bibr runs in lite mode and makes no LLM call: its
+  own local models read the paper. `--lite` keeps a run that way even when an
   LLM is configured.
 - OCR and extraction models can run locally or through cloud providers.
 - `--no-llm` is a structure-only run, with reduced output (no authors or

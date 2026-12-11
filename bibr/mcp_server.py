@@ -664,11 +664,11 @@ def _exit_if_terminating() -> None:
 def _without_llm_choices(
     options: ChewOptions, refs: str | bool | None
 ) -> tuple[ChewOptions, str | bool | None]:
-    """``options`` and ``refs`` as a fast run takes them: nothing that calls an LLM.
+    """``options`` and ``refs`` as a lite run takes them: nothing that calls an LLM.
 
-    A fast run makes no LLM call, so it checks no credentials and refuses the
+    A lite run makes no LLM call, so it checks no credentials and refuses the
     options that name one (``llm``, an LLM reference parser or segmenter). The
-    server's start-up check builds with those set aside and ``mode="fast"``, so a
+    server's start-up check builds with those set aside and ``mode="lite"``, so a
     missing LLM disables extraction while a bad option still stops the server.
     """
     kept: dict[str, Any] = {
@@ -676,7 +676,7 @@ def _without_llm_choices(
         for k, v in options.items()
         if k not in ("llm", "llm_backend") and not (k.startswith("ref_seg") and v == "llm")
     }
-    kept["mode"] = "fast"
+    kept["mode"] = "lite"
     return cast("ChewOptions", kept), None if refs in LLM_PARSE_STRATEGIES else refs
 
 
@@ -981,8 +981,8 @@ def run_mcp(args: argparse.Namespace) -> int:
         options["equations"] = False
     if getattr(args, "no_llm", False):
         options["no_llm"] = True
-    if getattr(args, "fast", False):
-        options["mode"] = "fast"
+    if getattr(args, "lite", False) or getattr(args, "fast", False):
+        options["mode"] = "lite"
     elif getattr(args, "full", False):
         options["mode"] = "full"
     if getattr(args, "figure_images", False):

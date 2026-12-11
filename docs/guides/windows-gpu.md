@@ -1,7 +1,7 @@
 # Windows and GPU setups
 
 You do not need this page to get started. With nothing configured, bibr runs in
-**fast mode**: local models on the CPU, no LLM, no API key, and PDFs read from
+**lite mode**: local models on the CPU, no LLM, no API key, and PDFs read from
 their own text layer. That works the same on Windows, macOS and Linux, with or
 without a GPU (see the [quickstart](../getting-started/quickstart.md)).
 
@@ -13,7 +13,7 @@ Read on when you want one of these:
 - **A local LLM.** Full mode adds an LLM that checks what the local models are
   unsure of. A local LLM keeps the paper on your machine and needs the same
   hardware.
-- **Faster fast mode on Linux with an NVIDIA GPU.** The `gpu` extra runs
+- **Faster lite mode on Linux with an NVIDIA GPU.** The `gpu` extra runs
   bibr's own models on the card ([below](#nvidia-on-linux)).
 
 If you only have a few scans, you can skip local OCR: `--ocr anthropic` sends
@@ -25,7 +25,7 @@ route.
 ## What bibr runs on your hardware
 
 `bibr setup` detects your GPU (on NVIDIA, through `nvidia-smi`) and, if you
-answer no to its first question (fast mode), proposes a plan. For a fully
+answer no to its first question (lite mode), proposes a plan. For a fully
 local plan it picks these runtimes:
 
 | Machine | OCR for scans | Local LLM |
@@ -107,7 +107,7 @@ case on Linux ([below](#nvidia-on-linux)).
 uv run bibr setup
 ```
 
-Answer no to the first question (fast mode) to get the local plan. On an NVIDIA
+Answer no to the first question (lite mode) to get the local plan. On an NVIDIA
 card with 5 GB or more it runs GLM-OCR and the bibr extract 4B GGUF build on
 llama.cpp, taking turns on the card. The plan shows the model and the memory
 mode, and if llama.cpp is not installed yet, setup says so and prints the
@@ -132,7 +132,7 @@ install them:
 - **`gpu`**: ONNX Runtime's CUDA build, so bibr's own models (layout, sentence
   splitting, the reference parser, the classifiers) can run on the GPU. The plan installs it on
   x86_64 machines with an Ampere or newer card and a driver that supports
-  CUDA 12, in fast mode too. It needs one
+  CUDA 12, in lite mode too. It needs one
   extra reinstall step after every `uv sync`; see
   [GPU ONNX Runtime](../getting-started/install.md#gpu-onnx-runtime).
 - **`vllm`**: the vLLM runtime for PaddleOCR-VL and the local LLM, on cards that
@@ -148,7 +148,7 @@ llama.cpp instead, which you install yourself:
    [upstream build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)).
    A CPU-only build works but is very slow.
 2. Put `llama-server` on your `PATH`.
-3. Run `uv run bibr setup`, answer no to fast mode, and accept the local plan.
+3. Run `uv run bibr setup`, answer no to lite mode, and accept the local plan.
 
 On a 10 or 11 GB card (Ampere or newer), setup runs both models on llama.cpp
 only when it finds a CUDA build of `llama-server` of build 11282 or newer on
@@ -172,14 +172,14 @@ Run these from the folder that holds your `.env`.
 
 `bibr doctor` checks Python, the `.env` it reads, the run mode, the LLM and
 OCR routes that mode needs, the compute device and ONNX Runtime. It processes
-no paper. With nothing configured it reports fast mode:
+no paper. With nothing configured it reports lite mode:
 
 ```text
 $ uv run bibr doctor
 Mode
-  ✓ Mode: fast (auto: no model or API key is configured); ...
+  ✓ Mode: lite (auto: no model or API key is configured); ...
 LLM
-  ✓ LLM: not used in fast mode (no provider or key checked)
+  ✓ LLM: not used in lite mode (no provider or key checked)
 OCR
   ✓ OCR backend: text-layer — no OCR model; born-digital PDFs are read from
     their embedded text layer. A scanned PDF needs an OCR route: ...
@@ -207,9 +207,9 @@ fail. For example, asking for local OCR on a machine without llama.cpp:
 ```text
 $ uv run bibr chew --dry-run paper.pdf --ocr glm-llama
 Plan
-  mode       fast: no LLM calls, ...
+  mode       lite: no LLM calls, ...
   ocr        glm-llama · ggml-org/GLM-OCR-GGUF:Q8_0 · cpu
-  llm        disabled (fast mode)
+  llm        disabled (lite mode)
   refs       seg geom · parse ner
 ...
 Models
@@ -239,10 +239,10 @@ GPU.
   decide whether a model starts.
 - `--memory aggressive` loads one model at a time, at the cost of speed.
 - Keep OCR local and use a hosted LLM: choose it in `bibr setup --advanced`.
-- Read scans without any LLM: add an OCR backend to a fast run, for example
-  `bibr chew scan.pdf --fast --ocr paddle` (the automatic local OCR selector).
+- Read scans without any LLM: add an OCR backend to a lite run, for example
+  `bibr chew scan.pdf --lite --ocr paddle` (the automatic local OCR selector).
 - Point bibr at a GPU server you run: `--ocr-url` for OCR; see
   [Ollama and your own server](configuration.md#ollama-and-your-own-server) for
   an LLM server.
-- Go back to fast mode with `--fast`. It needs no GPU at all for PDFs that
+- Go back to lite mode with `--lite`. It needs no GPU at all for PDFs that
   have a text layer.

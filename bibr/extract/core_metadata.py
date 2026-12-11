@@ -2624,7 +2624,7 @@ class CoreMetadataExtractor:
             usable = authors if veto is None else []
             # Gate recovery on the sanitized author list: a nonempty raw response may contain no
             # usable names. Prefer the selected byline over repeating the same wide context.
-            # A fast run has no recovery to try, so it leaves no trace of one.
+            # A lite run has no recovery to try, so it leaves no trace of one.
             if not usable and not is_skipped(self.llm_client):
                 recovered = await self._recover_empty_authors(
                     context=byline_recovery_context(resolution) or authors_text or full_text,
@@ -3370,7 +3370,7 @@ class CoreMetadataExtractor:
     def _tagged_core_metadata(self) -> CoreMetadataLLM:
         """The front-matter tagger's answer as the core-metadata record.
 
-        What ``ML_FRONT_TAGGER_MODE=only`` (fast mode) puts in place of the LLM
+        What ``ML_FRONT_TAGGER_MODE=only`` (lite mode) puts in place of the LLM
         calls. The tagger's whole answer is taken whatever its confidence, and
         the problems it reports become one ``FRONT_TAGGER_FLAGGED`` warning
         rather than a reason to ask a model, so the author sanitising, the
@@ -4110,7 +4110,7 @@ class CoreMetadataExtractor:
             if self._settings.llm.merged_core_metadata:
                 fallback = llm_metadata
             elif skipped:
-                # Fast mode has no LLM to fall back on: the class stays empty.
+                # Lite mode has no LLM to fall back on: the class stays empty.
                 fallback = PaperClassificationLLM()
                 no_fallback = True
             else:
@@ -4141,7 +4141,7 @@ class CoreMetadataExtractor:
                     + (
                         f"; the LLM fallback failed too ({fallback_failure})"
                         if fallback_failure
-                        else "; fast mode has no LLM fallback"
+                        else "; lite mode has no LLM fallback"
                         if skipped
                         else "; the LLM classified the paper"
                     ),
@@ -4157,7 +4157,7 @@ class CoreMetadataExtractor:
                 # outage, not an answer: with no LLM to cover it the export is not final.
                 self._record_metadata_warning(
                     WarningCode.PAPER_CLASSIFICATION_FAILED,
-                    "the trained classifier did not answer and fast mode has no LLM fallback",
+                    "the trained classifier did not answer and lite mode has no LLM fallback",
                 )
             pt, l1, l2 = self._validate_classification(
                 oecd_domain=fallback.oecd_domain,

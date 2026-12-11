@@ -1,6 +1,6 @@
-"""The local rules a fast run leans on are switched by the run, not by its callers.
+"""The local rules a lite run leans on are switched by the run, not by its callers.
 
-Fast mode turns them on and a full run, with or without an LLM, leaves them off, so
+Lite mode turns them on and a full run, with or without an LLM, leaves them off, so
 a full run reads the page exactly as it did before the rules existed.
 """
 
@@ -14,15 +14,15 @@ import pytest
 
 from bibr.clients.skipped import SkippedLlmClient
 from bibr.config import GlobalSettings
-from bibr.run_mode import fast_settings
-from tests.pipeline.test_fast_mode import (
+from bibr.run_mode import lite_settings
+from tests.pipeline.test_lite_mode import (
     _ABSTRACT,
     _PAGE,
     _REFERENCES,
     _TITLE,
     PageTagger,
     _count_llm_reaches,
-    fast_page_run,
+    lite_page_run,
 )
 
 _RULES = (
@@ -39,9 +39,9 @@ def test_the_rules_are_off_in_a_default_run():
     assert [getattr(settings, name) for name in _RULES] == [False] * len(_RULES)
 
 
-def test_a_fast_run_turns_the_rules_on():
-    fast = fast_settings(GlobalSettings())
-    assert [getattr(fast, name) for name in _RULES] == [True] * len(_RULES)
+def test_a_lite_run_turns_the_rules_on():
+    lite = lite_settings(GlobalSettings())
+    assert [getattr(lite, name) for name in _RULES] == [True] * len(_RULES)
 
 
 def test_the_run_picks_the_settings_the_rules_follow():
@@ -54,11 +54,11 @@ def test_the_run_picks_the_settings_the_rules_follow():
         settings = pipeline._settings_for(dataclasses.replace(config, **changes))
         return [getattr(settings, name) for name in _RULES]
 
-    assert flags(mode="fast") == [True] * len(_RULES)
+    assert flags(mode="lite") == [True] * len(_RULES)
     assert flags(mode="full") == [False] * len(_RULES)
-    # Structure only wins over fast: it never takes the overlay.
+    # Structure only wins over lite: it never takes the overlay.
     assert flags(mode="full", no_llm=True) == [False] * len(_RULES)
-    assert flags(mode="fast", no_llm=True) == [False] * len(_RULES)
+    assert flags(mode="lite", no_llm=True) == [False] * len(_RULES)
     # The overlay is a copy: the pipeline's own settings stay as they were.
     assert [getattr(pipeline.settings, name) for name in _RULES] == [False] * len(_RULES)
 
@@ -141,11 +141,11 @@ def _linked(result) -> list[tuple[str, int]]:
     return [(x["xref_type"], x["target_id"]) for x in result["xref"]]
 
 
-async def test_a_fast_run_reads_the_page_with_the_rules(tmp_path, monkeypatch):
+async def test_a_lite_run_reads_the_page_with_the_rules(tmp_path, monkeypatch):
     from bibr.export.json_export import validate_export
 
     reached = _count_llm_reaches(monkeypatch)
-    result = await fast_page_run(tmp_path, monkeypatch, tagger=PageTagger(), page=_RULES_PAGE)
+    result = await lite_page_run(tmp_path, monkeypatch, tagger=PageTagger(), page=_RULES_PAGE)
 
     assert reached == []
     assert validate_export(result) == []
@@ -170,7 +170,7 @@ async def test_a_fast_run_reads_the_page_with_the_rules(tmp_path, monkeypatch):
 async def test_a_full_run_without_an_llm_reads_the_page_without_them(tmp_path, monkeypatch):
     from bibr.export.json_export import validate_export
 
-    result = await fast_page_run(
+    result = await lite_page_run(
         tmp_path, monkeypatch, page=_RULES_PAGE, config={"mode": "full", "no_llm": True}
     )
 
@@ -199,7 +199,7 @@ def _front_matter(affiliations=(), language=None, tagged=None):
 @pytest.mark.parametrize(
     ("mode", "record", "expected"),
     [
-        # A fast run does not export what the tagger read, but the title still may not be it.
+        # A lite run does not export what the tagger read, but the title still may not be it.
         ("only", None, "Example Press"),
         # An input that declares its publisher keeps its own.
         ("only", "Declared Press", "Declared Press"),

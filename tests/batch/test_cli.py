@@ -451,7 +451,12 @@ def test_form_fields_map_flags_to_the_job_api(tmp_path):
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
-    [(["--fast"], {"mode": "fast"}), (["--full"], {"mode": "full"}), ([], {})],
+    [
+        (["--lite"], {"mode": "lite"}),
+        (["--fast"], {"mode": "lite"}),
+        (["--full"], {"mode": "full"}),
+        ([], {}),
+    ],
 )
 def test_form_fields_map_the_run_mode_flags_to_mode(flags, expected):
     from rich.console import Console
@@ -596,7 +601,7 @@ def test_remote_without_a_token_may_use_plain_http_to_any_host(tmp_path, capsys,
     assert "the bearer token goes to" not in output
 
 
-# --- run mode: --fast / --full on bibr batch ----------------------------------------------
+# --- run mode: --lite / --full on bibr batch ----------------------------------------------
 
 _BATCH_KEY_VARS = (
     "GOOGLE_API_KEY",
@@ -649,12 +654,19 @@ def _capture_local(monkeypatch):
     return seen
 
 
-def test_batch_parser_takes_fast_and_full_and_refuses_both():
+def test_batch_parser_takes_lite_and_full_and_refuses_both():
     parse = _build_parser().parse_args
-    assert parse(["batch", "p.pdf", "--out", "o", "--fast"]).fast is True
+    assert parse(["batch", "p.pdf", "--out", "o", "--lite"]).lite is True
+    assert parse(["batch", "p.pdf", "--out", "o", "--fast"]).lite is True  # legacy alias
     assert parse(["batch", "p.pdf", "--out", "o", "--full"]).full is True
-    assert parse(["batch", "p.pdf", "--out", "o"]).fast is False
-    for flags in (["--fast", "--full"], ["--fast", "--no-llm"], ["--full", "--no-llm"]):
+    assert parse(["batch", "p.pdf", "--out", "o"]).lite is False
+    for flags in (
+        ["--lite", "--full"],
+        ["--fast", "--full"],
+        ["--lite", "--fast"],
+        ["--lite", "--no-llm"],
+        ["--full", "--no-llm"],
+    ):
         with pytest.raises(SystemExit):
             parse(["batch", "p.pdf", "--out", "o", *flags])
 
@@ -671,44 +683,44 @@ def test_chew_options_carry_the_mode():
     assert structure_only["no_llm"] is True
 
 
-def test_fast_chew_options_name_no_llm_backend():
-    """A fast run starts no LLM, so naming a backend beside it would be refused by the API."""
+def test_lite_chew_options_name_no_llm_backend():
+    """A lite run starts no LLM, so naming a backend beside it would be refused by the API."""
     from bibr.api import _pipeline_kwargs
 
     options = chew_options_from_config(
-        ResolvedRunConfig("glm-http", "balanced", "cloud", mode="fast")
+        ResolvedRunConfig("glm-http", "balanced", "cloud", mode="lite")
     )
 
-    assert options["mode"] == "fast"
+    assert options["mode"] == "lite"
     assert "llm_backend" not in options
-    assert _pipeline_kwargs(options)["mode"] == "fast"
+    assert _pipeline_kwargs(options)["mode"] == "lite"
 
 
 def test_an_ocr_route_nobody_chose_stays_unset_in_the_chew_options():
-    """So a fast run can tell the automatic chain from a request to bootstrap vLLM."""
+    """So a lite run can tell the automatic chain from a request to bootstrap vLLM."""
     automatic = chew_options_from_config(
-        ResolvedRunConfig("paddle", "balanced", "cloud", mode="fast", ocr_requested=False)
+        ResolvedRunConfig("paddle", "balanced", "cloud", mode="lite", ocr_requested=False)
     )
     chosen = chew_options_from_config(
-        ResolvedRunConfig("paddle", "balanced", "cloud", mode="fast", ocr_requested=True)
+        ResolvedRunConfig("paddle", "balanced", "cloud", mode="lite", ocr_requested=True)
     )
 
     assert automatic["ocr_backend"] is None
     assert chosen["ocr_backend"] == "paddle"
 
 
-def test_batch_without_an_llm_runs_fast_and_asks_for_no_key(tmp_path, keyless, monkeypatch):
+def test_batch_without_an_llm_runs_lite_and_asks_for_no_key(tmp_path, keyless, monkeypatch):
     seen = _capture_local(monkeypatch)
     monkeypatch.setattr(
         "bibr.clients.llm.preflight_credentials",
-        lambda settings=None: pytest.fail("a fast run must not ask for a key"),
+        lambda settings=None: pytest.fail("a lite run must not ask for a key"),
     )
     args = _build_parser().parse_args(["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o")])
 
     _run_batch(args)
 
     options = seen["local"].chew_options
-    assert options["mode"] == "fast"
+    assert options["mode"] == "lite"
     assert "llm_backend" not in options
     assert options["ocr_backend"] is None
 
@@ -726,9 +738,9 @@ def test_batch_full_flag_is_carried_to_the_pipeline(tmp_path, keyless, monkeypat
     assert options["llm_backend"] == "cloud"
 
 
-def test_batch_fast_with_an_llm_only_option_is_a_usage_error(tmp_path, keyless, capsys):
+def test_batch_lite_with_an_llm_only_option_is_a_usage_error(tmp_path, keyless, capsys):
     args = _build_parser().parse_args(
-        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--fast", "--refs", "llm"]
+        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--lite", "--refs", "llm"]
     )
 
     assert _run_batch(args) == 2
@@ -747,8 +759,8 @@ def test_batch_dry_run_states_the_mode(tmp_path, keyless, monkeypatch, capsys):
     assert _run_batch(args) == 0
 
     printed = capsys.readouterr().out
-    assert "mode fast: no LLM calls" in printed
-    assert "llm disabled (fast mode)" in printed
+    assert "mode lite: no LLM calls" in printed
+    assert "llm disabled (lite mode)" in printed
 
 
 def test_batch_announces_the_downloads_once_for_the_whole_run(tmp_path, keyless, monkeypatch):
@@ -793,15 +805,19 @@ def _remote_dry_run(tmp_path, *flags):
     )
 
 
-@pytest.mark.parametrize("flag", ["--fast", "--full"])
-def test_remote_batch_sends_the_run_mode_as_a_form_field(tmp_path, capsys, monkeypatch, flag):
+@pytest.mark.parametrize(
+    ("flag", "expected"), [("--lite", "lite"), ("--fast", "lite"), ("--full", "full")]
+)
+def test_remote_batch_sends_the_run_mode_as_a_form_field(
+    tmp_path, capsys, monkeypatch, flag, expected
+):
     """The serve takes a mode per request, so the flag is sent and not reported as ignored."""
     monkeypatch.delenv("AUTH_API_KEY", raising=False)
 
     assert _run_batch(_remote_dry_run(tmp_path, flag)) == 0
 
     captured = capsys.readouterr()
-    assert f"mode={flag[2:]}" in captured.out
+    assert f"mode={expected}" in captured.out
     assert flag not in captured.err
 
 

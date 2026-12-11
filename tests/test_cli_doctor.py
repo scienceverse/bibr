@@ -1482,13 +1482,13 @@ _SECTION_NAMES = {
 }
 
 
-def test_doctor_reports_fast_when_no_llm_is_configured(monkeypatch):
+def test_doctor_reports_lite_when_no_llm_is_configured(monkeypatch):
     _mode_settings(monkeypatch)
 
     lines, _code, fake = _run_doctor_lines(monkeypatch)
 
     (mode_line,) = _section(lines, "Mode")
-    assert mode_line.startswith("✓ Mode: fast (auto: no model or API key is configured)")
+    assert mode_line.startswith("✓ Mode: lite (auto: no model or API key is configured)")
     assert "makes no model calls" in mode_line
 
 
@@ -1501,7 +1501,7 @@ def test_doctor_reports_full_when_an_llm_is_configured(monkeypatch):
     assert mode_line.startswith("✓ Mode: full (auto: a model or API key is configured)")
 
 
-@pytest.mark.parametrize(("setting", "key"), [("fast", "test-key"), ("full", None)])
+@pytest.mark.parametrize(("setting", "key"), [("lite", "test-key"), ("full", None)])
 def test_doctor_names_a_pipeline_mode_override(monkeypatch, setting, key):
     _mode_settings(monkeypatch, key=key, mode=setting)
 
@@ -1511,13 +1511,13 @@ def test_doctor_names_a_pipeline_mode_override(monkeypatch, setting, key):
     assert f"Mode: {setting} (PIPELINE_MODE={setting})" in mode_line
 
 
-def test_doctor_in_fast_mode_does_not_fail_on_the_llm(monkeypatch):
+def test_doctor_in_lite_mode_does_not_fail_on_the_llm(monkeypatch):
     """No key, no provider: the LLM section used to fail the whole report here."""
     _mode_settings(monkeypatch)
 
     lines, code, fake = _run_doctor_lines(monkeypatch)
 
-    assert _section(lines, "LLM") == ["✓ LLM: not used in fast mode (no provider or key checked)"]
+    assert _section(lines, "LLM") == ["✓ LLM: not used in lite mode (no provider or key checked)"]
     assert fake.requests == []  # no connection ping either
     assert not [line for line in lines if line.startswith("✗")]
     assert code == 0
@@ -1539,7 +1539,7 @@ def test_doctor_reports_a_bad_pipeline_mode_as_a_failed_check(monkeypatch):
     lines, code, _fake = _run_doctor_lines(monkeypatch)
 
     assert any(line.startswith("✗ Mode:") for line in _section(lines, "Mode"))
-    assert "Set PIPELINE_MODE to auto, fast or full" in " ".join(_section(lines, "Mode"))
+    assert "Set PIPELINE_MODE to auto, lite or full" in " ".join(_section(lines, "Mode"))
     assert code == 1
 
 
@@ -1572,11 +1572,11 @@ def _ocr_calls(monkeypatch, **mode_args):
     return seen
 
 
-def test_doctor_vets_a_fast_run_with_no_ocr_route_as_the_text_layer(monkeypatch):
+def test_doctor_vets_a_lite_run_with_no_ocr_route_as_the_text_layer(monkeypatch):
     assert _ocr_calls(monkeypatch) == [{"llm_backend": "cloud", "text_layer": True}]
 
 
-def test_doctor_vets_a_fast_run_that_chose_the_ocr_route_against_the_cloud_chain(monkeypatch):
+def test_doctor_vets_a_lite_run_that_chose_the_ocr_route_against_the_cloud_chain(monkeypatch):
     assert _ocr_calls(monkeypatch, ocr="paddle") == [{"llm_backend": "cloud", "text_layer": False}]
 
 

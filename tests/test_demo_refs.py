@@ -147,7 +147,7 @@ def test_create_local_demo_passes_explicit_memory_mode(monkeypatch):
     assert captured["memory_mode"] == "aggressive"
 
 
-# --- run mode: --fast / --full -----------------------------------------------
+# --- run mode: --lite / --full -----------------------------------------------
 
 
 @pytest.fixture
@@ -171,20 +171,20 @@ def _no_llm(monkeypatch):
     return settings
 
 
-def test_create_local_demo_passes_fast_mode_to_the_pipeline(monkeypatch, _no_llm):
+def test_create_local_demo_passes_lite_mode_to_the_pipeline(monkeypatch, _no_llm):
     captured = _capture_pipeline_kwargs(monkeypatch)
 
-    local_app.create_local_demo(ocr_backend="glm-mlx", mode="fast")
+    local_app.create_local_demo(ocr_backend="glm-mlx", mode="lite")
 
-    assert captured["mode"] == "fast"
+    assert captured["mode"] == "lite"
 
 
-def test_create_local_demo_with_no_llm_configured_runs_fast(monkeypatch, _no_llm):
+def test_create_local_demo_with_no_llm_configured_runs_lite(monkeypatch, _no_llm):
     captured = _capture_pipeline_kwargs(monkeypatch)
 
     local_app.create_local_demo(ocr_backend="glm-mlx")
 
-    assert captured["mode"] == "fast"
+    assert captured["mode"] == "lite"
 
 
 def test_create_local_demo_with_a_key_runs_full(monkeypatch, _no_llm):
@@ -208,11 +208,11 @@ def test_create_local_demo_full_flag_beats_auto(monkeypatch, _no_llm):
     ("kwargs", "named"),
     [({"llm_backend": "llama-cpp"}, "--llm llama-cpp"), ({"refs": "llm"}, "--refs llm")],
 )
-def test_create_local_demo_fast_refuses_an_llm_option(monkeypatch, _no_llm, kwargs, named):
+def test_create_local_demo_lite_refuses_an_llm_option(monkeypatch, _no_llm, kwargs, named):
     _capture_pipeline_kwargs(monkeypatch)
 
-    with pytest.raises(ValueError, match="calls an LLM, which fast mode"):
-        local_app.create_local_demo(ocr_backend="glm-mlx", mode="fast", **kwargs)
+    with pytest.raises(ValueError, match="calls an LLM, which lite mode"):
+        local_app.create_local_demo(ocr_backend="glm-mlx", mode="lite", **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -226,10 +226,10 @@ def test_create_local_demo_an_llm_option_asks_for_full_under_auto(monkeypatch, _
     assert captured["mode"] == "full"
 
 
-def test_status_md_names_the_mode_and_no_llm_for_a_fast_run():
-    md = _build_status_md("glm-mlx", "google", "gemini-flash", refs_strategy="ner", mode="fast")
-    assert "**Mode:** fast" in md
-    assert "none in fast mode" in md
+def test_status_md_names_the_mode_and_no_llm_for_a_lite_run():
+    md = _build_status_md("glm-mlx", "google", "gemini-flash", refs_strategy="ner", mode="lite")
+    assert "**Mode:** lite" in md
+    assert "none in lite mode" in md
     assert "gemini-flash" not in md
     assert "google" not in md
 
@@ -244,9 +244,9 @@ def test_status_md_without_a_mode_is_a_full_banner():
     assert "**Mode:** full" in _build_status_md("glm-mlx", "google", "gemini-flash")
 
 
-def test_effective_refs_shows_the_local_parser_for_a_fast_run():
+def test_effective_refs_shows_the_local_parser_for_a_lite_run():
     settings = SimpleNamespace(REF_PARSE_STRATEGY="llm")
-    assert local_app._effective_refs(None, settings, "fast") == "ner"
+    assert local_app._effective_refs(None, settings, "lite") == "ner"
     assert local_app._effective_refs(None, settings, "full") == "llm"
     assert local_app._effective_refs("ner", settings, "full") == "ner"
 
@@ -266,14 +266,14 @@ async def test_a_preset_swap_carries_an_explicit_mode():
 
     def pipeline_factory(**kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(llm_backend=None, mode="fast")
+        return SimpleNamespace(llm_backend=None, mode="lite")
 
     state = {
         "pipeline": SimpleNamespace(aclose=AsyncMock()),
         "ocr_backend": "glm-mlx",
         "memory_mode": None,
         "llm_backend": None,
-        "mode": "fast",
+        "mode": "lite",
     }
     status = await local_app._replace_demo_pipeline_with_preset(
         "p",
@@ -285,10 +285,10 @@ async def test_a_preset_swap_carries_an_explicit_mode():
         refs=None,
     )
 
-    assert captured["mode"] == "fast"
-    # The banner follows the replacement's mode, and a fast run parses with the local model.
-    assert "**Mode:** fast" in status
-    assert "none in fast mode" in status
+    assert captured["mode"] == "lite"
+    # The banner follows the replacement's mode, and a lite run parses with the local model.
+    assert "**Mode:** lite" in status
+    assert "none in lite mode" in status
     assert "the local model (`ner`)" in status
 
 
@@ -348,7 +348,7 @@ def _demo_main(monkeypatch, argv, create):
 
 
 @pytest.mark.parametrize(
-    ("flags", "expected"), [(["--fast"], "fast"), (["--full"], "full"), ([], None)]
+    ("flags", "expected"), [(["--lite"], "lite"), (["--full"], "full"), ([], None)]
 )
 def test_demo_main_passes_the_run_mode(monkeypatch, flags, expected):
     seen = {}
@@ -361,15 +361,15 @@ def test_demo_main_passes_the_run_mode(monkeypatch, flags, expected):
     assert seen["mode"] == expected
 
 
-def test_demo_main_reports_fast_with_an_llm_option_as_a_usage_error(monkeypatch, capsys):
+def test_demo_main_reports_lite_with_an_llm_option_as_a_usage_error(monkeypatch, capsys):
     def create(_demo, _kwargs):
-        raise ValueError("--refs llm calls an LLM, which fast mode (--fast) never does.")
+        raise ValueError("--refs llm calls an LLM, which lite mode (--lite) never does.")
 
     with pytest.raises(SystemExit) as exc_info:
-        _demo_main(monkeypatch, ["--fast", "--refs", "llm"], create)
+        _demo_main(monkeypatch, ["--lite", "--refs", "llm"], create)
 
     assert exc_info.value.code == 2
-    assert "calls an LLM, which fast mode" in " ".join(capsys.readouterr().err.split())
+    assert "calls an LLM, which lite mode" in " ".join(capsys.readouterr().err.split())
 
 
 async def test_preset_replacement_applies_full_settings_and_closes_old_pipeline():
@@ -473,23 +473,23 @@ async def test_failed_preset_replacement_keeps_old_pipeline_open():
 
 
 def test_a_demo_with_no_ocr_choice_names_no_ocr_route(monkeypatch):
-    """No ``--ocr``: the pipeline decides (the text layer for a fast run), not the demo."""
+    """No ``--ocr``: the pipeline decides (the text layer for a lite run), not the demo."""
     captured = _capture_pipeline_kwargs(monkeypatch)
-    local_app.create_local_demo(mode="fast")
+    local_app.create_local_demo(mode="lite")
     assert captured["ocr_backend"] is None
 
 
-def test_a_fast_demo_reports_the_text_layer_route_it_resolved(monkeypatch, caplog):
+def test_a_lite_demo_reports_the_text_layer_route_it_resolved(monkeypatch, caplog):
     for var in ("OCR_BACKEND", "OCR_MODEL", "OCR_PROFILE"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _FakePipeline)
     with caplog.at_level(logging.INFO):
-        local_app.create_local_demo(mode="fast")
-    assert any("mode=fast, ocr=text-layer" in r.message for r in caplog.records)
+        local_app.create_local_demo(mode="lite")
+    assert any("mode=lite, ocr=text-layer" in r.message for r in caplog.records)
 
 
 class _FakePipeline:
-    """Stands in for ``LocalPipeline``: a fast run with no OCR name resolves to the text layer."""
+    """Stands in for ``LocalPipeline``: a lite run with no OCR name resolves to the text layer."""
 
     def __init__(self, *, ocr_backend=None, mode=None, **_kwargs):
         self.ocr_backend = ocr_backend or "text-layer"
@@ -497,9 +497,9 @@ class _FakePipeline:
         self.llm_backend = None
 
 
-def test_a_fast_demo_with_an_explicit_ocr_backend_keeps_it(monkeypatch):
+def test_a_lite_demo_with_an_explicit_ocr_backend_keeps_it(monkeypatch):
     captured = _capture_pipeline_kwargs(monkeypatch)
-    local_app.create_local_demo(mode="fast", ocr_backend="glm-mlx")
+    local_app.create_local_demo(mode="lite", ocr_backend="glm-mlx")
     assert captured["ocr_backend"] == "glm-mlx"
 
 
@@ -518,14 +518,14 @@ async def test_a_preset_that_names_no_ocr_route_leaves_it_unchosen():
 
     def pipeline_factory(**kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(llm_backend=None, mode="fast", ocr_backend="text-layer")
+        return SimpleNamespace(llm_backend=None, mode="lite", ocr_backend="text-layer")
 
     state = {
         "pipeline": SimpleNamespace(aclose=AsyncMock()),
         "ocr_backend": "text-layer",
         "memory_mode": None,
         "llm_backend": None,
-        "mode": "fast",
+        "mode": "lite",
     }
     status = await local_app._replace_demo_pipeline_with_preset(
         "p",
@@ -560,14 +560,14 @@ async def test_restoring_the_demo_goes_back_to_an_unchosen_ocr_route():
 
     def pipeline_factory(**kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(llm_backend=None, mode="fast", ocr_backend="text-layer")
+        return SimpleNamespace(llm_backend=None, mode="lite", ocr_backend="text-layer")
 
     state = {
         "pipeline": SimpleNamespace(aclose=AsyncMock()),
         "ocr_backend": "glm-http",
         "memory_mode": None,
         "llm_backend": None,
-        "mode": "fast",
+        "mode": "lite",
     }
     # ``vars(settings)`` is replaced wholesale, as it is for the real singleton.
     status = await local_app._restore_demo_pipeline(
@@ -582,7 +582,7 @@ async def test_restoring_the_demo_goes_back_to_an_unchosen_ocr_route():
     assert "the PDF text layer (`text-layer`), no OCR" in status
 
 
-async def test_mode_toggle_switches_between_full_and_fast_atomically():
+async def test_mode_toggle_switches_between_full_and_lite_atomically():
     from bibr.config import GlobalSettings
 
     settings = GlobalSettings()
@@ -596,7 +596,7 @@ async def test_mode_toggle_switches_between_full_and_fast_atomically():
         "base_ocr_backend": None,
         "memory_mode": "balanced",
         "llm_backend": None,
-        "locked_fast": False,
+        "locked_lite": False,
         "warm": True,
     }
     captured = {}
@@ -606,12 +606,12 @@ async def test_mode_toggle_switches_between_full_and_fast_atomically():
         return SimpleNamespace(
             aclose=AsyncMock(),
             mode=kwargs["mode"],
-            ocr_backend="text-layer" if kwargs["mode"] == "fast" else "paddle",
+            ocr_backend="text-layer" if kwargs["mode"] == "lite" else "paddle",
             llm_backend="cloud",
         )
 
     status = await local_app._switch_demo_mode(
-        "fast",
+        "lite",
         settings=settings,
         pipeline_state=state,
         pipeline_factory=factory,
@@ -623,17 +623,17 @@ async def test_mode_toggle_switches_between_full_and_fast_atomically():
         "ocr_backend": None,
         "llm_backend": None,
         "ref_parse_strategy": None,
-        "mode": "fast",
+        "mode": "lite",
     }
     assert state["pipeline"] is not old_pipeline
     assert state["ocr_backend"] == "text-layer"
     assert state["warm"] is False
     old_pipeline.aclose.assert_awaited_once()
-    assert "**Mode:** fast" in status
+    assert "**Mode:** lite" in status
     assert "the local model (`ner`)" in status
 
     # Switching back to full restores refs and full mode.
-    prev_fast = state["pipeline"]
+    prev_lite = state["pipeline"]
     status_full = await local_app._switch_demo_mode(
         "full",
         settings=settings,
@@ -644,7 +644,7 @@ async def test_mode_toggle_switches_between_full_and_fast_atomically():
     assert captured["mode"] == "full"
     assert captured["ref_parse_strategy"] == "llm"
     assert state["ocr_backend"] == "paddle"
-    prev_fast.aclose.assert_awaited_once()
+    prev_lite.aclose.assert_awaited_once()
     assert "**Mode:** full" in status_full
 
 
@@ -653,14 +653,14 @@ async def test_mode_toggle_noop_when_already_in_target_mode():
 
     settings = GlobalSettings()
     settings.GOOGLE_API_KEY = "test-key"
-    existing = SimpleNamespace(aclose=AsyncMock(), mode="fast", llm_backend="cloud")
+    existing = SimpleNamespace(aclose=AsyncMock(), mode="lite", llm_backend="cloud")
     state = {
         "pipeline": existing,
         "ocr_backend": "text-layer",
         "base_ocr_backend": None,
         "memory_mode": None,
         "llm_backend": None,
-        "locked_fast": False,
+        "locked_lite": False,
         "warm": True,
     }
 
@@ -668,7 +668,7 @@ async def test_mode_toggle_noop_when_already_in_target_mode():
         raise AssertionError("same mode should not rebuild pipeline")
 
     status = await local_app._switch_demo_mode(
-        "fast",
+        "lite",
         settings=settings,
         pipeline_state=state,
         pipeline_factory=must_not_build,
@@ -677,19 +677,19 @@ async def test_mode_toggle_noop_when_already_in_target_mode():
     assert state["pipeline"] is existing
     assert state["warm"] is True
     existing.aclose.assert_not_awaited()
-    assert "**Mode:** fast" in status
+    assert "**Mode:** lite" in status
 
 
-async def test_mode_toggle_refuses_full_when_locked_fast_or_no_llm(_no_llm):
+async def test_mode_toggle_refuses_full_when_locked_lite_or_no_llm(_no_llm):
     state = {
-        "pipeline": SimpleNamespace(aclose=AsyncMock(), mode="fast", llm_backend="cloud"),
+        "pipeline": SimpleNamespace(aclose=AsyncMock(), mode="lite", llm_backend="cloud"),
         "ocr_backend": "text-layer",
         "base_ocr_backend": None,
         "memory_mode": None,
         "llm_backend": None,
-        "locked_fast": True,
+        "locked_lite": True,
     }
-    with pytest.raises(ValueError, match="started with --fast"):
+    with pytest.raises(ValueError, match="started with --lite"):
         await local_app._switch_demo_mode(
             "full",
             settings=_no_llm,
@@ -698,7 +698,7 @@ async def test_mode_toggle_refuses_full_when_locked_fast_or_no_llm(_no_llm):
             refs=None,
         )
 
-    state["locked_fast"] = False
+    state["locked_lite"] = False
     with pytest.raises(ValueError, match="needs an LLM"):
         await local_app._switch_demo_mode(
             "full",
@@ -712,10 +712,10 @@ async def test_mode_toggle_refuses_full_when_locked_fast_or_no_llm(_no_llm):
 def test_demo_ui_mode_toggle_interactivity(monkeypatch, _no_llm):
     _capture_pipeline_kwargs(monkeypatch)
 
-    # No LLM configured -> Fast selected, toggle non-interactive with setup hint.
+    # No LLM configured -> Lite selected, toggle non-interactive with setup hint.
     demo_no_llm = local_app.create_local_demo(ocr_backend="text-layer")
     radio = next(b for b in demo_no_llm.blocks.values() if isinstance(b, gr.Radio))
-    assert radio.value == "fast"
+    assert radio.value == "lite"
     assert radio.interactive is False
     assert "bibr setup" in (radio.info or "")
 
@@ -726,9 +726,9 @@ def test_demo_ui_mode_toggle_interactivity(monkeypatch, _no_llm):
     assert radio_llm.value == "full"
     assert radio_llm.interactive is True
 
-    # Explicit --fast with LLM configured -> Fast selected, toggle locked.
-    demo_locked = local_app.create_local_demo(ocr_backend="text-layer", mode="fast")
+    # Explicit --lite with LLM configured -> Lite selected, toggle locked.
+    demo_locked = local_app.create_local_demo(ocr_backend="text-layer", mode="lite")
     radio_locked = next(b for b in demo_locked.blocks.values() if isinstance(b, gr.Radio))
-    assert radio_locked.value == "fast"
+    assert radio_locked.value == "lite"
     assert radio_locked.interactive is False
-    assert "--fast" in (radio_locked.info or "")
+    assert "--lite" in (radio_locked.info or "")

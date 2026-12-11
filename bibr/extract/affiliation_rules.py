@@ -1,7 +1,7 @@
 """The parts of a printed affiliation string, with rules only.
 
 A full run hands the paper's affiliation strings to the LLM, which returns each one's
-institution, department, city and country. A fast run makes no LLM call, so its affiliation
+institution, department, city and country. A lite run makes no LLM call, so its affiliation
 rows carry the printed text alone. :func:`parse_affiliation` splits one string the way it is
 usually printed, department first and country last
 ("Department of Psychology, Utrecht University, Utrecht, The Netherlands"):

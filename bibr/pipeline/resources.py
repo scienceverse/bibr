@@ -353,7 +353,7 @@ class ResourceManager:
     def ensure_front_tagger(self, settings: GlobalSettings | None = None):
         """Return the front-matter tagger, loading it on first use.
 
-        ``settings`` are the run's (default: the manager's own): a fast run
+        ``settings`` are the run's (default: the manager's own): a lite run
         turns the tagger on for itself, and a full run on the same manager must
         not get a loaded one. ``None`` when ``ML_FRONT_TAGGER_MODE`` is off or
         the bundle cannot be loaded; a full run then leaves front matter to the

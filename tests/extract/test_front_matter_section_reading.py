@@ -23,7 +23,7 @@ from bibr.paper_contents import (
     PaperSentence,
     Provenance,
 )
-from bibr.run_mode import fast_settings
+from bibr.run_mode import lite_settings
 from bibr.structure.section_tree import body_numbered_section_ids
 
 U = CanonicalSection.UNKNOWN
@@ -208,7 +208,7 @@ def test_numbered_body_headings_read_the_same_typed_or_untyped():
 @pytest.mark.parametrize("flipped", [False, True])
 def test_untyped_numbered_body_headings_do_not_split_the_record(flipped):
     contents = _numbered_paper(flipped=flipped)
-    # Fast mode: the tagger has read the title and byline off the page.
+    # Lite mode: the tagger has read the title and byline off the page.
     contents.front_tagger_result = SimpleNamespace(
         title_keywords=SimpleNamespace(title=NUMBERED_TITLE),
         byline=SimpleNamespace(
@@ -217,7 +217,7 @@ def test_untyped_numbered_body_headings_do_not_split_the_record(flipped):
     )
 
     resolution, issues = resolve_front_matter(
-        contents, target_required=True, settings=fast_settings(GlobalSettings())
+        contents, target_required=True, settings=lite_settings(GlobalSettings())
     )
 
     assert issues == ()

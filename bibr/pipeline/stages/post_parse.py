@@ -1260,7 +1260,7 @@ async def _read_printed_citation(
 
     Only with ``SELF_CITATION_METADATA`` on, on an input that does not declare
     its own metadata, and with the local reference parser (the ``ner``
-    strategy, which a fast run always uses): an LLM parse strategy would spend
+    strategy, which a lite run always uses): an LLM parse strategy would spend
     a call on it, and a run without an LLM parses no references. A failure
     leaves the paper without the line, never fails it.
     """
@@ -1720,7 +1720,7 @@ def _usage_totals_by_label(
 
 
 def _llm_skipped_warning(contents) -> ProcessingWarning:
-    """The one warning a fast run carries: no LLM call was made, and what that left undone.
+    """The one warning a lite run carries: no LLM call was made, and what that left undone.
 
     The counts come from the guards that skipped a call (``PaperContents.llm_skipped``),
     so a paper that gave them nothing to skip says only that no call was made.
@@ -1746,7 +1746,7 @@ def _llm_skipped_warning(contents) -> ProcessingWarning:
             f"statistics in {equations} {'sentence' if equations == 1 else 'sentences'} "
             "left to the regex pass"
         )
-    message = "Fast mode made no LLM calls."
+    message = "Lite mode made no LLM calls."
     if left:
         message += f" Not produced: {'; '.join(left)}."
     return ProcessingWarning(WarningCode.LLM_SKIPPED, message)
@@ -2012,7 +2012,7 @@ async def post_parse(
                 settings=effective_settings,
                 memory_mode=memory_mode,
             )
-            # A fast run on an input with no page layout (a DOCX) has no
+            # A lite run on an input with no page layout (a DOCX) has no
             # tagger reading to put in the front-matter record's place, so the
             # record owns nothing: the title and abstract come from the
             # document's headings and sections, and any doc-info can fill.
@@ -2393,13 +2393,13 @@ class PostParseStage:
                         layout_hints=fs.contents.layout_hints or None if fs.contents else None,
                         no_llm=ctx.config.no_llm,
                         extract_equations=ctx.config.equations,
-                        # --no-llm passes none; a fast run, the client that makes no
+                        # --no-llm passes none; a lite run, the client that makes no
                         # call, so that nothing builds a real one.
                         llm_client=(
                             None
                             if ctx.config.no_llm
                             else SkippedLlmClient()
-                            if ctx.config.mode == "fast"
+                            if ctx.config.mode == "lite"
                             else ctx.resources.llm_client
                         ),
                         ref_seg_strategy=ctx.config.ref_seg_strategy,

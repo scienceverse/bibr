@@ -183,10 +183,10 @@ async def test_chew_paper_passes_mode_through():
     async with _tool_session(tracker) as client:
         await client.call_tool(
             "chew_paper",
-            {"filename": "paper.pdf", "content_base64": PDF_B64, "mode": "fast"},
+            {"filename": "paper.pdf", "content_base64": PDF_B64, "mode": "lite"},
         )
         (descriptor,) = tracker.descriptors
-        assert descriptor["mode"] == "fast"
+        assert descriptor["mode"] == "lite"
 
 
 async def test_chew_paper_omits_mode_when_not_given():

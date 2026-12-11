@@ -49,16 +49,16 @@ _TEXT_LAYER_OCR_CHECK = "not_used (text layer)"
 
 
 def classifier_artifact_readiness(
-    settings, *, snapshot_download=None, fast: bool = False
+    settings, *, snapshot_download=None, lite: bool = False
 ) -> tuple[str, bool]:
     """Verify configured classifier snapshots exist locally without downloading.
 
-    A fast deployment (``fast=True``) also needs the front-matter tagger, which
+    A lite deployment (``lite=True``) also needs the front-matter tagger, which
     reads the title, authors and abstract there, so its bundle is checked too,
     and first. Nothing stands in for it: without the bundle every paper comes
-    back with those fields empty, so a fast deployment that cannot find a
+    back with those fields empty, so a lite deployment that cannot find a
     configured tagger is not ready, whatever ``ML_CLASSIFIERS_REQUIRED`` says
-    (``bibr chew --fast`` stops for the same reason). A null
+    (``bibr chew --lite`` stops for the same reason). A null
     ``ML_FRONT_TAGGER_MODEL_ID`` is a choice to serve without the tagger and is
     not checked.
     """
@@ -92,7 +92,7 @@ def classifier_artifact_readiness(
             return
         snapshot_download(model_id, revision=revision, local_files_only=True)
 
-    if fast and settings.ml.front_tagger_model_id:
+    if lite and settings.ml.front_tagger_model_id:
         try:
             present(
                 settings.ml.front_tagger_model_id,
@@ -145,7 +145,7 @@ def readiness_payload(
     health and the deployment ``build_sha`` are disclosed only to authenticated
     callers — anonymous callers get just the overall status (audit L1). Probes
     rely on the HTTP status code, not the body, so nothing operational is lost.
-    The deployment's run ``mode`` (fast or full) is detail of the same kind.
+    The deployment's run ``mode`` (lite or full) is detail of the same kind.
     """
     if not include_detail:
         return {"status": status}
@@ -186,11 +186,11 @@ def _safe_cors_credentials(origins: list[str], allow_credentials: bool) -> bool:
 
 def _check_model_overrides(settings) -> None:
     """Refuse to start when a model override's local files cannot be used."""
-    from bibr.run_mode import fast_settings
+    from bibr.run_mode import lite_settings
     from bibr.utils.model_overrides import check_model_overrides
 
     problems: list[str] = []
-    for effective in (settings, fast_settings(settings)):
+    for effective in (settings, lite_settings(settings)):
         found, _warnings = check_model_overrides(effective, load=False)
         problems.extend(line for line in found if line not in problems)
     if problems:
@@ -331,7 +331,7 @@ def _build_server(upload_stores):
 
     # An explicit full mode (--full, PIPELINE_MODE=full) with no LLM would answer
     # every request with a credential error. Auto never gets here: with no LLM
-    # it is fast.
+    # it is lite.
     from bibr.run_mode import llm_configured, resolve_mode
 
     if resolve_mode(Settings, backend="cloud") == "full" and not llm_configured(
@@ -341,13 +341,13 @@ def _build_server(upload_stores):
 
         raise ConfigurationError(
             "bibr serve was told to run in full mode, but no LLM is configured. "
-            "Set LLM_API_KEY (or a provider, model and base URL), or run in fast mode "
-            "(bibr serve --fast, PIPELINE_MODE=fast), which needs none."
+            "Set LLM_API_KEY (or a provider, model and base URL), or run in lite mode "
+            "(bibr serve --lite, PIPELINE_MODE=lite), which needs none."
         )
 
     # A model setting changed from its default whose local files are missing or
     # wrong would fail every request (bibr.utils.model_overrides). The workers
-    # load the models, so only the files are checked here, for full and fast
+    # load the models, so only the files are checked here, for full and lite
     # requests alike; a model that fails later answers model_override_failed.
     _check_model_overrides(Settings)
 
@@ -867,7 +867,7 @@ def _register_readiness_route(server, Settings) -> None:
                 functools.partial(
                     classifier_artifact_readiness,
                     Settings,
-                    fast=resolve_mode(Settings, backend="cloud") == "fast",
+                    lite=resolve_mode(Settings, backend="cloud") == "lite",
                 )
             )
             state["classifier_check"] = classifier_check
@@ -956,11 +956,18 @@ def main():
     )
     run_mode = parser.add_mutually_exclusive_group()
     run_mode.add_argument(
-        "--fast",
+        "--lite",
         action="store_true",
-        help="Serve in fast mode: no LLM call and no API key, local models only "
-        "(PIPELINE_MODE=fast). This is what a server with no LLM configured does by default. "
+        help="Serve in lite mode: no LLM call and no API key, local models only "
+        "(PIPELINE_MODE=lite). This is what a server with no LLM configured does by default. "
         "A request's mode field can still ask for full where an LLM is configured.",
+    )
+    run_mode.add_argument(
+        "--fast",
+        dest="lite",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     run_mode.add_argument(
         "--full",
@@ -973,7 +980,7 @@ def main():
         choices=["text-layer"],
         help="text-layer: read each PDF's own text layer and contact no OCR server "
         "(OCR_BACKEND=text-layer). Born-digital PDFs only: a scanned PDF is refused with the "
-        "code scan_needs_ocr. A fast server with none of OCR_BACKEND, OCR_MODEL, OCR_PROFILE "
+        "code scan_needs_ocr. A lite server with none of OCR_BACKEND, OCR_MODEL, OCR_PROFILE "
         "and OCR_BASE_URL set does this by default. An OCR server is chosen with OCR_BASE_URL.",
     )
 
@@ -981,7 +988,7 @@ def main():
     require_serve_extra()
 
     # The worker (a fresh interpreter) reads the mode from the environment.
-    chosen_mode = "fast" if args.fast else "full" if args.full else None
+    chosen_mode = "lite" if args.lite else "full" if args.full else None
     if chosen_mode:
         os.environ["PIPELINE_MODE"] = chosen_mode
     if args.ocr:

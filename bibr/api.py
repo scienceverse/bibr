@@ -155,7 +155,7 @@ class ChewOptions(TypedDict, total=False):
     crossref: bool | None
     equations: bool
     no_llm: bool
-    mode: Literal["auto", "fast", "full"] | None
+    mode: Literal["auto", "lite", "full"] | None
     figure_images: bool | None
     include_regions: bool
     include_region_meta: bool
@@ -438,12 +438,16 @@ def _pipeline_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
             kwargs["consolidate"] = value
             continue
         if name == "mode":
-            # "fast" makes no LLM call and needs no key, "full" uses the configured
-            # LLM, "auto"/None (PIPELINE_MODE) is fast when none is configured.
-            if value not in (None, "auto", "fast", "full"):
-                raise _invalid_option(f"mode must be 'auto', 'fast' or 'full', got {value!r}")
-            if value is not None:
-                kwargs["mode"] = value
+            # "lite" makes no LLM call and needs no key, "full" uses the configured
+            # LLM, "auto"/None (PIPELINE_MODE) is lite when none is configured.
+            # Legacy "fast" is accepted as an alias for "lite".
+            from bibr.run_mode import normalize_mode
+
+            norm = normalize_mode(value) if isinstance(value, str) else value
+            if norm not in (None, "auto", "lite", "full"):
+                raise _invalid_option(f"mode must be 'auto', 'lite' or 'full', got {value!r}")
+            if norm is not None:
+                kwargs["mode"] = norm
             continue
         arg = _OPTION_TO_PIPELINE_ARG.get(name)
         if arg is None:
@@ -750,14 +754,14 @@ def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str
     """Resolve the run mode and fail before any model loads when its LLM cannot run.
 
     Returns the mode the pipeline is built with: ``mode=`` (else ``PIPELINE_MODE``,
-    else fast when no LLM is configured, full when one is). A fast run calls no
+    else lite when no LLM is configured, full when one is). A lite run calls no
     LLM, so it checks nothing. A full run mirrors ``bibr chew``: a missing cloud
     credential, or a managed local backend with no launcher or unsupported
     hardware, used to surface only on the first LLM call — after the caller had
     already paid for layout and OCR. Raises the provider's ``ValueError`` for
     credentials (with the way out) and :class:`~bibr.exceptions.ConfigurationError`
-    for a local backend. ``mode='fast'`` together with ``llm=`` or ``refs='llm'``
-    raises ``ValueError``: they would make the call fast mode never makes.
+    for a local backend. ``mode='lite'`` together with ``llm=`` or ``refs='llm'``
+    raises ``ValueError``: they would make the call lite mode never makes.
     """
     from bibr.config import snapshot_settings
     from bibr.run_mode import resolve_run_mode
@@ -770,9 +774,9 @@ def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str
         llm_backend=pipeline_kwargs.get("llm_backend"),
         llm_flags=_llm_only_options(pipeline_kwargs),
         no_llm=no_llm,
-        fast_label="mode='fast'",
+        lite_label="mode='lite'",
     )
-    if no_llm or mode == "fast":
+    if no_llm or mode == "lite":
         return mode
     from bibr.local.pipeline import LOCAL_LLM_BACKENDS, resolve_llm_backend
 
@@ -786,7 +790,7 @@ def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str
             preflight_credentials(settings)
         except ValueError as exc:
             raise ValueError(
-                f"{exc} To run on the local models without an LLM, pass mode='fast' "
+                f"{exc} To run on the local models without an LLM, pass mode='lite' "
                 "(no_llm=True keeps the document structure only)."
             ) from exc
     elif backend in LOCAL_LLM_BACKENDS:
@@ -1161,8 +1165,8 @@ def chew(
     (``"llm"``/``"ner"``/``"llm-chunked"``/``"ref-llm"``, or ``"off"``/``False`` to skip
     reference extraction entirely), ``ref_seg`` (segmentation strategy:
     ``"geom"``/``"region"``/``"llm"``/``"crf"``), ``no_llm`` (structure only),
-    ``mode`` (``"fast"``: no LLM call and no key, local models only; ``"full"``: the
-    configured LLM; ``"auto"``/omitted: ``PIPELINE_MODE``, which is fast when no LLM
+    ``mode`` (``"lite"``: no LLM call and no key, local models only; ``"full"``: the
+    configured LLM; ``"auto"``/omitted: ``PIPELINE_MODE``, which is lite when no LLM
     is configured), ``device``,
     ``crossref`` (tri-state: ``True`` runs Crossref/resolver reference
     enrichment for this call, ``False`` skips it, ``None``/omitted follows

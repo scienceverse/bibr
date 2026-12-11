@@ -293,9 +293,9 @@ def test_models_in_use_follow_the_run():
     settings.ml.front_role_enabled = False
     used = models_in_use(settings)
     assert "ML_FRONT_TAGGER_MODEL_ID" not in used and "ML_FRONT_ROLE_MODEL_ID" not in used
-    from bibr.run_mode import fast_settings
+    from bibr.run_mode import lite_settings
 
-    assert "ML_FRONT_TAGGER_MODEL_ID" in models_in_use(fast_settings(settings))
+    assert "ML_FRONT_TAGGER_MODEL_ID" in models_in_use(lite_settings(settings))
 
 
 def test_a_no_llm_run_asks_the_front_models_only():
@@ -324,7 +324,7 @@ def test_unused_models_name_why_for_each_mode_and_strategy():
     settings.ml.front_tagger_mode = "off"
     assert unused_models(settings) == {
         "ML_FRONT_TAGGER_MODEL_ID": (
-            "ML_FRONT_TAGGER_MODE=off; a fast run, or the mode primary or only, turns it on"
+            "ML_FRONT_TAGGER_MODE=off; a lite run, or the mode primary or only, turns it on"
         ),
         "REF_TEXT_SEG_MODEL_ID": "it is set to null",
         "ML_STATEMENT_TAGGER_MODEL_ID": "it is set to null",
@@ -386,14 +386,14 @@ def test_a_no_llm_preflight_leaves_a_statement_tagger_unchecked(tmp_path, monkey
 
 
 def test_preflight_skips_a_front_tagger_the_run_leaves_off(tmp_path):
-    from bibr.run_mode import fast_settings
+    from bibr.run_mode import lite_settings
 
     settings = snapshot_settings()
     settings.ml.front_tagger_mode = "off"
     settings.ml.front_tagger_model_id = str(tmp_path / "missing")
     problems, (warning,) = check_model_overrides(settings)
     assert problems == [] and warning.startswith("ML_FRONT_TAGGER_MODEL_ID=")
-    (problem,), warnings = check_model_overrides(fast_settings(settings))
+    (problem,), warnings = check_model_overrides(lite_settings(settings))
     assert warnings == []
     assert "ML_FRONT_TAGGER_MODEL_ID" in problem
 
@@ -1049,7 +1049,7 @@ def test_batch_preflight_checks_overrides_for_inputs_that_are_not_pdfs(
     settings = snapshot_settings()
     settings.NER_PARSER_CKPT = str(tmp_path / "no-parser")
     monkeypatch.setattr("bibr.config.Settings", settings)
-    args = _build_parser().parse_args(["batch", str(tmp_path), "--out", "out", "--fast"])
+    args = _build_parser().parse_args(["batch", str(tmp_path), "--out", "out", "--lite"])
     options = _local_options(args, Console(stderr=True))
     problem = options.preflight([tmp_path / name])
     assert problem is not None and problem.startswith("Model override problem: NER_PARSER_CKPT=")
@@ -1064,6 +1064,6 @@ async def test_chew_preflight_checks_overrides_for_a_docx(tmp_path, monkeypatch,
     docx = tmp_path / "paper.docx"
     docx.write_bytes(b"PK\x03\x04")
     with pytest.raises(SystemExit) as exc:
-        await _run_process(_build_parser().parse_args(["chew", str(docx), "--fast"]))
+        await _run_process(_build_parser().parse_args(["chew", str(docx), "--lite"]))
     assert exc.value.code == 1
     assert "Model override problem: NER_PARSER_CKPT=" in capsys.readouterr().err

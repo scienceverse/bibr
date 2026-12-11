@@ -323,7 +323,7 @@ class TestJoinOrderAndGatesV8:
                     "schema_version": "12.6",
                     "extraction": {
                         "producer": {"name": "bibr", "version": "0.9.0", "commit": "abc123"},
-                        "settings": {"mode": "fast", "ocr_backend": "text-layer"},
+                        "settings": {"mode": "lite", "ocr_backend": "text-layer"},
                     },
                     "validation": {"issues": [{"code": "VAL_TEST", "blocking": False}]},
                 }

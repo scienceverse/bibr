@@ -163,7 +163,7 @@ async def _tag_front_matter(
     raised on several papers in a row; an overridden tagger's error on this
     paper adds a warning to ``warnings``.
 
-    ``settings`` are the run's: a fast run turns the tagger on for itself, so
+    ``settings`` are the run's: a lite run turns the tagger on for itself, so
     the resource manager's own settings would leave it off. Loading the tagger
     is off the loop too: the first paper reads the bundle (a download, on a
     first run) and opens the session.
@@ -175,7 +175,7 @@ async def _tag_front_matter(
         tagger = await asyncio.to_thread(ensure, settings)
         if tagger is None:
             return None
-        # The run decides: a fast run reads the front matter with the local rules,
+        # The run decides: a lite run reads the front matter with the local rules,
         # a full run leaves those readings to the LLM.
         rules = bool(getattr(settings, "FRONT_TAGGER_RULES", False))
         min_confidence = getattr(getattr(settings, "ml", None), "front_tagger_min_confidence", None)
@@ -211,7 +211,7 @@ def _front_page_was_read(fs, first_page_index: int) -> bool:
     """Whether OCR read the paper's first page (a scan or a broken text layer).
 
     The front-matter tagger learned from born-digital pages and misses most
-    abstracts on scans, so a run that has an LLM leaves those to it; a fast run
+    abstracts on scans, so a run that has an LLM leaves those to it; a lite run
     tags them anyway and notes it. A page with no class (no inspection) counts
     as born-digital, as everywhere else.
     """
