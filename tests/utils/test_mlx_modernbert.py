@@ -36,8 +36,12 @@ def test_should_try_mlx_mmbert_guards(tmp_path, monkeypatch):
     assert mm.should_try_mlx_mmbert(small, model_name="NER reference parser") is False
     assert mm.should_try_mlx_mmbert(big, model_name="layout (PP-DocLayoutV4 ONNX)") is False
     assert mm.should_try_mlx_mmbert(big, model_name="wtpsplit-sat") is False
-    assert mm.should_try_mlx_mmbert(big, model_name="statement tagger") is False
+    assert mm.should_try_mlx_mmbert(big, model_name="statement tagger") is True
     assert mm.should_try_mlx_mmbert(big, model_name="geometry line tagger") is False
+
+    monkeypatch.setenv("BIBR_MLX", "0")
+    assert mm.should_try_mlx_mmbert(big, model_name="NER reference parser") is False
+    monkeypatch.delenv("BIBR_MLX", raising=False)
 
     monkeypatch.setenv("BIBR_MLX_MMBERT", "off")
     assert mm.should_try_mlx_mmbert(big, model_name="NER reference parser") is False
@@ -202,3 +206,33 @@ def test_configure_mlx_cache_limit_respects_memory_and_env(monkeypatch):
     monkeypatch.setattr(mm, "_MLX_CACHE_CONFIGURED", False)
     mm._configure_mlx_cache_limit(_FakeMx(8))
     assert calls == [96 * 1024 * 1024]
+
+
+def test_find_linear_weight_dequantizes_matmul_integer():
+    """Dynamic-INT8 MatMulInteger weights dequantize accurately for MLX ModernBERT."""
+    w_q = np.array([[10, -20], [30, 40]], dtype=np.int8)
+    w_zp = np.array([2, -4], dtype=np.int8)
+    w_scale = np.array([0.5, 0.25], dtype=np.float32)
+    inits = {
+        "w_quantized": w_q,
+        "w_zero_point": w_zp,
+        "w_scale": w_scale,
+    }
+    nodes = [
+        mm._PbNode(
+            name="/inner/encoder/layers.0/attn/Wqkv/MatMul_quant_scales_mul",
+            op_type="Mul",
+            input=["act_scale", "w_scale"],
+            output=["combined_scale"],
+        ),
+        mm._PbNode(
+            name="/inner/encoder/layers.0/attn/Wqkv/MatMul_quant",
+            op_type="MatMulInteger",
+            input=["act_q", "w_quantized", "act_zp", "w_zero_point"],
+            output=["out_q"],
+        ),
+    ]
+    got = mm._find_linear_weight(nodes, inits, "/inner/encoder/layers.0/attn/Wqkv/MatMul")
+    assert got is not None
+    expected = (w_q.astype(np.float32) - w_zp.astype(np.float32)) * w_scale
+    np.testing.assert_allclose(got, expected, rtol=0, atol=1e-6)

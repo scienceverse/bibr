@@ -272,7 +272,11 @@ class VllmLlmServer:
             if total_gb is not None and total_gb > 0:
                 budget_gb = share * total_gb
         choice = vllm_speculative.choose_spec_decode(
-            self._settings, self._model, swaps_with_ocr=swaps_with_ocr, budget_gb=budget_gb
+            self._settings,
+            self._model,
+            swaps_with_ocr=swaps_with_ocr,
+            budget_gb=budget_gb,
+            sleep_mode=self._sleep_mode,
         )
         logger.info("Managed vLLM LLM speculative decoding: %s", choice.describe())
         return choice.server_args()

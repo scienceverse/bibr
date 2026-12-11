@@ -94,14 +94,25 @@ class LayoutDetector(BaseLayoutDetector):
             getattr(self._device, "type", None),
             runtime=getattr(self, "_runtime", None),
         )
+        model = getattr(self, "_model", None)
+        session = getattr(model, "session", None)
+        is_mlx_session = bool(
+            session is not None
+            and hasattr(session, "get_providers")
+            and "MLXExecutionProvider" in (session.get_providers() or ())
+        )
         # On CPU ONNX with bs=1, ORT InferenceSession.run is thread-safe: running
         # independent pages across a bounded worker pool (~6w x 2t) delivers
         # 2.7x-3.0x faster layout with 1.8x lower CPU-seconds and bit-exact outputs.
+        # Single-stream backends (MLX Metal GPU, single-stream OpenVINO) skip CPU DP.
+        optimal_reqs = getattr(session, "_optimal_requests", None)
         if (
             batch_size == 1
             and len(images) > 1
             and getattr(self, "_runtime", "torch") == "onnx"
             and not self._runs_on_gpu()
+            and not is_mlx_session
+            and optimal_reqs != 1
         ):
             from bibr.utils.onnx_providers import (
                 cpu_data_parallel_workers,
@@ -109,6 +120,8 @@ class LayoutDetector(BaseLayoutDetector):
             )
 
             workers = min(len(images), cpu_data_parallel_workers(cap=6))
+            if isinstance(optimal_reqs, int) and optimal_reqs > 0:
+                workers = min(workers, optimal_reqs)
             if workers > 1:
                 for img in images:
                     if hasattr(img, "load"):
@@ -119,15 +132,14 @@ class LayoutDetector(BaseLayoutDetector):
                 return run_cpu_dp_bounded(images, self._detect_single_cpu_dp, workers=workers)
 
         chunks = [images[i : i + batch_size] for i in range(0, len(images), batch_size)]
-        # On GPU ONNX, double-buffer CPU bicubic preprocessing for chunk k+1
-        # while the GPU executes chunk k (~13.5 ms CPU resize hidden under ~20 ms
-        # GPU forward, +7.7 MB peak RAM, bit-exact).
-        model = getattr(self, "_model", None)
+        # On GPU ONNX (CUDA or Apple Metal MLX), double-buffer CPU bicubic
+        # preprocessing for chunk k+1 while the GPU executes chunk k (~13.5 ms
+        # CPU resize hidden under GPU forward, +7.7 MB peak RAM, bit-exact).
         preprocess_fn = getattr(model, "preprocess", None)
         if (
             len(chunks) > 1
             and getattr(self, "_runtime", "torch") == "onnx"
-            and self._runs_on_gpu()
+            and (self._runs_on_gpu() or is_mlx_session)
             and callable(preprocess_fn)
             and hasattr(model, "run_preprocessed")
         ):

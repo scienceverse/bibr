@@ -1050,10 +1050,14 @@ def create_session(
         enable_coreml=allow_coreml and coreml_requested(device),
         cuda_device_id=cuda_device_id_for(device),
     )
-    # Native Apple Silicon Metal GPU (MLX float32) for float ModernBERT models:
-    # 3.0x-4.3x faster than ORT CPU on Apple Silicon with 100.00% FP32 parity
-    # (max|dLogit| <= 3e-4). Fails closed to ORT for any unsupported graph.
+    # Native Apple Silicon Metal GPU (MLX float32) for float ModernBERT models
+    # and PP-DocLayout ONNX graphs. Fails closed cleanly to ORT for unsupported graphs.
     if allow_mlx and len(providers) == 1 and providers[0] == "CPUExecutionProvider":
+        from bibr.utils.mlx_layout import (
+            create_mlx_layout_session,
+            mlx_layout_mode,
+            should_try_mlx_layout,
+        )
         from bibr.utils.mlx_modernbert import (
             create_mlx_mmbert_session,
             mlx_mmbert_mode,
@@ -1070,6 +1074,19 @@ def create_session(
                     raise
                 logger.warning(
                     "MLX ModernBERT load failed for %s (%s); falling back to ONNX Runtime",
+                    model_name or Path(model_path).name,
+                    exc,
+                )
+        elif should_try_mlx_layout(Path(model_path), model_name=model_name):
+            try:
+                mlx_layout_session = create_mlx_layout_session(model_path, model_name=model_name)
+                if mlx_layout_session is not None:
+                    return mlx_layout_session, "cpu"
+            except Exception as exc:  # noqa: BLE001 — auto mode falls back cleanly to ORT
+                if mlx_layout_mode() == "on":
+                    raise
+                logger.warning(
+                    "MLX layout load failed for %s (%s); falling back to ONNX Runtime",
                     model_name or Path(model_path).name,
                     exc,
                 )

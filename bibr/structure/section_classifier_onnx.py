@@ -193,9 +193,7 @@ class OnnxSectionClassifierModel:
                             return self._forward_chunk(part, max_length)
                     return self._forward_chunk(part, max_length)
 
-                lpt_outputs = run_cpu_dp_bounded(
-                    parallel_chunks, _run_cpu_chunk, workers=workers
-                )
+                lpt_outputs = run_cpu_dp_bounded(parallel_chunks, _run_cpu_chunk, workers=workers)
                 if has_shrink:
                     results.extend(self._forward_chunk(chunks[0], max_length))
                 for part_out in reversed(lpt_outputs):

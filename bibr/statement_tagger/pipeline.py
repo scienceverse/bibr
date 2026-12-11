@@ -567,9 +567,12 @@ def _load(
 
         run_batch = _cuda_run_batch
     elif resolved_device == "cpu" and getattr(session, "_optimal_requests", None) != 1:
+        ov_req = getattr(session, "_optimal_requests", None)
 
         def _cpu_run_batches(batch_list, forward):
             workers = min(len(batch_list), cpu_data_parallel_workers(cap=4))
+            if isinstance(ov_req, int) and ov_req > 0:
+                workers = min(workers, ov_req)
             return run_cpu_dp_bounded(batch_list, forward, workers=workers)
 
         run_batches = _cpu_run_batches

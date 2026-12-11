@@ -990,6 +990,12 @@ class OnnxLayoutBackend:
         return self.session is not None
 
     def close(self) -> None:
+        import contextlib
+
+        for sess in (self.session, self._cpu_session):
+            if sess is not None and hasattr(sess, "close"):
+                with contextlib.suppress(Exception):
+                    sess.close()
         self.session = None
         self._cpu_session = None
 

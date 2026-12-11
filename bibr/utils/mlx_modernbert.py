@@ -99,7 +99,9 @@ class _NodeArg:
 
 def mlx_mmbert_mode() -> str:
     """Return normalized ``BIBR_MLX_MMBERT`` setting: ``"auto"``, ``"on"``, or ``"off"``."""
-    raw = os.environ.get("BIBR_MLX_MMBERT", "auto").strip().lower()
+    raw = os.environ.get("BIBR_MLX_MMBERT", "").strip().lower()
+    if not raw:
+        raw = os.environ.get("BIBR_MLX", "auto").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return "off"
     if raw in {"1", "true", "yes", "on", "force"}:
@@ -126,9 +128,9 @@ def should_try_mlx_mmbert(model_path: Path, *, model_name: str = "") -> bool:
     if not mlx_available():
         return False
     lower = (model_name or "").lower()
-    # Layout, SaT, geometry line tagger, and ORT-quantized statement tagger are not
-    # float ModernBERT graphs; skip them cheaply before inspecting protobufs.
-    if any(tok in lower for tok in ("layout", "wtpsplit", "sat", "geometry", "statement")):
+    # Layout, SaT, and tiny geometry line tagger are not ModernBERT graphs;
+    # skip them cheaply before inspecting protobufs.
+    if any(tok in lower for tok in ("layout", "wtpsplit", "sat", "geometry")):
         return False
     try:
         if not model_path.is_file() or model_path.resolve().stat().st_size < 10_000_000:
@@ -170,6 +172,17 @@ _ONNX_DTYPE_MAP: dict[int, np.dtype[Any]] = {
     13: np.dtype("<u8"),  # UINT64
 }
 
+_ONNX_TYPE_STR_MAP: dict[int, str] = {
+    1: "tensor(float)",
+    2: "tensor(uint8)",
+    3: "tensor(int8)",
+    6: "tensor(int32)",
+    7: "tensor(int64)",
+    9: "tensor(bool)",
+    10: "tensor(float16)",
+    11: "tensor(double)",
+}
+
 
 @dataclass(frozen=True)
 class _PbNode:
@@ -179,6 +192,7 @@ class _PbNode:
     op_type: str
     input: list[str]
     output: list[str]
+    attrs: dict[str, Any] = ()  # type: ignore[assignment]
 
 
 def _pb_read_varint(buf: memoryview, pos: int, end: int) -> tuple[int, int]:
@@ -357,6 +371,8 @@ def _pb_parse_tensor(buf: memoryview, start: int, end: int) -> tuple[str, np.nda
         flat = float_chunks[0].copy() if len(float_chunks) == 1 else np.concatenate(float_chunks)
         return name, flat.astype(dt, copy=False).reshape(shape)
     if int32_vals:
+        if data_type == 10:  # FLOAT16 stored as uint16 bit-patterns in int32_data
+            return name, np.asarray(int32_vals, dtype=np.uint16).view("<f2").reshape(shape)
         return name, np.asarray(int32_vals, dtype=np.int64).astype(dt).reshape(shape)
     if int64_vals:
         return name, np.asarray(int64_vals, dtype=np.int64).astype(dt).reshape(shape)
@@ -368,7 +384,95 @@ def _pb_parse_tensor(buf: memoryview, start: int, end: int) -> tuple[str, np.nda
     return name, None
 
 
-def _pb_parse_node(buf: memoryview, start: int, end: int) -> tuple[_PbNode, np.ndarray | None]:
+def _pb_parse_attr(buf: memoryview, start: int, end: int) -> tuple[str, Any]:
+    """Decode one ONNX ``AttributeProto`` into ``(name, value)``."""
+    import struct
+
+    a_name = ""
+    a_type = 0
+    f_val: float | None = None
+    i_val: int | None = None
+    s_val: str | None = None
+    t_slice: tuple[int, int] | None = None
+    floats: list[float] = []
+    ints: list[int] = []
+    strings: list[str] = []
+
+    ap = start
+    while ap < end:
+        atag, ap = _pb_read_varint(buf, ap, end)
+        afield = atag >> 3
+        awire = atag & 7
+        if afield == 1 and awire == 2:  # name
+            aln, ap = _pb_read_varint(buf, ap, end)
+            a_name = bytes(buf[ap : ap + aln]).decode("utf-8")
+            ap += aln
+        elif afield == 2 and awire == 5:  # f (float)
+            f_val = struct.unpack("<f", buf[ap : ap + 4])[0]
+            ap += 4
+        elif afield == 3 and awire == 0:  # i (int64)
+            v, ap = _pb_read_varint(buf, ap, end)
+            i_val = _pb_signed64(v)
+        elif afield == 4 and awire == 2:  # s (bytes)
+            aln, ap = _pb_read_varint(buf, ap, end)
+            s_val = bytes(buf[ap : ap + aln]).decode("utf-8", errors="replace")
+            ap += aln
+        elif afield == 5 and awire == 2:  # t (TensorProto)
+            aln, ap = _pb_read_varint(buf, ap, end)
+            t_slice = (ap, ap + aln)
+            ap += aln
+        elif afield == 7:  # floats
+            if awire == 5:
+                floats.append(struct.unpack("<f", buf[ap : ap + 4])[0])
+                ap += 4
+            elif awire == 2:
+                aln, ap = _pb_read_varint(buf, ap, end)
+                floats.extend(np.frombuffer(buf[ap : ap + aln], dtype="<f4").tolist())
+                ap += aln
+            else:
+                ap = _pb_skip(buf, ap, end, awire)
+        elif afield == 8:  # ints
+            if awire == 0:
+                v, ap = _pb_read_varint(buf, ap, end)
+                ints.append(_pb_signed64(v))
+            elif awire == 2:
+                aln, ap = _pb_read_varint(buf, ap, end)
+                ints.extend(_pb_read_packed_varints(buf, ap, ap + aln))
+                ap += aln
+            else:
+                ap = _pb_skip(buf, ap, end, awire)
+        elif afield == 9 and awire == 2:  # strings
+            aln, ap = _pb_read_varint(buf, ap, end)
+            strings.append(bytes(buf[ap : ap + aln]).decode("utf-8", errors="replace"))
+            ap += aln
+        elif afield == 20 and awire == 0:  # type enum
+            a_type, ap = _pb_read_varint(buf, ap, end)
+        else:
+            ap = _pb_skip(buf, ap, end, awire)
+
+    if a_type == 1 or (a_type == 0 and f_val is not None):
+        return a_name, float(f_val or 0.0)
+    if a_type == 2 or (a_type == 0 and i_val is not None):
+        return a_name, int(i_val or 0)
+    if a_type == 3 or (a_type == 0 and s_val is not None):
+        return a_name, s_val or ""
+    if a_type == 4 or (a_type == 0 and t_slice is not None):
+        if t_slice is not None:
+            _, arr = _pb_parse_tensor(buf, t_slice[0], t_slice[1])
+            return a_name, arr
+        return a_name, None
+    if a_type == 6 or (a_type == 0 and floats):
+        return a_name, floats
+    if a_type == 7 or (a_type == 0 and ints):
+        return a_name, ints
+    if a_type == 8 or (a_type == 0 and strings):
+        return a_name, strings
+    return a_name, None
+
+
+def _pb_parse_node(
+    buf: memoryview, start: int, end: int, *, parse_attrs: bool = False
+) -> tuple[_PbNode, np.ndarray | None]:
     inputs: list[str] = []
     outputs: list[str] = []
     name = ""
@@ -400,7 +504,15 @@ def _pb_parse_node(buf: memoryview, start: int, end: int) -> tuple[_PbNode, np.n
             pos = _pb_skip(buf, pos, end, wire)
 
     const_val: np.ndarray | None = None
-    if op_type == "Constant" and attr_slices:
+    attrs: dict[str, Any] = {}
+    if parse_attrs and attr_slices:
+        for a_s, a_e in attr_slices:
+            a_name, a_val = _pb_parse_attr(buf, a_s, a_e)
+            if a_name:
+                attrs[a_name] = a_val
+        if op_type == "Constant" and isinstance(attrs.get("value"), np.ndarray):
+            const_val = attrs["value"]
+    elif op_type == "Constant" and attr_slices:
         for a_s, a_e in attr_slices:
             a_name = ""
             t_slice: tuple[int, int] | None = None
@@ -423,7 +535,7 @@ def _pb_parse_node(buf: memoryview, start: int, end: int) -> tuple[_PbNode, np.n
                 _, const_val = _pb_parse_tensor(buf, t_slice[0], t_slice[1])
                 break
 
-    return _PbNode(name=name, op_type=op_type, input=inputs, output=outputs), const_val
+    return _PbNode(name=name, op_type=op_type, input=inputs, output=outputs, attrs=attrs), const_val
 
 
 def _pb_parse_value_info(buf: memoryview, start: int, end: int) -> dict[str, Any]:
@@ -496,12 +608,14 @@ def _pb_parse_value_info(buf: memoryview, start: int, end: int) -> dict[str, Any
     return {
         "name": name,
         "shape": dims,
-        "type": "tensor(float)" if elem_type == 1 else "tensor(int64)",
+        "type": _ONNX_TYPE_STR_MAP.get(elem_type, "tensor(float)"),
     }
 
 
 def _read_onnx_minimal(
     onnx_path: Path,
+    *,
+    parse_attrs: bool = False,
 ) -> (
     tuple[
         list[_PbNode],
@@ -558,7 +672,7 @@ def _read_onnx_minimal(
                     if sub_e > g_end:
                         raise ValueError("Truncated GraphProto field")
                     if field == 1:  # node
-                        node, const_val = _pb_parse_node(buf, pos, sub_e)
+                        node, const_val = _pb_parse_node(buf, pos, sub_e, parse_attrs=parse_attrs)
                         nodes.append(node)
                         if const_val is not None and node.output:
                             consts[node.output[0]] = const_val
@@ -570,7 +684,6 @@ def _read_onnx_minimal(
                         inputs_meta.append(_pb_parse_value_info(buf, pos, sub_e))
                     else:  # 12: output
                         info = _pb_parse_value_info(buf, pos, sub_e)
-                        info["type"] = "tensor(float)"
                         outputs_meta.append(info)
                     pos = sub_e
                 else:
@@ -600,14 +713,45 @@ def _find_node_weights(
     return []
 
 
+def _find_linear_weight(
+    nodes: list[_PbNode], inits: dict[str, np.ndarray], suffix: str
+) -> np.ndarray | None:
+    """Return a float32 linear weight from either ``MatMul`` or dynamic-INT8 ``MatMulInteger``."""
+    w = _find_node_weight(nodes, inits, suffix, "MatMul")
+    if w is not None:
+        return w.astype(np.float32, copy=False)
+    q_suffix = f"{suffix}_quant"
+    s_suffix = f"{suffix}_quant_scales_mul"
+    for n in nodes:
+        if n.op_type == "MatMulInteger" and n.name.endswith(q_suffix):
+            if len(n.input) < 2 or n.input[1] not in inits:
+                return None
+            w_q = inits[n.input[1]]
+            w_zp = inits.get(n.input[3]) if len(n.input) >= 4 else None
+            w_scale = _find_node_weight(nodes, inits, s_suffix, "Mul")
+            if w_scale is None:
+                # Fallback: infer scale initializer name from "<base>_quantized" -> "<base>_scale".
+                q_name = n.input[1]
+                if q_name.endswith("_quantized"):
+                    w_scale = inits.get(q_name[: -len("_quantized")] + "_scale")
+            if w_scale is None:
+                return None
+            wf = w_q.astype(np.float32)
+            if w_zp is not None:
+                wf = wf - w_zp.astype(np.float32)
+            return wf * w_scale.astype(np.float32)
+    return None
+
+
 def _extract_modernbert_bundle(
     onnx_path: Path,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]] | None:
-    """Parse a bibr ModernBERT float ``.onnx`` file into ``(spec, tensors)``, or ``None``.
+    """Parse a bibr ModernBERT ``.onnx`` file (float or dynamic-INT8) into ``(spec, tensors)``.
 
     Uses a pure-stdlib ``mmap`` ONNX protobuf reader (no ``onnx`` dependency).
-    Fails closed (returns ``None``) if the graph is corrupt, quantized, lacks
-    expected ModernBERT encoder tensors, or uses an unrecognized head architecture.
+    Fails closed (returns ``None``) if the graph is corrupt, uses unsupported static
+    quantization, lacks expected ModernBERT encoder tensors, or uses an unrecognized
+    head architecture.
     """
     try:
         parsed = _read_onnx_minimal(onnx_path)
@@ -618,12 +762,18 @@ def _extract_modernbert_bundle(
         return None
 
     nodes, inits, consts, inputs_meta, outputs_meta = parsed
-    # Skip pre-quantized ORT INT8 models (e.g., statement_tagger-v2).
-    if any(n.op_type in ("DynamicQuantizeLinear", "MatMulInteger", "QLinearMatMul") for n in nodes):
+    # Reject static QLinear graphs; dynamic-INT8 (MatMulInteger + DynamicQuantizeLinear)
+    # models such as statement_tagger-v2 dequantize weights cleanly to float32.
+    if any(n.op_type == "QLinearMatMul" for n in nodes):
         return None
 
     # Detect encoder prefix ("/encoder" or "/inner/encoder") and layer count.
-    wqkv_nodes = [n for n in nodes if n.op_type == "MatMul" and "/attn/Wqkv/MatMul" in n.name]
+    wqkv_nodes = [
+        n
+        for n in nodes
+        if (n.op_type == "MatMul" and n.name.endswith("/attn/Wqkv/MatMul"))
+        or (n.op_type == "MatMulInteger" and n.name.endswith("/attn/Wqkv/MatMul_quant"))
+    ]
     if not wqkv_nodes:
         return None
     sample_name = wqkv_nodes[0].name
@@ -691,16 +841,16 @@ def _extract_modernbert_bundle(
     num_heads = hidden_size // head_dim
     local_half_window = 64
 
-    # 3. Extract all transformer layer weights.
+    # 3. Extract all transformer layer weights (float or dynamic-INT8 dequantized).
     for idx in range(num_layers):
         lp = f"{enc_prefix}/layers.{idx}"
-        wqkv = _find_node_weight(nodes, inits, f"{lp}/attn/Wqkv/MatMul", "MatMul")
-        wo = _find_node_weight(nodes, inits, f"{lp}/attn/Wo/MatMul", "MatMul")
+        wqkv = _find_linear_weight(nodes, inits, f"{lp}/attn/Wqkv/MatMul")
+        wo = _find_linear_weight(nodes, inits, f"{lp}/attn/Wo/MatMul")
         mlp_norm = _find_node_weight(
             nodes, inits, f"{lp}/mlp_norm/LayerNormalization", "LayerNormalization"
         )
-        wi = _find_node_weight(nodes, inits, f"{lp}/mlp/Wi/MatMul", "MatMul")
-        mlp_wo = _find_node_weight(nodes, inits, f"{lp}/mlp/Wo/MatMul", "MatMul")
+        wi = _find_linear_weight(nodes, inits, f"{lp}/mlp/Wi/MatMul")
+        mlp_wo = _find_linear_weight(nodes, inits, f"{lp}/mlp/Wo/MatMul")
         if any(x is None for x in (wqkv, wo, mlp_norm, wi, mlp_wo)):
             return None
         assert (
@@ -784,6 +934,22 @@ def _extract_modernbert_bundle(
         tensors["head.type_b"] = np.ascontiguousarray(tb.astype(np.float32))
         tensors["head.top_w"] = np.ascontiguousarray(tlw.astype(np.float32))
         tensors["head.top_b"] = np.ascontiguousarray(tlb.astype(np.float32))
+
+    elif out_names == ["probs"]:
+        # statement_tagger-v2: mean-pooled hidden -> linear head -> sigmoid probabilities.
+        hw = _find_linear_weight(nodes, inits, "/head/Gemm_MatMul")
+        hb = _find_node_weight(nodes, inits, "/head/Gemm_Add", "Add")
+        if hw is None or hb is None:
+            g_ws = _find_node_weights(nodes, inits, "/head/Gemm", "Gemm")
+            if len(g_ws) < 2:
+                return None
+            hw = g_ws[0].T if g_ws[0].shape[1] == hidden_size else g_ws[0]
+            hb = g_ws[1]
+        if not any(n.op_type == "Sigmoid" and "probs" in n.output for n in nodes):
+            return None
+        head_kind = "statement_tagger"
+        tensors["head.w"] = np.ascontiguousarray(hw.astype(np.float32))
+        tensors["head.b"] = np.ascontiguousarray(hb.astype(np.float32))
 
     elif out_names == ["l1_logits", "l2_logits", "paper_type_logits"]:
         for pool in ("oecd_pool", "pt_pool"):
@@ -1083,6 +1249,15 @@ class MlxModernBertSession:
             out_map["top_level_logits"] = mx.squeeze(
                 pooled @ w["head.top_w"] + w["head.top_b"], axis=-1
             )
+
+        elif self._head_kind == "statement_tagger":
+            mask_f = mask_mx.astype(mx.float32)
+            denom = mx.maximum(
+                mx.sum(mask_f, axis=1, keepdims=True), mx.array(1e-6, dtype=mx.float32)
+            )
+            masked_x = mx.where(mask_b[:, :, None], x_norm, zero)
+            pooled = mx.sum(masked_x, axis=1) / denom
+            out_map["probs"] = mx.sigmoid(pooled @ w["head.w"] + w["head.b"])
 
         elif self._head_kind == "paper_cls":
             last_hidden.append(x_norm)

@@ -412,9 +412,7 @@ class StatementTagger:
                                 return self._forward(batch_pairs)
                         return self._forward(batch_pairs)
 
-                    batch_outputs = run_batches(
-                        [bp for _, bp in parallel_chunks], _forward_chunk
-                    )
+                    batch_outputs = run_batches([bp for _, bp in parallel_chunks], _forward_chunk)
                     for (idx, _), probs in zip(parallel_chunks, batch_outputs, strict=True):
                         out[idx] = np.asarray(probs, dtype=np.float32)
                     if has_shrink:

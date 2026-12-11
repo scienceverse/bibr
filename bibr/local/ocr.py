@@ -357,9 +357,10 @@ class VllmMlxServer:
             return
         logger.info("Shutting down vllm-mlx server (port=%d)...", self._port)
         proc = self._process
-        if os.name != "nt" and proc.pid:
+        pid = proc.pid
+        if os.name != "nt" and isinstance(pid, int) and pid > 1:
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
             except OSError:
                 proc.terminate()
         else:
@@ -368,9 +369,9 @@ class VllmMlxServer:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             logger.warning("vllm-mlx did not exit in 10s, sending SIGKILL")
-            if os.name != "nt" and proc.pid:
+            if os.name != "nt" and isinstance(pid, int) and pid > 1:
                 try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
                 except OSError:
                     proc.kill()
             else:
