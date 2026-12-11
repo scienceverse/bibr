@@ -9,9 +9,11 @@ from bibr.config_cli import render_env_example
 from bibr.config_introspect import iter_setting_docs
 from bibr.maturity import (
     CAPABILITY_REGISTRY,
+    PUBLIC_VALIDATION_MODULE_IDS,
     SETTING_MATURITY,
     FeatureMaturity,
     public_capabilities,
+    validation_module_ids,
 )
 
 
@@ -90,3 +92,30 @@ def test_capability_registry_pairs_simple_and_advanced_metrics_for_every_public_
 
     # Unimplemented figure analysis must stay off the public surface
     assert all(cap.id != "figure_analysis" for cap in public_capabilities())
+
+
+def test_validation_module_ids_are_canonical_unique_and_arm_free():
+    """bibr owns canonical bibr.* IDs; full/fast arms live in `system`, not IDs."""
+    ids = validation_module_ids()
+    assert ids == PUBLIC_VALIDATION_MODULE_IDS
+    assert len(ids) == len(set(ids)), f"duplicate validation_module_id in {ids}"
+    assert set(ids) == {
+        "bibr.paper",
+        "bibr.front",
+        "bibr.references",
+        "bibr.sections",
+        "bibr.tables",
+        "bibr.equations",
+        "bibr.statements",
+        "bibr.xref",
+        "bibr.urls",
+        "bibr.affiliations",
+        "bibr.scans",
+        "bibr.inputs",
+    }
+    for mid in ids:
+        assert mid.startswith("bibr.")
+        assert not mid.endswith((".full", ".fast")), f"arm suffix baked into {mid}"
+    by_mid = {cap.validation_module_id: cap for cap in public_capabilities()}
+    assert set(by_mid["bibr.paper"].supported_systems) == {"full", "fast"}
+    assert set(by_mid["bibr.front"].supported_systems) == {"full", "fast"}

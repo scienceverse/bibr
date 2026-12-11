@@ -215,3 +215,74 @@ class TestAspectMetrics:
             pred_affs, gold_affs, pred_authors=pred_authors, gold_authors=gold_authors
         )
         assert res["author_affil_pair_f1"] == 1.0
+
+    def test_per_family_metric_versions_are_stamped(self, tmp_path):
+        from evaluation.aspect_metrics import ASPECT_FAMILY_VERSIONS, ASPECT_METRICS_VERSION
+        from evaluation.section_metrics import SECTION_METRICS_VERSION
+        from evaluation.table_metrics import TABLE_METRICS_VERSION
+
+        assert TABLE_METRICS_VERSION >= 1
+        assert ASPECT_METRICS_VERSION >= 1
+        assert SECTION_METRICS_VERSION >= 8
+        assert set(ASPECT_FAMILY_VERSIONS) == {
+            "urls",
+            "xref",
+            "statements",
+            "equations",
+            "affiliations",
+        }
+
+        gold_dir = tmp_path / "gold"
+        pred_dir = tmp_path / "pred"
+        gold_dir.mkdir()
+        pred_dir.mkdir()
+        doc = {"table": [{"contents": [["A", "1"], ["B", "2"]], "header_rows": 1}]}
+        (gold_dir / "p1.json").write_text(json.dumps(doc), encoding="utf-8")
+        (pred_dir / "p1.json").write_text(json.dumps(doc), encoding="utf-8")
+        out = evaluate_table_exports(pred_dir, gold_dir)
+        assert out["metric_family"] == "tables"
+        assert out["table_metrics_version"] == TABLE_METRICS_VERSION
+
+    def test_score_xrefs_supports_schema12_xref_type_contents_and_gold_marker_target(self):
+        preds = [
+            {"xref_id": 1, "xref_type": "table", "target_id": 1, "contents": "Table 1"},
+            {"xref_id": 2, "xref_type": "figure", "target_id": 3, "contents": "Figure 2A"},
+            {"xref_id": 3, "xref_type": "bib", "target_id": 8, "contents": "Smith, 2020"},
+        ]
+        golds = [
+            {"xref_type": "table", "target": "T a b l e 1.", "marker": "1"},
+            {"xref_type": "figure", "target": "FIGURE 2", "marker": "2A"},
+            {"xref_type": "bib", "target": 8, "marker": "Smith, 2020"},
+        ]
+        res = score_xrefs(
+            preds,
+            golds,
+            pred_figures=[{"figure_id": 1, "label": "1"}, {"figure_id": 3, "label": "2"}],
+            pred_tables=[{"table_id": 1, "label": "1"}],
+        )
+        assert res["xref_bib_f1"] == 1.0
+        assert res["xref_table_f1"] == 1.0
+        assert res["xref_figure_f1"] == 1.0
+        assert res["xref_target_acc"] == 1.0
+
+    def test_evaluate_table_exports_supports_table_cells_v1_schema(self, tmp_path):
+        gold_dir = tmp_path / "gold"
+        pred_dir = tmp_path / "pred"
+        gold_dir.mkdir()
+        pred_dir.mkdir()
+        html = "<table><thead><tr><th>Var</th><th>M</th></tr></thead><tbody><tr><td>Age</td><td>24.5</td></tr></tbody></table>"
+        gold_doc = {
+            "schema": "table-cells/1",
+            "tables": [
+                {"gold_id": "T1", "caption": "Demographics", "html": html, "header_rows": 1, "exclusion": None},
+                {"gold_id": "T2", "caption": "Nested", "html": None, "exclusion": "nested_table"},
+            ],
+        }
+        pred_doc = {"table": [{"table_id": 1, "caption": "Demographics", "html": html}]}
+        (gold_dir / "p1.json").write_text(json.dumps(gold_doc), encoding="utf-8")
+        (pred_dir / "p1.json").write_text(json.dumps(pred_doc), encoding="utf-8")
+        out = evaluate_table_exports(pred_dir, gold_dir)
+        assert out["simple_summary"]["gold_tables"] == 1
+        assert out["simple_summary"]["matched_tables"] == 1
+        assert out["metrics"]["teds"]["mean"] == pytest.approx(1.0)
+        assert out["metrics"]["grits_con"]["mean"] == pytest.approx(1.0)
