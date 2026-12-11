@@ -336,7 +336,7 @@ def test_vllm_mlx_serves_a_pinned_build_from_its_snapshot_under_the_hub_id(monke
 
     assert pathlib.Path(cmd[cmd.index("--model") + 1]) == pathlib.Path(
         "/nonexistent-hf-cache/models--scienceverse--bibr-extract-qwen35-4b-mlx-8bit/"
-        "snapshots/f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
+        "snapshots/4c549dcc520a4051a6ce35087741223a5d6a1860"
     )
     assert cmd[cmd.index("--served-model-name") + 1] == model
     # The shim judges the snapshot by that Hub id: text, as served by id.
@@ -345,9 +345,9 @@ def test_vllm_mlx_serves_a_pinned_build_from_its_snapshot_under_the_hub_id(monke
 
 
 def test_vllm_mlx_passes_unpinned_ids_unchanged(monkeypatch):
-    cmd = _vllm_mlx_launch_cmd(monkeypatch, "scienceverse/bibr-extract-qwen35-2b-mlx-8bit")
+    cmd = _vllm_mlx_launch_cmd(monkeypatch, "mlx-community/Qwen3.5-4B-MLX-4bit")
 
-    assert cmd[cmd.index("--model") + 1] == "scienceverse/bibr-extract-qwen35-2b-mlx-8bit"
+    assert cmd[cmd.index("--model") + 1] == "mlx-community/Qwen3.5-4B-MLX-4bit"
     assert "--served-model-name" not in cmd
     assert "--no-mllm" not in cmd
 

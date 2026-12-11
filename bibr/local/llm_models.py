@@ -222,20 +222,25 @@ QWEN35_4B_SERVER_ARGS: tuple[str, ...] = (*_QWEN35_STUDENT_SERVER_ARGS, "--max-n
 #: same 1,226 papers (+0.0 points [−0.4, +0.4]), with MTP on.
 QWEN35_4B_W4A16_SERVER_ARGS: tuple[str, ...] = QWEN35_4B_SERVER_ARGS
 
-#: Hub revisions. The 4B's are the commits on each repository's
-#: ``front-rows-v1`` branch (2026-11-29): the student retrained from the base on
-#: front-matter rows labelled from JATS (not on pointer answers) and the builds
-#: made from it. ``pointer-v1`` holds the previous 4B (bf16 9199424d, W4A16
-#: a32f2048, GGUF 0aa228e8, MLX 432b8cd8) and ``main`` the one before it,
-#: 6ab47a4e (bf16 6ab47a4e, W4A16 a2af8f6e, GGUF 8f5cb6f8, MLX 16bf58c9). The
-#: 2B's was published 2026-10-14; its GGUF and MLX builds are not pinned.
-_QWEN35_4B_REVISION = "06651e932b939cbe57b8a84c74b42249d6cc6469"
-_QWEN35_4B_GGUF_REVISION = "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b"
-_QWEN35_4B_MLX_REVISION = "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
-_QWEN35_2B_REVISION = "81d0442d0ecadc20e1b9587d54bff42242123870"
-_QWEN35_4B_W4A16_REVISION = "9c4d7ba23cda4f3c98f226ee70778d5fc413315a"
-#: What mlx-lm loads from the 4B's MLX build: every file of the revision but
-#: its README.md and .gitattributes.
+#: Hub revisions. All 4B and 2B builds are pinned to their commits on each
+#: repository's ``tranche3-v2`` branch (2026-12-11):
+#: - 4B: warm-started from ``6ab47a4e``, 1 full cosine epoch SFT on 8,000
+#:   balanced leak-free 12-task rows + 3-seed Dr.GRPO RLVR averaged (r=48,
+#:   alpha=96, scale=2.0) and merged tensor-for-tensor into bf16 (preserving
+#:   all 15 MTP tensors, 297 vision tensors, and 48 F32 DeltaNet tensors).
+#: - 2B: warm-started from ``81d0442d``, 1 full cosine epoch SFT on the same
+#:   8,000 balanced leak-free rows, merged tensor-for-tensor into bf16.
+#: Previous branches (``front-rows-v1``, ``pointer-v1``, ``main``) remain
+#: immutable.
+_QWEN35_4B_REVISION = "162de02a6e5c3eaefc2812e5fe6d1b6e60343706"
+_QWEN35_4B_GGUF_REVISION = "e8b8b8c8921383967b5b9dacad0a76a81abd362f"
+_QWEN35_4B_MLX_REVISION = "4c549dcc520a4051a6ce35087741223a5d6a1860"
+_QWEN35_2B_REVISION = "8ab4c42bea24aedfa38692ea76f2ed9369539476"
+_QWEN35_2B_GGUF_REVISION = "df04085dd457a6d3f159303a827ec99f6d4ff880"
+_QWEN35_2B_MLX_REVISION = "83bcf3cc39add77f259e545a465f73bdd24e7c89"
+_QWEN35_4B_W4A16_REVISION = "e4e1f835b7fb2a3f260d1b6e13d5207540635a79"
+#: What mlx-lm loads from the 4B and 2B MLX builds: every file of the revision
+#: but its README.md and .gitattributes.
 _QWEN35_4B_MLX_FILES: tuple[str, ...] = (
     "config.json",
     "generation_config.json",
@@ -245,6 +250,7 @@ _QWEN35_4B_MLX_FILES: tuple[str, ...] = (
     "model.safetensors.index.json",
     "model.safetensors",
 )
+_QWEN35_2B_MLX_FILES: tuple[str, ...] = _QWEN35_4B_MLX_FILES
 
 #: Budget floors (``LocalLLMVariant.min_budget_gb``,
 #: ``SpeculativeConfig.min_budget_gb``): cold starts (empty vLLM, Inductor and
@@ -397,6 +403,8 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
                 min_vram_gb=4,
                 approx_download_gb=1.9,
                 runtime="llama-cpp",
+                revision=_QWEN35_2B_GGUF_REVISION,
+                hub_files=("bibr-extract-qwen35-2b-Q8_0.gguf",),
             ),
             LocalLLMVariant(
                 hf_id="scienceverse/bibr-extract-qwen35-2b-GGUF:Q4_K_M",
@@ -405,6 +413,8 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
                 min_vram_gb=3,
                 approx_download_gb=1.2,
                 runtime="llama-cpp",
+                revision=_QWEN35_2B_GGUF_REVISION,
+                hub_files=("bibr-extract-qwen35-2b-Q4_K_M.gguf",),
             ),
             LocalLLMVariant(
                 hf_id="scienceverse/bibr-extract-qwen35-2b-mlx-8bit",
@@ -412,6 +422,8 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
                 quant="8bit",
                 min_vram_gb=3,
                 approx_download_gb=2.0,
+                revision=_QWEN35_2B_MLX_REVISION,
+                hub_files=_QWEN35_2B_MLX_FILES,
             ),
         ),
         env=_QWEN35_STUDENT_ENV,
