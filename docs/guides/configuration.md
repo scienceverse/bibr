@@ -517,13 +517,13 @@ These bundles are published, so a core install needs no configuration (the front
 | Model | Repo | Pinned revision |
 |---|---|---|
 | Layout | `scienceverse/bibr-layout-onnx` | `2bcb16a6` |
-| Section classifier | `scienceverse/bibr-section-classifier` | `cf7c2d85` |
+| Section classifier | `scienceverse/bibr-section-classifier-v6-mmbert-base` | `d6db9e63` |
 | Paper classifier | `scienceverse/bibr-paper-classifier` | `a1d0b7f2` |
-| Reference parser | `scienceverse/bibr-parser-v7-mmbert-small` | `1045dc08` |
-| Geometry line tagger | `scienceverse/bibr-ref-line-tagger-v1` | `b0effede` |
-| Text reference segmenter | `scienceverse/bibr-ref-text-segmenter-v1` | `3c36a8c8` |
-| Statement tagger | `scienceverse/bibr-statement-tagger-v1` | `b446f943` |
-| Front-matter tagger | `scienceverse/bibr-front-tagger` | `13a0f5c3` |
+| Reference parser | `scienceverse/bibr-parser-v8-mmbert-small` | `5723be8a` |
+| Geometry line tagger | `scienceverse/bibr-ref-line-tagger-v2` | `e22fe891` |
+| Text reference segmenter | `scienceverse/bibr-ref-text-segmenter-v2` | `529dd7e4` |
+| Statement tagger | `scienceverse/bibr-statement-tagger-v2` | `2c6cf05a` |
+| Front-matter tagger | `scienceverse/bibr-front-tagger-v2` | `1c9ef559` |
 
 `--device cpu` runs these models on the CPU. Loading rules, earlier model
 versions, GPU and Mac execution, CPU threads and memory, and how to try a

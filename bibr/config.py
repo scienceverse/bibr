@@ -2039,17 +2039,18 @@ class MlOptions(_BibrSettings):
         "Keeps intra-call buffer reuse while preventing peak-allocation retention across papers.",
     )
 
-    # Trained section classifier (MiniLM two-head, document-context input
-    # template). When ``section_classifier_model_id`` is None, classification
-    # falls back to the LLM path. Env: ``ML_SECTION_CLASSIFIER_MODEL_ID``,
+    # Trained section classifier (mmBERT-base two-head, document-context input
+    # template, v6 multilingual; ships both INT8-embedding ONNX bundle and
+    # PyTorch weights). When ``section_classifier_model_id`` is None,
+    # classification falls back to the LLM path. Env: ``ML_SECTION_CLASSIFIER_MODEL_ID``,
     # ``ML_SECTION_CLASSIFIER_REVISION``.
     section_classifier_model_id: str | None = Field(
-        "scienceverse/bibr-section-classifier",
+        "scienceverse/bibr-section-classifier-v6-mmbert-base",
         description="HF Hub repo id for the trained section classifier. Null falls back to the LLM "
         "classification path.",
     )
     section_classifier_revision: str = Field(
-        "cf7c2d8530f8b596ccb0a4c67c1db82537121100",
+        "d6db9e633be995d15de75aad72d35c078ee8fd6a",
         description="HF Hub revision (commit SHA or branch) for the section classifier. Pinned "
         "to the audited commit (plus the additive ONNX bundle) so a hub push cannot change "
         "output; 'main' tracks the repo head.",
@@ -2168,7 +2169,7 @@ class MlOptions(_BibrSettings):
     # Loaded via bibr.utils.gbm_bundle.load_gbm_bundle: front_role.json and its
     # .npz (bibr-gbm/1), read with numpy alone.
     front_role_model_id: str | None = Field(
-        "scienceverse/bibr-front-role-v1",
+        "scienceverse/bibr-front-role-v2",
         description="HF Hub repo id (or local path) of the first-page region-role classifier "
         "bundle. Null disables the model and rests front matter on the lexical heuristics "
         "alone. A local path names the front_role.json manifest (bibr-gbm/1, its .npz "
@@ -2177,7 +2178,7 @@ class MlOptions(_BibrSettings):
     )
     # The pinned revision holds front_role.json/.npz (bibr-gbm/1) beside the joblib bundle.
     front_role_revision: str = Field(
-        "a1fd66375f44a2db954fd8da66460cd527caca41",
+        "460d701f4b39a12a11b0d17e33da771d4e71588d",
         description="Pinned revision for the front-role classifier bundle. Pinned so a hub push "
         "cannot change front-matter output; 'main' tracks the repo head.",
     )
@@ -2227,13 +2228,13 @@ class MlOptions(_BibrSettings):
         "'off' always asks the LLM.",
     )
     front_tagger_model_id: str | None = Field(
-        "scienceverse/bibr-front-tagger",
+        "scienceverse/bibr-front-tagger-v2",
         description="HF Hub repo id or local directory of the front-matter tagger's ONNX bundle "
         "(an onnx/ directory with bibr_onnx.json). Only read when ML_FRONT_TAGGER_MODE is "
         "'primary' or 'only'; null leaves the tagger off.",
     )
     front_tagger_revision: str | None = Field(
-        "13a0f5c386ea9325e9197d789a93c2c39fdf336a",
+        "1c9ef559525d826a849c804ce5fd9c48afc89a2c",
         description="Pinned revision of the front-matter tagger bundle on the Hub.",
     )
     # Statement tagger (bibr/statement_tagger/): a small encoder that types the
@@ -2241,7 +2242,7 @@ class MlOptions(_BibrSettings):
     # availability, acknowledgments or author contributions. On by default since
     # 0.9.0; set to null to read the statements with the rules alone.
     statement_tagger_model_id: str | None = Field(
-        "scienceverse/bibr-statement-tagger-v1",
+        "scienceverse/bibr-statement-tagger-v2",
         description="Statement tagger: a local directory or Hub repo id of its ONNX bundle "
         "(bibr_onnx.json with model statement_tagger, model.onnx and tokenizer.json, in onnx/ or "
         "the directory itself). When set, the statements it finds replace the rules' funding, "
@@ -2250,7 +2251,7 @@ class MlOptions(_BibrSettings):
         "to the published tagger; null reads the statements with the rules alone.",
     )
     statement_tagger_revision: str | None = Field(
-        "b446f943102918b0cca34208296d787fc1e379bc",
+        "2c6cf05ab6f120a3accdec7db77df041eae66173",
         description="Hub revision (commit, branch or tag) of ML_STATEMENT_TAGGER_MODEL_ID when it "
         "is a Hub repo id; unset reads main. Ignored for a local directory.",
     )
@@ -3002,7 +3003,7 @@ class GlobalSettings(_BibrSettings):
     # Line-sequence tagger the geom tier tries before the GBM
     # (bibr/extract/geom_tagger.py). On by default since 0.9.0.
     REF_GEOM_TAGGER_MODEL_ID: str | None = Field(
-        "scienceverse/bibr-ref-line-tagger-v1",
+        "scienceverse/bibr-ref-line-tagger-v2",
         description="Geometry line tagger: a Hub repo id or a local directory (gate.json plus "
         "tagger.onnx and tagger.json, beside it or in onnx/). When set, the geom reference "
         "segmentation tier asks it first and its answer is final when its gate accepts; otherwise "
@@ -3010,7 +3011,7 @@ class GlobalSettings(_BibrSettings):
         "published tagger; null leaves the tier to REF_GEOM_SEG_MODEL_ID alone.",
     )
     REF_GEOM_TAGGER_REVISION: str | None = Field(
-        "b0effede946cda95302efac0b0b1232cf361cf62",
+        "e22fe891d5fab467d1f5a66e7f4bf5ec0bf53464",
         description="Hub revision (commit, branch or tag) of REF_GEOM_TAGGER_MODEL_ID when it is "
         "a Hub repo id; unset reads main. Ignored for a local directory.",
     )
@@ -3093,7 +3094,7 @@ class GlobalSettings(_BibrSettings):
     # ONNX token tagger that takes the CRF segmenter's place
     # (bibr/extract/text_segmenter.py). On by default since 0.9.0.
     REF_TEXT_SEG_MODEL_ID: str | None = Field(
-        "scienceverse/bibr-ref-text-segmenter-v1",
+        "scienceverse/bibr-ref-text-segmenter-v2",
         description="Text reference segmenter: a Hub repo id or a local directory (segmenter.json, "
         "model.onnx and tokenizer.json, in it or in onnx/). When set, it replaces the CRF "
         "segmenter (NER_SEG_CKPT) as the last-resort segmentation tier and needs no torch; the "
@@ -3101,19 +3102,19 @@ class GlobalSettings(_BibrSettings):
         "error. Defaults to the published segmenter; null brings back the CRF segmenter.",
     )
     REF_TEXT_SEG_REVISION: str | None = Field(
-        "3c36a8c88acf57bbe6f76f0effe5cd0f63b883fd",
+        "529dd7e40f7a2809da54daea513f8288d6cc929c",
         description="Hub revision (commit, branch or tag) of REF_TEXT_SEG_MODEL_ID when it is a "
         "Hub repo id; unset reads main. Ignored for a local directory.",
     )
-    # Parser default is v7 (0.9.0): mmBERT-small + feature-gated CRF, published as
-    # one ONNX file (onnx/model.onnx), so it loads with ONNX Runtime only. A torch
-    # run (ML_RUNTIME=torch) needs a torch checkpoint here, such as the earlier
-    # v5.1 default scienceverse/bibr-parser-v5-1-ultrabert (0.8.0 pins its
+    # Parser default is v8: mmBERT-small + feature-gated CRF on 1.60M leak-free BIO
+    # refs, published as one ONNX file (onnx/model.onnx), so it loads with ONNX Runtime
+    # only. A torch run (ML_RUNTIME=torch) needs a torch checkpoint here, such as the
+    # earlier v5.1 default scienceverse/bibr-parser-v5-1-ultrabert (0.8.0 pins its
     # revision). The torch parser path
     # (RefParser → FeatureGatedEncoderCRF, add_special_tokens=False) requires a
     # v4-format checkpoint; the legacy v1 parser is no longer loadable here.
     NER_PARSER_CKPT: str = Field(
-        "scienceverse/bibr-parser-v7-mmbert-small",
+        "scienceverse/bibr-parser-v8-mmbert-small",
         description="Local path or HF Hub repo id for the NER reference-parser checkpoint "
         "(optionally suffixed :filename.pt). Requires a v4-format checkpoint.",
     )
@@ -3127,7 +3128,7 @@ class GlobalSettings(_BibrSettings):
         "track the latest revision instead.",
     )
     NER_PARSER_REVISION: str = Field(
-        "1045dc083ac10fc50bba2feedd3d8d3f06fdbad7",
+        "5723be8a47f07dee397afac7d26107310a324234",
         description='Pinned commit revision for the NER parser checkpoint. Set to "main" to track '
         "the latest revision instead; a parser repo that ships its own encoder code (v5) loads "
         "only from a commit SHA or a local directory.",

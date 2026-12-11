@@ -524,7 +524,7 @@ def _published(settings):
 
 def test_the_tagger_is_on_by_default_at_a_pinned_commit():
     field = MlOptions.model_fields
-    assert field["statement_tagger_model_id"].default == "scienceverse/bibr-statement-tagger-v1"
+    assert field["statement_tagger_model_id"].default == "scienceverse/bibr-statement-tagger-v2"
     assert len(field["statement_tagger_revision"].default) == 40
     assert "ML_STATEMENT_TAGGER_MODEL_ID" in models_in_use(_published(snapshot_settings()))
 
@@ -551,7 +551,7 @@ def test_the_dry_run_lists_the_tagger_unless_it_is_null(monkeypatch, tmp_path):
     config = SimpleNamespace(no_llm=False, mode="fast", uses_llm=False)
     _published(Settings)
     specs = dict(dry_run._dry_run_model_specs(config, "geom", "ner", needs_ocr=False))
-    assert "scienceverse/bibr-statement-tagger-v1" in specs["statement tagger"]
+    assert "scienceverse/bibr-statement-tagger-v2" in specs["statement tagger"]
     monkeypatch.setattr(Settings.ml, "statement_tagger_model_id", None)
     labels = [
         label for label, _ in dry_run._dry_run_model_specs(config, "geom", "ner", needs_ocr=False)
@@ -623,7 +623,7 @@ def test_the_export_lists_the_tagger_by_name_and_checksums(tmp_path):
         for row in export_models(_published(snapshot_settings()))
         if row["setting"] == "ML_STATEMENT_TAGGER_MODEL_ID"
     ]
-    assert shipped["id"] == "scienceverse/bibr-statement-tagger-v1"
+    assert shipped["id"] == "scienceverse/bibr-statement-tagger-v2"
     assert shipped["override"] is False
     assert "ML_STATEMENT_TAGGER_MODEL_ID" not in {
         row["setting"] for row in export_models(_settings(statement_tagger_model_id=None))

@@ -232,8 +232,8 @@ ENV ML_RUNTIME=${ML_STACK}
 
 ARG PAPER_CLASSIFIER_MODEL=scienceverse/bibr-paper-classifier
 ARG PAPER_CLASSIFIER_REVISION=a1d0b7f239953f9ad8dc1971b750e56c00b6267f
-ARG SECTION_CLASSIFIER_MODEL=scienceverse/bibr-section-classifier
-ARG SECTION_CLASSIFIER_REVISION=cf7c2d8530f8b596ccb0a4c67c1db82537121100
+ARG SECTION_CLASSIFIER_MODEL=scienceverse/bibr-section-classifier-v6-mmbert-base
+ARG SECTION_CLASSIFIER_REVISION=d6db9e633be995d15de75aad72d35c078ee8fd6a
 ENV ML_PAPER_CLASSIFIER_MODEL_ID=${PAPER_CLASSIFIER_MODEL} \
     ML_PAPER_CLASSIFIER_REVISION=${PAPER_CLASSIFIER_REVISION} \
     ML_SECTION_CLASSIFIER_MODEL_ID=${SECTION_CLASSIFIER_MODEL} \
@@ -250,11 +250,14 @@ import json; from pathlib import Path; \
 from huggingface_hub import snapshot_download; \
 from transformers import AutoConfig; \
 pdir = Path(snapshot_download('${PAPER_CLASSIFIER_MODEL}', revision='${PAPER_CLASSIFIER_REVISION}', ignore_patterns=['onnx/*'])); \
-snapshot_download('${SECTION_CLASSIFIER_MODEL}', revision='${SECTION_CLASSIFIER_REVISION}', ignore_patterns=['onnx/*']); \
+sdir = Path(snapshot_download('${SECTION_CLASSIFIER_MODEL}', revision='${SECTION_CLASSIFIER_REVISION}', ignore_patterns=['onnx/*'])); \
 cfg_path = pdir / 'inference_config.json'; \
 paper_enc = json.loads(cfg_path.read_text()).get('encoder_name', 'jhu-clsp/mmBERT-small') if cfg_path.exists() else 'jhu-clsp/mmBERT-small'; \
+scfg_path = sdir / 'inference_config.json'; \
+scfg = json.loads(scfg_path.read_text()) if scfg_path.exists() else {}; \
+section_enc = scfg.get('encoder') or scfg.get('encoder_name') or 'sentence-transformers/all-MiniLM-L6-v2'; \
 AutoConfig.from_pretrained(paper_enc); \
-AutoConfig.from_pretrained('sentence-transformers/all-MiniLM-L6-v2'); \
+AutoConfig.from_pretrained(section_enc); \
 print('paper and section classifiers + encoder configs cached')"; \
     fi
 

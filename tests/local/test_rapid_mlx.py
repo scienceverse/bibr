@@ -1268,7 +1268,7 @@ def test_spawn_and_wait_shuts_down_on_task_cancellation(monkeypatch):
 _PINNED_MLX = "scienceverse/bibr-extract-qwen35-4b-mlx-8bit"
 _PINNED_MLX_SNAPSHOT = (
     "models--scienceverse--bibr-extract-qwen35-4b-mlx-8bit/snapshots/"
-    "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
+    "4c549dcc520a4051a6ce35087741223a5d6a1860"
 )
 
 
@@ -1313,9 +1313,9 @@ def test_unpinned_mlx_ids_are_passed_to_rapid_mlx_unchanged(monkeypatch):
 
     cmd = _capture_server_cmd(
         monkeypatch,
-        model="scienceverse/bibr-extract-qwen35-2b-mlx-8bit",
+        model="mlx-community/Qwen3.5-4B-MLX-4bit",
         multimodal=False,
         settings=GlobalSettings(),
     )
 
-    assert cmd[2] == "scienceverse/bibr-extract-qwen35-2b-mlx-8bit"
+    assert cmd[2] == "mlx-community/Qwen3.5-4B-MLX-4bit"

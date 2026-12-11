@@ -127,45 +127,55 @@ def test_budget_floors_and_tiers():
     }
 
 
-#: The 4B student retrained on JATS-labelled front-matter rows (2026-11-29):
-#: every build's commit on its repository's ``front-rows-v1`` branch.
-#: ``pointer-v1`` and ``main`` hold the two revisions before it.
-_FRONT_ROWS_V1_REVISIONS = {
-    "scienceverse/bibr-extract-qwen35-4b": "06651e932b939cbe57b8a84c74b42249d6cc6469",
-    "scienceverse/bibr-extract-qwen35-4b-W4A16": "9c4d7ba23cda4f3c98f226ee70778d5fc413315a",
-    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0": "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
-    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q4_K_M": "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
-    "scienceverse/bibr-extract-qwen35-4b-mlx-8bit": "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa",
+#: The 4B and 2B Tranche 3 v2.2 builds on each repository's ``tranche3-v2``
+#: branch (2026-12-11). ``front-rows-v1``, ``pointer-v1`` and ``main`` remain
+#: immutable.
+_TRANCHE3_V2_4B_REVISIONS = {
+    "scienceverse/bibr-extract-qwen35-4b": "162de02a6e5c3eaefc2812e5fe6d1b6e60343706",
+    "scienceverse/bibr-extract-qwen35-4b-W4A16": "e4e1f835b7fb2a3f260d1b6e13d5207540635a79",
+    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0": "e8b8b8c8921383967b5b9dacad0a76a81abd362f",
+    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q4_K_M": "e8b8b8c8921383967b5b9dacad0a76a81abd362f",
+    "scienceverse/bibr-extract-qwen35-4b-mlx-8bit": "4c549dcc520a4051a6ce35087741223a5d6a1860",
+}
+_TRANCHE3_V2_2B_REVISIONS = {
+    "scienceverse/bibr-extract-qwen35-2b": "8ab4c42bea24aedfa38692ea76f2ed9369539476",
+    "scienceverse/bibr-extract-qwen35-2b-GGUF:Q8_0": "df04085dd457a6d3f159303a827ec99f6d4ff880",
+    "scienceverse/bibr-extract-qwen35-2b-GGUF:Q4_K_M": "df04085dd457a6d3f159303a827ec99f6d4ff880",
+    "scienceverse/bibr-extract-qwen35-2b-mlx-8bit": "83bcf3cc39add77f259e545a465f73bdd24e7c89",
 }
 
 
-def test_every_4b_build_is_pinned_to_its_front_rows_v1_commit():
+def test_every_4b_and_2b_build_is_pinned_to_its_tranche3_v2_commit():
     from bibr.local.llm_models import variant_revision
 
-    variants = get_model("bibr-extract-4b").variants
-    assert {v.hf_id: variant_revision(v) for v in variants} == _FRONT_ROWS_V1_REVISIONS
+    assert {
+        v.hf_id: variant_revision(v) for v in get_model("bibr-extract-4b").variants
+    } == _TRANCHE3_V2_4B_REVISIONS
+    assert {
+        v.hf_id: variant_revision(v) for v in get_model("bibr-extract-2b").variants
+    } == _TRANCHE3_V2_2B_REVISIONS
 
 
 def test_runtimes_without_a_revision_option_name_the_files_bibr_downloads():
     """llama.cpp's -hf and the MLX servers read main; bibr downloads these files itself."""
     from bibr.local.llm_models import pinned_download_variant
 
-    for variant in get_model("bibr-extract-4b").variants:
-        if variant.runtime == "vllm":
-            assert (variant.revision, variant.hub_files) == (None, ())
-            assert pinned_download_variant(variant.hf_id) is None
-            continue
-        assert pinned_download_variant(variant.hf_id) is variant
-        if variant.runtime == "llama-cpp":
-            quant = variant.hf_id.rsplit(":", 1)[1]
-            assert variant.hub_files == (f"bibr-extract-qwen35-4b-{quant}.gguf",)
-        else:
-            assert variant.platform == "mlx"
-            assert {"config.json", "tokenizer.json", "model.safetensors"} <= set(variant.hub_files)
-            assert "README.md" not in variant.hub_files
-    # The 2B's GGUF and MLX builds follow main; its bf16 is pinned in server_args.
-    for variant in get_model("bibr-extract-2b").variants:
-        assert pinned_download_variant(variant.hf_id) is None
+    for key, tag in (("bibr-extract-4b", "4b"), ("bibr-extract-2b", "2b")):
+        for variant in get_model(key).variants:
+            if variant.runtime == "vllm":
+                assert (variant.revision, variant.hub_files) == (None, ())
+                assert pinned_download_variant(variant.hf_id) is None
+                continue
+            assert pinned_download_variant(variant.hf_id) is variant
+            if variant.runtime == "llama-cpp":
+                quant = variant.hf_id.rsplit(":", 1)[1]
+                assert variant.hub_files == (f"bibr-extract-qwen35-{tag}-{quant}.gguf",)
+            else:
+                assert variant.platform == "mlx"
+                assert {"config.json", "tokenizer.json", "model.safetensors"} <= set(
+                    variant.hub_files
+                )
+                assert "README.md" not in variant.hub_files
     assert pinned_download_variant("org/custom:Q4") is None
 
 
@@ -232,7 +242,7 @@ def test_w4a16_build_is_listed_at_its_published_revision():
     assert (variant.platform, variant.quant, variant.runtime) == ("cuda", "w4a16", "vllm")
     assert variant.approx_download_gb == 3.8
     args = registry_server_args(variant.hf_id)
-    assert args[:2] == ("--revision", "9c4d7ba23cda4f3c98f226ee70778d5fc413315a")
+    assert args[:2] == ("--revision", "e4e1f835b7fb2a3f260d1b6e13d5207540635a79")
     assert args[-2:] == ("--max-num-seqs", "64")
 
 

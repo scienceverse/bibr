@@ -644,7 +644,7 @@ def _published_segmenter(settings):
 
 def test_the_setting_names_the_published_segmenter_at_a_commit():
     fields = GlobalSettings.model_fields
-    assert fields["REF_TEXT_SEG_MODEL_ID"].default == "scienceverse/bibr-ref-text-segmenter-v1"
+    assert fields["REF_TEXT_SEG_MODEL_ID"].default == "scienceverse/bibr-ref-text-segmenter-v2"
     assert len(fields["REF_TEXT_SEG_REVISION"].default) == 40
     settings = _published_segmenter(snapshot_settings())
     used = models_in_use(settings)
