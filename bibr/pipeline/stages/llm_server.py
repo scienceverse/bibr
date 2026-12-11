@@ -36,7 +36,7 @@ class LlmServerStage:
     produces = ()
 
     async def run(self, ctx: PipelineContext) -> None:
-        # --no-llm and fast mode never call the LLM, so never start a managed
+        # --no-llm and lite mode never call the LLM, so never start a managed
         # local server (cheap guard, safe regardless of how llm_backend was
         # resolved).
         if ctx.config.skips_llm:

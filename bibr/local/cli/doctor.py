@@ -144,7 +144,7 @@ def _check_ocr_backend(
     discover ``vllm-mlx not installed`` halfway through their first run.
     ``llm_backend`` is the configured LLM backend as chew resolves it: the
     automatic ``paddle`` chain leaves paddle-vllm out beside a llama.cpp LLM;
-    ``text_layer`` is true for a fast run that did not choose an OCR route, which
+    ``text_layer`` is true for a lite run that did not choose an OCR route, which
     reads the PDF text layer whatever ``OCR_BACKEND`` would otherwise resolve to.
     """
     import importlib.util
@@ -777,14 +777,14 @@ def _check_redis(ok, warn) -> None:
 
 def _check_run_mode(settings, backend_setting: str, ok, fail) -> str | None:
     """Report the run mode a plain ``bibr chew`` would take, and why; ``None`` if it can't be told."""
-    from bibr.run_mode import FAST_SKIPS, llm_configured, resolve_mode
+    from bibr.run_mode import LITE_SKIPS, llm_configured, resolve_mode
 
     try:
         mode = resolve_mode(settings, None, backend_setting)
         configured = settings.pipeline.mode
         llm_ready = llm_configured(settings, backend_setting)
     except Exception as e:  # noqa: BLE001 — a bad PIPELINE_MODE is a failed check, not a crash
-        fail(f"Mode: {e}", hint="Set PIPELINE_MODE to auto, fast or full")
+        fail(f"Mode: {e}", hint="Set PIPELINE_MODE to auto, lite or full")
         return None
     if configured != "auto":
         why = f"PIPELINE_MODE={configured}"
@@ -792,8 +792,8 @@ def _check_run_mode(settings, backend_setting: str, ok, fail) -> str | None:
         why = "auto: a model or API key is configured"
     else:
         why = "auto: no model or API key is configured"
-    if mode == "fast":
-        ok(f"Mode: fast ({why}); makes no model calls, skips {FAST_SKIPS}")
+    if mode == "lite":
+        ok(f"Mode: lite ({why}); makes no model calls, skips {LITE_SKIPS}")
     else:
         ok(f"Mode: full ({why}); the model reads what the local models are unsure of")
     return mode
@@ -880,7 +880,7 @@ def _run_doctor() -> None:
                 f"Config: {problem}", hint="Fix it in your .env or environment, then re-run doctor"
             )
 
-    # --- Mode (fast runs on the local models alone; full uses the LLM) --------
+    # --- Mode (lite runs on the local models alone; full uses the LLM) --------
     mode = None
     if config_ok:
         ui.section(console, "Mode")
@@ -896,10 +896,10 @@ def _run_doctor() -> None:
         except InputValidationError as e:
             fail(f"LLM backend: {e}", hint="Fix LLM_BACKEND in your .env or environment")
 
-    if mode == "fast":
-        # A fast run makes no LLM call, so a missing key or an unreachable
+    if mode == "lite":
+        # A lite run makes no LLM call, so a missing key or an unreachable
         # server is not a failure of the setup; the Mode line above says why.
-        ok("LLM: not used in fast mode (no provider or key checked)")
+        ok("LLM: not used in lite mode (no provider or key checked)")
     elif llm_backend is None:
         pass
     elif llm_backend in LOCAL_LLM_BACKENDS:
@@ -936,17 +936,17 @@ def _run_doctor() -> None:
     # --- OCR (needs Settings) -------------------------------------------------
     if config_ok:
         ui.section(console, "OCR")
-        # A fast run starts no LLM server, so its OCR chain is the cloud one, and
+        # A lite run starts no LLM server, so its OCR chain is the cloud one, and
         # with no OCR route chosen it reads the PDF text layer.
         from bibr.ocr.registry import ocr_route_chosen
 
-        fast = mode == "fast"
+        lite = mode == "lite"
         _check_ocr_backend(
             ok,
             warn,
             fail,
-            llm_backend="cloud" if fast else llm_backend,
-            text_layer=fast and not ocr_route_chosen(settings),
+            llm_backend="cloud" if lite else llm_backend,
+            text_layer=lite and not ocr_route_chosen(settings),
         )
 
     # --- Pipeline -------------------------------------------------------------

@@ -879,7 +879,7 @@ class EquationExtractor:
         # ``extract_with_llm_fallback`` call, and how many batches it sent.
         self.llm_batch_failures: list[str] = []
         self.llm_batch_count = 0
-        # Sentences that call would have sent, when it was skipped (fast mode).
+        # Sentences that call would have sent, when it was skipped (lite mode).
         self.llm_skipped_candidates = 0
 
     def _next_grp_id(self) -> int:
@@ -980,7 +980,7 @@ class EquationExtractor:
         sections : list[PaperSection]
             Section metadata.
         llm_client : LLMClient | None
-            Optional LLM client for fallback extraction. The fast-mode client
+            Optional LLM client for fallback extraction. The lite-mode client
             makes no call: the candidates are counted in
             ``llm_skipped_candidates`` and the regex equations are returned.
         regex_equations : list[PaperEquation] | None
@@ -1069,7 +1069,7 @@ class EquationExtractor:
             return equations
 
         if is_skipped(llm_client):
-            # Fast mode: the regex components stand. Count what the fallback
+            # Lite mode: the regex components stand. Count what the fallback
             # would have read, so the export can say what was left.
             self.llm_skipped_candidates = len(candidates)
             return equations

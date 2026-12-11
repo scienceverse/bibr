@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed — rename fast mode to lite mode
+
+- Renamed the no-LLM local run mode from **fast** to **lite** across the CLI
+  (`--lite`), environment (`PIPELINE_MODE=lite`), Python API (`mode="lite"`),
+  REST API (`mode=lite`), Gradio demo, `bibr setup`, `bibr doctor`, and
+  Schema 12.6 (`extraction.settings.mode = "lite"`).
+- Kept `fast` as a backwards-compatible input alias (`--fast`,
+  `PIPELINE_MODE=fast`, `mode="fast"`, REST `mode=fast`) so existing `.env`
+  files, scripts, and clients keep working; `PaperExportReader` continues to
+  accept `"fast"` from Schema 12.4–12.5 exports.
+
 ### Changed — paper classifier v2 (multilingual hierarchical model)
 
 - `scienceverse/bibr-paper-classifier` is updated to v2 (`a1d0b7f2`), a

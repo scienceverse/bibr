@@ -244,7 +244,7 @@ def test_settings_md_leads_with_the_unconfigured_defaults(core):
     md = core.render_settings_md()
     box, rest = md.split("\n## ", 1)
     assert '!!! info "With nothing configured"' in box
-    assert "**fast mode**" in box
+    assert "**lite mode**" in box
     defaults = {d.env_name: d.default_repr for d in iter_setting_docs()}
     # The box quotes the shipped defaults, so it cannot drift from bibr.config.
     assert defaults["PIPELINE_MODE"] == '"auto"'
@@ -303,6 +303,8 @@ def test_cli_cheat_sheet_commands_exist(core):
 
 def test_cli_md_groups_chew_options_under_their_argparse_groups(core):
     """bibr chew's options render once each, under the group --help shows them in."""
+    import argparse
+
     from bibr.local.cli import _build_parser
 
     chew = _subcommand(_build_parser(), ["chew"])
@@ -313,11 +315,14 @@ def test_cli_md_groups_chew_options_under_their_argparse_groups(core):
         assert f"### {title}\n" in section
         body = section.split(f"### {title}\n", 1)[1].split("\n### ", 1)[0]
         for action in group._group_actions:
+            if action.help is argparse.SUPPRESS:
+                continue
             assert f"| `{action.option_strings[0]}`" in body, (title, action.option_strings)
     for action in chew._actions:
-        if action.dest == "help":
+        if action.dest == "help" or action.help is argparse.SUPPRESS:
             continue
         flag = action.option_strings[0] if action.option_strings else action.dest
         assert section.count(f"| `{flag}`") == 1, flag
     run_mode = section.split("### Run mode\n", 1)[1].split("\n### ", 1)[0]
-    assert "| `--fast` |" in run_mode
+    assert "| `--lite` |" in run_mode
+    assert "| `--fast` |" not in run_mode

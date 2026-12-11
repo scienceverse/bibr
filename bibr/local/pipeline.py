@@ -547,16 +547,17 @@ class LocalPipeline(Pipeline):
         llm_backend = resolve_llm_backend(
             llm_backend or settings_snapshot.llm.backend, settings=settings_snapshot
         )
-        # ``mode`` is "fast", "full" or "auto"/None (PIPELINE_MODE, then whether an
-        # LLM is configured). ``no_llm`` is a structure-only run and stays "full":
-        # it skips the LLM stages itself and never takes the fast overlay.
+        # ``mode`` is "lite", "full" or "auto"/None (PIPELINE_MODE, then whether an
+        # LLM is configured; legacy "fast" is accepted as an alias for "lite").
+        # ``no_llm`` is a structure-only run and stays "full":
+        # it skips the LLM stages itself and never takes the lite overlay.
         run_mode = "full" if no_llm else resolve_mode(settings_snapshot, mode, llm_backend)
-        if run_mode == "fast":
+        if run_mode == "lite":
             # No LLM call and no managed LLM server: the memory plan, OCR chain
             # and streamed back half follow the cloud backend's.
             llm_backend = "cloud"
-        if run_mode == "fast" and not ocr_requested:
-            # No OCR route was chosen, so a fast run reads each PDF's own text
+        if run_mode == "lite" and not ocr_requested:
+            # No OCR route was chosen, so a lite run reads each PDF's own text
             # layer whatever the machine has: no GPU, server or multi-GB bootstrap
             # is needed to start. A route the caller chose (``--ocr``, a server URL,
             # OCR_BACKEND, a model or profile) is kept; a scan needs one of those.
@@ -689,10 +690,10 @@ class LocalPipeline(Pipeline):
         """Cumulative LLM token usage by model, captured before pipeline teardown.
 
         Returns an empty dict if no LLM client was instantiated (e.g. ``--no-llm``)
-        or if usage tracking is disabled (``LLM_TRACK_USAGE=false``). A fast run
+        or if usage tracking is disabled (``LLM_TRACK_USAGE=false``). A lite run
         makes no call, so it builds no client to ask.
         """
-        if self._config.mode == "fast":
+        if self._config.mode == "lite":
             return {}
         client = self._resources.llm_client
         return {model: dict(counts) for model, counts in client.usage.items()}

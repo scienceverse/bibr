@@ -98,12 +98,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_mode = parser.add_mutually_exclusive_group()
     run_mode.add_argument(
-        "--fast",
+        "--lite",
         action="store_true",
         help=(
-            "Fast mode: no LLM call and no API key, local models only (as for 'bibr chew'). "
+            "Lite mode: no LLM call and no API key, local models only (as for 'bibr chew'). "
             "What the demo does with no LLM configured, without the flag. Overrides PIPELINE_MODE."
         ),
+    )
+    run_mode.add_argument(
+        "--fast",
+        dest="lite",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     run_mode.add_argument(
         "--full",
@@ -225,10 +232,10 @@ def main():
             llm_backend=args.llm,
             presets_enabled=args.presets,
             refs=args.refs,
-            mode="fast" if args.fast else "full" if args.full else None,
+            mode="lite" if args.lite else "full" if args.full else None,
         )
     except ValueError as e:
-        # --fast together with --llm or --refs llm.
+        # --lite together with --llm or --refs llm.
         from rich.console import Console
         from rich.markup import escape
 

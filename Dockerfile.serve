@@ -279,7 +279,7 @@ models = [ \
 [snapshot_download(mid, revision=rev) for mid, rev in models if mid and rev]; \
 print('default reference/front-role/statement models cached')"
 
-# The front-matter tagger reads the title, authors and abstract in fast mode, and
+# The front-matter tagger reads the title, authors and abstract in lite mode, and
 # it has no torch form: only its onnx/ bundle loads, on either stack. The id and
 # revision are bibr's own defaults, so the image bakes what the code will ask for
 # (and a re-pin there needs no edit here). While the bundle is unpublished and

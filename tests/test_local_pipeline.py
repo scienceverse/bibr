@@ -614,15 +614,15 @@ def keyed_settings(keyless_settings):
 
 
 class TestLocalPipelineMode:
-    def test_fast_takes_the_cloud_backends_semantics(self, keyless_settings):
-        pipe = LocalPipeline(mode="fast", settings=keyless_settings)
-        assert pipe.mode == "fast"
-        assert pipe._config.mode == "fast"
+    def test_lite_takes_the_cloud_backends_semantics(self, keyless_settings):
+        pipe = LocalPipeline(mode="lite", settings=keyless_settings)
+        assert pipe.mode == "lite"
+        assert pipe._config.mode == "lite"
         assert pipe.llm_backend == "cloud"
         assert pipe._config.llm_backend == "cloud"
 
-    def test_fast_does_not_start_a_managed_llm_server(self, keyless_settings):
-        pipe = LocalPipeline(mode="fast", llm_backend="vllm", settings=keyless_settings)
+    def test_lite_does_not_start_a_managed_llm_server(self, keyless_settings):
+        pipe = LocalPipeline(mode="lite", llm_backend="vllm", settings=keyless_settings)
         assert pipe.llm_backend == "cloud"
         assert pipe._resources._llm_backend == "cloud"
 
@@ -632,16 +632,16 @@ class TestLocalPipelineMode:
         assert pipe.llm_backend == "vllm"
 
     def test_no_llm_stays_full(self, keyless_settings):
-        """Structure only is not fast: it never takes the tagger overlay."""
-        pipe = LocalPipeline(no_llm=True, mode="fast", settings=keyless_settings)
+        """Structure only is not lite: it never takes the tagger overlay."""
+        pipe = LocalPipeline(no_llm=True, mode="lite", settings=keyless_settings)
         assert pipe.mode == "full"
         assert pipe._config.mode == "full"
         assert pipe._settings_for(pipe._config) is pipe.settings
 
-    def test_auto_with_no_llm_configured_is_fast(self, keyless_settings):
+    def test_auto_with_no_llm_configured_is_lite(self, keyless_settings):
         for requested in (None, "auto"):
             pipe = LocalPipeline(mode=requested, settings=keyless_settings)
-            assert pipe.mode == "fast"
+            assert pipe.mode == "lite"
 
     def test_auto_with_a_key_is_full(self, keyed_settings):
         for requested in (None, "auto"):
@@ -655,16 +655,16 @@ class TestLocalPipelineMode:
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("PIPELINE_MODE", "full")
         assert LocalPipeline(settings=GlobalSettings()).mode == "full"
-        monkeypatch.setenv("PIPELINE_MODE", "fast")
+        monkeypatch.setenv("PIPELINE_MODE", "lite")
         monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
-        assert LocalPipeline(settings=GlobalSettings()).mode == "fast"
+        assert LocalPipeline(settings=GlobalSettings()).mode == "lite"
 
     def test_the_argument_wins_over_the_setting(self, monkeypatch):
         from bibr.config import GlobalSettings
 
         for var in _RUN_MODE_ENV:
             monkeypatch.delenv(var, raising=False)
-        monkeypatch.setenv("PIPELINE_MODE", "fast")
+        monkeypatch.setenv("PIPELINE_MODE", "lite")
         assert LocalPipeline(mode="full", settings=GlobalSettings()).mode == "full"
 
     def test_unknown_mode_is_rejected(self, keyless_settings):
@@ -673,34 +673,34 @@ class TestLocalPipelineMode:
         with pytest.raises(InputValidationError, match="Unknown run mode"):
             LocalPipeline(mode="turbo", settings=keyless_settings)
 
-    def test_a_fast_run_turns_the_front_tagger_on_and_a_full_run_leaves_it(self, keyed_settings):
-        fast = LocalPipeline(mode="fast", settings=keyed_settings)
+    def test_a_lite_run_turns_the_front_tagger_on_and_a_full_run_leaves_it(self, keyed_settings):
+        lite = LocalPipeline(mode="lite", settings=keyed_settings)
         full = LocalPipeline(mode="full", settings=keyed_settings)
-        assert fast._settings_for(fast._config).ml.front_tagger_mode == "only"
+        assert lite._settings_for(lite._config).ml.front_tagger_mode == "only"
         assert full._settings_for(full._config) is full.settings
         assert full.settings.ml.front_tagger_mode == keyed_settings.ml.front_tagger_mode
 
-    def test_the_fast_overlay_leaves_the_pipelines_own_settings_alone(self, keyless_settings):
-        pipe = LocalPipeline(mode="fast", settings=keyless_settings)
+    def test_the_lite_overlay_leaves_the_pipelines_own_settings_alone(self, keyless_settings):
+        pipe = LocalPipeline(mode="lite", settings=keyless_settings)
         before = pipe.settings.ml.front_tagger_mode
         assert pipe._settings_for(pipe._config) is not pipe.settings
         assert pipe.settings.ml.front_tagger_mode == before
 
-    def test_a_fast_run_reports_no_llm_usage(self, keyless_settings):
-        """A fast run builds no client, so there is nothing to ask for token counts."""
-        pipe = LocalPipeline(mode="fast", settings=keyless_settings)
+    def test_a_lite_run_reports_no_llm_usage(self, keyless_settings):
+        """A lite run builds no client, so there is nothing to ask for token counts."""
+        pipe = LocalPipeline(mode="lite", settings=keyless_settings)
         assert pipe.llm_usage_snapshot() == {}
 
 
 class TestLocalPipelineOcrRoute:
-    """A fast run reads the PDF text layer unless the caller chose an OCR route."""
+    """A lite run reads the PDF text layer unless the caller chose an OCR route."""
 
     def _route(self, pipe) -> str:
         assert pipe._resources.ocr_backend == pipe.ocr_backend
         return pipe.ocr_backend
 
-    def test_fast_without_an_ocr_choice_reads_the_text_layer(self, keyless_settings):
-        assert self._route(LocalPipeline(mode="fast", settings=keyless_settings)) == "text-layer"
+    def test_lite_without_an_ocr_choice_reads_the_text_layer(self, keyless_settings):
+        assert self._route(LocalPipeline(mode="lite", settings=keyless_settings)) == "text-layer"
 
     @pytest.mark.parametrize(
         ("kwargs", "backend"),
@@ -713,15 +713,15 @@ class TestLocalPipelineOcrRoute:
         ],
         ids=["paddle", "glm-llama", "server-url", "caller-says-so", "profile"],
     )
-    def test_fast_with_an_ocr_choice_keeps_that_route(self, keyless_settings, kwargs, backend):
-        pipe = LocalPipeline(mode="fast", settings=keyless_settings, **kwargs)
+    def test_lite_with_an_ocr_choice_keeps_that_route(self, keyless_settings, kwargs, backend):
+        pipe = LocalPipeline(mode="lite", settings=keyless_settings, **kwargs)
         assert self._route(pipe) == backend
 
     @pytest.mark.parametrize(
         ("variable", "value", "backend"),
         [("OCR_BACKEND", "paddle", "paddle"), ("OCR_PROFILE", "glm", "paddle")],
     )
-    def test_fast_with_an_ocr_route_set_in_the_environment_keeps_it(
+    def test_lite_with_an_ocr_route_set_in_the_environment_keeps_it(
         self, monkeypatch, variable, value, backend
     ):
         from bibr.config import GlobalSettings
@@ -729,16 +729,16 @@ class TestLocalPipelineOcrRoute:
         for var in _RUN_MODE_ENV:
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv(variable, value)
-        pipe = LocalPipeline(mode="fast", settings=GlobalSettings())
+        pipe = LocalPipeline(mode="lite", settings=GlobalSettings())
         assert self._route(pipe) == backend
 
     def test_the_caller_can_say_no_even_when_a_backend_is_named(self, keyless_settings):
         pipe = LocalPipeline(
-            mode="fast", ocr_backend="paddle", ocr_requested=False, settings=keyless_settings
+            mode="lite", ocr_backend="paddle", ocr_requested=False, settings=keyless_settings
         )
         assert self._route(pipe) == "text-layer"
 
-    def test_auto_with_no_llm_is_a_fast_run_and_reads_the_text_layer(self, keyless_settings):
+    def test_auto_with_no_llm_is_a_lite_run_and_reads_the_text_layer(self, keyless_settings):
         assert self._route(LocalPipeline(settings=keyless_settings)) == "text-layer"
 
     def test_full_keeps_the_automatic_chain(self, keyed_settings):

@@ -397,7 +397,7 @@ async def test_multi_record_front_page_does_not_leak_page1_correspondence_footno
     assert [a.corresponding for a in metadata.authors] == [False, False]
 
 
-async def test_fast_mode_front_tagger_only_still_runs_orcid_harvester():
+async def test_lite_mode_front_tagger_only_still_runs_orcid_harvester():
     contents = _contents(
         sections=[
             _section(1, "Title", CanonicalSection.TITLE),

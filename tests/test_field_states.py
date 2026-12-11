@@ -201,8 +201,8 @@ def _warned(*codes):
     return [ProcessingWarning(code, "m") for code in codes]
 
 
-def test_fast_run_has_no_structured_funding_to_attempt_without_a_statement():
-    # A full run reports this paper's funding as absent, and so does a fast one: with
+def test_lite_run_has_no_structured_funding_to_attempt_without_a_statement():
+    # A full run reports this paper's funding as absent, and so does a lite one: with
     # no statement there was nothing for the skipped call to parse.
     skipped = _warned(WarningCode.LLM_SKIPPED)
     states = _states(warnings=skipped)
@@ -211,12 +211,12 @@ def test_fast_run_has_no_structured_funding_to_attempt_without_a_statement():
     assert states == _states()
 
 
-def test_fast_run_did_not_attempt_the_structured_funding():
+def test_lite_run_did_not_attempt_the_structured_funding():
     skipped = _warned(WarningCode.LLM_SKIPPED)
     present = {"funding_statement"}
     states = _states(present, sources={"funding_statement": "lexical_anchor"}, warnings=skipped)
     assert states["funding"] == ("not_attempted", None, ["LLM_SKIPPED"])
-    # Nothing else depends on the LLM that a fast run skipped.
+    # Nothing else depends on the LLM that a lite run skipped.
     for field in ("title", "author", "abstract", "bib", "doi"):
         assert states[field] == ("absent", None, []), field
 
@@ -229,11 +229,11 @@ def test_fast_run_did_not_attempt_the_structured_funding():
         rules={"funding": "none"},
     )
     # The code, not the field's decision, names why nothing was attempted.
-    assert records["funding"].rule == "skipped_fast_mode"
+    assert records["funding"].rule == "skipped_lite_mode"
     assert records["funding"].state == FieldState.NOT_ATTEMPTED
 
 
-def test_fast_run_keeps_a_funding_statement_it_found_without_the_llm():
+def test_lite_run_keeps_a_funding_statement_it_found_without_the_llm():
     states = _states(
         {"funding_statement"},
         sources={"funding_statement": "lexical_anchor"},
@@ -243,7 +243,7 @@ def test_fast_run_keeps_a_funding_statement_it_found_without_the_llm():
     assert states["funding"] == ("not_attempted", None, ["LLM_SKIPPED"])
 
 
-def test_fast_run_funding_read_by_the_rules_is_theirs():
+def test_lite_run_funding_read_by_the_rules_is_theirs():
     skipped = _warned(WarningCode.LLM_SKIPPED)
     sources = {"funding_statement": "lexical_anchor", "funding": "rules"}
     states = _states({"funding_statement", "funding"}, sources=sources, warnings=skipped)
@@ -488,10 +488,10 @@ def test_field_scope_is_only_set_by_the_pipeline():
     assert Paper(input_file=SimpleNamespace()).field_scope is None
 
 
-async def test_fast_run_field_states(tmp_path, monkeypatch):
-    from tests.pipeline.test_fast_mode import PageTagger, fast_page_run
+async def test_lite_run_field_states(tmp_path, monkeypatch):
+    from tests.pipeline.test_lite_mode import PageTagger, lite_page_run
 
-    result = await fast_page_run(tmp_path, monkeypatch, tagger=PageTagger())
+    result = await lite_page_run(tmp_path, monkeypatch, tagger=PageTagger())
 
     fields = result["extraction"]["fields"]
     assert list(fields) == list(TRACKED_FIELDS)

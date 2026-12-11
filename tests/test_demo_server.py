@@ -51,22 +51,31 @@ def test_demo_parser_accepts_explicit_memory_mode():
 
 def test_demo_parser_run_mode_flags_default_off():
     args = build_parser().parse_args([])
-    assert args.fast is False
+    assert args.lite is False
     assert args.full is False
 
 
-@pytest.mark.parametrize("flag", ["fast", "full"])
+@pytest.mark.parametrize("flag", ["lite", "full"])
 def test_demo_parser_accepts_a_run_mode_flag(flag):
     args = build_parser().parse_args([f"--{flag}"])
     assert getattr(args, flag) is True
-    assert getattr(args, "full" if flag == "fast" else "fast") is False
+    assert getattr(args, "full" if flag == "lite" else "lite") is False
+
+
+def test_demo_parser_accepts_legacy_fast_alias():
+    args = build_parser().parse_args(["--fast"])
+    assert args.lite is True
+    assert args.full is False
 
 
 def test_demo_parser_run_mode_flags_are_mutually_exclusive(capsys):
     with pytest.raises(SystemExit) as exc_info:
-        build_parser().parse_args(["--fast", "--full"])
+        build_parser().parse_args(["--lite", "--full"])
     assert exc_info.value.code == 2
     assert "not allowed with argument" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc_info:
+        build_parser().parse_args(["--fast", "--full"])
+    assert exc_info.value.code == 2
 
 
 def test_missing_gradio_names_the_tool_install(monkeypatch, capsys):
@@ -136,7 +145,7 @@ def test_demo_logs_warnings_only_by_default():
 class _Demo:
     """Stands in for the Gradio app: records how it was launched."""
 
-    status_summary = "**Fast mode:** local models only."
+    status_summary = "**Lite mode:** local models only."
 
     def __init__(self, launch_error: BaseException | None = None):
         self.launched: dict = {}
@@ -173,7 +182,7 @@ def test_demo_prints_its_own_banner(monkeypatch, capsys):
 
     out = " ".join(capsys.readouterr().out.split())
     assert "bibr demo is running at http://127.0.0.1:7999/" in out
-    assert "Fast mode: local models only." in out  # the page's summary, without Markdown
+    assert "Lite mode: local models only." in out  # the page's summary, without Markdown
     assert "Press Ctrl+C to stop." in out
     # Gradio's own lines (and its share=True advice) are off; bibr waits for Ctrl-C itself.
     assert demo.launched["quiet"] is True

@@ -118,12 +118,12 @@ def test_format_run_summary_is_one_line_on_the_text_layer_route():
 
     summary = _format_run_summary(
         ResolvedRunConfig(
-            ocr_backend="text-layer", mode="fast", memory_mode="balanced", llm_backend="cloud"
+            ocr_backend="text-layer", mode="lite", memory_mode="balanced", llm_backend="cloud"
         )
     )
 
     assert "\n" not in summary
-    assert "mode[/dim] fast" in summary
+    assert "mode[/dim] lite" in summary
     assert "local models only, no LLM call" in summary
     assert "OCR[/dim] text-layer (no OCR model; reads the PDF's own text)" in summary
     assert "profile" not in summary

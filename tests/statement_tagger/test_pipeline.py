@@ -548,7 +548,7 @@ def test_the_dry_run_lists_the_tagger_unless_it_is_null(monkeypatch, tmp_path):
     from bibr.config import Settings
     from bibr.local.cli import dry_run
 
-    config = SimpleNamespace(no_llm=False, mode="fast", uses_llm=False)
+    config = SimpleNamespace(no_llm=False, mode="lite", uses_llm=False)
     _published(Settings)
     specs = dict(dry_run._dry_run_model_specs(config, "geom", "ner", needs_ocr=False))
     assert "scienceverse/bibr-statement-tagger-v2" in specs["statement tagger"]

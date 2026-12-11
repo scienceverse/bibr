@@ -44,7 +44,7 @@ def _settings(monkeypatch, **env) -> GlobalSettings:
 # --- the rule -------------------------------------------------------------------
 
 
-def test_a_fast_server_with_no_ocr_route_reads_the_text_layer(bare, monkeypatch):
+def test_a_lite_server_with_no_ocr_route_reads_the_text_layer(bare, monkeypatch):
     assert serve_ocr_route(_settings(monkeypatch)) == "text-layer"
 
 
@@ -57,7 +57,7 @@ def test_a_fast_server_with_no_ocr_route_reads_the_text_layer(bare, monkeypatch)
         {"OCR_PROFILE": "glm"},
     ],
 )
-def test_a_fast_server_keeps_the_ocr_server_somebody_chose(bare, monkeypatch, env):
+def test_a_lite_server_keeps_the_ocr_server_somebody_chose(bare, monkeypatch, env):
     assert serve_ocr_route(_settings(monkeypatch, **env)) == "serve-http"
 
 
@@ -69,8 +69,8 @@ def test_a_full_server_keeps_its_ocr_server(bare, monkeypatch):
     settings = _settings(monkeypatch, GOOGLE_API_KEY="test-key")
     assert serve_ocr_route(settings) == "serve-http"
     # The deployment's mode decides, whichever way it was given.
-    assert serve_ocr_route(settings, "fast") == "text-layer"
-    assert serve_ocr_route(_settings(monkeypatch, PIPELINE_MODE="fast")) == "text-layer"
+    assert serve_ocr_route(settings, "lite") == "text-layer"
+    assert serve_ocr_route(_settings(monkeypatch, PIPELINE_MODE="lite")) == "text-layer"
 
 
 def test_the_text_layer_backend_can_be_asked_for_in_any_mode(bare, monkeypatch):
@@ -125,7 +125,7 @@ def test_a_text_layer_pipeline_is_in_text_layer_mode_for_every_request(bare, mon
 
     pipeline = _pipeline(_settings(monkeypatch))
     # A request may ask for full mode; the route stays the deployment's.
-    for mode in ("fast", "full"):
+    for mode in ("lite", "full"):
         config = dataclasses.replace(pipeline._config, mode=mode)
         ctx = SimpleNamespace(
             scratch={}, resources=None, config=config, settings=pipeline._settings
@@ -137,7 +137,7 @@ def test_a_pipeline_with_an_ocr_server_is_as_it_was(bare, monkeypatch):
     pipeline = _pipeline(_settings(monkeypatch, OCR_BASE_URL="http://ocr.local"))
 
     assert pipeline.ocr_route == "serve-http"
-    assert pipeline._config.mode == "fast"
+    assert pipeline._config.mode == "lite"
     assert pipeline._config.ocr_backend == "serve-http"
     assert pipeline._config.ocr_url == "http://ocr.local"
     assert pipeline._resources.http_client is not None
@@ -181,11 +181,11 @@ def test_a_text_layer_server_is_ready_with_no_ocr_server(bare, monkeypatch):
     body = resp.json()
     assert body["status"] == "ready"
     assert body["checks"]["ocr"] == "not_used (text layer)"
-    assert body["mode"] == "fast"
+    assert body["mode"] == "lite"
     assert requests == []  # nothing was sent to OCR_BASE_URL
 
 
-def test_a_fast_server_with_a_chosen_ocr_server_still_needs_it(bare, monkeypatch):
+def test_a_lite_server_with_a_chosen_ocr_server_still_needs_it(bare, monkeypatch):
     settings = _settings(
         monkeypatch, ML_FRONT_TAGGER_MODEL_ID="", OCR_BASE_URL="http://127.0.0.1:8080"
     )
@@ -224,13 +224,13 @@ def _key(**kwargs) -> str:
 
 
 def test_the_cache_key_names_the_text_layer_route():
-    served = _key(mode="fast", input_format=".pdf")
+    served = _key(mode="lite", input_format=".pdf")
 
-    assert _key(mode="fast", input_format=".pdf", ocr_route="serve-http") == served
-    assert _key(mode="fast", input_format=".pdf", ocr_route=None) == served
-    text_layer = _key(mode="fast", input_format=".pdf", ocr_route="text-layer")
+    assert _key(mode="lite", input_format=".pdf", ocr_route="serve-http") == served
+    assert _key(mode="lite", input_format=".pdf", ocr_route=None) == served
+    text_layer = _key(mode="lite", input_format=".pdf", ocr_route="text-layer")
     assert text_layer != served
-    assert text_layer.endswith(":fast:textlayer:fmt:pdf")
+    assert text_layer.endswith(":lite:textlayer:fmt:pdf")
 
 
 class _MemoryCache:

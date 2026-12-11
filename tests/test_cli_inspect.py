@@ -425,7 +425,7 @@ def test_processing_notes_section_lists_every_entry_including_routine_ones(tmp_p
     from bibr.local.inspect import run_inspect
 
     notes = [
-        {"code": "LLM_SKIPPED", "message": "fast mode: no LLM call"},
+        {"code": "LLM_SKIPPED", "message": "lite mode: no LLM call"},
         {"code": "REF_FALLBACK", "message": "references read by the fallback parser"},
     ]
     path = _write_export(tmp_path, extraction={"warnings": notes})
@@ -435,7 +435,7 @@ def test_processing_notes_section_lists_every_entry_including_routine_ones(tmp_p
 
     section = out.split("Processing notes", 1)[1].split("LLM usage", 1)[0]
     # The run summary leaves LLM_SKIPPED out as routine; inspect is the full record.
-    assert "· fast mode: no LLM call  [LLM_SKIPPED]  (routine)" in section
+    assert "· lite mode: no LLM call  [LLM_SKIPPED]  (routine)" in section
     assert "· references read by the fallback parser  [REF_FALLBACK]" in section
     assert "[REF_FALLBACK]  (routine)" not in section
 

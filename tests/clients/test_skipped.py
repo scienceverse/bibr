@@ -1,4 +1,4 @@
-"""The fast-mode client: falsy, quiet where a run only reads it, and a refusal to every call."""
+"""The lite-mode client: falsy, quiet where a run only reads it, and a refusal to every call."""
 
 import inspect
 

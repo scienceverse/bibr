@@ -54,7 +54,7 @@ _FORM_OPTION_NAMES = (
 _MAX_FORM_FIELDS = len(_FORM_OPTION_NAMES) + 16
 _VALID_REF_PARSE = frozenset({"ner", "llm", "llm-chunked", "ref-llm", "off"})
 _VALID_REF_SEG = frozenset({"geom", "region", "llm", "crf"})
-_VALID_MODE = frozenset({"auto", "fast", "full"})
+_VALID_MODE = frozenset({"auto", "lite", "full"})
 
 MULTIPART_OPENAPI_EXTRA = {
     "requestBody": {
@@ -93,9 +93,9 @@ MULTIPART_OPENAPI_EXTRA = {
                         "ref_seg": {"type": "string"},
                         "mode": {
                             "type": "string",
-                            "enum": ["auto", "fast", "full"],
+                            "enum": ["auto", "lite", "full"],
                             "description": (
-                                "Run mode for this request: fast makes no LLM call (local "
+                                "Run mode for this request: lite makes no LLM call (local "
                                 "models only), full uses the server's LLM and is refused "
                                 "(400) when the server has none. Omit or auto to follow "
                                 "the server's PIPELINE_MODE."
@@ -357,6 +357,9 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
         if value is None:
             continue
         normalized = value.lower()
+        if name == "mode" and normalized == "fast":
+            normalized = "lite"
+            bounded["mode"] = "lite"
         if normalized not in valid:
             if name == "consolidate":
                 detail = "consolidate must be 'fill' or 'replace'"
@@ -372,18 +375,18 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
 def _check_mode(options: Mapping[str, str]) -> None:
     """Refuse a request whose mode cannot run on this server, before anything is stored.
 
-    ``mode=full`` needs an LLM, and a fast request (its own ``mode=fast``, or the
+    ``mode=full`` needs an LLM, and a lite request (its own ``mode=lite``, or the
     server's mode when it names none) cannot also ask for an LLM reference parser
     or segmenter. Both would otherwise be a failed or quietly downgraded run.
     """
     from bibr.config import Settings
-    from bibr.run_mode import LLM_PARSE_STRATEGIES, llm_configured, resolve_mode
+    from bibr.run_mode import LLM_PARSE_STRATEGIES, llm_configured, normalize_mode, resolve_mode
 
-    requested = options.get("mode", "").lower()
+    requested = normalize_mode(options.get("mode", "")) or ""
     if requested == "full" and not llm_configured(Settings, backend="cloud"):
         raise InvalidUploadOptionError(
             "mode=full needs an LLM and this server has none configured; "
-            "use mode=fast, or leave mode out to follow the server"
+            "use mode=lite, or leave mode out to follow the server"
         )
     llm_options = [
         f"{name}={options[name]}"
@@ -393,10 +396,10 @@ def _check_mode(options: Mapping[str, str]) -> None:
     if (
         llm_options
         and requested != "full"
-        and (requested == "fast" or resolve_mode(Settings, backend="cloud") == "fast")
+        and (requested == "lite" or resolve_mode(Settings, backend="cloud") == "lite")
     ):
         raise InvalidUploadOptionError(
-            f"{', '.join(llm_options)} calls an LLM, which fast mode never does; "
+            f"{', '.join(llm_options)} calls an LLM, which lite mode never does; "
             "send mode=full, or drop the option"
         )
 

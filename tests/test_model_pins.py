@@ -89,7 +89,7 @@ def test_serve_image_torch_stack_keeps_the_ml_extra_in_every_sync():
 
 
 def test_serve_image_bakes_the_front_tagger_onnx_bundle_on_both_stacks():
-    """Fast mode reads the front matter with the tagger, which has no torch form: only its
+    """Lite mode reads the front matter with the tagger, which has no torch form: only its
     onnx/ files are baked, from bibr's own default id and revision so a re-pin there
     needs no edit in the image."""
     code = _dockerfile_code()

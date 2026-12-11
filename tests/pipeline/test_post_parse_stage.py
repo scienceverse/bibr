@@ -320,7 +320,7 @@ def _skipped_codes(paper) -> list[WarningCode]:
 
 
 @pytest.mark.asyncio
-async def test_fast_run_records_what_it_skipped_in_one_warning():
+async def test_lite_run_records_what_it_skipped_in_one_warning():
     from bibr.clients.skipped import SkippedLlmClient
     from bibr.models import PaperMetadata
 
@@ -340,7 +340,7 @@ async def test_fast_run_records_what_it_skipped_in_one_warning():
 
     [warning] = [w for w in paper.contents.processing_warnings if w.code == WarningCode.LLM_SKIPPED]
     assert warning.message == (
-        "Fast mode made no LLM calls. Not produced: structured funders, author roles and "
+        "Lite mode made no LLM calls. Not produced: structured funders, author roles and "
         "affiliation parts; 3 ambiguous citations left unlinked; statistics in 12 sentences "
         "left to the regex pass."
     )
@@ -349,33 +349,33 @@ async def test_fast_run_records_what_it_skipped_in_one_warning():
 @pytest.mark.parametrize(
     ("counted", "message"),
     [
-        ({}, "Fast mode made no LLM calls."),
+        ({}, "Lite mode made no LLM calls."),
         (
             {"citations": 1},
-            "Fast mode made no LLM calls. Not produced: 1 ambiguous citation left unlinked.",
+            "Lite mode made no LLM calls. Not produced: 1 ambiguous citation left unlinked.",
         ),
         (
             {"equations": 1},
-            "Fast mode made no LLM calls. Not produced: "
+            "Lite mode made no LLM calls. Not produced: "
             "statistics in 1 sentence left to the regex pass.",
         ),
         (
             {"integrity": 2},
-            "Fast mode made no LLM calls. Not produced: "
+            "Lite mode made no LLM calls. Not produced: "
             "structured funders, author roles and affiliation parts.",
         ),
         (
             {"integrity_parts": 1, "integrity_affiliations": 1},
-            "Fast mode made no LLM calls. Not produced: author roles and affiliation parts.",
+            "Lite mode made no LLM calls. Not produced: author roles and affiliation parts.",
         ),
         (
             {"integrity_parts": 1, "integrity_funders": 1, "integrity_institutions": 1},
-            "Fast mode made no LLM calls. Not produced: structured funders, author roles and "
+            "Lite mode made no LLM calls. Not produced: structured funders, author roles and "
             "affiliation institutions and departments.",
         ),
-        ({"integrity_parts": 1}, "Fast mode made no LLM calls. Not produced: author roles."),
+        ({"integrity_parts": 1}, "Lite mode made no LLM calls. Not produced: author roles."),
         # A count that is zero names nothing.
-        ({"citations": 0, "equations": 0}, "Fast mode made no LLM calls."),
+        ({"citations": 0, "equations": 0}, "Lite mode made no LLM calls."),
     ],
 )
 def test_llm_skipped_message_names_only_what_was_counted(counted, message):
@@ -390,8 +390,8 @@ def test_llm_skipped_message_names_only_what_was_counted(counted, message):
 
 
 @pytest.mark.asyncio
-async def test_no_llm_run_does_not_carry_the_fast_run_warning():
-    """--no-llm keeps the record it always had; LLM_SKIPPED belongs to fast mode."""
+async def test_no_llm_run_does_not_carry_the_lite_run_warning():
+    """--no-llm keeps the record it always had; LLM_SKIPPED belongs to lite mode."""
     paper = await post_parse(
         contents=_root_only_contents(), file_name="x.pdf", file_hash="deadbeef", no_llm=True
     )

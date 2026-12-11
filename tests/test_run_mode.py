@@ -1,4 +1,4 @@
-"""Run mode: which mode a run takes, and what the fast-mode overlay switches off."""
+"""Run mode: which mode a run takes, and what the lite-mode overlay switches off."""
 
 import logging
 
@@ -10,10 +10,11 @@ from bibr.config import GlobalSettings, compute_behavior_fingerprint
 from bibr.exceptions import InputValidationError
 from bibr.presets import InvalidPresetError, PresetManager
 from bibr.run_mode import (
-    FAST_SKIPS,
+    LITE_SKIPS,
     _log_local_strategy,
-    fast_settings,
+    lite_settings,
     llm_configured,
+    normalize_mode,
     resolve_mode,
     resolve_run_mode,
 )
@@ -119,7 +120,7 @@ def test_a_provider_model_or_endpoint_in_the_environment_is_a_configured_llm(
         monkeypatch.setenv(name, value)
     s = GlobalSettings()
     assert llm_configured(s) is expected
-    assert resolve_mode(s) == ("full" if expected else "fast")
+    assert resolve_mode(s) == ("full" if expected else "lite")
 
 
 def test_a_setting_filled_in_on_its_own_does_not_count_as_a_choice(monkeypatch):
@@ -177,8 +178,8 @@ def test_the_run_backend_overrides_the_setting(monkeypatch):
 
 
 @pytest.mark.parametrize(("choices", "expected"), CONFIGURED)
-def test_auto_is_fast_without_an_llm_and_full_with_one(monkeypatch, choices, expected):
-    assert resolve_mode(_settings(monkeypatch, **choices)) == ("full" if expected else "fast")
+def test_auto_is_lite_without_an_llm_and_full_with_one(monkeypatch, choices, expected):
+    assert resolve_mode(_settings(monkeypatch, **choices)) == ("full" if expected else "lite")
 
 
 def test_auto_with_a_local_backend_is_full(monkeypatch):
@@ -187,12 +188,12 @@ def test_auto_with_a_local_backend_is_full(monkeypatch):
 
 
 @pytest.mark.parametrize("key", [None, "k"])
-@pytest.mark.parametrize("setting", ["auto", "fast", "full"])
-@pytest.mark.parametrize("explicit", [None, "auto", "fast", "full"])
+@pytest.mark.parametrize("setting", ["auto", "lite", "full"])
+@pytest.mark.parametrize("explicit", [None, "auto", "lite", "full"])
 def test_explicit_flag_then_setting_then_auto(monkeypatch, explicit, setting, key):
     s = _settings(monkeypatch, google=key, mode=setting)
     chosen = setting if explicit is None else explicit
-    expected = ("full" if key else "fast") if chosen == "auto" else chosen
+    expected = ("full" if key else "lite") if chosen == "auto" else chosen
     assert resolve_mode(s, explicit) == expected
 
 
@@ -205,11 +206,25 @@ def test_explicit_full_without_an_llm_is_left_for_the_credential_check(monkeypat
 
 def test_an_unknown_mode_is_an_input_error(monkeypatch):
     s = _settings(monkeypatch)
-    with pytest.raises(InputValidationError, match="Valid values: auto, fast, full"):
+    with pytest.raises(InputValidationError, match="Valid values: auto, lite, full"):
         resolve_mode(s, "turbo")
     s.pipeline.mode = "turbo"  # assigned past the validator
     with pytest.raises(InputValidationError, match="'turbo'"):
         resolve_mode(s)
+
+
+def test_legacy_fast_alias_normalizes_to_lite(monkeypatch):
+    assert normalize_mode("fast") == "lite"
+    assert normalize_mode(" FAST ") == "lite"
+    assert normalize_mode(None) is None
+    monkeypatch.setenv("PIPELINE_MODE", "fast")
+    s = GlobalSettings()
+    assert s.pipeline.mode == "lite"
+    assert resolve_mode(s) == "lite"
+    assert resolve_mode(_settings(monkeypatch, google="k", mode="full"), "fast") == "lite"
+    assert (
+        resolve_run_mode(_settings(monkeypatch, google="k", mode="full"), explicit="fast") == "lite"
+    )
 
 
 PLAINTEXT = {
@@ -221,7 +236,7 @@ PLAINTEXT = {
 
 def test_a_refused_plaintext_key_stays_a_full_run_that_the_preflight_stops(monkeypatch):
     """The refusal is a ValueError the credential check raises. Reading it as "no LLM" would
-    turn a broken configuration into a fast run that quietly sends nothing."""
+    turn a broken configuration into a lite run that quietly sends nothing."""
     s = _settings(monkeypatch, **PLAINTEXT)
     with pytest.raises(ValueError, match="LLM API key over plain HTTP"):
         preflight_credentials(s)
@@ -229,17 +244,17 @@ def test_a_refused_plaintext_key_stays_a_full_run_that_the_preflight_stops(monke
     assert resolve_mode(s) == "full"
 
 
-def test_only_a_missing_default_key_is_a_credential_error_that_means_fast(monkeypatch):
+def test_only_a_missing_default_key_is_a_credential_error_that_means_lite(monkeypatch):
     """A fresh install has chosen nothing, so its missing Google key is the absence of an LLM."""
     s = _settings(monkeypatch)
     with pytest.raises(ValueError, match="Google API key required"):
         preflight_credentials(s)
-    assert resolve_mode(s) == "fast"
+    assert resolve_mode(s) == "lite"
 
 
 @pytest.mark.parametrize(("choices", "expected"), [*CONFIGURED, (PLAINTEXT, True)])
 def test_resolving_a_mode_builds_no_client(monkeypatch, choices, expected):
-    """Nothing in the mode decision reaches a provider, so no credential error is read as fast."""
+    """Nothing in the mode decision reaches a provider, so no credential error is read as lite."""
 
     def refuse(*args, **kwargs):
         raise AssertionError("the mode decision built an LLM client")
@@ -248,7 +263,7 @@ def test_resolving_a_mode_builds_no_client(monkeypatch, choices, expected):
     monkeypatch.setattr("bibr.clients.providers.get", refuse)
     s = _settings(monkeypatch, **choices)
     assert llm_configured(s) is expected
-    assert resolve_mode(s) == ("full" if expected else "fast")
+    assert resolve_mode(s) == ("full" if expected else "lite")
 
 
 # ---------------------------------------------------------------------------
@@ -270,33 +285,33 @@ def _llm_on(monkeypatch) -> GlobalSettings:
 
 
 def test_the_overlay_turns_every_llm_path_off(monkeypatch):
-    fast = fast_settings(_llm_on(monkeypatch))
-    assert fast.ml.front_tagger_mode == "only"
-    assert fast.ml.section_classifier_llm_escalation is False
-    assert fast.ml.paper_classifier_llm_escalation is False
-    assert fast.IMPLICIT_SECTION_DETECTION is False
-    assert fast.REF_SEG_LLM_FALLBACK is False
-    assert fast.REF_NER_LLM_FALLBACK is False
-    assert fast.llm.merged_core_metadata is False
+    lite = lite_settings(_llm_on(monkeypatch))
+    assert lite.ml.front_tagger_mode == "only"
+    assert lite.ml.section_classifier_llm_escalation is False
+    assert lite.ml.paper_classifier_llm_escalation is False
+    assert lite.IMPLICIT_SECTION_DETECTION is False
+    assert lite.REF_SEG_LLM_FALLBACK is False
+    assert lite.REF_NER_LLM_FALLBACK is False
+    assert lite.llm.merged_core_metadata is False
 
 
 def test_the_overlay_is_a_snapshot_and_leaves_the_source_alone(monkeypatch):
     source = _llm_on(monkeypatch)
     before = source.model_dump(mode="json")
-    fast = fast_settings(source)
-    assert fast is not source
-    assert fast.ml is not source.ml
-    assert fast.llm is not source.llm
+    lite = lite_settings(source)
+    assert lite is not source
+    assert lite.ml is not source.ml
+    assert lite.llm is not source.llm
     assert source.model_dump(mode="json") == before
     assert source.ml.front_tagger_mode == "primary"
     assert source.IMPLICIT_SECTION_DETECTION is True
     # Credentials ride along: crossref, OCR and the cache still read their own settings.
-    assert fast.GOOGLE_API_KEY == "k"
+    assert lite.GOOGLE_API_KEY == "k"
 
 
 def test_the_overlay_is_idempotent(monkeypatch):
-    once = fast_settings(_llm_on(monkeypatch))
-    assert fast_settings(once).model_dump(mode="json") == once.model_dump(mode="json")
+    once = lite_settings(_llm_on(monkeypatch))
+    assert lite_settings(once).model_dump(mode="json") == once.model_dump(mode="json")
 
 
 @pytest.mark.parametrize(
@@ -316,8 +331,8 @@ def test_a_setting_that_names_the_llm_for_references_becomes_the_local_strategy(
     source = _llm_on(monkeypatch)
     source.REF_SEG_STRATEGY = seg
     source.REF_PARSE_STRATEGY = parse
-    fast = fast_settings(source)
-    assert (expected_seg, expected_parse) == (fast.REF_SEG_STRATEGY, fast.REF_PARSE_STRATEGY)
+    lite = lite_settings(source)
+    assert (expected_seg, expected_parse) == (lite.REF_SEG_STRATEGY, lite.REF_PARSE_STRATEGY)
     assert (seg, parse) == (source.REF_SEG_STRATEGY, source.REF_PARSE_STRATEGY)
 
 
@@ -328,23 +343,23 @@ def test_the_strategy_swap_is_logged_once_per_value(monkeypatch, caplog):
     source.REF_PARSE_STRATEGY = "llm"
     with caplog.at_level(logging.INFO, logger="bibr.run_mode"):
         for _ in range(3):
-            fast_settings(source)
+            lite_settings(source)
     lines = [r.getMessage() for r in caplog.records if r.name == "bibr.run_mode"]
     assert lines == [
-        "Fast mode makes no LLM call, so REF_SEG_STRATEGY=llm is run as geom",
-        "Fast mode makes no LLM call, so REF_PARSE_STRATEGY=llm is run as ner",
+        "Lite mode makes no LLM call, so REF_SEG_STRATEGY=llm is run as geom",
+        "Lite mode makes no LLM call, so REF_PARSE_STRATEGY=llm is run as ner",
     ]
 
 
-def test_section_threshold_is_half_in_fast_and_an_explicit_one_still_wins(monkeypatch):
+def test_section_threshold_is_half_in_lite_and_an_explicit_one_still_wins(monkeypatch):
     source = _llm_on(monkeypatch)
     assert _min_confidence(source) == 0.9
-    assert _min_confidence(fast_settings(source)) == 0.5
+    assert _min_confidence(lite_settings(source)) == 0.5
 
     source.ml.section_classifier_min_confidence = 0.7
-    assert _min_confidence(fast_settings(source)) == 0.7
+    assert _min_confidence(lite_settings(source)) == 0.7
     source.ml.section_classifier_min_confidence = 0.0
-    assert _min_confidence(fast_settings(source)) == 0.0
+    assert _min_confidence(lite_settings(source)) == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -355,8 +370,10 @@ def test_section_threshold_is_half_in_fast_and_an_explicit_one_still_wins(monkey
 def test_mode_defaults_to_auto_and_is_case_insensitive(monkeypatch):
     monkeypatch.delenv("PIPELINE_MODE", raising=False)
     assert GlobalSettings().pipeline.mode == "auto"
-    monkeypatch.setenv("PIPELINE_MODE", " FAST ")
-    assert GlobalSettings().pipeline.mode == "fast"
+    monkeypatch.setenv("PIPELINE_MODE", " LITE ")
+    assert GlobalSettings().pipeline.mode == "lite"
+    monkeypatch.setenv("PIPELINE_MODE", " FAST ")  # legacy alias
+    assert GlobalSettings().pipeline.mode == "lite"
     monkeypatch.setenv("PIPELINE_MODE", "")  # a blank means the default
     assert GlobalSettings().pipeline.mode == "auto"
 
@@ -379,11 +396,11 @@ def test_front_tagger_mode_takes_only(monkeypatch):
 
 
 def test_the_mode_is_part_of_the_cache_fingerprint(monkeypatch):
-    """A served result differs between fast and full, so it must not share a namespace."""
+    """A served result differs between lite and full, so it must not share a namespace."""
     auto = _settings(monkeypatch)
-    fast = _settings(monkeypatch, mode="fast")
+    lite = _settings(monkeypatch, mode="lite")
     full = _settings(monkeypatch, mode="full")
-    prints = {compute_behavior_fingerprint(s) for s in (auto, fast, full)}
+    prints = {compute_behavior_fingerprint(s) for s in (auto, lite, full)}
     assert len(prints) == 3
 
 
@@ -391,20 +408,20 @@ def test_preset_round_trip(tmp_path, monkeypatch):
     monkeypatch.delenv("PIPELINE_MODE", raising=False)
     manager = PresetManager(presets_dir=tmp_path / "presets")
     env = tmp_path / ".env"
-    env.write_text("PIPELINE_MODE=fast\nLLM_PROVIDER=google\n", encoding="utf-8")
+    env.write_text("PIPELINE_MODE=lite\nLLM_PROVIDER=google\n", encoding="utf-8")
 
     manager.save("quick", manager.snapshot_from_env(env))
-    assert manager.load("quick")["PIPELINE_MODE"] == "fast"
+    assert manager.load("quick")["PIPELINE_MODE"] == "lite"
 
     other = tmp_path / "other.env"
     other.write_text("PIPELINE_MODE=full\n", encoding="utf-8")
     manager.apply("quick", other)
-    assert "PIPELINE_MODE=fast" in other.read_text()
+    assert "PIPELINE_MODE=lite" in other.read_text()
     assert "PIPELINE_MODE=full" not in other.read_text()
 
     settings = _settings(monkeypatch, mode="full")
     assert manager.apply_to_settings("quick", settings) == []
-    assert settings.pipeline.mode == "fast"
+    assert settings.pipeline.mode == "lite"
 
 
 def test_a_preset_with_a_bad_mode_is_refused(tmp_path):
@@ -418,20 +435,20 @@ def test_a_preset_with_a_bad_mode_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("key", [None, "k"])
-@pytest.mark.parametrize("explicit", [None, "auto", "fast", "full"])
-def test_no_llm_is_structure_only_and_never_fast(monkeypatch, explicit, key):
-    """--no-llm stays "full" so it never takes the fast overlay, whatever else is asked or set."""
+@pytest.mark.parametrize("explicit", [None, "auto", "lite", "full"])
+def test_no_llm_is_structure_only_and_never_lite(monkeypatch, explicit, key):
+    """--no-llm stays "full" so it never takes the lite overlay, whatever else is asked or set."""
     s = _settings(monkeypatch, google=key)
     assert resolve_run_mode(s, explicit=explicit, no_llm=True) == "full"
 
 
-def test_no_llm_stays_full_even_when_the_setting_says_fast(monkeypatch):
-    s = _settings(monkeypatch, mode="fast")
+def test_no_llm_stays_full_even_when_the_setting_says_lite(monkeypatch):
+    s = _settings(monkeypatch, mode="lite")
     assert resolve_run_mode(s, no_llm=True) == "full"
 
 
-def test_a_run_with_no_llm_and_no_flag_is_fast(monkeypatch):
-    assert resolve_run_mode(_settings(monkeypatch)) == "fast"
+def test_a_run_with_no_llm_and_no_flag_is_lite(monkeypatch):
+    assert resolve_run_mode(_settings(monkeypatch)) == "lite"
 
 
 def test_a_run_with_a_key_and_no_flag_is_full(monkeypatch):
@@ -440,37 +457,37 @@ def test_a_run_with_a_key_and_no_flag_is_full(monkeypatch):
 
 def test_the_flag_beats_the_setting_in_both_directions(monkeypatch):
     assert (
-        resolve_run_mode(_settings(monkeypatch, google="k", mode="full"), explicit="fast") == "fast"
+        resolve_run_mode(_settings(monkeypatch, google="k", mode="full"), explicit="lite") == "lite"
     )
-    assert resolve_run_mode(_settings(monkeypatch, mode="fast"), explicit="full") == "full"
+    assert resolve_run_mode(_settings(monkeypatch, mode="lite"), explicit="full") == "full"
 
 
 def test_an_llm_only_option_under_auto_asks_for_an_llm_so_the_run_is_full(monkeypatch):
-    """--refs llm with no key must reach the credential error, not quietly run fast."""
+    """--refs llm with no key must reach the credential error, not quietly run lite."""
     s = _settings(monkeypatch)
     assert resolve_run_mode(s, llm_flags=["--refs llm"]) == "full"
     assert resolve_run_mode(s, explicit="auto", llm_flags=["--llm vllm"]) == "full"
 
 
-def test_an_llm_only_option_with_an_explicit_fast_is_refused(monkeypatch):
+def test_an_llm_only_option_with_an_explicit_lite_is_refused(monkeypatch):
     s = _settings(monkeypatch, google="k")
-    with pytest.raises(ValueError, match=r"--refs llm calls an LLM, which fast mode \(--fast\)"):
-        resolve_run_mode(s, explicit="fast", llm_flags=["--refs llm"])
+    with pytest.raises(ValueError, match=r"--refs llm calls an LLM, which lite mode \(--lite\)"):
+        resolve_run_mode(s, explicit="lite", llm_flags=["--refs llm"])
 
 
-def test_the_refusal_names_how_fast_was_chosen(monkeypatch):
-    s = _settings(monkeypatch, mode="fast")
-    with pytest.raises(ValueError, match=r"PIPELINE_MODE=fast"):
+def test_the_refusal_names_how_lite_was_chosen(monkeypatch):
+    s = _settings(monkeypatch, mode="lite")
+    with pytest.raises(ValueError, match=r"PIPELINE_MODE=lite"):
         resolve_run_mode(s, llm_flags=["--ref-seg llm"])
-    with pytest.raises(ValueError, match=r"mode='fast'"):
-        resolve_run_mode(s, explicit="fast", llm_flags=["llm='vllm'"], fast_label="mode='fast'")
+    with pytest.raises(ValueError, match=r"mode='lite'"):
+        resolve_run_mode(s, explicit="lite", llm_flags=["llm='vllm'"], lite_label="mode='lite'")
 
 
 def test_an_llm_only_option_with_an_explicit_full_runs_full(monkeypatch):
-    s = _settings(monkeypatch, mode="fast")
+    s = _settings(monkeypatch, mode="lite")
     assert resolve_run_mode(s, explicit="full", llm_flags=["--refs llm"]) == "full"
 
 
-def test_fast_skips_names_what_fast_mode_leaves_out():
-    assert "LLM" in FAST_SKIPS
-    assert "sections" in FAST_SKIPS
+def test_lite_skips_names_what_lite_mode_leaves_out():
+    assert "LLM" in LITE_SKIPS
+    assert "sections" in LITE_SKIPS

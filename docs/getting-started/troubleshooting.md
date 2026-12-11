@@ -17,14 +17,14 @@ If you are not using uv, drop the `uv run` prefix.
          A scanned PDF needs an OCR backend; see which can run here with: bibr doctor
 ```
 
-**Why.** With nothing configured, bibr runs in fast mode and reads a PDF from its text
+**Why.** With nothing configured, bibr runs in lite mode and reads a PDF from its text
 layer, the text a born-digital PDF carries. A scan is only page images, so there is no
 text to read. The command exits with status 1.
 
 **Fix.** Give bibr an OCR backend, one of:
 
 - Upload the paper at [try.bibr.org](https://try.bibr.org).
-- On an NVIDIA GPU or Apple Silicon, run `uv run bibr setup`, answer **No** to fast mode,
+- On an NVIDIA GPU or Apple Silicon, run `uv run bibr setup`, answer **No** to lite mode,
   and accept a local OCR plan; or try `--ocr paddle` for one run. See
   [Choosing an extraction model](../guides/extraction-models.md) and
   [Windows and GPU setups](../guides/windows-gpu.md).
@@ -43,7 +43,7 @@ Word, JATS, HTML and ePub files never need OCR.
 Alternatives: point --ocr-url at an external OCR server, use a cloud vision backend (--ocr gemini|openai|anthropic), or read born-digital PDFs from their text layer without OCR (--ocr text-layer, or OCR_FALLBACK_TO_TEXT_LAYER=auto).
 ```
 
-**Why.** Only a plain fast run reads PDFs from their text layer by default. Anything that
+**Why.** Only a plain lite run reads PDFs from their text layer by default. Anything that
 makes the run a full run, or names an OCR setting, switches PDF reading to an OCR model,
 and on a machine without a GPU or llama.cpp none can start. Common causes:
 
@@ -53,7 +53,7 @@ and on a machine without a GPU or llama.cpp none can start. Common causes:
 - An LLM key or setting in your environment (see the [next entry](#a-key-in-your-environment-switches-the-run-to-full-mode)).
 - `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE` set in a `.env` file.
 
-**Fix.** To run without an LLM, use `--fast` (or nothing), not `--no-llm`. To keep a
+**Fix.** To run without an LLM, use `--lite` (or nothing), not `--no-llm`. To keep a
 full run but read a born-digital PDF from its text layer, add `--ocr text-layer`. To
 find an OCR setting you did not expect, run `uv run bibr config show --sources`.
 
@@ -73,9 +73,9 @@ is configured, and an LLM key already in your shell counts: `GOOGLE_API_KEY` (or
 `LLM_BASE_URL`. With a Google key, the paper's text then goes to Google Gemini. On a
 machine without local OCR, the run may also stop with "No local OCR runtime can start".
 
-**Fix.** Pass `--fast` to keep one run local whatever is set. To make fast mode the
-default, run `uv run bibr setup` and keep fast mode (it writes `PIPELINE_MODE=fast` to
-`.env`), or run `uv run bibr config set PIPELINE_MODE fast`. If you did not mean to set
+**Fix.** Pass `--lite` to keep one run local whatever is set. To make lite mode the
+default, run `uv run bibr setup` and keep lite mode (it writes `PIPELINE_MODE=lite` to
+`.env`), or run `uv run bibr config set PIPELINE_MODE lite`. If you did not mean to set
 the variable, remove it from your shell profile. What each mode sends where is in
 [What leaves your machine](../guides/privacy.md).
 
@@ -83,17 +83,17 @@ the variable, remove it from your shell profile. What each mode sends where is i
 
 ```text
   ✗ Google API key required. Set LLM_API_KEY or GOOGLE_API_KEY environment variable.
-    Run bibr setup to configure an LLM provider, or pass --fast to run on the local models alone (--no-llm for structural output only).
+    Run bibr setup to configure an LLM provider, or pass --lite to run on the local models alone (--no-llm for structural output only).
 ```
 
 **Why.** You asked for an LLM (`--full`, `--refs llm`, `--llm` …) but none is
 configured, so bibr falls back to its default cloud provider, Google, which needs a key.
 
-**Fix.** Drop the option, or pass `--fast`; or configure an LLM with `uv run bibr setup`.
-In fast mode the same options are refused outright:
+**Fix.** Drop the option, or pass `--lite`; or configure an LLM with `uv run bibr setup`.
+In lite mode the same options are refused outright:
 
 ```text
-  ✗ Invalid option: --refs llm calls an LLM, which fast mode (--fast) never does. Run in full mode to use the LLM, or drop the option.
+  ✗ Invalid option: --refs llm calls an LLM, which lite mode (--lite) never does. Run in full mode to use the LLM, or drop the option.
 ```
 
 ## A Gemini or Claude run stops with "needs the … extra"
@@ -106,7 +106,7 @@ In fast mode the same options are refused outright:
 LLM or cloud OCR needs one stops before any work.
 
 **Fix.** Install the extra the message names (`uv add 'bibr[google]'` or
-`uv add 'bibr[anthropic]'`), or pass `--fast`. `bibr setup` installs the extra for the
+`uv add 'bibr[anthropic]'`), or pass `--lite`. `bibr setup` installs the extra for the
 provider you pick.
 
 ## `bibr.chew()` fails in Jupyter

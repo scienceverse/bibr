@@ -1,7 +1,7 @@
 """Document-wide and PDF-link ORCID harvester for paper authors.
 
 Bridges parsed ``PaperContents`` to extracted authors (shared by both the
-default LLM route and ``--fast``):
+default LLM route and ``--lite``):
 
 1. **Printed-text pass (all non-reference pages, including scans):** scans
    every non-reference section for printed ORCID URLs and bare 16-digit IDs,

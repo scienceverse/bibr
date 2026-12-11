@@ -68,9 +68,9 @@ def serve_ocr_route(settings: GlobalSettings, mode: str | None = None) -> str:
 
     The text layer (no OCR server, born-digital PDFs only; a scan is refused
     with ``scan_needs_ocr`` unless it is read from its own OCR layer) when ``OCR_BACKEND=text-layer`` asks for it, and
-    for a fast deployment where nobody chose an OCR route: none of
+    for a lite deployment where nobody chose an OCR route: none of
     ``OCR_BACKEND``, ``OCR_MODEL``, ``OCR_PROFILE`` or ``OCR_BASE_URL`` is set.
-    That is the rule ``bibr chew --fast`` follows, with ``OCR_BASE_URL`` in the
+    That is the rule ``bibr chew --lite`` follows, with ``OCR_BASE_URL`` in the
     place of ``--ocr-url``. Every other deployment sends regions to the server
     at ``OCR_BASE_URL``.
 
@@ -80,7 +80,7 @@ def serve_ocr_route(settings: GlobalSettings, mode: str | None = None) -> str:
     """
     if (settings.ocr.backend or "").lower() == TEXT_LAYER_BACKEND:
         return TEXT_LAYER_BACKEND
-    if resolve_mode(settings, mode, backend="cloud") != "fast":
+    if resolve_mode(settings, mode, backend="cloud") != "lite":
         return SERVE_HTTP_BACKEND
     if ocr_route_chosen(settings) or "OCR_BASE_URL" in settings.model_fields_set:
         return SERVE_HTTP_BACKEND
@@ -138,7 +138,7 @@ class ServePipeline(Pipeline):
         # on one worker. ``crossref`` here is the deployment-level tri-state
         # (None = follow CROSSREF_ENRICH); a request's ``crossref`` form field
         # overrides it per run. ``mode`` is the deployment's (the argument, else
-        # PIPELINE_MODE, which under auto is fast when no LLM is configured);
+        # PIPELINE_MODE, which under auto is lite when no LLM is configured);
         # a request's ``mode`` field overrides it the same way.
         config = RunConfig(
             memory_mode="keep_all",

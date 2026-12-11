@@ -979,9 +979,9 @@ class OcrOptions(_BibrSettings):
         'or "glm-http" (external GLM server) — plus the cloud vision-LLM providers "gemini", '
         '"openai", and "anthropic", and "text-layer", which runs no OCR model and reads '
         "born-digital PDFs from their embedded text layer (a scanned PDF is refused: it needs "
-        "a real OCR route). A fast run (no LLM call) with none of OCR_BACKEND, OCR_MODEL or "
+        "a real OCR route). A lite run (no LLM call) with none of OCR_BACKEND, OCR_MODEL or "
         "OCR_PROFILE set, and no --ocr or --ocr-url, uses the text-layer backend, whatever GPU "
-        "the machine has. A fast bibr serve does the same when OCR_BASE_URL is not set either.",
+        "the machine has. A lite bibr serve does the same when OCR_BASE_URL is not set either.",
     )
     fallback_to_text_layer: Literal["off", "auto"] = Field(
         "off",
@@ -2218,13 +2218,13 @@ class MlOptions(_BibrSettings):
     # Front-matter tagger (bibr/front_tagger/): an encoder + CRF that labels the
     # printed title, names, affiliations and abstract on the first two pages, so
     # the title/keywords and authors LLM calls run only when it is unsure.
-    # Off by default until it is measured against the LLM on the dev sets; fast
+    # Off by default until it is measured against the LLM on the dev sets; lite
     # mode (PIPELINE_MODE) sets 'only' for the run.
     front_tagger_mode: Literal["off", "primary", "only"] = Field(
         "off",
         description="'primary' takes title, abstract, keywords and authors from the front-matter "
         "tagger when it is confident and asks the LLM otherwise; 'only' takes the tagger's "
-        "answer whatever its confidence and never asks the LLM for them (what fast mode sets); "
+        "answer whatever its confidence and never asks the LLM for them (what lite mode sets); "
         "'off' always asks the LLM.",
     )
     front_tagger_model_id: str | None = Field(
@@ -2393,11 +2393,11 @@ class PipelineOptions(_BibrSettings):
     model_config = _section("PIPELINE_")
 
     timeout: int = Field(300, description="Pipeline timeout in seconds.")
-    mode: Literal["auto", "fast", "full"] = Field(
+    mode: Literal["auto", "lite", "full"] = Field(
         "auto",
-        description='Run mode: "fast" makes no LLM call (the front-matter tagger reads the title, '
-        'authors and abstract), "full" uses the configured LLM, and "auto" (default) runs fast '
-        "when no LLM is configured and full when one is. The --fast and --full flags override "
+        description='Run mode: "lite" makes no LLM call (the front-matter tagger reads the title, '
+        'authors and abstract), "full" uses the configured LLM, and "auto" (default) runs lite '
+        "when no LLM is configured and full when one is. The --lite and --full flags override "
         "it for one run.",
     )
     bibr_sha: str | None = Field(
@@ -2578,11 +2578,20 @@ class PipelineOptions(_BibrSettings):
         "Methods or Results part as discussion.",
     )
 
-    @field_validator("heap_trim", "mode", mode="before")
+    @field_validator("heap_trim", mode="before")
     @classmethod
     def _lower_choice(cls, v):
         """Case-insensitive, like the other choice settings."""
         return v.strip().lower() if isinstance(v, str) else v
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, v):
+        """Case-insensitive, with legacy ``fast`` accepted as an alias for ``lite``."""
+        if not isinstance(v, str):
+            return v
+        val = v.strip().lower()
+        return "lite" if val == "fast" else val
 
 
 class JobsOptions(_BibrSettings):
@@ -2839,30 +2848,30 @@ class GlobalSettings(_BibrSettings):
         False,
         description="Read the front matter with the local rules that put right what the tagger "
         "alone leaves wrong: author names and keywords it cut short, abstracts it split, "
-        "affiliations it left untagged, and the title's language. Fast mode sets it; a full "
+        "affiliations it left untagged, and the title's language. Lite mode sets it; a full "
         "run leaves those readings to the LLM.",
     )
     EQUATION_REPAIR_GLITCHES: bool = Field(
         False,
         description="Read statistic text through the equation rules and leave out a value whose "
-        "power of ten was not read, as a run with no LLM fallback needs. Fast mode sets it.",
+        "power of ten was not read, as a run with no LLM fallback needs. Lite mode sets it.",
     )
     CITATION_RULE_TIER3: bool = Field(
         False,
         description="Link the author-year citations the exact reading leaves over with the "
         "matcher's rules (family prefixes, a close spelling, et al. forms) where an LLM "
-        "would be asked. Fast mode sets it; a full run asks the LLM.",
+        "would be asked. Lite mode sets it; a full run asks the LLM.",
     )
     FUNDING_RULES: bool = Field(
         False,
         description="With no LLM, read the funders and award numbers from the funding statement "
-        "with the local rules, so ``funding`` is not left empty. Fast mode sets it; a full run "
+        "with the local rules, so ``funding`` is not left empty. Lite mode sets it; a full run "
         "asks the LLM, which reads long multi-agency statements better.",
     )
     AFFILIATION_RULES: bool = Field(
         False,
         description="With no LLM, read the city and country of each affiliation string with the "
-        "local rules (the institution and department are left to the LLM). Fast mode sets it.",
+        "local rules (the institution and department are left to the LLM). Lite mode sets it.",
     )
     SELF_CITATION_METADATA: bool = Field(
         True,

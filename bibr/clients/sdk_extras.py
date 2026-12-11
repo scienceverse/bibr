@@ -1,6 +1,6 @@
 """The optional extras that carry the cloud provider SDKs, and how to say one is missing.
 
-bibr's core install calls no cloud provider: a fast run, ``--no-llm``, a managed
+bibr's core install calls no cloud provider: a lite run, ``--no-llm``, a managed
 local model server and any OpenAI-compatible endpoint (through ``instructor``,
 whose own dependency is the ``openai`` SDK) need nothing more. The Google and
 Anthropic SDKs come with extras:

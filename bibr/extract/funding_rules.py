@@ -1,7 +1,7 @@
 """Structured funders and award numbers from a printed funding statement, with rules only.
 
 A full run hands the funding statement to the LLM, which returns each funder and the award
-numbers printed for it. A fast run makes no LLM call, so without this module its funding
+numbers printed for it. A lite run makes no LLM call, so without this module its funding
 statement stays a sentence and ``funding`` is empty. :func:`parse_funding_statement` reads the
 same statement locally:
 
@@ -23,7 +23,7 @@ about ethics approval or conflicts of interest give nothing.
 
 The rules return what is printed and nothing more: no funder registry lookup, no guessing a
 funder for an unnamed grant. They are weaker than the LLM on long multi-agency statements, so
-only fast mode (``FUNDING_RULES``) uses them.
+only lite mode (``FUNDING_RULES``) uses them.
 """
 
 from __future__ import annotations

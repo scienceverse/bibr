@@ -33,7 +33,7 @@ prints where it runs and opens that page in your browser:
 
 ```text
 bibr demo is running at http://127.0.0.1:7860/
-  Fast mode: local models only, no AI language model. PDFs are read from their text layer, so scanned PDFs can't be read.
+  Lite mode: local models only, no AI language model. PDFs are read from their text layer, so scanned PDFs can't be read.
   Press Ctrl+C to stop.
 ```
 
@@ -44,7 +44,7 @@ running, for example), it says so and suggests the next one; pick a port with
 The terminal shows warnings only. `--log-level info` shows bibr's log as well, and
 `--log-level debug` everything.
 
-With nothing configured, the demo runs in **fast mode**: local models only, no LLM
+With nothing configured, the demo runs in **lite mode**: local models only, no LLM
 (large language model), no API key, and PDFs read from their text layer. On a fresh
 machine, the demo shows a notice under the status line (and in the terminal banner)
 telling you how much will download from Hugging Face on the first paper and why the first
@@ -55,8 +55,8 @@ reuse the cached, loaded models.
 
 1. A line under the title says how the demo reads papers, followed by the first-paper
    notice until the first run warms the models and an **Extraction mode** toggle
-   (**Fast** vs. **Full**). When an LLM is configured (and `--fast` was not passed), you
-   can switch between Fast and Full right on the page without restarting the demo.
+   (**Lite** vs. **Full**). When an LLM is configured (and `--lite` was not passed), you
+   can switch between Lite and Full right on the page without restarting the demo.
    **Settings in use** opens the details: the mode, how PDF text is read, the LLM, and
    the reference parser (`bibr demo --help` lists the startup options).
 2. Choose a paper: a PDF, Word (.docx), JATS XML, HTML or ePub file, up to 10 MB by default. Then
@@ -67,7 +67,7 @@ reuse the cached, loaded models.
    marks a corresponding author), the journal, year, volume, pages and DOI (a link to
    doi.org), the keywords and the abstract. Below them are the paper type and field,
    and counts of what was found.
-4. **Notes on this extraction** says in plain words what the run did not do (a fast run
+4. **Notes on this extraction** says in plain words what the run did not do (a lite run
    makes no LLM call, so it leaves out author roles, for example) and which fields
    bibr is less sure of, so you can check them against the paper. The full list is in
    `extraction.warnings` and `extraction.validation` of the JSON
@@ -103,7 +103,7 @@ The demo deletes uploaded papers and downloads after an hour (see
 
 ## Scanned PDFs
 
-In fast mode the demo reads a PDF's text layer: the text a born-digital PDF carries. A
+In lite mode the demo reads a PDF's text layer: the text a born-digital PDF carries. A
 scan has only page images, so the demo says **This PDF is a scan, so the demo can't read
 it**. Word, JATS XML, HTML and ePub files never need OCR (optical character recognition,
 which reads text from page images).
@@ -128,7 +128,7 @@ paper's text then go to that LLM's provider. The options:
 
 | Option | What it does |
 |---|---|
-| `--fast` | Fast mode whatever is configured: no LLM call. |
+| `--lite` | Lite mode whatever is configured: no LLM call. |
 | `--full` | Full mode, with the configured LLM. |
 | `--llm BACKEND` | The LLM backend: `cloud`, or a managed local server (`local`, `vllm`, `vllm-mlx`, `rapid-mlx`, `llama-cpp`, `llmster`). |
 | `--refs llm` / `--refs ner` | Parse references with the LLM, or with the local model (the default). |
@@ -136,7 +136,7 @@ paper's text then go to that LLM's provider. The options:
 | `--memory MODE` | `aggressive`, `balanced` or `keep_all`: how many models stay loaded at once ([Pages and memory](configuration.md#pages-and-memory)). Left out, bibr chooses from the machine. |
 | `--presets` | A preset menu under **Settings in use**, listing the presets saved with `bibr preset save NAME` ([Presets](configuration.md#presets)). A switch applies to everyone using the demo. |
 
-`--fast` together with `--llm` or `--refs llm` is refused, since both call an LLM.
+`--lite` together with `--llm` or `--refs llm` is refused, since both call an LLM.
 
 ## Settings for a shared demo
 

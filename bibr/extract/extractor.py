@@ -199,7 +199,7 @@ class MetadataExtractor:
         self.contents = contents
         self.sentences_df = contents.sentences_df
         self._settings = settings if settings is not None else snapshot_settings()
-        # ``is None``, not ``or``: the fast-mode client is falsy and must be kept.
+        # ``is None``, not ``or``: the lite-mode client is falsy and must be kept.
         self._llm_client = (
             llm_client if llm_client is not None else LLMClient(settings=self._settings)
         )

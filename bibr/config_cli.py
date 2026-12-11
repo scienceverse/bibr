@@ -325,7 +325,7 @@ def render_env_example(full: bool = False, *, include_internal: bool = False) ->
         by_name = {d.env_name: d for d in iter_setting_docs(include_internal=True)}
         lines = [
             "# bibr .env — the settings most people touch.",
-            "# Everything is commented out: with nothing set, bibr runs in fast mode",
+            "# Everything is commented out: with nothing set, bibr runs in lite mode",
             "# (local models only, no LLM and no API key). Uncomment what you need,",
             "# or let `bibr setup` write this file for you.",
             "# `bibr config example --full` lists every setting.",

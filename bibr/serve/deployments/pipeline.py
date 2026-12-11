@@ -203,7 +203,7 @@ def _client_processing_message(exc: ProcessingError) -> str:
 # `refs=llm` for full-precision parsing without redeploying the server.
 _VALID_REF_PARSE = frozenset({"ner", "llm", "llm-chunked", "ref-llm", "off"})
 _VALID_REF_SEG = frozenset({"geom", "region", "llm", "crf"})
-_VALID_MODE = frozenset({"auto", "fast", "full"})
+_VALID_MODE = frozenset({"auto", "lite", "full"})
 
 # Default in-flight LLM concurrency for serve. The library default
 # (LLM_MAX_CONCURRENCY=0 = unlimited) suits CLI/cloud batch, but a single
@@ -357,9 +357,9 @@ class BibrPipelineAPI:
         ``off`` skips reference extraction entirely for a fast core-metadata pass.
       - ``ref_seg`` (optional, ``geom``/``region``/``llm``/``crf``): per-request
         reference segmentation strategy (absent → server-side REF_SEG_STRATEGY).
-      - ``mode`` (optional, ``auto``/``fast``/``full``): run this request without
-        any LLM call (``fast``) or with the configured one (``full``); absent or
-        ``auto`` → the deployment's mode (PIPELINE_MODE, which is fast when no
+      - ``mode`` (optional, ``auto``/``lite``/``full``): run this request without
+        any LLM call (``lite``) or with the configured one (``full``); absent or
+        ``auto`` → the deployment's mode (PIPELINE_MODE, which is lite when no
         LLM is configured). The response cache keys on the effective mode.
     """
 
@@ -631,8 +631,11 @@ class BibrPipelineAPI:
             "ref_seg must be one of: " + ", ".join(sorted(_VALID_REF_SEG)),
         )
 
+        raw_mode = request.get("mode")
+        if isinstance(raw_mode, str) and raw_mode.strip().lower() == "fast":
+            raw_mode = "lite"
         mode = self._opt_choice(
-            request.get("mode"),
+            raw_mode,
             _VALID_MODE,
             "mode must be one of: " + ", ".join(sorted(_VALID_MODE)),
         )
@@ -702,8 +705,8 @@ class BibrPipelineAPI:
 
         eff_ref_seg, eff_refs = _resolve_ref_strategies(ref_seg, refs)
         # The effective run mode, for the same reason: an auto deployment flips
-        # between fast and full when an API key is added, and a request can name
-        # either, so a fast result must never answer a full request.
+        # between lite and full when an API key is added, and a request can name
+        # either, so a lite result must never answer a full request.
         effective_mode = self._effective_mode(inputs.get("mode"))
 
         # decode_request computes this while streaming. Direct embedders that
@@ -1351,14 +1354,15 @@ class BibrPipelineAPI:
 
     def _effective_mode(self, requested: str | None) -> str:
         """Resolve a request's ``mode`` the way the pipeline will: its value, else the deployment's."""
-        if requested in ("fast", "full"):
-            return requested
-        pipeline = getattr(self, "_pipeline", None)
-        deployment_mode = getattr(getattr(pipeline, "_config", None), "mode", None)
-        if deployment_mode in ("fast", "full"):
-            return deployment_mode
-        from bibr.run_mode import resolve_mode
+        from bibr.run_mode import normalize_mode, resolve_mode
 
+        norm_requested = normalize_mode(requested)
+        if norm_requested in ("lite", "full"):
+            return norm_requested
+        pipeline = getattr(self, "_pipeline", None)
+        deployment_mode = normalize_mode(getattr(getattr(pipeline, "_config", None), "mode", None))
+        if deployment_mode in ("lite", "full"):
+            return deployment_mode
         return resolve_mode(self._settings, backend="cloud")
 
     @staticmethod
@@ -1381,7 +1385,7 @@ class BibrPipelineAPI:
         ``file_hash`` display id) plus every option that changes the export.
         An option at its default adds nothing, so a new option leaves every
         existing key — and the results cached under it — as it was. A full-mode
-        run is the default and adds nothing; a fast run adds ``:fast``. A
+        run is the default and adds nothing; a lite run adds ``:lite``. A
         deployment on the text-layer route adds ``:textlayer``, so one that
         shares its cache with an OCR deployment never answers with the other's
         reading of a PDF."""
@@ -1404,8 +1408,8 @@ class BibrPipelineAPI:
             key += f":rseg:{ref_seg}"
         if crossref:
             key += ":enrich"
-        if mode == "fast":
-            key += ":fast"
+        if mode == "lite":
+            key += ":lite"
         if ocr_route == "text-layer":
             key += ":textlayer"
         if input_format:

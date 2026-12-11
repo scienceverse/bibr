@@ -10,7 +10,7 @@ would use before it starts.
 
 For papers that must not leave the machine:
 
-- Run in fast mode: `PIPELINE_MODE=fast` in `.env`, or `--fast` on each run.
+- Run in lite mode: `PIPELINE_MODE=lite` in `.env`, or `--lite` on each run.
 - Set no OCR, or set `--ocr text-layer`. A scanned PDF then needs a local OCR
   backend (`--ocr paddle`) or an OCR server you run (`--ocr-url`).
 - Leave Crossref enrichment off (the default).
@@ -22,7 +22,7 @@ What a run contacts depends on how it is set up:
 
 | Setup | What is sent | Where |
 |---|---|---|
-| Fast mode with no OCR setting (the default when no LLM is configured, or `--fast`) | Nothing from the paper | — |
+| Lite mode with no OCR setting (the default when no LLM is configured, or `--lite`) | Nothing from the paper | — |
 | A local OCR or LLM server that bibr starts or that you run (`--ocr paddle`, `--llm local`, `--llm vllm`, `--ocr-url`, `LLM_BASE_URL` on your own host) | Page images and text from the paper | That server only |
 | A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND` or `OCR_CONSENSUS_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |
 | A cloud LLM (full mode with `LLM_PROVIDER` `google`, `openai`, `anthropic` or `groq`, or an `LLM_BASE_URL` on someone else's host) | Text from the paper | The LLM provider |
@@ -73,11 +73,11 @@ the lookups.
   from a paper. Once the models are in the cache, `HF_HUB_OFFLINE=1` keeps bibr
   from contacting the Hub at all.
 - **A Google key in the environment.** With no mode chosen, bibr runs in full
-  mode when an LLM is configured and in fast mode when none is. A
+  mode when an LLM is configured and in lite mode when none is. A
   `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `LLM_API_KEY` in the shell or in `.env`
   counts as a configured LLM, even one exported for another tool, so a plain
-  `bibr chew paper.pdf` then sends the paper's text to Google. `--fast` or
-  `PIPELINE_MODE=fast` keeps a run on the machine whatever keys are set.
+  `bibr chew paper.pdf` then sends the paper's text to Google. `--lite` or
+  `PIPELINE_MODE=lite` keeps a run on the machine whatever keys are set.
 
 bibr turns off the usage statistics of the vLLM servers it starts
 (`VLLM_NO_USAGE_STATS`, unless you set that variable yourself); a vLLM server

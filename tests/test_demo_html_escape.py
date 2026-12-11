@@ -82,14 +82,14 @@ def test_references_doi_cell_is_an_escaped_markdown_link():
     assert _build_references_data({"bib": [{"bib_id": 2, "doi": None}]})[0][5] == ""
 
 
-def test_notes_escape_the_fast_mode_message():
+def test_notes_escape_the_lite_mode_message():
     notes = _build_notes_md(
         {
             "extraction": {
                 "warnings": [
                     {
                         "code": "LLM_SKIPPED",
-                        "message": "Fast mode made no LLM calls. "
+                        "message": "Lite mode made no LLM calls. "
                         "Not produced: ![x](https://attacker.example/p.png).",
                     }
                 ]

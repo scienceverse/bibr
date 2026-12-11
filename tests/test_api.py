@@ -211,7 +211,7 @@ def keyless(monkeypatch):
     return GlobalSettings()
 
 
-def test_chew_with_no_llm_configured_runs_fast_and_asks_for_no_key(
+def test_chew_with_no_llm_configured_runs_lite_and_asks_for_no_key(
     stub_pipeline, keyless, monkeypatch
 ):
     import bibr
@@ -220,7 +220,7 @@ def test_chew_with_no_llm_configured_runs_fast_and_asks_for_no_key(
     result = bibr.chew("paper.pdf", settings=keyless)
 
     assert result.ok
-    assert stub_pipeline.instances[0].kwargs["mode"] == "fast"
+    assert stub_pipeline.instances[0].kwargs["mode"] == "lite"
 
 
 def test_chew_with_a_configured_llm_runs_full(stub_pipeline, keyless):
@@ -232,20 +232,30 @@ def test_chew_with_a_configured_llm_runs_full(stub_pipeline, keyless):
     assert stub_pipeline.instances[0].kwargs["mode"] == "full"
 
 
-def test_chew_mode_fast_skips_the_llm_preflight_even_with_a_key(stub_pipeline, monkeypatch):
+def test_chew_mode_lite_skips_the_llm_preflight_even_with_a_key(stub_pipeline, monkeypatch):
+    import bibr
+
+    _fail_preflight(monkeypatch)
+    result = bibr.chew("paper.pdf", mode="lite")
+
+    assert result.ok
+    assert stub_pipeline.instances[0].kwargs["mode"] == "lite"
+
+
+def test_chew_mode_fast_legacy_alias_normalizes_to_lite(stub_pipeline, monkeypatch):
     import bibr
 
     _fail_preflight(monkeypatch)
     result = bibr.chew("paper.pdf", mode="fast")
 
     assert result.ok
-    assert stub_pipeline.instances[0].kwargs["mode"] == "fast"
+    assert stub_pipeline.instances[0].kwargs["mode"] == "lite"
 
 
-def test_chew_mode_full_without_a_key_fails_and_points_at_fast(stub_pipeline, keyless):
+def test_chew_mode_full_without_a_key_fails_and_points_at_lite(stub_pipeline, keyless):
     import bibr
 
-    with pytest.raises(ValueError, match="mode='fast'") as exc_info:
+    with pytest.raises(ValueError, match="mode='lite'") as exc_info:
         bibr.chew("paper.pdf", mode="full", settings=keyless)
 
     assert "Google API key required" in str(exc_info.value)
@@ -258,13 +268,13 @@ def test_chew_mode_auto_is_the_default(stub_pipeline, keyless):
     bibr.chew("paper.pdf", mode="auto", settings=keyless)
     bibr.chew("paper.pdf", settings=keyless)
 
-    assert [p.kwargs["mode"] for p in stub_pipeline.instances] == ["fast", "fast"]
+    assert [p.kwargs["mode"] for p in stub_pipeline.instances] == ["lite", "lite"]
 
 
 def test_chew_rejects_an_unknown_mode(stub_pipeline):
     import bibr
 
-    with pytest.raises(ValueError, match="mode must be 'auto', 'fast' or 'full'"):
+    with pytest.raises(ValueError, match="mode must be 'auto', 'lite' or 'full'"):
         bibr.chew("paper.pdf", mode="turbo")
     assert stub_pipeline.instances == []
 
@@ -277,11 +287,11 @@ def test_chew_rejects_an_unknown_mode(stub_pipeline):
         ({"ref_seg": "llm"}, "ref_seg='llm'"),
     ],
 )
-def test_chew_mode_fast_refuses_an_option_that_needs_an_llm(stub_pipeline, option, name):
+def test_chew_mode_lite_refuses_an_option_that_needs_an_llm(stub_pipeline, option, name):
     import bibr
 
-    with pytest.raises(ValueError, match="fast mode") as exc_info:
-        bibr.chew("paper.pdf", mode="fast", **option)
+    with pytest.raises(ValueError, match="lite mode") as exc_info:
+        bibr.chew("paper.pdf", mode="lite", **option)
 
     assert name in str(exc_info.value)
     assert stub_pipeline.instances == []
@@ -296,7 +306,7 @@ def test_an_llm_only_option_with_no_mode_asks_for_an_llm(stub_pipeline, keyless,
     assert stub_pipeline.instances == []
 
 
-@pytest.mark.parametrize("mode", [None, "fast", "full"])
+@pytest.mark.parametrize("mode", [None, "lite", "full"])
 def test_no_llm_is_structure_only_whatever_the_mode_says(stub_pipeline, keyless, mode):
     import bibr
 
@@ -314,7 +324,7 @@ def test_chewer_resolves_its_mode_at_construction(stub_pipeline, keyless, monkey
     _fail_preflight(monkeypatch)
     chewer = bibr.Chewer(settings=keyless)
     try:
-        assert chewer._kwargs["mode"] == "fast"
+        assert chewer._kwargs["mode"] == "lite"
     finally:
         chewer.close()
 
@@ -322,8 +332,8 @@ def test_chewer_resolves_its_mode_at_construction(stub_pipeline, keyless, monkey
 def test_preflight_llm_returns_the_mode(keyless):
     import bibr.api as api_mod
 
-    assert api_mod._preflight_llm(keyless, {}) == "fast"
-    assert api_mod._preflight_llm(keyless, {"mode": "fast"}) == "fast"
+    assert api_mod._preflight_llm(keyless, {}) == "lite"
+    assert api_mod._preflight_llm(keyless, {"mode": "lite"}) == "lite"
     assert api_mod._preflight_llm(keyless, {"no_llm": True}) == "full"
     keyless.GOOGLE_API_KEY = "test-key"
     assert api_mod._preflight_llm(keyless, {}) == "full"
@@ -333,7 +343,7 @@ def test_chew_documents_the_mode_option():
     import bibr
 
     assert "mode" in (bibr.chew.__doc__ or "")
-    assert "fast" in (bibr.chew.__doc__ or "")
+    assert "lite" in (bibr.chew.__doc__ or "")
 
 
 def test_chew_preflights_a_managed_local_backend(stub_pipeline, monkeypatch):

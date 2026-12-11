@@ -272,9 +272,9 @@ def _no_pinned_build_downloads(monkeypatch, request):
 
 @pytest.fixture(autouse=True)
 def _front_tagger_bundle_present(monkeypatch, tmp_path_factory):
-    """Keep ``bibr chew --fast`` and ``bibr batch --fast`` off the Hub.
+    """Keep ``bibr chew --lite`` and ``bibr batch --lite`` off the Hub.
 
-    Before a fast run starts, the CLI resolves the front-matter tagger's bundle
+    Before a lite run starts, the CLI resolves the front-matter tagger's bundle
     (``bibr.local.cli.run_config._preflight_front_tagger``), which downloads it
     on a first run. Tests that run those commands with a fake pipeline get a
     path that is never opened; tests of the check replace this themselves."""

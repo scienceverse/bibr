@@ -7,7 +7,7 @@
 | Python 3.11, 3.12, 3.13 or 3.14 | Yes | With uv you don't need to install it yourself: `uv tool install --python 3.12 bibr` fetches Python 3.12 automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11–3.14 environment installs the same package. |
 | Disk space | Yes | About 0.7 GB for the Python environment, plus about 1.5 GB of models that bibr downloads from Hugging Face on first use. |
-| An NVIDIA GPU or Apple Silicon | Optional | Only for a local LLM or local OCR. Fast mode, the default, runs on the CPU. |
+| An NVIDIA GPU or Apple Silicon | Optional | Only for a local LLM or local OCR. Lite mode, the default, runs on the CPU. |
 
 !!! note "Python 3.15 is not supported yet"
     onnxruntime, which bibr's models run on, publishes no Python 3.15 wheels. On 3.15
@@ -60,7 +60,7 @@ for `LLM_PROVIDER=anthropic` and the `anthropic` OCR backend. `bibr setup` insta
 the one the provider you choose needs. A run that needs a missing one stops before
 any work and names the extra, and so do `bibr doctor` and `--dry-run`.
 
-There is no setup step: with nothing configured, bibr runs in fast mode (local models,
+There is no setup step: with nothing configured, bibr runs in lite mode (local models,
 no LLM, no API key). `bibr setup` is optional and adds an LLM or OCR; see the
 [Quickstart](quickstart.md#5-optional-more-accuracy-with-an-llm).
 
@@ -152,11 +152,11 @@ bibr doctor
 
 `bibr doctor` lists the `.env` files it read, the run mode, and the LLM and OCR a run
 would use, and checks keys, dependencies and configured endpoints. On a fresh install it
-reports fast mode:
+reports lite mode:
 
 ```text
 Mode
-  ✓ Mode: fast (auto: no model or API key is configured); makes no model calls, ...
+  ✓ Mode: lite (auto: no model or API key is configured); makes no model calls, ...
 ```
 
 For a configured LLM provider it sends one short request. For a managed local LLM and

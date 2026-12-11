@@ -1,8 +1,8 @@
 {
-  "paper_id": "fast-example",
+  "paper_id": "lite-example",
   "schema_version": "12.6",
   "source": {
-    "file_name": "fast-example.pdf",
+    "file_name": "lite-example.pdf",
     "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
     "input_format": "pdf"
   },
@@ -68,7 +68,7 @@
     "warnings": [
       {
         "code": "LLM_SKIPPED",
-        "message": "Fast mode made no LLM calls. Not produced: structured funders, author roles and affiliation parts."
+        "message": "Lite mode made no LLM calls. Not produced: structured funders, author roles and affiliation parts."
       }
     ],
     "settings": {
@@ -76,7 +76,7 @@
       "ref_parse": "ner",
       "crossref_enrich": false,
       "consolidate": "off",
-      "mode": "fast"
+      "mode": "lite"
     },
     "regions": [
       {

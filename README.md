@@ -42,7 +42,7 @@ open a new terminal. Your own paper works the same way from any folder:
 To use bibr as a Python library in a project, run `uv add bibr` in a uv project (or
 `python -m pip install bibr` in an existing Python 3.11–3.14 environment).
 
-There is nothing to configure. With no settings, bibr runs in **fast mode**: local models
+There is nothing to configure. With no settings, bibr runs in **lite mode**: local models
 only, no LLM and no API key.
 
 - **First run:** bibr downloads about 1.5 GB of models from Hugging Face, once. In our
@@ -50,7 +50,7 @@ only, no LLM and no API key.
   lists what would download.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
-- **Scanned PDF?** Fast mode reads the text layer that a born-digital PDF carries. A scan
+- **Scanned PDF?** Lite mode reads the text layer that a born-digital PDF carries. A scan
   has none and needs an OCR backend: see
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
   HTML and ePub files need no OCR.
@@ -153,8 +153,8 @@ web demo on your machine ([Web demo](https://bibr.org/guides/demo/)).
 
 ## More accuracy with an LLM (optional)
 
-Fast mode reads titles, authors, abstracts and references with bibr's own local models.
-An LLM helps with the hard cases. Run `bibr setup`. Its first question offers fast
+Lite mode reads titles, authors, abstracts and references with bibr's own local models.
+An LLM helps with the hard cases. Run `bibr setup`. Its first question offers lite
 mode; press Enter to keep it. Answer no, and it proposes what fits your machine:
 
 - bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
@@ -167,13 +167,13 @@ Setup writes a `.env` file, installs the provider SDK it configures (the Anthrop
 and Google SDKs are the `anthropic` and `google` extras), and can run a one-page test. The
 [model guide](https://bibr.org/guides/extraction-models/) compares the options.
 
-With nothing configured, the content of your papers stays on your machine: fast mode
+With nothing configured, the content of your papers stays on your machine: lite mode
 calls no LLM, and Crossref lookups happen only with `--crossref`. One thing to watch: a
 key already in your environment counts as a configured LLM. With `GOOGLE_API_KEY` set
 (or `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL` or `LLM_BASE_URL`) and no
 `PIPELINE_MODE` in a `.env` from `bibr setup`, a run switches to full mode and calls
 that LLM; a Google key alone means Google Gemini, which needs the `google` extra
-(`uv tool install --python 3.12 'bibr[google]'`). `--fast` keeps a run local whatever is
+(`uv tool install --python 3.12 'bibr[google]'`). `--lite` keeps a run local whatever is
 set, and `bibr chew paper.pdf --dry-run` shows the mode and where each stage runs.
 Details: [What leaves your machine](https://bibr.org/guides/privacy/).
 

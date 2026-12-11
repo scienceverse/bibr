@@ -13,7 +13,7 @@ from bibr.pipeline.context import PipelineContext, RunConfig
 from bibr.pipeline.progress import NullProgress
 from bibr.pipeline.stages.parse_segment import ParseSegmentStage
 from bibr.pipeline.state import FileState
-from bibr.run_mode import fast_settings
+from bibr.run_mode import lite_settings
 from tests.front_tagger.helpers import label
 
 ABSTRACT = (
@@ -95,8 +95,8 @@ def _rm(tagger):
     return rm
 
 
-def _fast() -> GlobalSettings:
-    return fast_settings(GlobalSettings())
+def _lite() -> GlobalSettings:
+    return lite_settings(GlobalSettings())
 
 
 def _primary() -> GlobalSettings:
@@ -105,7 +105,7 @@ def _primary() -> GlobalSettings:
 
 def test_the_tagger_is_given_the_runs_settings():
     rm = _rm(_Tagger())
-    settings = _fast()
+    settings = _lite()
     fs, contents, _ = _run(settings, rm, pages=_manuscript())
     rm.ensure_front_tagger.assert_called_once_with(settings)
     assert settings.ml.front_tagger_mode == "only"
@@ -124,7 +124,7 @@ def test_the_tagger_is_loaded_off_the_event_loop():
         return tagger
 
     rm.ensure_front_tagger = MagicMock(side_effect=ensure)
-    _, contents, _ = _run(_fast(), rm, pages=_manuscript())
+    _, contents, _ = _run(_lite(), rm, pages=_manuscript())
     assert loaded_on and loop_thread not in loaded_on
     assert contents.front_tagger_result.title_keywords.title == "Handedness in families"
 
@@ -152,7 +152,7 @@ def test_a_broken_text_layer_stays_with_the_llm_when_there_is_one():
 
 def test_with_the_tagger_alone_a_scanned_front_page_is_read_and_noted():
     rm = _rm(_Tagger())
-    _, contents, _ = _run(_fast(), rm, pages=_manuscript(), page_kinds={0: "scan"})
+    _, contents, _ = _run(_lite(), rm, pages=_manuscript(), page_kinds={0: "scan"})
     result = contents.front_tagger_result
     assert result.title_keywords.title == "Handedness in families"
     assert "scanned_front_page" in result.problems
@@ -162,20 +162,20 @@ def test_with_the_tagger_alone_a_scanned_front_page_is_read_and_noted():
 
 def test_with_the_tagger_alone_a_broken_text_layer_is_noted_the_same_way():
     rm = _rm(_Tagger())
-    _, contents, _ = _run(_fast(), rm, pages=_manuscript(), page_kinds={0: "broken_text_layer"})
+    _, contents, _ = _run(_lite(), rm, pages=_manuscript(), page_kinds={0: "broken_text_layer"})
     assert "scanned_front_page" in contents.front_tagger_result.problems
 
 
 def test_a_born_digital_front_page_carries_no_scan_note():
     for kinds in (None, {0: "born_digital"}):
         rm = _rm(_Tagger())
-        _, contents, _ = _run(_fast(), rm, pages=_manuscript(), page_kinds=kinds)
+        _, contents, _ = _run(_lite(), rm, pages=_manuscript(), page_kinds=kinds)
         assert "scanned_front_page" not in contents.front_tagger_result.problems
 
 
 def test_an_unloadable_tagger_leaves_no_answer_and_never_fails_the_paper():
     rm = _rm(None)
-    fs, contents, _ = _run(_fast(), rm, pages=_manuscript(), page_kinds={0: "scan"})
+    fs, contents, _ = _run(_lite(), rm, pages=_manuscript(), page_kinds={0: "scan"})
     assert contents.front_tagger_result is None
     assert fs.error is None
 
@@ -183,14 +183,14 @@ def test_an_unloadable_tagger_leaves_no_answer_and_never_fails_the_paper():
 def test_a_tagger_that_raises_never_fails_the_paper():
     rm = _rm(None)
     rm.ensure_front_tagger.side_effect = RuntimeError("boom")
-    fs, contents, _ = _run(_fast(), rm, pages=_manuscript())
+    fs, contents, _ = _run(_lite(), rm, pages=_manuscript())
     assert contents.front_tagger_result is None
     assert fs.error is None
 
 
 def test_rule_w_reads_an_abstract_from_a_later_window_with_the_tagger_alone():
     tagger = _Tagger()
-    _, contents, _ = _run(_fast(), _rm(tagger), pages=_manuscript(abstract_page=2))
+    _, contents, _ = _run(_lite(), _rm(tagger), pages=_manuscript(abstract_page=2))
     result = contents.front_tagger_result
     assert result.title_keywords.abstract == ABSTRACT
     assert "no_abstract" not in result.problems
@@ -200,7 +200,7 @@ def test_rule_w_reads_an_abstract_from_a_later_window_with_the_tagger_alone():
 def test_a_scanned_front_page_keeps_rule_w_and_its_note():
     tagger = _Tagger()
     _, contents, _ = _run(
-        _fast(), _rm(tagger), pages=_manuscript(abstract_page=2), page_kinds={0: "scan"}
+        _lite(), _rm(tagger), pages=_manuscript(abstract_page=2), page_kinds={0: "scan"}
     )
     result = contents.front_tagger_result
     assert result.title_keywords.abstract == ABSTRACT
