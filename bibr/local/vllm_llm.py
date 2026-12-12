@@ -332,7 +332,7 @@ class VllmLlmServer:
         if shutil.which("uv") is not None:
             logger.warning(
                 "vLLM is not installed in this environment; launching the local LLM through "
-                "an isolated `uv tool run --from vllm==0.32.0` environment instead. The first "
+                "an isolated `uv tool run --from vllm==0.35.0` environment instead. The first "
                 "run downloads several GB and can take minutes before the model loads. "
                 "Install it once with `uv sync --extra vllm` to skip this bootstrap."
             )
@@ -347,7 +347,7 @@ class VllmLlmServer:
             return [
                 *cmd,
                 "--from",
-                "vllm==0.32.0",
+                "vllm==0.35.0",
                 "--with",
                 "openai>=2.54.0,<3",
                 "vllm",

@@ -122,7 +122,7 @@ def test_preprocess_images_hwc_batched_is_bit_identical_for_v3_and_v4():
         ) / std
         assert np.array_equal(v3_out[i], ref)
 
-    # V4 reference
+    # V4 reference (float bicubic across x and y, round and clip once to uint8, then rescale)
     v4_out = mod.preprocess_images(
         pages,
         size=(80, 64),
@@ -131,9 +131,9 @@ def test_preprocess_images_hwc_batched_is_bit_identical_for_v3_and_v4():
         image_std=[0.5, 0.6, 0.7],
         rescale_before_resize=True,
     )
-    upper = np.float32(255.0 * float(factor))
     for i, img in enumerate(pages):
         chw = np.asarray(img, dtype=np.uint8).transpose(2, 0, 1)
-        ref_resized = mod.resize_bicubic_float(chw.astype(np.float32) * factor, 80, 64)
-        ref = (np.clip(ref_resized, np.float32(0.0), upper) - mean) / std
+        ref_resized = mod.resize_bicubic_float(chw.astype(np.float32), 80, 64)
+        ref_u8 = np.clip(np.rint(ref_resized), 0, 255).astype(np.uint8)
+        ref = (ref_u8.astype(np.float32) * factor - mean) / std
         assert np.array_equal(v4_out[i], ref)

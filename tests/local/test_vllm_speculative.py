@@ -4,7 +4,7 @@ Runs on vLLM 0.32: MTP k=3 was quality-neutral where one LLM server ran for the
 whole batch, and cut its LLM stage to 0.80x / 0.74x (RTX 3090 / 5090). Where
 the server restarts every chunk to take turns with PaddleOCR-VL, each MTP
 start took 51 s instead of 37 s and 12 and 16 GB batches ran 5% and 9%
-slower, so ``auto`` leaves it off there. DFlash k=7 is opt-in.
+slower, so ``auto`` leaves it off there. DFlash k=11 is opt-in.
 """
 
 from __future__ import annotations
@@ -139,28 +139,29 @@ class TestExplicit:
         assert managed_llm_floor_gb(W4A16, _settings("mtp")) == 7.25
         assert managed_llm_floor_gb(BF16, _settings("mtp")) == 12.0
 
-    def test_dflash_pins_its_drafter_and_needs_its_floor(self):
-        choice = choose_spec_decode(_settings("dflash"), BF16, swaps_with_ocr=True, budget_gb=None)
+    @pytest.mark.parametrize(("model", "floor"), [(BF16, 14.25), (W4A16, 9.5)])
+    def test_dflash_pins_its_drafter_and_needs_its_floor(self, model, floor):
+        choice = choose_spec_decode(_settings("dflash"), model, swaps_with_ocr=True, budget_gb=None)
         assert choice.config is not None
         args = choice.server_args()
-        assert '"model":"z-lab/Qwen3.5-4B-DFlash"' in args[1]
-        assert '"revision":"9a1996ccf887b79ab3af4fcbf8c1d1f4b5658bcf"' in args[1]
-        assert '"num_speculative_tokens":7' in args[1]
+        assert '"model":"scienceverse/bibr-extract-qwen35-4b-dflash"' in args[1]
+        assert '"revision":"77e7c6aa8c0c247ead80ead797c862a5e2aa2b00"' in args[1]
+        assert '"num_speculative_tokens":11' in args[1]
         assert args[2] == "--no-async-scheduling"
-        assert managed_llm_floor_gb(BF16, _settings("dflash")) == 13.5
+        assert managed_llm_floor_gb(model, _settings("dflash")) == floor
 
-    def test_dflash_on_the_w4a16_build_is_ignored_with_one_warning(self, caplog):
+    def test_dflash_on_an_unlisted_model_is_ignored_with_one_warning(self, caplog):
         with caplog.at_level(logging.WARNING, logger="bibr.local.vllm_speculative"):
             for _ in range(2):
                 choice = choose_spec_decode(
-                    _settings("dflash"), W4A16, swaps_with_ocr=False, budget_gb=20.0
+                    _settings("dflash"), TWO_B, swaps_with_ocr=False, budget_gb=20.0
                 )
                 assert choice.config is None
         assert len(caplog.records) == 1
         assert "LLM_VLLM_SPEC_DECODE=dflash is ignored for" in caplog.records[0].getMessage()
         # Its floor stays the base build's.
-        assert explicit_config(_settings("dflash"), W4A16) is None
-        assert managed_llm_floor_gb(W4A16, _settings("dflash")) == 6.0
+        assert explicit_config(_settings("dflash"), TWO_B) is None
+        assert managed_llm_floor_gb(TWO_B, _settings("dflash")) == 6.25
 
     def test_a_higher_floor_setting_still_wins(self):
         settings = _settings("mtp")
@@ -280,12 +281,12 @@ class TestServerCommand:
             swaps_with_ocr=True,
         )
         spec = cmd.index("--speculative-config")
-        assert "9a1996ccf887b79ab3af4fcbf8c1d1f4b5658bcf" in cmd[spec + 1]
+        assert "77e7c6aa8c0c247ead80ead797c862a5e2aa2b00" in cmd[spec + 1]
         assert cmd[spec + 2] == "--no-async-scheduling"
         assert cmd[-2:] == ["--max-num-seqs", "32"]
-        # The share was sized against DFlash's 13.5 GiB floor.
+        # The share was sized against DFlash's 14.25 GiB floor.
         share = float(cmd[cmd.index("--gpu-memory-utilization") + 1])
-        assert share * CUDA_3090 >= 13.5
+        assert share * CUDA_3090 >= 14.25
 
     def test_a_users_config_is_the_only_one(self):
         extra = '--speculative-config \'{"method":"ngram","num_speculative_tokens":4}\''
