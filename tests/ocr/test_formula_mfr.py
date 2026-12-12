@@ -420,3 +420,89 @@ class TestOcrStageFormulaSpecialistIntegration:
         await OcrStage._run_formula_specialist(ctx, [fs_eq])
         ctx.resources.ensure_formula_mfr.assert_called_once()
         assert id(fs_eq) in ctx.scratch["formula_specialist_missing_files"]
+
+    async def test_uses_recognize_batch_and_falls_back_per_item_on_batch_error(self):
+        import numpy as np
+
+        from bibr.ocr.formula_mfr import Pix2TextMfrRecognizer
+
+        # LUT preprocessing must be bit-identical to float32 formula.
+        arr = np.arange(384 * 384 * 3, dtype=np.uint8).reshape(384, 384, 3)
+        img = Image.fromarray(arr, mode="RGB")
+        got = Pix2TextMfrRecognizer.preprocess(img)
+        ref = np.ascontiguousarray(
+            np.transpose((arr.astype(np.float32) / 255.0 - 0.5) / 0.5, (2, 0, 1))[None, ...]
+        )
+        assert np.array_equal(got, ref)
+
+        # 1. Batch fast-path invoked when >1 formula and recognize_batch exists.
+        batch_calls: list[int] = []
+
+        def _rec_batch(crops):
+            batch_calls.append(len(crops))
+            return [
+                MfrPrediction(f"x = {i + 1}", f"x = {i + 1}", n_tokens=4, hit_eos=True)
+                for i in range(len(crops))
+            ]
+
+        rec_ok = SimpleNamespace(recognize=MagicMock(), recognize_batch=_rec_batch)
+        regs = [
+            {
+                "label": "display_formula",
+                "task_type": "formula",
+                "bbox_2d": [100, 100 + i * 100, 800, 160 + i * 100],
+                "content": f"x = {i + 1}",
+                "_text_layer_formula_plain": f"x = {i + 1}",
+                "_native_text_used": True,
+                "_formula_source": "text_layer",
+                "_text_layer_kind": "formula_plain",
+            }
+            for i in range(2)
+        ]
+        fs = SimpleNamespace(
+            path=Path("batch.pdf"),
+            layout_results=[regs],
+            page_images=[Image.new("RGB", (600, 800), "white")],
+            page_indices=[0],
+            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
+            warnings=[],
+        )
+        await OcrStage._run_formula_specialist(self._ctx(rec_ok), [fs])
+        assert batch_calls == [2]
+        rec_ok.recognize.assert_not_called()
+        assert [r["_formula_source"] for r in regs] == ["mfr", "mfr"]
+
+        # 2. If recognize_batch fails, falls back per formula without losing healthy ones.
+        per_item = iter([MfrPrediction("y = 2", "y = 2", n_tokens=4, hit_eos=True)])
+
+        def _rec_one(_crop):
+            return next(per_item)
+
+        rec_fb = SimpleNamespace(
+            recognize=_rec_one,
+            recognize_batch=lambda _crops: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        regs2 = [
+            {
+                "label": "display_formula",
+                "task_type": "formula",
+                "bbox_2d": [100, 100 + i * 100, 800, 160 + i * 100],
+                "content": "y = 2",
+                "_text_layer_formula_plain": "y = 2",
+                "_native_text_used": True,
+                "_formula_source": "text_layer",
+                "_text_layer_kind": "formula_plain",
+            }
+            for i in range(2)
+        ]
+        fs2 = SimpleNamespace(
+            path=Path("fb.pdf"),
+            layout_results=[regs2],
+            page_images=[Image.new("RGB", (600, 800), "white")],
+            page_indices=[0],
+            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
+            warnings=[],
+        )
+        await OcrStage._run_formula_specialist(self._ctx(rec_fb), [fs2])
+        assert regs2[0]["_formula_source"] == "mfr"
+        assert regs2[1]["_mfr_gate"] == "error"

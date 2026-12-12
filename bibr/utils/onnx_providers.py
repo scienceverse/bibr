@@ -428,6 +428,17 @@ class _ArenaShrinkingSession:
             return self._session.run(output_names, input_feed)
         return self._session.run(output_names, input_feed, self._run_options)
 
+    def run_with_ort_values(self, output_names, input_dict_ort_values, run_options=None):
+        if run_options is not None:
+            return self._session.run_with_ort_values(
+                output_names, input_dict_ort_values, run_options
+            )
+        if getattr(self._local, "defer", 0) > 0:
+            return self._session.run_with_ort_values(output_names, input_dict_ort_values)
+        return self._session.run_with_ort_values(
+            output_names, input_dict_ort_values, self._run_options
+        )
+
     def __getattr__(self, name: str):
         return getattr(self._session, name)
 
@@ -604,6 +615,22 @@ def cpu_session_threads(requested: int = 0) -> int:
     return min(available_cpu_count(), _DEFAULT_CPU_INTRA_THREADS)
 
 
+def single_call_cpu_threads(requested: int = 0) -> int:
+    """Intra-op threads for a CPU session that runs one large forward pass per paper.
+
+    Models like the front-matter tagger run a single ``(1, ~2000)`` sequence per
+    document and cannot data-parallelize across chunks. When ``ML_ONNX_THREADS``
+    is automatic (0), allow up to 6 threads on 12+ logical-CPU hosts (matching
+    P-core count without spilling onto E-cores); explicit ``ML_ONNX_THREADS``
+    always overrides.
+    """
+    if requested > 0:
+        return requested
+    cores = available_cpu_count()
+    target = max(_DEFAULT_CPU_INTRA_THREADS, min(6, cores // 2))
+    return min(cores, target)
+
+
 def cpu_data_parallel_workers(intra_threads: int | None = None, *, cap: int = 6) -> int:
     """Bounded data-parallel worker count for CPU ONNX inference.
 
@@ -698,8 +725,6 @@ def run_cpu_dp_bounded(
     if cap == 1:
         return [fn(item) for item in items]
     return run_bounded_pool(get_cpu_inference_pool(), fn, items, cap)
-
-
 def _read_onnx_ml_settings() -> tuple[int, bool, bool, bool]:
     """Read all 4 ONNX CPU settings from one ``MlOptions`` construction (env-cached)."""
     global _ml_settings_cache_key, _ml_settings_cache_val
@@ -1011,6 +1036,7 @@ def create_session(
     allow_coreml: bool = True,
     allow_openvino: bool = True,
     allow_mlx: bool = True,
+    cpu_intra_threads: int | None = None,
 ):
     """Open an ``InferenceSession`` on ``model_path`` and report its device.
 
@@ -1120,7 +1146,8 @@ def create_session(
     if selected_device(providers) != "cuda":
         onnx_ml_settings = _read_onnx_ml_settings()
         req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
-        apply_cpu_threading(options, requested=req_threads, spinning=spinning)
+        eff_threads = req_threads if req_threads > 0 else (cpu_intra_threads or 0)
+        apply_cpu_threading(options, requested=eff_threads, spinning=spinning)
         cpu_arena_enabled = apply_cpu_memory(
             options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
         )
@@ -1141,7 +1168,8 @@ def create_session(
         if onnx_ml_settings is None:
             onnx_ml_settings = _read_onnx_ml_settings()
         req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
-        apply_cpu_threading(options, requested=req_threads, spinning=spinning)
+        eff_threads = req_threads if req_threads > 0 else (cpu_intra_threads or 0)
+        apply_cpu_threading(options, requested=eff_threads, spinning=spinning)
         cpu_arena_enabled = apply_cpu_memory(
             options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
         )

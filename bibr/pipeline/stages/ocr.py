@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
@@ -1226,6 +1226,7 @@ class OcrStage:
             ctx.scratch.pop("scan_recognizers", None)
             ctx.scratch.pop("formula_specialist_missing_files", None)
             ctx.scratch.pop("table_specialist_missing_files", None)
+            ctx.scratch.pop("text_layer_specialist_time", None)
             if recognizers is not None:
                 for recognizer in recognizers:
                     if recognizer is not None:
@@ -1271,10 +1272,29 @@ class OcrStage:
                     if not region.get("_native_text_used"):
                         region["_text_layer_unread"] = True
 
-        if getattr(getattr(ctx.settings, "ocr", None), "formula_specialist", "off") == "auto":
-            await OcrStage._run_formula_specialist(ctx, pending)
-        if getattr(getattr(ctx.settings, "ocr", None), "table_specialist", "off") == "auto":
-            await OcrStage._run_table_specialist(ctx, pending)
+        run_mfr = getattr(getattr(ctx.settings, "ocr", None), "formula_specialist", "off") == "auto"
+        run_tsr = getattr(getattr(ctx.settings, "ocr", None), "table_specialist", "off") == "auto"
+        if run_mfr or run_tsr:
+            spec_t0 = time.monotonic()
+            # Pre-load lazy PIL page images on the event loop thread before
+            # specialists crop/dispatch them across worker threads.
+            if run_mfr and run_tsr:
+                for fs in pending:
+                    for page_img in getattr(fs, "page_images", None) or []:
+                        if page_img is not None and hasattr(page_img, "load"):
+                            page_img.load()
+                await asyncio.gather(
+                    OcrStage._run_formula_specialist(ctx, pending),
+                    OcrStage._run_table_specialist(ctx, pending),
+                )
+            elif run_mfr:
+                await OcrStage._run_formula_specialist(ctx, pending)
+            else:
+                await OcrStage._run_table_specialist(ctx, pending)
+            spec_dt = time.monotonic() - spec_t0
+            if pending and spec_dt > 0.0:
+                per_file = spec_dt / len(pending)
+                ctx.scratch["text_layer_specialist_time"] = {id(fs): per_file for fs in pending}
 
     @staticmethod
     async def _run_formula_specialist(ctx, pending: list) -> None:
@@ -1356,24 +1376,55 @@ class OcrStage:
             rejected = 0
             touched_files: set[int] = set()
             rescued_pages: set[tuple[int, int]] = set()
-            for fs, _pos, page_num, region, page_img, fnum_boxes, was_unread in candidates:
+            prepared: list[tuple[tuple, Any]] = []
+            for cand in candidates:
+                fs, _pos, page_num, region, page_img, fnum_boxes, _was_unread = cand
                 try:
                     if hasattr(page_img, "load"):
                         page_img.load()
                     crop = crop_excluding_formula_numbers(
                         page_img, region["bbox_2d"], fnum_boxes, pad_px=4
                     )
-                    pred = recognizer.recognize(crop)
+                    prepared.append((cand, crop))
                 except Exception:  # noqa: BLE001 — single formula failure keeps text-layer fallback
                     logger.debug(
-                        "Display formula specialist failed on %s page %d",
+                        "Display formula specialist crop failed on %s page %d",
                         getattr(getattr(fs, "path", None), "name", "pdf"),
                         page_num,
                         exc_info=True,
                     )
                     region["_mfr_gate"] = "error"
                     rejected += 1
-                    continue
+
+            preds: list[Any] | None = None
+            recognize_batch = getattr(recognizer, "recognize_batch", None)
+            if len(prepared) > 1 and callable(recognize_batch):
+                try:
+                    preds = list(recognize_batch([crop for _, crop in prepared]))
+                except Exception:  # noqa: BLE001 — fall back per-formula so one error never drops all
+                    logger.debug(
+                        "Batched formula specialist failed; retrying per formula",
+                        exc_info=True,
+                    )
+                    preds = None
+
+            for idx, (cand, crop) in enumerate(prepared):
+                fs, _pos, page_num, region, _page_img, _fnum_boxes, was_unread = cand
+                if preds is not None:
+                    pred = preds[idx]
+                else:
+                    try:
+                        pred = recognizer.recognize(crop)
+                    except Exception:  # noqa: BLE001 — single formula failure keeps text-layer fallback
+                        logger.debug(
+                            "Display formula specialist failed on %s page %d",
+                            getattr(getattr(fs, "path", None), "name", "pdf"),
+                            page_num,
+                            exc_info=True,
+                        )
+                        region["_mfr_gate"] = "error"
+                        rejected += 1
+                        continue
 
                 plain_text = region.get("_text_layer_formula_plain") or (
                     region.get("content") if region.get("_formula_source") == "text_layer" else None
@@ -1540,7 +1591,9 @@ class OcrStage:
             accepted = 0
             rejected = 0
             touched_files: set[int] = set()
-            for fs, page_num, region, page_img, tsr_meta in candidates:
+            prepared: list[tuple[tuple, Any, list[tuple[str, float, float, float, float]]]] = []
+            for cand in candidates:
+                fs, page_num, region, page_img, tsr_meta = cand
                 try:
                     if hasattr(page_img, "load"):
                         page_img.load()
@@ -1549,10 +1602,10 @@ class OcrStage:
                         page_img, tsr_meta["crop_bbox"], turn, pad_px=4
                     )
                     words_rel = normalize_words_to_crop(tsr_meta["words_turned"], exact_norm, turn)
-                    pred = recognizer.recognize(crop, words_rel)
+                    prepared.append((cand, crop, words_rel))
                 except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
                     logger.debug(
-                        "Table structure specialist failed on %s page %d",
+                        "Table structure specialist crop failed on %s page %d",
                         getattr(getattr(fs, "path", None), "name", "pdf"),
                         page_num,
                         exc_info=True,
@@ -1560,7 +1613,39 @@ class OcrStage:
                     region["_tsr_gate"] = "error"
                     region.pop("_text_layer_table_tsr_meta", None)
                     rejected += 1
-                    continue
+
+            preds: list[Any] | None = None
+            recognize_batch = getattr(recognizer, "recognize_batch", None)
+            if len(prepared) > 1 and callable(recognize_batch):
+                try:
+                    preds = list(
+                        recognize_batch([(crop, words_rel) for _, crop, words_rel in prepared])
+                    )
+                except Exception:  # noqa: BLE001 — fall back per-table so one error never drops all
+                    logger.debug(
+                        "Batched table specialist failed; retrying per table",
+                        exc_info=True,
+                    )
+                    preds = None
+
+            for idx, (cand, crop, words_rel) in enumerate(prepared):
+                fs, page_num, region, _page_img, tsr_meta = cand
+                if preds is not None:
+                    pred = preds[idx]
+                else:
+                    try:
+                        pred = recognizer.recognize(crop, words_rel)
+                    except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
+                        logger.debug(
+                            "Table structure specialist failed on %s page %d",
+                            getattr(getattr(fs, "path", None), "name", "pdf"),
+                            page_num,
+                            exc_info=True,
+                        )
+                        region["_tsr_gate"] = "error"
+                        region.pop("_text_layer_table_tsr_meta", None)
+                        rejected += 1
+                        continue
 
                 tl_rebuilt = RebuiltTable(
                     str(region.get("content") or ""),
@@ -1870,9 +1955,10 @@ class OcrStage:
                     ctx.settings,
                 )
             )
-            # Record OCR wall-time so remote/cloud-vision OCR shows up in
-            # exported timings alongside the local path.
-            fs.stage_times["ocr"] = time.monotonic() - fs_t0
+            # Record OCR wall-time (including any text-layer specialist pass) so
+            # exported timings reflect real OCR work alongside remote/local OCR.
+            spec_times = ctx.scratch.get("text_layer_specialist_time") or {}
+            fs.stage_times["ocr"] = spec_times.get(id(fs), 0.0) + (time.monotonic() - fs_t0)
         except Exception as e:  # noqa: BLE001
             fs.set_error(
                 f"OCR failed: {describe_error(e)}", code="ocr_failed", stage=self.name, exc=e

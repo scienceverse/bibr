@@ -107,7 +107,7 @@ class OnnxFrontTagger:
 
     def __init__(self, bundle_dir: str | Path, device: str | None = None) -> None:
         from bibr.exceptions import ConfigurationError
-        from bibr.utils.onnx_providers import create_session
+        from bibr.utils.onnx_providers import create_session, single_call_cpu_threads
         from bibr.utils.onnx_tokenizer import load_tokenizer
 
         self.bundle_dir = Path(bundle_dir)
@@ -138,6 +138,7 @@ class OnnxFrontTagger:
             self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL),
             device=device,
             model_name="front-matter tagger (ONNX)",
+            cpu_intra_threads=single_call_cpu_threads(),
         )
         self.version = str(self.manifest.get("model_version") or self.bundle_dir)
 

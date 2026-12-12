@@ -496,3 +496,73 @@ class TestTsrModelResolutionConfigAndOcrStage:
         )
         await OcrStage._run_table_specialist(ctx_off, [fs_off])
         assert id(fs_off) in ctx_off.scratch["table_specialist_missing_files"]
+
+    async def test_preprocess_lut_bit_exact_and_uses_recognize_batch(self):
+        from bibr.ocr.table_tsr import _IMAGENET_MEAN, _IMAGENET_STD, TatrTableRecognizer
+
+        arr = np.arange(400 * 800 * 3, dtype=np.uint8).reshape(400, 800, 3)
+        img = Image.fromarray(arr, mode="RGB")
+        got = TatrTableRecognizer.preprocess(img)
+        ref = np.ascontiguousarray(
+            np.transpose(
+                (arr.astype(np.float32) / 255.0 - _IMAGENET_MEAN) / _IMAGENET_STD,
+                (2, 0, 1),
+            )[None, ...]
+        )
+        assert np.array_equal(got, ref)
+
+        upgraded = RebuiltTable(
+            "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
+            [["A", "B"], ["1", "2"]],
+            1,
+        )
+        pred = TatrPrediction(
+            upgraded, n_rows=2, n_cols=2, header_rows=1, n_raw_preds=6, char_coverage=1.0
+        )
+        batch_calls: list[int] = []
+
+        def _rec_batch(items):
+            batch_calls.append(len(items))
+            return [pred for _ in items]
+
+        rec = SimpleNamespace(recognize=MagicMock(), recognize_batch=_rec_batch)
+        rm = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=rec))
+        ctx = SimpleNamespace(settings=GlobalSettings(), resources=rm, scratch={})
+        regs = [
+            {
+                "label": "table",
+                "task_type": "table",
+                "bbox_2d": [100, 100 + i * 350, 900, 400 + i * 350],
+                "content": upgraded.html,
+                "_native_text_used": True,
+                "_text_layer_table": True,
+                "_text_layer_kind": "table_rebuilt",
+                "_text_layer_table_rows": upgraded.grid,
+                "_text_layer_table_header_rows": 1,
+                "_text_layer_table_tsr_meta": {
+                    "words_turned": [
+                        ("A", 150.0, 120.0 + i * 350, 200.0, 150.0 + i * 350),
+                        ("B", 550.0, 120.0 + i * 350, 600.0, 150.0 + i * 350),
+                        ("1", 150.0, 220.0 + i * 350, 200.0, 250.0 + i * 350),
+                        ("2", 550.0, 220.0 + i * 350, 600.0, 250.0 + i * 350),
+                    ],
+                    "crop_bbox": [100.0, 100.0 + i * 350, 900.0, 400.0 + i * 350],
+                    "turn": 0,
+                    "n_h_rules": 2,
+                    "tl_has_spans": False,
+                },
+            }
+            for i in range(2)
+        ]
+        fs = SimpleNamespace(
+            path=Path("two_tables.pdf"),
+            layout_results=[regs],
+            page_images=[Image.new("RGB", (600, 800), "white")],
+            page_indices=[0],
+            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
+            warnings=[],
+        )
+        await OcrStage._run_table_specialist(ctx, [fs])
+        assert batch_calls == [2]
+        rec.recognize.assert_not_called()
+        assert [r["_text_layer_kind"] for r in regs] == ["table_tsr", "table_tsr"]

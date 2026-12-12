@@ -853,3 +853,58 @@ def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
     assert sess == "recovered"
     assert not cached.exists()
     assert opts.graph_optimization_level == _FakeLevel.ORT_ENABLE_ALL
+
+
+def test_single_call_cpu_threads_and_run_cpu_dp_bounded(monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 20)
+    assert onnx_providers.single_call_cpu_threads(0) == 6
+    assert onnx_providers.single_call_cpu_threads(3) == 3
+
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 8)
+    assert onnx_providers.single_call_cpu_threads(0) == 4
+
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 2)
+    assert onnx_providers.single_call_cpu_threads(0) == 2
+
+    # Rolling-window helper preserves input order and caps concurrent tasks.
+    assert onnx_providers.run_cpu_dp_bounded([], lambda x: x * 2, workers=4) == []
+    assert onnx_providers.run_cpu_dp_bounded([7], lambda x: x * 2, workers=4) == [14]
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def _work(val: int) -> int:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.01 * (5 - (val % 5)))
+        with lock:
+            active -= 1
+        return val * 10
+
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 16)
+    out = onnx_providers.run_cpu_dp_bounded(list(range(8)), _work, workers=3)
+    assert out == [i * 10 for i in range(8)]
+    assert 1 <= peak <= 3
+
+
+def test_arena_shrinking_session_run_with_ort_values_respects_defer():
+    seen: list[object] = []
+
+    class _FakeSess:
+        def run_with_ort_values(self, output_names, input_dict, run_options=None):
+            seen.append(run_options)
+            return ["ok"]
+
+    shrink_opt = object()
+    wrapped = onnx_providers._ArenaShrinkingSession(_FakeSess(), shrink_opt)
+    assert wrapped.run_with_ort_values(["y"], {"x": 1}) == ["ok"]
+    with onnx_providers.defer_arena_shrink(wrapped):
+        assert wrapped.run_with_ort_values(["y"], {"x": 1}) == ["ok"]
+    assert wrapped.run_with_ort_values(["y"], {"x": 1}) == ["ok"]
+    assert seen == [shrink_opt, None, shrink_opt]

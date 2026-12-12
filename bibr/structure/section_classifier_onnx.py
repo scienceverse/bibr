@@ -60,6 +60,7 @@ class OnnxSectionClassifierModel:
             self._model_path,
             device=device,
             model_name="section classifier (ONNX)",
+            disable_cpu_arena=True,
         )
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._cpu_session = None
@@ -154,8 +155,9 @@ class OnnxSectionClassifierModel:
         n = len(contexts)
         on_gpu = getattr(self, "device", None) == "cuda"
         # Smaller length-sorted micro-batches on CPU avoid padding short 2-token
-        # headings ("References") to the longest 256-token heading+body snippet.
-        batch_step = _MAX_INFERENCE_BATCH if on_gpu else min(_MAX_INFERENCE_BATCH, 8)
+        # headings ("References") to the longest 256-token heading+body snippet
+        # and give parallel workers balanced chunks even on 10-14 heading papers.
+        batch_step = _MAX_INFERENCE_BATCH if on_gpu else min(_MAX_INFERENCE_BATCH, 4)
         if n <= batch_step:
             order: list[int] | None = None
             ordered = contexts

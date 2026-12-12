@@ -48,7 +48,13 @@ _DEFAULT_BOS_ID = 1
 _DEFAULT_EOS_ID = 2
 _DEFAULT_HEADS = 8
 _DEFAULT_HEAD_DIM = 32
+_DEFAULT_ENC_DIM = 384
 _DEFAULT_MAX_TOKENS = 512
+_CPU_BATCH_SIZE = 4
+_CUDA_BATCH_SIZE = 8
+
+# Bit-identical 256-entry float32 LUT for ``(x / 255.0 - 0.5) / 0.5``.
+_MFR_NORM_LUT = ((np.arange(256, dtype=np.float32) / 255.0 - 0.5) / 0.5).astype(np.float32)
 
 # Repetition-loop detector during autoregressive decoding: abort early if the
 # last k tokens repeat consecutively enough times to signal a decode loop
@@ -346,12 +352,24 @@ class Pix2TextMfrRecognizer:
         self._tok: Any = None
         self._dec_in_names: list[str] = []
         self._dec_out_names: list[str] = []
+        self._step0_out_names: list[str] = []
+        self._step0_past_names: list[str] = []
+        self._stepn_out_names: list[str] = []
+        self._stepn_past_names: list[str] = []
+        self._enc_past_names: list[str] = []
         self._has_branch = False
         self._n_layers = 0
         self._n_heads = _DEFAULT_HEADS
         self._head_dim = _DEFAULT_HEAD_DIM
+        self._enc_dim = _DEFAULT_ENC_DIM
         self._bos_id = _DEFAULT_BOS_ID
         self._eos_id = _DEFAULT_EOS_ID
+        self._ort: Any = None
+        self._ov_false: Any = None
+        self._ov_true: Any = None
+        self._ov_bos1: Any = None
+        self._ov_empty_kv1: Any = None
+        self._ov_dummy_enc1: Any = None
         self._device = "cpu"
         self._loaded = False
         self._load(device)
@@ -373,27 +391,27 @@ class Pix2TextMfrRecognizer:
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        from bibr.utils.onnx_providers import (
-            apply_cpu_memory,
-            apply_cpu_threading,
-            get_ort_providers,
-            open_ort_session,
-            selected_device,
-        )
+        from bibr.utils.onnx_providers import create_session
 
-        enable_cuda = device != "cpu"
-        providers = get_ort_providers(enable_cuda=enable_cuda, model_name="formula_mfr")
-        sel_dev = selected_device(providers)
-        opts = ort.SessionOptions()
-        if sel_dev == "cpu":
-            apply_cpu_threading(opts)
-            apply_cpu_memory(opts)
-        enc_session = open_ort_session(ort, enc_path, opts, providers)
-        dec_opts = ort.SessionOptions()
-        if sel_dev == "cpu":
-            apply_cpu_threading(dec_opts)
-            apply_cpu_memory(dec_opts)
-        dec_session = open_ort_session(ort, dec_path, dec_opts, providers)
+        enc_session, enc_dev = create_session(
+            enc_path,
+            device=device,
+            model_name="formula_mfr_encoder",
+            disable_cpu_arena=False,
+            allow_coreml=False,
+            allow_openvino=False,
+            allow_mlx=False,
+        )
+        dec_session, dec_dev = create_session(
+            dec_path,
+            device=device,
+            model_name="formula_mfr_decoder",
+            disable_cpu_arena=False,
+            allow_coreml=False,
+            allow_openvino=False,
+            allow_mlx=False,
+        )
+        sel_dev = "cuda" if enc_dev == "cuda" and dec_dev == "cuda" else "cpu"
         tokenizer = Tokenizer.from_file(str(tok_path))
 
         dec_inputs = dec_session.get_inputs()
@@ -402,23 +420,48 @@ class Pix2TextMfrRecognizer:
         n_layers = sum(1 for name in dec_in_names if name.endswith(".decoder.key"))
         n_heads = _DEFAULT_HEADS
         head_dim = _DEFAULT_HEAD_DIM
+        enc_dim = _DEFAULT_ENC_DIM
         for inp in dec_inputs:
             if inp.name == "past_key_values.0.decoder.key" and len(inp.shape) == 4:
                 if isinstance(inp.shape[1], int) and inp.shape[1] > 0:
                     n_heads = inp.shape[1]
                 if isinstance(inp.shape[3], int) and inp.shape[3] > 0:
                     head_dim = inp.shape[3]
-                break
+            elif inp.name == "encoder_hidden_states" and len(inp.shape) == 3:
+                if isinstance(inp.shape[2], int) and inp.shape[2] > 0:
+                    enc_dim = inp.shape[2]
+
+        step0_out_names = dec_out_names
+        step0_past_names = [n.replace("present.", "past_key_values.") for n in step0_out_names[1:]]
+        stepn_out_names = [dec_out_names[0]] + [n for n in dec_out_names[1:] if ".decoder." in n]
+        stepn_past_names = [n.replace("present.", "past_key_values.") for n in stepn_out_names[1:]]
+        enc_past_names = [n for n in step0_past_names if ".encoder." in n]
 
         self._enc = enc_session
         self._dec = dec_session
         self._tok = tokenizer
+        self._ort = ort
         self._dec_in_names = dec_in_names
         self._dec_out_names = dec_out_names
+        self._step0_out_names = step0_out_names
+        self._step0_past_names = step0_past_names
+        self._stepn_out_names = stepn_out_names
+        self._stepn_past_names = stepn_past_names
+        self._enc_past_names = enc_past_names
         self._has_branch = "use_cache_branch" in dec_in_names
         self._n_layers = n_layers
         self._n_heads = n_heads
         self._head_dim = head_dim
+        self._enc_dim = enc_dim
+        self._ov_false = ort.OrtValue.ortvalue_from_numpy(np.array([False], dtype=bool))
+        self._ov_true = ort.OrtValue.ortvalue_from_numpy(np.array([True], dtype=bool))
+        self._ov_bos1 = ort.OrtValue.ortvalue_from_numpy(np.array([[self._bos_id]], dtype=np.int64))
+        self._ov_empty_kv1 = ort.OrtValue.ortvalue_from_numpy(
+            np.zeros((1, n_heads, 0, head_dim), dtype=np.float32)
+        )
+        self._ov_dummy_enc1 = ort.OrtValue.ortvalue_from_numpy(
+            np.zeros((1, 1, enc_dim), dtype=np.float32)
+        )
         self._device = sel_dev
         self._loaded = True
         logger.info(
@@ -436,6 +479,11 @@ class Pix2TextMfrRecognizer:
         self._enc = None
         self._dec = None
         self._tok = None
+        self._ov_false = None
+        self._ov_true = None
+        self._ov_bos1 = None
+        self._ov_empty_kv1 = None
+        self._ov_dummy_enc1 = None
         self._loaded = False
         gc.collect()
         logger.info("Pix2TextMfrRecognizer unloaded (device=%s)", self._device)
@@ -445,10 +493,187 @@ class Pix2TextMfrRecognizer:
         """Resize *crop* to 384x384 RGB and normalize to ``[-1, 1]`` NCHW float32."""
         from PIL import Image as PilImage
 
-        resample = getattr(PilImage, "Resampling", PilImage).BICUBIC
-        im = crop.convert("RGB").resize((_IMAGE_SIZE, _IMAGE_SIZE), resample)
-        arr = (np.asarray(im, dtype=np.float32) / 255.0 - 0.5) / 0.5
-        return np.ascontiguousarray(np.transpose(arr, (2, 0, 1))[None, ...])
+        im = crop if crop.mode == "RGB" else crop.convert("RGB")
+        if im.size != (_IMAGE_SIZE, _IMAGE_SIZE):
+            resample = getattr(PilImage, "Resampling", PilImage).BICUBIC
+            im = im.resize((_IMAGE_SIZE, _IMAGE_SIZE), resample)
+        u8 = np.asarray(im)
+        out = np.empty((1, 3, _IMAGE_SIZE, _IMAGE_SIZE), dtype=np.float32)
+        out[0, 0] = _MFR_NORM_LUT[u8[:, :, 0]]
+        out[0, 1] = _MFR_NORM_LUT[u8[:, :, 1]]
+        out[0, 2] = _MFR_NORM_LUT[u8[:, :, 2]]
+        return out
+
+    def _decode_chunk(
+        self,
+        crops: Sequence[Image.Image],
+        cap: int,
+        *,
+        defer_enc_shrink: bool = False,
+    ) -> list[MfrPrediction]:
+        """Run batched encoder + zero-copy ``OrtValue`` active-sequence decoder on *crops*."""
+        from contextlib import nullcontext
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
+        ort = self._ort
+        bs = len(crops)
+        if bs == 1:
+            pixel_values = self.preprocess(crops[0])
+        else:
+            pixel_values = np.concatenate([self.preprocess(c) for c in crops], axis=0)
+
+        enc_ctx = defer_arena_shrink(self._enc) if defer_enc_shrink else nullcontext()
+        with enc_ctx:
+            enc_ov = self._enc.run_with_ort_values(
+                None, {"pixel_values": ort.OrtValue.ortvalue_from_numpy(pixel_values)}
+            )[0]
+
+        if bs == 1:
+            empty_kv = self._ov_empty_kv1
+            bos_ov = self._ov_bos1
+        else:
+            empty_kv = ort.OrtValue.ortvalue_from_numpy(
+                np.zeros((bs, self._n_heads, 0, self._head_dim), dtype=np.float32)
+            )
+            bos_ov = ort.OrtValue.ortvalue_from_numpy(
+                np.full((bs, 1), self._bos_id, dtype=np.int64)
+            )
+
+        feed: dict[str, Any] = {
+            "input_ids": bos_ov,
+            "encoder_hidden_states": enc_ov,
+        }
+        if self._has_branch:
+            feed["use_cache_branch"] = self._ov_false
+        for layer in range(self._n_layers):
+            feed[f"past_key_values.{layer}.decoder.key"] = empty_kv
+            feed[f"past_key_values.{layer}.decoder.value"] = empty_kv
+            feed[f"past_key_values.{layer}.encoder.key"] = empty_kv
+            feed[f"past_key_values.{layer}.encoder.value"] = empty_kv
+
+        seqs: list[list[int]] = [[] for _ in range(bs)]
+        hit_eos = [False] * bs
+        aborted_repeat = [False] * bs
+
+        # Keep the decoder arena alive across all autoregressive steps (up to 512
+        # micro-runs per formula); shrink once on the initial prefill of the final
+        # chunk so peak cross-attention buffers are returned cleanly.
+        dec_prefill_ctx = defer_arena_shrink(self._dec) if defer_enc_shrink else nullcontext()
+        with dec_prefill_ctx:
+            outs = self._dec.run_with_ort_values(self._step0_out_names, feed)
+        logits0 = outs[0].numpy()
+        nxts0 = logits0[:, -1].argmax(axis=-1)
+        active: list[int] = []
+        for i in range(bs):
+            tok_id = int(nxts0[i])
+            if tok_id == self._eos_id:
+                hit_eos[i] = True
+            else:
+                seqs[i].append(tok_id)
+                active.append(i)
+
+        if active and cap > 1:
+            past_all = dict(zip(self._step0_past_names, outs[1:], strict=True))
+            if len(active) < bs:
+                idx_arr = np.array(active, dtype=np.int64)
+                past_all = {
+                    pn: ort.OrtValue.ortvalue_from_numpy(np.ascontiguousarray(v.numpy()[idx_arr]))
+                    for pn, v in past_all.items()
+                }
+                if not self._has_branch:
+                    enc_ov = ort.OrtValue.ortvalue_from_numpy(
+                        np.ascontiguousarray(enc_ov.numpy()[idx_arr])
+                    )
+
+            step_out_names = self._stepn_out_names if self._has_branch else self._step0_out_names
+            step_past_names = self._stepn_past_names if self._has_branch else self._step0_past_names
+
+            cur_b = len(active)
+            step_feed: dict[str, Any] = dict(past_all)
+            if self._has_branch:
+                step_feed["use_cache_branch"] = self._ov_true
+                step_feed["encoder_hidden_states"] = (
+                    self._ov_dummy_enc1
+                    if cur_b == 1
+                    else ort.OrtValue.ortvalue_from_numpy(
+                        np.zeros((cur_b, 1, self._enc_dim), dtype=np.float32)
+                    )
+                )
+            else:
+                step_feed["encoder_hidden_states"] = enc_ov
+
+            inp_arr = np.empty((cur_b, 1), dtype=np.int64)
+            inp_ov = ort.OrtValue.ortvalue_from_numpy(inp_arr)
+            step_feed["input_ids"] = inp_ov
+
+            with defer_arena_shrink(self._dec):
+                for _step in range(1, cap):
+                    for pos, orig_i in enumerate(active):
+                        inp_arr[pos, 0] = seqs[orig_i][-1]
+                    outs = self._dec.run_with_ort_values(step_out_names, step_feed)
+                    nxts = outs[0].numpy()[:, -1].argmax(axis=-1)
+                    still_pos: list[int] = []
+                    new_active: list[int] = []
+                    for pos, orig_i in enumerate(active):
+                        tok_id = int(nxts[pos])
+                        if tok_id == self._eos_id:
+                            hit_eos[orig_i] = True
+                            continue
+                        seqs[orig_i].append(tok_id)
+                        if _has_trailing_token_repeat(seqs[orig_i]):
+                            aborted_repeat[orig_i] = True
+                            continue
+                        still_pos.append(pos)
+                        new_active.append(orig_i)
+
+                    if not new_active:
+                        break
+                    if len(new_active) == len(active):
+                        for pn, val in zip(step_past_names, outs[1:], strict=True):
+                            step_feed[pn] = val
+                    else:
+                        idx_arr = np.array(still_pos, dtype=np.int64)
+                        for pn, val in zip(step_past_names, outs[1:], strict=True):
+                            step_feed[pn] = ort.OrtValue.ortvalue_from_numpy(
+                                np.ascontiguousarray(val.numpy()[idx_arr])
+                            )
+                        if self._has_branch:
+                            for en in self._enc_past_names:
+                                step_feed[en] = ort.OrtValue.ortvalue_from_numpy(
+                                    np.ascontiguousarray(step_feed[en].numpy()[idx_arr])
+                                )
+                            step_feed["encoder_hidden_states"] = (
+                                self._ov_dummy_enc1
+                                if len(new_active) == 1
+                                else ort.OrtValue.ortvalue_from_numpy(
+                                    np.zeros((len(new_active), 1, self._enc_dim), dtype=np.float32)
+                                )
+                            )
+                        else:
+                            step_feed["encoder_hidden_states"] = ort.OrtValue.ortvalue_from_numpy(
+                                np.ascontiguousarray(
+                                    step_feed["encoder_hidden_states"].numpy()[idx_arr]
+                                )
+                            )
+                        active = new_active
+                        inp_arr = np.empty((len(active), 1), dtype=np.int64)
+                        inp_ov = ort.OrtValue.ortvalue_from_numpy(inp_arr)
+                        step_feed["input_ids"] = inp_ov
+
+        preds: list[MfrPrediction] = []
+        for i in range(bs):
+            raw_latex = self._tok.decode(seqs[i], skip_special_tokens=True).strip()
+            preds.append(
+                MfrPrediction(
+                    latex=normalize_mfr_spacing(raw_latex),
+                    raw_latex=raw_latex,
+                    n_tokens=len(seqs[i]),
+                    hit_eos=hit_eos[i],
+                    aborted_repeat=aborted_repeat[i],
+                )
+            )
+        return preds
 
     def recognize(self, crop: Image.Image, *, max_tokens: int | None = None) -> MfrPrediction:
         """Recognize a single cropped display formula image into LaTeX."""
@@ -456,51 +681,68 @@ class Pix2TextMfrRecognizer:
             raise RuntimeError("Pix2TextMfrRecognizer is not loaded")
 
         cap = max(1, int(max_tokens)) if max_tokens is not None else self._max_tokens
-        pixel_values = self.preprocess(crop)
-        enc_hidden = self._enc.run(None, {"pixel_values": pixel_values})[0]
+        return self._decode_chunk([crop], cap, defer_enc_shrink=False)[0]
 
-        empty_kv = np.zeros((1, self._n_heads, 0, self._head_dim), dtype=np.float32)
-        past: dict[str, np.ndarray] = {}
-        for layer in range(self._n_layers):
-            past[f"past_key_values.{layer}.decoder.key"] = empty_kv
-            past[f"past_key_values.{layer}.decoder.value"] = empty_kv
-            past[f"past_key_values.{layer}.encoder.key"] = empty_kv
-            past[f"past_key_values.{layer}.encoder.value"] = empty_kv
+    def recognize_batch(
+        self,
+        crops: Sequence[Image.Image],
+        *,
+        max_tokens: int | None = None,
+    ) -> list[MfrPrediction]:
+        """Recognize multiple display formula crops using batched + CPU data-parallel decoding.
 
-        cur_token = self._bos_id
-        out_ids: list[int] = []
-        hit_eos = False
-        aborted_repeat = False
-        for step in range(cap):
-            feed: dict[str, Any] = {
-                "input_ids": np.array([[cur_token]], dtype=np.int64),
-                "encoder_hidden_states": enc_hidden,
-                **past,
-            }
-            if self._has_branch:
-                feed["use_cache_branch"] = np.array([step > 0], dtype=bool)
-            outs = self._dec.run(None, feed)
-            logits = outs[0]
-            for idx, out_name in enumerate(self._dec_out_names[1:], start=1):
-                past_name = out_name.replace("present.", "past_key_values.")
-                if step == 0 or ".decoder." in out_name:
-                    past[past_name] = outs[idx]
-            nxt = int(logits[0, -1].argmax())
-            if nxt == self._eos_id:
-                hit_eos = True
-                break
-            out_ids.append(nxt)
-            cur_token = nxt
-            if _has_trailing_token_repeat(out_ids):
-                aborted_repeat = True
-                break
+        Sorts crops descending by area so large multi-line equations start first
+        and batch with similar-sized formulas, then restores original order.
+        Produces bit-identical predictions to calling :meth:`recognize` per crop.
+        """
+        if not self._loaded or self._enc is None or self._dec is None or self._tok is None:
+            raise RuntimeError("Pix2TextMfrRecognizer is not loaded")
+        n = len(crops)
+        if n == 0:
+            return []
+        cap = max(1, int(max_tokens)) if max_tokens is not None else self._max_tokens
+        if n == 1:
+            return self._decode_chunk([crops[0]], cap, defer_enc_shrink=False)
 
-        raw_latex = self._tok.decode(out_ids, skip_special_tokens=True).strip()
-        normalized = normalize_mfr_spacing(raw_latex)
-        return MfrPrediction(
-            latex=normalized,
-            raw_latex=raw_latex,
-            n_tokens=len(out_ids),
-            hit_eos=hit_eos,
-            aborted_repeat=aborted_repeat,
-        )
+        for crop in crops:
+            if hasattr(crop, "load"):
+                crop.load()
+
+        order = sorted(range(n), key=lambda i: -(crops[i].size[0] * crops[i].size[1]))
+        sorted_crops = [crops[i] for i in order]
+        bs = _CUDA_BATCH_SIZE if self._device == "cuda" else _CPU_BATCH_SIZE
+        chunks = [sorted_crops[start : start + bs] for start in range(0, n, bs)]
+
+        flat: list[MfrPrediction] = []
+        if self._device != "cuda" and len(chunks) > 1:
+            from bibr.utils.onnx_providers import (
+                cpu_data_parallel_workers,
+                run_cpu_dp_bounded,
+            )
+
+            workers = min(len(chunks) - 1, cpu_data_parallel_workers(cap=4))
+            if workers > 1:
+                # Crops are sorted descending by area, so chunks[:-1] are the
+                # heaviest formulas (run with rolling-window parallelism and
+                # deferred arena shrink) and chunks[-1] is the smallest chunk
+                # (run last to shrink the arena cleanly).
+                for part in run_cpu_dp_bounded(
+                    chunks[:-1],
+                    lambda ch: self._decode_chunk(ch, cap, defer_enc_shrink=True),
+                    workers=workers,
+                ):
+                    flat.extend(part)
+                flat.extend(self._decode_chunk(chunks[-1], cap, defer_enc_shrink=False))
+            else:
+                for idx, ch in enumerate(chunks):
+                    flat.extend(
+                        self._decode_chunk(ch, cap, defer_enc_shrink=(idx < len(chunks) - 1))
+                    )
+        else:
+            for idx, ch in enumerate(chunks):
+                flat.extend(self._decode_chunk(ch, cap, defer_enc_shrink=(idx < len(chunks) - 1)))
+
+        restored: list[MfrPrediction | None] = [None] * n
+        for pos, orig_idx in enumerate(order):
+            restored[orig_idx] = flat[pos]
+        return [p for p in restored if p is not None]
