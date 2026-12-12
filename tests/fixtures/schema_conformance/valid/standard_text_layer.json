@@ -1,8 +1,8 @@
 {
-  "paper_id": "lite-example",
+  "paper_id": "standard-example",
   "schema_version": "12.6",
   "source": {
-    "file_name": "lite-example.pdf",
+    "file_name": "standard-example.pdf",
     "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
     "input_format": "pdf"
   },
@@ -65,18 +65,13 @@
       "profile": null
     },
     "llm": null,
-    "warnings": [
-      {
-        "code": "LLM_SKIPPED",
-        "message": "Lite mode made no LLM calls. Not produced: structured funders, author roles and affiliation parts."
-      }
-    ],
+    "warnings": [],
     "settings": {
       "ref_seg": "geom",
       "ref_parse": "ner",
       "crossref_enrich": false,
       "consolidate": "off",
-      "mode": "lite"
+      "mode": "standard"
     },
     "regions": [
       {

@@ -27,8 +27,8 @@ examples:
   bibr chew paper.pdf --dry-run                # show the plan, process nothing
   cat paper.pdf | bibr chew -                  # read from stdin
 
-  bibr chew paper.pdf --lite                   # local models only: no LLM, no API key
-  bibr chew paper.pdf --full                   # also use the configured LLM
+  bibr chew paper.pdf --xl                     # XL mode: add OCR and the configured LLM
+  bibr chew paper.pdf --standard               # standard mode: local models only (default)
   bibr chew paper.pdf --refs off               # skip the reference list
   bibr chew paper.pdf --refs llm               # parse references with the LLM
   bibr chew paper.pdf --crossref               # look references up in Crossref
@@ -216,32 +216,45 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
     """
     mode = parser.add_argument_group(
         "run mode",
-        "Default: full when an LLM is configured ('bibr setup'), otherwise lite.",
+        "Default: standard (local models only, no LLM). Pass --xl or run 'bibr setup' for OCR + LLM.",
     )
     run_mode = mode.add_mutually_exclusive_group()
     run_mode.add_argument(
-        "--lite",
+        "--standard",
         action="store_true",
         help=(
-            "No LLM call and no API key: local models read the title, authors, abstract "
-            "and references. What a run with no LLM configured does anyway. "
-            "Overrides PIPELINE_MODE."
+            "Standard mode (default): local models read the title, authors, abstract and "
+            "references with no LLM call and no API key. Overrides PIPELINE_MODE."
         ),
     )
     run_mode.add_argument(
-        "--fast",
-        dest="lite",
+        "--lite",
+        dest="standard",
         action="store_true",
         default=argparse.SUPPRESS,
         help=argparse.SUPPRESS,
     )
     run_mode.add_argument(
-        "--full",
+        "--fast",
+        dest="standard",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
+    )
+    run_mode.add_argument(
+        "--xl",
         action="store_true",
         help=(
-            "The configured LLM also reads what the local models are unsure of. Needs an "
-            "LLM (an API key or a local model; see bibr setup). Overrides PIPELINE_MODE."
+            "XL mode: adds OCR and the configured LLM for scanned PDFs, complex tables and "
+            "equations, and uncertain front matter (see bibr setup). Overrides PIPELINE_MODE."
         ),
+    )
+    run_mode.add_argument(
+        "--full",
+        dest="xl",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     run_mode.add_argument(
         "--no-llm",
@@ -250,7 +263,7 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
             "Structure only: sections and text, but no authors, references, citation "
             "links, equations or Crossref for PDF and DOCX (JATS and HTML keep the "
             "metadata they carry). OCR still runs. To keep authors and references "
-            "without an LLM, use --lite."
+            "without an LLM, use standard mode (--standard)."
         ),
     )
     mode.add_argument(
@@ -340,8 +353,8 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
     ocr = parser.add_argument_group(
         "OCR (PDF pages)",
         # Hand-wrapped: the commands use RawDescriptionHelpFormatter.
-        "With no OCR setting, a lite run reads the PDF's own text layer, and a scan\n"
-        "needs one of these. 'bibr doctor' shows what this machine can run.",
+        "With no OCR setting, a standard run reads the PDF's own text layer, and a scan\n"
+        "needs one of these (or --xl). 'bibr doctor' shows what this machine can run.",
     )
     ocr.add_argument(
         "--ocr",
@@ -373,7 +386,7 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         help="OCR model family for a custom --ocr-model alias",
     )
 
-    llm = parser.add_argument_group("LLM (full mode)")
+    llm = parser.add_argument_group("LLM (XL mode)")
     llm.add_argument(
         "--llm",
         choices=LLM_BACKEND_CHOICES,
@@ -443,8 +456,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "references and citation links, tables, figures and equations.\n"
             "\n"
             "The JSON goes to stdout unless -o is given; progress and messages go to\n"
-            "stderr. With nothing configured this is a lite run: local models only, no\n"
-            "LLM and no API key. Run 'bibr setup' to add an LLM, or OCR for scans."
+            "stderr. By default bibr runs in standard mode: local models only, no LLM\n"
+            "and no API key. Pass --xl or run 'bibr setup' for OCR + LLM (bibr XL)."
         ),
         epilog=_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -833,29 +846,42 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mcp_run_mode = mcp_parser.add_mutually_exclusive_group()
     mcp_run_mode.add_argument(
-        "--lite",
+        "--standard",
         action="store_true",
-        help="Lite mode: no LLM call and no API key, local models only (as for 'bibr chew'). "
-        "What the server does with no LLM configured, without the flag.",
+        help="Standard mode (default): local models only, no LLM call and no API key "
+        "(as for 'bibr chew').",
     )
     mcp_run_mode.add_argument(
-        "--fast",
-        dest="lite",
+        "--lite",
+        dest="standard",
         action="store_true",
         default=argparse.SUPPRESS,
         help=argparse.SUPPRESS,
     )
     mcp_run_mode.add_argument(
-        "--full",
+        "--fast",
+        dest="standard",
         action="store_true",
-        help="Full mode: the configured LLM reads what the local models are unsure of "
-        "(as for 'bibr chew')",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
+    )
+    mcp_run_mode.add_argument(
+        "--xl",
+        action="store_true",
+        help="XL mode: adds OCR and the configured LLM for uncertain fields (as for 'bibr chew')",
+    )
+    mcp_run_mode.add_argument(
+        "--full",
+        dest="xl",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     mcp_run_mode.add_argument(
         "--no-llm",
         action="store_true",
         help="Structure only: skip downstream LLM extraction and Crossref; OCR remains active "
-        "(as for 'bibr chew'). For authors and references without an LLM, use --lite.",
+        "(as for 'bibr chew'). For authors and references without an LLM, use --standard.",
     )
     mcp_parser.add_argument(
         "--consolidate",

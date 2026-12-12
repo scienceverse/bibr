@@ -123,8 +123,8 @@ def test_ocr_engine_reports_default_sglang_glm_model(monkeypatch):
     [
         (RunConfig(), True),
         (RunConfig(no_llm=True), False),
-        # Lite mode makes no call, so there is no model to name.
-        (RunConfig(mode="lite"), False),
+        # Standard mode makes no call, so there is no model to name.
+        (RunConfig(mode="standard"), False),
     ],
 )
 def test_llm_engine_is_named_only_when_the_run_could_call_one(config, has_llm):

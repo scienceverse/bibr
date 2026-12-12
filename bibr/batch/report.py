@@ -19,13 +19,14 @@ from bibr.batch.ledger import (
     fell_back_on_override,
 )
 from bibr.pipeline.stages.export import _OVERLAPPED_TIMINGS
+from bibr.processing_warnings import WarningCode
 
 TOP_WARNINGS = 10
 
-# Warning codes that describe the run, not a problem with the paper: a lite run
-# records LLM_SKIPPED on every paper (what an LLM would have added). They stay in
-# the report JSON under warnings.expected and out of the warnings row and count.
-EXPECTED_WARNINGS = frozenset({"LLM_SKIPPED"})
+# Warning codes that describe the run, not a problem with the paper: older
+# fast/lite exports recorded LLM_SKIPPED on every paper. Kept so reports over
+# older ledgers keep it under warnings.expected and out of the warnings count.
+EXPECTED_WARNINGS = frozenset({WarningCode.LLM_SKIPPED})
 
 # What the warnings row says for the codes a batch meets most; any other code is
 # shown as it is. ``bibr batch --json`` and ``bibr batch report --json`` keep the codes.
@@ -274,7 +275,7 @@ def compute_report(
             # Papers with a warning other than an EXPECTED_WARNINGS one.
             "papers_with_warnings": papers_with_warnings,
             "top": [{"warning": key, "count": count} for key, count in top_warnings],
-            # EXPECTED_WARNINGS codes (a lite run's LLM_SKIPPED): not counted above.
+            # EXPECTED_WARNINGS codes (legacy LLM_SKIPPED): not counted above.
             "expected": [
                 {"warning": key, "count": count}
                 for key, count in sorted(expected_counts.items(), key=lambda kv: (-kv[1], kv[0]))

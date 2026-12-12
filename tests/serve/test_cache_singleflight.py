@@ -107,7 +107,16 @@ async def test_corrupt_cached_json_is_deleted_and_recomputed(tmp_path):
     digest = __import__("hashlib").sha256(inputs["content"]).hexdigest()
     ref_seg, refs = _resolve_ref_strategies(None, None)
     key = api._cache_key(
-        digest, None, None, False, False, None, refs=refs, ref_seg=ref_seg, input_format=".pdf"
+        digest,
+        None,
+        None,
+        False,
+        False,
+        None,
+        refs=refs,
+        ref_seg=ref_seg,
+        mode=api._effective_mode(None),
+        input_format=".pdf",
     )
     cache.values[key] = b"{broken-json"
 
@@ -146,8 +155,9 @@ async def test_cache_key_carries_the_full_content_hash(tmp_path):
 
     ref_seg, refs = _resolve_ref_strategies(None, None)
     digest = hashlib.sha256(inputs["content"]).hexdigest()
+    mode_part = ":xl" if api._effective_mode(None) == "xl" else ""
     assert list(cache.values) == [
-        f"json:{digest}:refs:{refs}:rseg:{ref_seg}:fmt:pdf",
+        f"json:{digest}:refs:{refs}:rseg:{ref_seg}{mode_part}:fmt:pdf",
     ]
     # The short form stays the display id.
     assert result["paper_json"]["paper_id"] == digest[:16]

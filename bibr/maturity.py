@@ -99,7 +99,7 @@ class CapabilitySpec:
 
     ``validation_module_id`` is the canonical ``bibr.*`` module ID owned by bibr
     and consumed by ``bibr-validation/store/validation.toml`` and ScienceVerse
-    Platform. Extraction modes/arms (such as ``full`` vs ``lite``) live in
+    Platform. Extraction modes/arms (such as ``standard`` vs ``xl``) live in
     ``supported_systems`` (mapped to ``system`` in validation evidence), never
     baked into the module ID.
     """
@@ -141,7 +141,7 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
         title="Whole-paper extraction (born-digital PDFs)",
         maturity=FeatureMaturity.BETA,
         validation_module_id="bibr.paper",
-        supported_systems=("full", "lite"),
+        supported_systems=("standard", "xl"),
         simple_metrics=("pass_rate", "title_exact_norm", "doi_match", "authors_exact_f1"),
         advanced_metrics=(
             "title_soft",
@@ -149,17 +149,17 @@ CAPABILITY_REGISTRY: tuple[CapabilitySpec, ...] = (
             "abstract_rouge_l",
             "ref_matching_f1",
         ),
-        notes="Paper-level verdict across born-digital papers; full (LLM) and lite (no-LLM) arms are tracked via `system`.",
+        notes="Paper-level verdict across born-digital papers; standard (no-LLM) and xl (LLM) arms are tracked via `system`.",
     ),
     CapabilitySpec(
         id="front_matter",
         title="Front-matter metadata (title, DOI, authors, abstract)",
         maturity=FeatureMaturity.BETA,
         validation_module_id="bibr.front",
-        supported_systems=("full", "lite"),
+        supported_systems=("standard", "xl"),
         simple_metrics=("title_exact_norm", "doi_match", "authors_exact_f1"),
         advanced_metrics=("title_soft", "authors_fullname_f1", "abstract_rouge_l", "abstract_ned"),
-        notes="Full and lite (no-LLM) extraction arms are tracked separately via `system`; awaiting metrics_version=8 re-score.",
+        notes="Standard (no-LLM) and XL (LLM) extraction arms are tracked separately via `system`; awaiting metrics_version=8 re-score.",
     ),
     CapabilitySpec(
         id="references_extraction",

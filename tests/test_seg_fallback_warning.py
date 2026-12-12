@@ -235,8 +235,8 @@ class TestCrfHardFailureGuard:
         codes = [w.code for w in ext.contents.processing_warnings]
         assert WarningCode.REF_SEG_CRF_ERROR in codes
 
-    def test_full_run_without_torch_keeps_the_crf_error(self, monkeypatch):
-        # Full mode is unchanged: a missing extra there is still reported.
+    def test_xl_run_without_torch_keeps_the_crf_error(self, monkeypatch):
+        # XL mode is unchanged: a missing extra there is still reported.
         self._without_torch(monkeypatch)
         ext = self._ext(mock.Mock())
 

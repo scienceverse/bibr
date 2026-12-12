@@ -512,7 +512,7 @@ def test_help_examples_mention_refs_off():
     assert "--refs off" in _EXAMPLES
 
 
-# ---- run mode: --lite / --full / --no-llm --------------------------------------
+# ---- run mode: --standard / --xl / --no-llm --------------------------------------
 
 _LLM_ENV = (
     "GOOGLE_API_KEY",
@@ -552,24 +552,31 @@ def keyed(keyless):
 
 def test_run_mode_flags_default_off():
     args = _chew_args("paper.pdf")
-    assert args.lite is False
-    assert args.full is False
+    assert args.standard is False
+    assert args.xl is False
 
 
 @pytest.mark.parametrize(
     "flags",
-    [("--lite", "--full"), ("--lite", "--no-llm"), ("--full", "--no-llm")],
+    [
+        ("--standard", "--xl"),
+        ("--standard", "--no-llm"),
+        ("--xl", "--no-llm"),
+        ("--lite", "--full"),
+        ("--lite", "--no-llm"),
+        ("--full", "--no-llm"),
+    ],
 )
 def test_run_mode_flags_are_mutually_exclusive(flags):
     with pytest.raises(SystemExit):
         _chew_args("paper.pdf", *flags)
 
 
-def test_help_examples_mention_lite_and_full():
+def test_help_examples_mention_standard_and_xl():
     from bibr.local.cli import _EXAMPLES
 
-    assert "--lite" in _EXAMPLES
-    assert "--full" in _EXAMPLES
+    assert "--standard" in _EXAMPLES
+    assert "--xl" in _EXAMPLES
 
 
 def test_the_help_text_for_each_mode_says_what_it_does():
@@ -578,68 +585,88 @@ def test_the_help_text_for_each_mode_says_what_it_does():
     helps = {
         action.dest: action.help
         for action in _build_parser()._subparsers._group_actions[0].choices["chew"]._actions
-        if action.dest in {"lite", "full", "no_llm"} and action.help is not argparse.SUPPRESS
+        if action.dest in {"standard", "xl", "no_llm"} and action.help is not argparse.SUPPRESS
     }
-    assert "no API key" in helps["lite"]
-    assert "configured LLM" in helps["full"]
+    assert "no API key" in helps["standard"]
+    assert "configured LLM" in helps["xl"]
     assert "Structure only" in helps["no_llm"]
-    assert "--lite" in helps["no_llm"]
+    assert "--standard" in helps["no_llm"]
 
 
-def test_legacy_fast_flag_resolves_to_lite(keyed):
-    assert _resolve("paper.pdf", "--ocr", "glm-llama", "--fast").mode == "lite"
+@pytest.mark.parametrize(("flag", "expected"), [("--lite", "standard"), ("--fast", "standard")])
+def test_legacy_standard_flags_resolve_to_standard(keyed, flag, expected):
+    assert _resolve("paper.pdf", "--ocr", "glm-llama", flag).mode == expected
     with pytest.raises(SystemExit):
-        _chew_args("paper.pdf", "--fast", "--full")
+        _chew_args("paper.pdf", flag, "--xl")
     with pytest.raises(SystemExit):
-        _chew_args("paper.pdf", "--lite", "--fast")
+        _chew_args("paper.pdf", flag, "--full")
+    with pytest.raises(SystemExit):
+        _chew_args("paper.pdf", "--standard", flag)
 
 
-def test_no_llm_configured_and_no_flag_resolves_lite(keyless):
+def test_legacy_full_flag_resolves_to_xl(keyed):
+    assert _resolve("paper.pdf", "--ocr", "glm-llama", "--full").mode == "xl"
+    with pytest.raises(SystemExit):
+        _chew_args("paper.pdf", "--xl", "--full")
+
+
+def test_no_llm_configured_and_no_flag_resolves_standard(keyless):
     config = _resolve("paper.pdf", "--ocr", "glm-llama")
-    assert config.mode == "lite"
+    assert config.mode == "standard"
     assert config.skips_llm
     assert not config.uses_llm
 
 
-def test_a_configured_llm_and_no_flag_resolves_full(keyed):
+def test_a_configured_llm_and_no_flag_stays_standard_by_default(keyed):
     config = _resolve("paper.pdf", "--ocr", "glm-llama")
-    assert config.mode == "full"
+    assert config.mode == "standard"
+    assert config.skips_llm
+    assert not config.uses_llm
+
+
+def test_a_configured_llm_with_auto_mode_resolves_xl(keyed):
+    keyed.pipeline.mode = "auto"
+    config = _resolve("paper.pdf", "--ocr", "glm-llama")
+    assert config.mode == "xl"
     assert config.uses_llm
 
 
-def test_lite_flag_wins_over_a_configured_llm(keyed):
-    assert _resolve("paper.pdf", "--ocr", "glm-llama", "--lite").mode == "lite"
+def test_standard_flag_wins_over_a_configured_llm(keyed):
+    keyed.pipeline.mode = "xl"
+    assert _resolve("paper.pdf", "--ocr", "glm-llama", "--standard").mode == "standard"
 
 
-def test_full_flag_wins_over_a_missing_llm(keyless):
-    """--full with no key is left to the credential check, which suggests --lite."""
-    config = _resolve("paper.pdf", "--ocr", "glm-llama", "--full")
-    assert config.mode == "full"
+def test_xl_flag_wins_over_a_missing_llm(keyless):
+    """--xl with no key is left to the credential check, which suggests --standard."""
+    config = _resolve("paper.pdf", "--ocr", "glm-llama", "--xl")
+    assert config.mode == "xl"
     assert config.uses_llm
 
 
-@pytest.mark.parametrize("setting", ["lite", "full"])
+@pytest.mark.parametrize("setting", ["standard", "xl"])
 def test_the_pipeline_mode_setting_is_overridden_by_the_opposite_flag(keyed, setting):
     keyed.pipeline.mode = setting
-    flag, expected = ("--full", "full") if setting == "lite" else ("--lite", "lite")
+    flag, expected = ("--xl", "xl") if setting == "standard" else ("--standard", "standard")
     assert _resolve("paper.pdf", "--ocr", "glm-llama", flag).mode == expected
 
 
 def test_the_pipeline_mode_setting_applies_without_a_flag(keyed):
-    keyed.pipeline.mode = "lite"
-    assert _resolve("paper.pdf", "--ocr", "glm-llama").mode == "lite"
+    keyed.pipeline.mode = "xl"
+    assert _resolve("paper.pdf", "--ocr", "glm-llama").mode == "xl"
+    keyed.pipeline.mode = "standard"
+    assert _resolve("paper.pdf", "--ocr", "glm-llama").mode == "standard"
 
 
-def test_no_llm_is_structure_only_not_lite(keyless):
+def test_no_llm_is_structure_only_not_standard(keyless):
     config = _resolve("paper.pdf", "--ocr", "glm-llama", "--no-llm")
-    assert config.mode == "full"
+    assert config.mode == "xl"
     assert config.no_llm
     assert config.skips_llm
     assert not config.uses_llm
 
 
-def test_lite_runs_with_the_cloud_backends_semantics(keyed, monkeypatch):
-    """A lite run starts no LLM server: the memory plan sees the cloud backend, whatever LLM_BACKEND says."""
+def test_standard_runs_with_the_cloud_backends_semantics(keyed, monkeypatch):
+    """A standard run starts no LLM server: the memory plan sees the cloud backend, whatever LLM_BACKEND says."""
     keyed.llm.backend = "vllm"
     seen = []
 
@@ -648,7 +675,7 @@ def test_lite_runs_with_the_cloud_backends_semantics(keyed, monkeypatch):
         return "balanced"
 
     monkeypatch.setattr("bibr.local.pipeline._default_memory_mode", fake_default)
-    config = _resolve("paper.pdf", "--ocr", "glm-llama", "--lite")
+    config = _resolve("paper.pdf", "--ocr", "glm-llama", "--standard")
 
     assert config.llm_backend == "cloud"
     assert seen == ["cloud"]
@@ -658,24 +685,30 @@ def test_lite_runs_with_the_cloud_backends_semantics(keyed, monkeypatch):
     "extra",
     [("--llm", "vllm"), ("--refs", "llm"), ("--refs", "ref-llm"), ("--ref-seg", "llm")],
 )
-def test_lite_refuses_an_option_that_needs_an_llm(keyed, extra):
-    with pytest.raises(ValueError, match="lite mode"):
-        _resolve("paper.pdf", "--ocr", "glm-llama", "--lite", *extra)
+def test_standard_refuses_an_option_that_needs_an_llm(keyed, extra):
+    with pytest.raises(ValueError, match="standard mode"):
+        _resolve("paper.pdf", "--ocr", "glm-llama", "--standard", *extra)
 
 
 def test_an_llm_only_option_without_a_flag_asks_for_an_llm(keyless):
-    """--refs llm on a keyless machine is not quietly lite: it reaches the credential error."""
+    """--refs llm on a keyless machine with default mode opts into XL and reaches the credential error."""
     config = _resolve("paper.pdf", "--ocr", "glm-llama", "--refs", "llm")
-    assert config.mode == "full"
+    assert config.mode == "xl"
 
 
-def test_lite_accepts_the_reference_strategies_that_need_no_llm(keyed):
-    config = _resolve("paper.pdf", "--ocr", "glm-llama", "--lite", "--refs", "ner")
-    assert config.mode == "lite"
+def test_an_llm_only_option_is_refused_when_pipeline_mode_is_explicitly_standard(keyed):
+    keyed.pipeline.mode = "standard"
+    with pytest.raises(ValueError, match="standard mode"):
+        _resolve("paper.pdf", "--ocr", "glm-llama", "--refs", "llm")
+
+
+def test_standard_accepts_the_reference_strategies_that_need_no_llm(keyed):
+    config = _resolve("paper.pdf", "--ocr", "glm-llama", "--standard", "--refs", "ner")
+    assert config.mode == "standard"
     assert config.refs == "ner"
 
 
-# ---- the OCR route a lite run may start ---------------------------------------------
+# ---- the OCR route a standard run may start ---------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -703,10 +736,10 @@ def test_the_ocr_model_and_profile_flags_count_as_choosing_the_route(keyless):
     assert _resolve("paper.pdf", "--ocr-profile", "paddle").ocr_requested is True
 
 
-def test_lite_without_a_chosen_ocr_route_reads_the_text_layer(keyless):
+def test_standard_without_a_chosen_ocr_route_reads_the_text_layer(keyless):
     config = _resolve("paper.pdf")
 
-    assert config.mode == "lite"
+    assert config.mode == "standard"
     assert config.ocr_backend == "text-layer"
     assert config.ocr_summary_backend == "text-layer"
     assert config.ocr_summary_model == "pdf-text-layer"
@@ -722,14 +755,14 @@ def test_lite_without_a_chosen_ocr_route_reads_the_text_layer(keyless):
         ("--ocr-model", "glm/some-model", "--ocr-profile", "glm"),
     ],
 )
-def test_lite_with_a_chosen_ocr_route_keeps_that_route(keyless, argv):
+def test_standard_with_a_chosen_ocr_route_keeps_that_route(keyless, argv):
     config = _resolve("paper.pdf", *argv)
 
-    assert config.mode == "lite"
+    assert config.mode == "standard"
     assert config.ocr_backend != "text-layer"
 
 
-def test_lite_reads_the_text_layer_whatever_the_gpu(keyless, monkeypatch):
+def test_standard_reads_the_text_layer_whatever_the_gpu(keyless, monkeypatch):
     """A card that could run PaddleOCR-VL does not change the route nobody chose."""
     from bibr.ocr import registry
 
@@ -742,24 +775,24 @@ def test_lite_reads_the_text_layer_whatever_the_gpu(keyless, monkeypatch):
     assert _resolve("paper.pdf", "--ocr", "paddle").ocr_summary_backend == "paddle-vllm"
 
 
-def test_the_ocr_backend_setting_keeps_a_lite_run_off_the_text_layer(keyless):
+def test_the_ocr_backend_setting_keeps_a_standard_run_off_the_text_layer(keyless):
     keyless.ocr.backend = "paddle"
     keyless.ocr.model_fields_set.add("backend")
 
     assert _resolve("paper.pdf").ocr_backend == "paddle"
 
 
-def test_a_full_run_keeps_the_automatic_chain(keyed):
-    config = _resolve("paper.pdf")
+def test_an_xl_run_keeps_the_automatic_chain(keyed):
+    config = _resolve("paper.pdf", "--xl")
 
-    assert config.mode == "full"
+    assert config.mode == "xl"
     assert config.ocr_backend == "paddle"
 
 
 def test_a_structure_only_run_keeps_the_automatic_chain(keyless):
     config = _resolve("paper.pdf", "--no-llm")
 
-    assert config.mode == "full"
+    assert config.mode == "xl"
     assert config.ocr_backend == "paddle"
 
 

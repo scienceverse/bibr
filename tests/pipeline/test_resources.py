@@ -692,22 +692,22 @@ def test_ensure_front_tagger_loads_nothing_while_the_mode_is_off():
 
 
 def test_a_run_can_turn_the_tagger_on_for_itself():
-    from bibr.run_mode import lite_settings
+    from bibr.run_mode import standard_settings
 
     rm = _tagger_manager("off")
-    run_settings = lite_settings(rm._settings)
+    run_settings = standard_settings(rm._settings)
     with patch("bibr.front_tagger.runtime.load_front_tagger", return_value="tagger") as load:
         assert rm.ensure_front_tagger(run_settings) == "tagger"
         assert rm.ensure_front_tagger(run_settings) == "tagger"
     load.assert_called_once_with(run_settings, device="cpu")
 
 
-def test_a_full_run_gets_no_tagger_from_a_manager_a_lite_run_loaded_it_on():
-    from bibr.run_mode import lite_settings
+def test_an_xl_run_gets_no_tagger_from_a_manager_a_standard_run_loaded_it_on():
+    from bibr.run_mode import standard_settings
 
     rm = _tagger_manager("off")
     with patch("bibr.front_tagger.runtime.load_front_tagger", return_value="tagger"):
-        assert rm.ensure_front_tagger(lite_settings(rm._settings)) == "tagger"
+        assert rm.ensure_front_tagger(standard_settings(rm._settings)) == "tagger"
         assert rm.ensure_front_tagger() is None
         assert rm.ensure_front_tagger(rm._settings) is None
 

@@ -364,7 +364,7 @@ def _pdf(tmp_path):
     return pdf
 
 
-async def test_a_run_with_no_key_and_no_flag_runs_lite_without_asking_for_one(
+async def test_a_run_with_no_key_and_no_flag_runs_standard_without_asking_for_one(
     tmp_path, first_run, capsys
 ):
     """The credential check was the first wall of a fresh install; with nothing to call it is moot."""
@@ -374,52 +374,59 @@ async def test_a_run_with_no_key_and_no_flag_runs_lite_without_asking_for_one(
 
     assert first_run == []
     (kwargs,) = _RecordingPipeline.built
-    assert kwargs["mode"] == "lite"
+    assert kwargs["mode"] == "standard"
     assert kwargs["llm_backend"] == "cloud"
     assert kwargs["no_llm"] is False
     assert kwargs["ocr_requested"] is False
     err = capsys.readouterr().err
-    assert "mode lite" in err
-    assert "local models only, no LLM call" in err
+    assert "mode standard" in err
+    assert "local models" in err
 
 
-async def test_lite_flag_runs_lite_even_with_a_key(tmp_path, first_run, monkeypatch):
+async def test_standard_flag_runs_standard_even_with_a_key(tmp_path, first_run, monkeypatch):
     from bibr.local.cli import _build_parser, _run_process
 
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
-    await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--lite"]))
+    await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--standard"]))
 
     assert first_run == []
-    assert _RecordingPipeline.built[0]["mode"] == "lite"
+    assert _RecordingPipeline.built[0]["mode"] == "standard"
 
 
-async def test_full_flag_with_no_key_stops_at_the_credential_check_and_suggests_lite(
+async def test_xl_flag_with_no_key_stops_at_the_credential_check_and_suggests_standard(
     tmp_path, first_run, capsys
 ):
     from bibr.local.cli import _build_parser, _run_process
 
     with pytest.raises(SystemExit) as exc_info:
-        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--full"]))
+        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--xl"]))
 
     assert exc_info.value.code == 1
     assert first_run == ["asked"]
     assert _RecordingPipeline.built == []
     err = capsys.readouterr().err
     assert "Google API key required" in err
-    assert "--lite" in err
+    assert "--standard" in err
     assert "--no-llm" in err
 
 
-async def test_a_configured_llm_with_no_flag_still_asks_for_its_key(
+async def test_a_configured_llm_with_no_flag_stays_standard_unless_auto_or_xl(
     tmp_path, first_run, monkeypatch
 ):
-    """Naming a provider is choosing an LLM: the run is full and a missing key is an error."""
+    """Default PIPELINE_MODE is standard: a stray LLM_PROVIDER does not trigger XL unless
+    PIPELINE_MODE=auto or --xl is set."""
     from bibr.config import GlobalSettings
     from bibr.local.cli import _build_parser, _run_process
 
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
 
+    await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path))]))
+    assert first_run == []
+    assert _RecordingPipeline.built[0]["mode"] == "standard"
+
+    monkeypatch.setenv("PIPELINE_MODE", "auto")
+    monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
     with pytest.raises(SystemExit) as exc_info:
         await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path))]))
 
@@ -435,13 +442,13 @@ async def test_no_llm_does_not_ask_for_a_key_and_stays_structure_only(tmp_path, 
     assert first_run == []
     (kwargs,) = _RecordingPipeline.built
     assert kwargs["no_llm"] is True
-    assert kwargs["mode"] == "full"
+    assert kwargs["mode"] == "xl"
 
 
-async def test_a_full_run_missing_both_reports_the_credential_first_then_the_ocr_runtime(
+async def test_an_xl_run_missing_both_reports_the_credential_first_then_the_ocr_runtime(
     tmp_path, first_run, monkeypatch, capsys
 ):
-    """A full run with no LLM credential and no OCR runtime hears about both,
+    """An XL run with no LLM credential and no OCR runtime hears about both,
     the LLM first: the OCR runtime is a problem this user may never have."""
     from bibr.local.cli import _build_parser, _run_process
 
@@ -451,24 +458,26 @@ async def test_a_full_run_missing_both_reports_the_credential_first_then_the_ocr
     )
 
     with pytest.raises(SystemExit) as exc_info:
-        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--full"]))
+        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--xl"]))
 
     assert exc_info.value.code == 1
     assert first_run == ["asked"]
     assert _RecordingPipeline.built == []
     err = capsys.readouterr().err
     assert "Google API key required" in err
-    assert "--lite" in err
+    assert "--standard" in err
     assert "No local OCR runtime" in err
     assert err.index("API key") < err.index("No local OCR runtime")
 
 
-async def test_lite_refuses_an_llm_only_option_before_doing_anything(tmp_path, first_run, capsys):
+async def test_standard_refuses_an_llm_only_option_before_doing_anything(
+    tmp_path, first_run, capsys
+):
     from bibr.local.cli import _build_parser, _run_process
 
     with pytest.raises(SystemExit) as exc_info:
         await _run_process(
-            _build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--lite", "--refs", "llm"])
+            _build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--standard", "--refs", "llm"])
         )
 
     assert exc_info.value.code == 2
@@ -477,7 +486,7 @@ async def test_lite_refuses_an_llm_only_option_before_doing_anything(tmp_path, f
     assert first_run == []
 
 
-async def test_a_lite_run_announces_the_downloads_before_the_pipeline_is_built(
+async def test_a_standard_run_announces_the_downloads_before_the_pipeline_is_built(
     tmp_path, first_run, monkeypatch
 ):
     from bibr.local.cli import _build_parser, _run_process
@@ -498,7 +507,7 @@ async def test_a_lite_run_announces_the_downloads_before_the_pipeline_is_built(
     assert order == ["announce", "pipeline"]
 
 
-# --- a lite run reads the text layer unless the user chose an OCR route ---------------
+# --- a standard run reads the text layer unless the user chose an OCR route ---------------
 
 
 @pytest.fixture
@@ -513,7 +522,7 @@ def gpu_without_vllm(monkeypatch):
     monkeypatch.setattr(registry, "vllm_compute_capability_blocker", lambda: None)
 
 
-async def test_a_lite_run_with_no_chosen_ocr_route_reads_the_text_layer_on_a_gpu_box(
+async def test_a_standard_run_with_no_chosen_ocr_route_reads_the_text_layer_on_a_gpu_box(
     tmp_path, first_run, gpu_without_vllm, capsys
 ):
     from bibr.local.cli import _build_parser, _run_process
@@ -521,7 +530,7 @@ async def test_a_lite_run_with_no_chosen_ocr_route_reads_the_text_layer_on_a_gpu
     await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path))]))
 
     err = capsys.readouterr().err
-    assert "mode lite" in err and "OCR text-layer" in err
+    assert "mode standard" in err and "OCR text-layer" in err
     # The text-layer route has no OCR model, so the preamble has no second "OCR model" line.
     assert not any(line.strip().startswith("OCR model") for line in err.splitlines())
     assert "profile" not in err
@@ -531,7 +540,7 @@ async def test_a_lite_run_with_no_chosen_ocr_route_reads_the_text_layer_on_a_gpu
     assert built["ocr_requested"] is False
 
 
-async def test_a_lite_run_that_chose_paddle_ocr_keeps_the_gpu_route(
+async def test_a_standard_run_that_chose_paddle_ocr_keeps_the_gpu_route(
     tmp_path, first_run, gpu_without_vllm, capsys
 ):
     from bibr.local.cli import _build_parser, _run_process
@@ -546,10 +555,10 @@ async def test_a_lite_run_that_chose_paddle_ocr_keeps_the_gpu_route(
     assert built["ocr_requested"] is True
 
 
-# --- Lite mode needs the front-matter tagger ----------------------------------
+# --- Standard mode needs the front-matter tagger ----------------------------------
 
 
-async def test_lite_refuses_to_start_when_the_tagger_bundle_is_missing(
+async def test_standard_refuses_to_start_when_the_tagger_bundle_is_missing(
     tmp_path, first_run, monkeypatch, capsys
 ):
     """Without the bundle every paper would come out with no title, authors or abstract."""
@@ -560,7 +569,7 @@ async def test_lite_refuses_to_start_when_the_tagger_bundle_is_missing(
     )
 
     with pytest.raises(SystemExit) as exc_info:
-        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--lite"]))
+        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--standard"]))
 
     assert exc_info.value.code == 1
     assert _RecordingPipeline.built == []
@@ -571,7 +580,7 @@ async def test_lite_refuses_to_start_when_the_tagger_bundle_is_missing(
     assert "ML_FRONT_TAGGER_MODEL_ID" in err
 
 
-async def test_lite_reports_a_network_failure_as_one(tmp_path, first_run, monkeypatch, capsys):
+async def test_standard_reports_a_network_failure_as_one(tmp_path, first_run, monkeypatch, capsys):
     from bibr.local.cli import _build_parser, _run_process
 
     def unreachable(model_id, revision):
@@ -580,7 +589,7 @@ async def test_lite_reports_a_network_failure_as_one(tmp_path, first_run, monkey
     monkeypatch.setattr("bibr.local.cli.run_config._front_tagger_bundle", unreachable)
 
     with pytest.raises(SystemExit) as exc_info:
-        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--lite"]))
+        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--standard"]))
 
     assert exc_info.value.code == 1
     err = " ".join(capsys.readouterr().err.split())
@@ -605,7 +614,7 @@ def test_the_tagger_check_names_the_pinned_revision(monkeypatch):
 
     monkeypatch.setattr("bibr.local.cli.run_config._front_tagger_bundle", missing)
 
-    problem = _preflight_front_tagger(SimpleNamespace(mode="lite", no_llm=False))
+    problem = _preflight_front_tagger(SimpleNamespace(mode="standard", no_llm=False))
 
     assert asked == [("scienceverse/bibr-front-tagger", "abc123")]
     assert "scienceverse/bibr-front-tagger@abc123" in problem
@@ -614,9 +623,9 @@ def test_the_tagger_check_names_the_pinned_revision(monkeypatch):
 @pytest.mark.parametrize(
     ("mode", "no_llm", "model_id"),
     [
-        ("full", False, "scienceverse/bibr-front-tagger"),  # an LLM reads the front matter
-        ("lite", True, "scienceverse/bibr-front-tagger"),  # --no-llm never loads the tagger
-        ("lite", False, None),  # a null id is a choice to run without it
+        ("xl", False, "scienceverse/bibr-front-tagger"),  # an LLM reads the front matter
+        ("standard", True, "scienceverse/bibr-front-tagger"),  # --no-llm never loads the tagger
+        ("standard", False, None),  # a null id is a choice to run without it
     ],
 )
 def test_the_tagger_check_is_skipped_when_the_run_does_not_load_it(
@@ -651,7 +660,9 @@ async def test_chew_refuses_a_model_override_that_does_not_exist(
     monkeypatch.setattr(Settings, "REF_GEOM_TAGGER_MODEL_ID", str(tmp_path / "no-tagger"))
     with pytest.raises(SystemExit) as exc_info:
         await _run_process(
-            _build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--lite", "--ref-seg", "geom"])
+            _build_parser().parse_args(
+                ["chew", str(_pdf(tmp_path)), "--standard", "--ref-seg", "geom"]
+            )
         )
     assert exc_info.value.code == 1
     assert _RecordingPipeline.built == []
@@ -669,7 +680,7 @@ async def test_chew_ignores_a_stale_setting_the_run_does_not_use(
     monkeypatch.setattr(Settings, "REF_GEOM_TAGGER_MODEL_ID", str(tmp_path / "no-tagger"))
     # --ref-seg crf never asks the geometry tier, so the tagger is not loaded.
     await _run_process(
-        _build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--lite", "--ref-seg", "crf"])
+        _build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--standard", "--ref-seg", "crf"])
     )
     assert len(_RecordingPipeline.built) == 1
     assert "Model override problem" not in capsys.readouterr().err

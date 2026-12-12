@@ -546,7 +546,7 @@ def ocr_route_chosen(
 
     A backend, a server URL, a model or a profile, given directly (``--ocr``,
     ``--ocr-url``, ``--ocr-model``, ``--ocr-profile``) or set as ``OCR_BACKEND``,
-    ``OCR_MODEL`` or ``OCR_PROFILE``. A lite run with none of them reads the PDF text
+    ``OCR_MODEL`` or ``OCR_PROFILE``. A standard run with none of them reads the PDF text
     layer; ``bibr setup`` writes ``OCR_BACKEND`` only for a route the user picks.
     A setting left blank (``OCR_MODEL=``) or null names nothing.
     """
@@ -599,7 +599,7 @@ def automatic_backend_names(*, llm_backend: str | None = None) -> tuple[str, ...
     """The concrete runtimes the automatic ``paddle`` selector tries here, in order.
 
     ``llm_backend`` is the run's resolved LLM backend (``"cloud"`` for
-    ``--no-llm`` or a lite run; None when the caller does not know it). On Linux a
+    ``--no-llm`` or a standard run; None when the caller does not know it). On Linux a
     ``llama-cpp`` LLM leaves paddle-vllm out, so the OCR runs GLM-OCR on
     llama.cpp, the pair setup recommends, and so does a card whose compute
     capability is below ``VLLM_MIN_COMPUTE_CAPABILITY``.

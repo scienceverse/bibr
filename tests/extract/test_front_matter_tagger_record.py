@@ -1,4 +1,4 @@
-"""Lite mode's tagger answer in place of an abstention. Every title and name is invented."""
+"""Standard mode's tagger answer in place of an abstention. Every title and name is invented."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from bibr.config import GlobalSettings
 from bibr.extract.front_matter import resolve_front_matter
 from bibr.paper_contents import PaperContents
 from bibr.pipeline.identity import ExpectedIdentity
-from bibr.run_mode import lite_settings
+from bibr.run_mode import standard_settings
 
 from .test_front_matter_record_agreement import _contents, _row, _two_abstracts
 
@@ -17,8 +17,8 @@ SECOND_TITLE = "Social Technology Use and Loneliness During the Pandemic"
 MASTHEAD = "JOURNAL OF INVENTED STUDIES"
 
 
-def _lite():
-    return lite_settings(GlobalSettings())
+def _standard():
+    return standard_settings(GlobalSettings())
 
 
 def _tagged(
@@ -31,10 +31,10 @@ def _tagged(
     return contents
 
 
-def test_lite_mode_reads_the_record_the_tagger_answered_from():
+def test_standard_mode_reads_the_record_the_tagger_answered_from():
     contents = _tagged(_two_abstracts(None))
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selection_method == "tagger_record"
     assert resolution.selected_block_id == "front-matter-block-1"
@@ -43,7 +43,7 @@ def test_lite_mode_reads_the_record_the_tagger_answered_from():
     assert issues == ()
 
 
-def test_lite_mode_selects_the_block_printing_the_tagger_title():
+def test_standard_mode_selects_the_block_printing_the_tagger_title():
     # A rubric set as a layout title ahead of the article's own title page.
     contents = _contents(
         [
@@ -56,17 +56,17 @@ def test_lite_mode_selects_the_block_printing_the_tagger_title():
     )
     _tagged(contents, title=SECOND_TITLE)
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selection_method == "tagger_record"
     assert resolution.selected_block_id == "front-matter-block-2"
     assert issues == ()
 
 
-def test_two_blocks_with_bylines_keep_abstaining_in_lite_mode():
+def test_two_blocks_with_bylines_keep_abstaining_in_standard_mode():
     contents = _tagged(_two_abstracts("Ana Reader, Bo Writer"))
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id is None
     assert "several_bylines" in resolution.reason_flags
@@ -88,7 +88,7 @@ def test_a_title_beside_another_blocks_byline_keeps_abstaining():
     )
     _tagged(contents, title=SECOND_TITLE, authors=("Lin", "Smith"))
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id is None
     assert "tagger_title_outside_byline:front-matter-block-2" in resolution.reason_flags
@@ -127,7 +127,7 @@ def test_a_translated_title_beside_the_byline_reads_the_bylined_record():
         authors=("Lin", "Smith"),
     )
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id == "front-matter-block-1"
     assert "tagger_title_translated:front-matter-block-2" in resolution.reason_flags
@@ -161,7 +161,7 @@ def test_a_translated_title_printed_before_the_record_keeps_abstaining():
         authors=("Lin", "Smith"),
     )
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id is None
     assert "tagger_title_outside_byline:front-matter-block-1" in resolution.reason_flags
@@ -172,7 +172,7 @@ def test_tagged_authors_the_record_does_not_print_keep_abstaining():
     # The tagger took in a second byline that no block shows as one.
     contents = _tagged(_two_abstracts(None), authors=("Lin", "Smith", "Reader", "Writer"))
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id is None
     assert "tagger_authors_outside_record:front-matter-block-1" in resolution.reason_flags
@@ -192,7 +192,7 @@ def test_a_title_from_a_block_that_is_no_record_keeps_abstaining():
     )
     _tagged(contents)
 
-    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id is None
     assert "tagger_title_outside_record:front-matter-block-1" in resolution.reason_flags
@@ -203,7 +203,9 @@ def test_a_tagger_answer_missing_a_title_or_an_author_keeps_abstaining():
     for title, authors in ((None, ("Lin",)), (FIRST_TITLE, ())):
         contents = _tagged(_two_abstracts(None), title=title, authors=authors)
 
-        resolution, issues = resolve_front_matter(contents, target_required=True, settings=_lite())
+        resolution, issues = resolve_front_matter(
+            contents, target_required=True, settings=_standard()
+        )
 
         assert resolution.selected_block_id is None
         assert "tagger_record_incomplete" in resolution.reason_flags
@@ -212,7 +214,7 @@ def test_a_tagger_answer_missing_a_title_or_an_author_keeps_abstaining():
 
 def test_no_tagger_answer_keeps_abstaining():
     resolution, issues = resolve_front_matter(
-        _two_abstracts(None), target_required=True, settings=_lite()
+        _two_abstracts(None), target_required=True, settings=_standard()
     )
 
     assert resolution.selected_block_id is None
@@ -222,7 +224,7 @@ def test_no_tagger_answer_keeps_abstaining():
 def test_a_tagger_title_no_block_prints_keeps_abstaining():
     contents = _tagged(_two_abstracts(None), title=MASTHEAD)
 
-    resolution, _ = resolve_front_matter(contents, target_required=True, settings=_lite())
+    resolution, _ = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert resolution.selected_block_id is None
     assert "tagger_title_outside_blocks" in resolution.reason_flags
@@ -244,7 +246,7 @@ def test_a_supplied_expected_identity_is_never_overridden():
     expected = ExpectedIdentity(queue_record_id="other", expected_title="A Different Paper")
 
     resolution, issues = resolve_front_matter(
-        contents, expected_identity=expected, settings=_lite()
+        contents, expected_identity=expected, settings=_standard()
     )
 
     assert resolution.selected_block_id is None
@@ -260,7 +262,7 @@ def test_an_error_in_the_fallback_abstains_as_before(monkeypatch):
     monkeypatch.setattr(front_matter, "_select_tagger_record", boom)
 
     resolution, issues = resolve_front_matter(
-        _tagged(_two_abstracts(None)), target_required=True, settings=_lite()
+        _tagged(_two_abstracts(None)), target_required=True, settings=_standard()
     )
 
     assert resolution.selected_block_id is None

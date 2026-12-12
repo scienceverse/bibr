@@ -13,7 +13,7 @@ This notebook demonstrates how to call the bibr REST API from R.
 **Prerequisites:**
 
 - bibr API server running (`bibr serve`, `uv run bibr serve` in a project or
-  source checkout, or via Docker). With nothing configured it serves in lite
+  source checkout, or via Docker). By default it serves in standard
   mode and needs no API key or OCR server.
 - R packages: `httr2`, `jsonlite`
 

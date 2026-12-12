@@ -39,14 +39,14 @@ class ResolvedRunConfig:
     ref_seg: str | None = None
     refs: str | None = None
     ocr_summary_model: str | None = None
-    mode: str = "full"
-    """The run mode: ``lite`` makes no LLM call, ``full`` uses the configured LLM
-    (``--no-llm`` is a ``full`` run that skips the LLM stages, see ``skips_llm``)."""
+    mode: str = "xl"
+    """The run mode: ``standard`` makes no LLM call, ``xl`` uses the configured LLM
+    (``--no-llm`` is an ``xl`` run that skips the LLM stages, see ``skips_llm``)."""
     ocr_summary_backend: str | None = None
     """The first concrete OCR candidate (``paddle`` expands to an ordered chain)."""
     ocr_requested: bool = True
     """Whether the user chose the OCR route (``--ocr``, ``--ocr-url``, ``OCR_BACKEND``, ...).
-    A lite run that did not reads the PDF text layer."""
+    A standard run that did not reads the PDF text layer."""
     ocr_text_layer_fallback: str | None = None
     """Why no automatic OCR runtime can start here, when
     ``OCR_FALLBACK_TO_TEXT_LAYER=auto`` swapped ``ocr_backend`` to
@@ -54,12 +54,12 @@ class ResolvedRunConfig:
 
     @property
     def skips_llm(self) -> bool:
-        """Whether the run makes no LLM call: lite mode, or ``--no-llm``."""
-        return self.no_llm or self.mode == "lite"
+        """Whether the run makes no LLM call: standard mode, or ``--no-llm``."""
+        return self.no_llm or self.mode == "standard"
 
     @property
     def uses_llm(self) -> bool:
-        """Whether the run calls the configured LLM (a full run without ``--no-llm``)."""
+        """Whether the run calls the configured LLM (an XL run without ``--no-llm``)."""
         return not self.skips_llm
 
     @property
@@ -137,11 +137,11 @@ def resolve_run_config(args) -> ResolvedRunConfig:
 
     mode = _resolve_run_mode(args, Settings)
     llm_backend = _resolve_llm_backend(args.llm or Settings.llm.backend)
-    if mode == "lite":
-        # A lite run starts no LLM server and calls no provider, so it runs with
+    if mode == "standard":
+        # A standard run starts no LLM server and calls no provider, so it runs with
         # the cloud backend's memory, OCR-chain and streaming semantics.
         llm_backend = "cloud"
-    # The LLM server the run starts: none under --no-llm or in a lite run.
+    # The LLM server the run starts: none under --no-llm or in a standard run.
     server_llm_backend = "cloud" if getattr(args, "no_llm", False) else llm_backend
 
     # Parse page range
@@ -159,8 +159,8 @@ def resolve_run_config(args) -> ResolvedRunConfig:
             raise ValueError("Custom --ocr-model aliases require --ocr-profile {paddle,glm}.")
 
     ocr_requested = _ocr_requested(args, Settings)
-    if mode == "lite" and not ocr_requested:
-        # Nobody chose an OCR route: a lite run reads the PDF's own text layer
+    if mode == "standard" and not ocr_requested:
+        # Nobody chose an OCR route: a standard run reads the PDF's own text layer
         # whatever the machine has (LocalPipeline makes the same choice).
         ocr_backend = TEXT_LAYER_BACKEND
 
@@ -226,7 +226,7 @@ def _llm_only_flags(args) -> list[str]:
 
 
 def _resolve_run_mode(args, settings) -> str:
-    """The mode this run takes: ``--lite`` / ``--full``, else ``PIPELINE_MODE``, else auto.
+    """The mode this run takes: ``--standard`` / ``--xl``, else ``PIPELINE_MODE`` (default ``standard``).
 
     See :func:`bibr.run_mode.resolve_run_mode` for how ``--no-llm`` and the
     LLM-only options (``--llm``, ``--refs llm``, ``--ref-seg llm``) take part.
@@ -234,10 +234,14 @@ def _resolve_run_mode(args, settings) -> str:
     from bibr.run_mode import resolve_run_mode
 
     explicit = (
-        "lite"
-        if (getattr(args, "lite", False) or getattr(args, "fast", False))
-        else "full"
-        if getattr(args, "full", False)
+        "standard"
+        if (
+            getattr(args, "standard", False)
+            or getattr(args, "lite", False)
+            or getattr(args, "fast", False)
+        )
+        else "xl"
+        if (getattr(args, "xl", False) or getattr(args, "full", False))
         else None
     )
     return resolve_run_mode(
@@ -529,10 +533,10 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
 
     try:
         settings = snapshot_settings(Settings)
-        if getattr(config, "mode", "full") == "lite" and not getattr(config, "no_llm", False):
-            from bibr.run_mode import lite_settings
+        if getattr(config, "mode", "xl") == "standard" and not getattr(config, "no_llm", False):
+            from bibr.run_mode import standard_settings
 
-            settings = lite_settings(settings)
+            settings = standard_settings(settings)
         if getattr(config, "refs", None):
             settings.REF_PARSE_STRATEGY = config.refs
         if getattr(config, "ref_seg", None):
@@ -554,9 +558,9 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
 
 
 def _preflight_front_tagger(config: ResolvedRunConfig) -> str | None:
-    """Fail fast when a lite run cannot load the front-matter tagger.
+    """Fail fast when a standard run cannot load the front-matter tagger.
 
-    A lite run takes the title, the authors and the abstract from the tagger
+    A standard run takes the title, the authors and the abstract from the tagger
     alone. Without its bundle the pipeline goes on, exports every paper with
     those fields empty and a warning, and exits 0. The bundle is resolved the
     way the pipeline resolves it (a download on a first run, the cache after
@@ -564,7 +568,7 @@ def _preflight_front_tagger(config: ResolvedRunConfig) -> str | None:
     ``ML_FRONT_TAGGER_MODEL_ID`` is a choice to run without the tagger and is
     not checked.
     """
-    if getattr(config, "mode", "full") != "lite" or config.no_llm:
+    if getattr(config, "mode", "xl") != "standard" or config.no_llm:
         return None
     from bibr.config import Settings
 
@@ -575,7 +579,7 @@ def _preflight_front_tagger(config: ResolvedRunConfig) -> str | None:
     revision = ml.front_tagger_revision or None
     name = f"{model_id}@{revision}" if revision else str(model_id)
     lead = (
-        "Lite mode reads the title, the authors and the abstract with the front-matter "
+        "Standard mode reads the title, the authors and the abstract with the front-matter "
         f"tagger, and its model ({name}) "
     )
     tail = " Without it every paper would be exported with those fields empty."
@@ -591,15 +595,15 @@ def _preflight_front_tagger(config: ResolvedRunConfig) -> str | None:
         return (
             f"{lead}was not found.{tail} Check ML_FRONT_TAGGER_MODEL_ID (a Hub repo id or a "
             "local directory that holds an onnx/ bundle) and ML_FRONT_TAGGER_REVISION, or "
-            "run without --lite to read the front matter with an LLM."
+            "run with --xl to read the front matter with an LLM."
         )
     return None
 
 
 def _run_llm_backend(config: ResolvedRunConfig) -> str:
-    """The LLM backend whose server the run starts: ``cloud`` under ``--no-llm`` or lite."""
+    """The LLM backend whose server the run starts: ``cloud`` under ``--no-llm`` or standard."""
     # ``getattr``: the preflights also take any object shaped like the config.
-    skips = config.no_llm or getattr(config, "mode", "full") == "lite"
+    skips = config.no_llm or getattr(config, "mode", "xl") == "standard"
     return "cloud" if skips else config.llm_backend
 
 

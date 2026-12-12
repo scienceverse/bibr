@@ -1,7 +1,7 @@
-"""The local rules a lite run leans on are switched by the run, not by its callers.
+"""The local rules a standard run leans on are switched by the run, not by its callers.
 
-Lite mode turns them on and a full run, with or without an LLM, leaves them off, so
-a full run reads the page exactly as it did before the rules existed.
+Standard mode turns them on and an XL run, with or without an LLM, leaves them off, so
+an XL run reads the page exactly as it did before the rules existed.
 """
 
 from __future__ import annotations
@@ -14,15 +14,15 @@ import pytest
 
 from bibr.clients.skipped import SkippedLlmClient
 from bibr.config import GlobalSettings
-from bibr.run_mode import lite_settings
-from tests.pipeline.test_lite_mode import (
+from bibr.run_mode import standard_settings
+from tests.pipeline.test_standard_mode import (
     _ABSTRACT,
     _PAGE,
     _REFERENCES,
     _TITLE,
     PageTagger,
     _count_llm_reaches,
-    lite_page_run,
+    standard_page_run,
 )
 
 _RULES = (
@@ -39,9 +39,9 @@ def test_the_rules_are_off_in_a_default_run():
     assert [getattr(settings, name) for name in _RULES] == [False] * len(_RULES)
 
 
-def test_a_lite_run_turns_the_rules_on():
-    lite = lite_settings(GlobalSettings())
-    assert [getattr(lite, name) for name in _RULES] == [True] * len(_RULES)
+def test_a_standard_run_turns_the_rules_on():
+    standard = standard_settings(GlobalSettings())
+    assert [getattr(standard, name) for name in _RULES] == [True] * len(_RULES)
 
 
 def test_the_run_picks_the_settings_the_rules_follow():
@@ -54,11 +54,11 @@ def test_the_run_picks_the_settings_the_rules_follow():
         settings = pipeline._settings_for(dataclasses.replace(config, **changes))
         return [getattr(settings, name) for name in _RULES]
 
-    assert flags(mode="lite") == [True] * len(_RULES)
-    assert flags(mode="full") == [False] * len(_RULES)
-    # Structure only wins over lite: it never takes the overlay.
-    assert flags(mode="full", no_llm=True) == [False] * len(_RULES)
-    assert flags(mode="lite", no_llm=True) == [False] * len(_RULES)
+    assert flags(mode="standard") == [True] * len(_RULES)
+    assert flags(mode="xl") == [False] * len(_RULES)
+    # Structure only wins over standard: it never takes the overlay.
+    assert flags(mode="xl", no_llm=True) == [False] * len(_RULES)
+    assert flags(mode="standard", no_llm=True) == [False] * len(_RULES)
     # The overlay is a copy: the pipeline's own settings stay as they were.
     assert [getattr(pipeline.settings, name) for name in _RULES] == [False] * len(_RULES)
 
@@ -141,11 +141,11 @@ def _linked(result) -> list[tuple[str, int]]:
     return [(x["xref_type"], x["target_id"]) for x in result["xref"]]
 
 
-async def test_a_lite_run_reads_the_page_with_the_rules(tmp_path, monkeypatch):
+async def test_a_standard_run_reads_the_page_with_the_rules(tmp_path, monkeypatch):
     from bibr.export.json_export import validate_export
 
     reached = _count_llm_reaches(monkeypatch)
-    result = await lite_page_run(tmp_path, monkeypatch, tagger=PageTagger(), page=_RULES_PAGE)
+    result = await standard_page_run(tmp_path, monkeypatch, tagger=PageTagger(), page=_RULES_PAGE)
 
     assert reached == []
     assert validate_export(result) == []
@@ -167,15 +167,15 @@ async def test_a_lite_run_reads_the_page_with_the_rules(tmp_path, monkeypatch):
     assert result["metadata"]["abstract"] == _ABSTRACT
 
 
-async def test_a_full_run_without_an_llm_reads_the_page_without_them(tmp_path, monkeypatch):
+async def test_an_xl_run_without_an_llm_reads_the_page_without_them(tmp_path, monkeypatch):
     from bibr.export.json_export import validate_export
 
-    result = await lite_page_run(
-        tmp_path, monkeypatch, page=_RULES_PAGE, config={"mode": "full", "no_llm": True}
+    result = await standard_page_run(
+        tmp_path, monkeypatch, page=_RULES_PAGE, config={"mode": "xl", "no_llm": True}
     )
 
     assert validate_export(result) == []
-    assert result["extraction"]["settings"]["mode"] == "full"
+    assert result["extraction"]["settings"]["mode"] == "xl"
     # Each reading stays where it was before the rules existed.
     assert result["eq"] == []
     assert result["xref"] == []
@@ -199,7 +199,7 @@ def _front_matter(affiliations=(), language=None, tagged=None):
 @pytest.mark.parametrize(
     ("mode", "record", "expected"),
     [
-        # A lite run does not export what the tagger read, but the title still may not be it.
+        # A standard run does not export what the tagger read, but the title still may not be it.
         ("only", None, "Example Press"),
         # An input that declares its publisher keeps its own.
         ("only", "Declared Press", "Declared Press"),

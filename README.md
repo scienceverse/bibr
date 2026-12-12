@@ -42,16 +42,16 @@ open a new terminal. Your own paper works the same way from any folder:
 To use bibr as a Python library in a project, run `uv add bibr` in a uv project (or
 `python -m pip install bibr` in an existing Python 3.11–3.14 environment).
 
-There is nothing to configure. With no settings, bibr runs in **lite mode**: local models
-only, no LLM and no API key.
+There is nothing to configure. By default, bibr runs locally with its own models,
+no LLM and no API key.
 
 - **First run:** bibr downloads about 1.5 GB of models from Hugging Face, once. In our
   test the whole first run took about a minute and a half. `bibr chew paper.pdf --dry-run`
   lists what would download.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
-- **Scanned PDF?** Lite mode reads the text layer that a born-digital PDF carries. A scan
-  has none and needs an OCR backend: see
+- **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
+  scan has none and needs an OCR backend or bibr XL (`--xl`): see
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
   HTML and ePub files need no OCR.
 
@@ -100,7 +100,7 @@ standing for the fields left out:
            "container": "Journal of Fabricated Metrics", "doi": "10.9999/jfm.2023.0145",
            "...": "..."}],
   "extraction": {"validation": {"errors": 0, "warnings": 4, "...": "..."},
-                 "warnings": [{"code": "LLM_SKIPPED", "message": "..."}], "...": "..."}
+                 "settings": {"mode": "standard", "...": "..."}, "...": "..."}
 }
 ```
 
@@ -151,11 +151,12 @@ web demo on your machine ([Web demo](https://bibr.org/guides/demo/)).
 
 ![The bibr web demo showing an extracted paper](https://raw.githubusercontent.com/scienceverse/bibr/main/docs/assets/demo.png)
 
-## More accuracy with an LLM (optional)
+## bibr XL: OCR + LLM for hard papers (optional)
 
-Lite mode reads titles, authors, abstracts and references with bibr's own local models.
-An LLM helps with the hard cases. Run `bibr setup`. Its first question offers lite
-mode; press Enter to keep it. Answer no, and it proposes what fits your machine:
+Standard bibr reads titles, authors, abstracts and references with its own local models
+on any laptop. **bibr XL** (`--xl`) adds OCR and an LLM for scanned PDFs, complex tables
+and LaTeX equations, DOCX authors, and maximum front-matter accuracy. Run `bibr setup`
+and answer **No** to keeping standard mode to pick what fits your machine:
 
 - bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
   Apple Silicon;
@@ -163,18 +164,16 @@ mode; press Enter to keep it. Answer no, and it proposes what fits your machine:
 - Claude Haiku 5.5 in the cloud, with your Anthropic API key. This sends page images and
   extracted text to Anthropic, and setup asks for your consent first.
 
-Setup writes a `.env` file, installs the provider SDK it configures (the Anthropic
-and Google SDKs are the `anthropic` and `google` extras), and can run a one-page test. The
-[model guide](https://bibr.org/guides/extraction-models/) compares the options.
+Setup writes a `.env` file (with `PIPELINE_MODE=xl`), installs the provider SDK it
+configures (the Anthropic and Google SDKs are the `anthropic` and `google` extras), and
+can run a one-page test. The [model guide](https://bibr.org/guides/extraction-models/)
+compares the options.
 
-With nothing configured, the content of your papers stays on your machine: lite mode
-calls no LLM, and Crossref lookups happen only with `--crossref`. One thing to watch: a
-key already in your environment counts as a configured LLM. With `GOOGLE_API_KEY` set
-(or `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL` or `LLM_BASE_URL`) and no
-`PIPELINE_MODE` in a `.env` from `bibr setup`, a run switches to full mode and calls
-that LLM; a Google key alone means Google Gemini, which needs the `google` extra
-(`uv tool install --python 3.12 'bibr[google]'`). `--lite` keeps a run local whatever is
-set, and `bibr chew paper.pdf --dry-run` shows the mode and where each stage runs.
+By default, the content of your papers stays on your machine: standard mode calls no LLM
+even if an API key like `GOOGLE_API_KEY` happens to be in your environment, and Crossref
+lookups happen only with `--crossref`. Pass `--xl` (or set `PIPELINE_MODE=xl`) when you
+want OCR + LLM; pass `--standard` to force local-only mode even when XL is configured in
+`.env`. `bibr chew paper.pdf --dry-run` shows the mode and where each stage runs.
 Details: [What leaves your machine](https://bibr.org/guides/privacy/).
 
 ## Documentation

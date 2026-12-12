@@ -54,7 +54,7 @@ _FORM_OPTION_NAMES = (
 _MAX_FORM_FIELDS = len(_FORM_OPTION_NAMES) + 16
 _VALID_REF_PARSE = frozenset({"ner", "llm", "llm-chunked", "ref-llm", "off"})
 _VALID_REF_SEG = frozenset({"geom", "region", "llm", "crf"})
-_VALID_MODE = frozenset({"auto", "lite", "full"})
+_VALID_MODE = frozenset({"standard", "xl", "auto"})
 
 MULTIPART_OPENAPI_EXTRA = {
     "requestBody": {
@@ -93,12 +93,13 @@ MULTIPART_OPENAPI_EXTRA = {
                         "ref_seg": {"type": "string"},
                         "mode": {
                             "type": "string",
-                            "enum": ["auto", "lite", "full"],
+                            "enum": ["standard", "xl", "auto"],
                             "description": (
-                                "Run mode for this request: lite makes no LLM call (local "
-                                "models only), full uses the server's LLM and is refused "
-                                "(400) when the server has none. Omit or auto to follow "
-                                "the server's PIPELINE_MODE."
+                                "Run mode for this request: standard makes no LLM call (local "
+                                "models only), xl uses the server's LLM and is refused (400) "
+                                "when the server has none. Omit or auto to follow the server's "
+                                "PIPELINE_MODE (default: standard). Legacy aliases lite, fast "
+                                "and full are also accepted."
                             ),
                         },
                     },
@@ -357,9 +358,13 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
         if value is None:
             continue
         normalized = value.lower()
-        if name == "mode" and normalized == "fast":
-            normalized = "lite"
-            bounded["mode"] = "lite"
+        if name == "mode":
+            from bibr.run_mode import normalize_mode
+
+            norm_mode = normalize_mode(normalized) or normalized
+            if norm_mode != normalized:
+                normalized = norm_mode
+                bounded["mode"] = norm_mode
         if normalized not in valid:
             if name == "consolidate":
                 detail = "consolidate must be 'fill' or 'replace'"
@@ -375,7 +380,7 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
 def _check_mode(options: Mapping[str, str]) -> None:
     """Refuse a request whose mode cannot run on this server, before anything is stored.
 
-    ``mode=full`` needs an LLM, and a lite request (its own ``mode=lite``, or the
+    ``mode=xl`` needs an LLM, and a standard request (its own ``mode=standard``, or the
     server's mode when it names none) cannot also ask for an LLM reference parser
     or segmenter. Both would otherwise be a failed or quietly downgraded run.
     """
@@ -383,10 +388,10 @@ def _check_mode(options: Mapping[str, str]) -> None:
     from bibr.run_mode import LLM_PARSE_STRATEGIES, llm_configured, normalize_mode, resolve_mode
 
     requested = normalize_mode(options.get("mode", "")) or ""
-    if requested == "full" and not llm_configured(Settings, backend="cloud"):
+    if requested == "xl" and not llm_configured(Settings, backend="cloud"):
         raise InvalidUploadOptionError(
-            "mode=full needs an LLM and this server has none configured; "
-            "use mode=lite, or leave mode out to follow the server"
+            "mode=xl needs an LLM and this server has none configured; "
+            "use mode=standard, or leave mode out to follow the server"
         )
     llm_options = [
         f"{name}={options[name]}"
@@ -395,12 +400,12 @@ def _check_mode(options: Mapping[str, str]) -> None:
     ]
     if (
         llm_options
-        and requested != "full"
-        and (requested == "lite" or resolve_mode(Settings, backend="cloud") == "lite")
+        and requested != "xl"
+        and (requested == "standard" or resolve_mode(Settings, backend="cloud") == "standard")
     ):
         raise InvalidUploadOptionError(
-            f"{', '.join(llm_options)} calls an LLM, which lite mode never does; "
-            "send mode=full, or drop the option"
+            f"{', '.join(llm_options)} calls an LLM, which standard mode never does; "
+            "send mode=xl, or drop the option"
         )
 
 

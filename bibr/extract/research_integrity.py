@@ -244,7 +244,7 @@ async def extract_structured_integrity(
     """Parse structured funding, author contributions, and affiliations via a
     single LLM call.
 
-    With no LLM (lite mode), ``funding_rules`` reads the funders and award
+    With no LLM (standard mode), ``funding_rules`` reads the funders and award
     numbers from the funding statement with the local rules
     (:mod:`bibr.extract.funding_rules`), and ``affiliation_rules`` the city and
     country of each affiliation (:mod:`bibr.extract.affiliation_rules`); the
@@ -286,7 +286,7 @@ async def extract_structured_integrity(
         return
 
     if is_skipped(llm_client):
-        # Lite mode: the statements stay as printed, with no structured parts,
+        # Standard mode: the statements stay as printed, with no structured parts,
         # except what the local rules read when they are on. A field the rules
         # decide is decided once, by them.
         # The rules fill an empty field: funders the input declares (JATS) stay.
@@ -298,7 +298,7 @@ async def extract_structured_integrity(
         )
         _keep_unparsed(
             metadata,
-            "skipped_lite_mode",
+            "skipped_standard_mode",
             skip={
                 name
                 for name, read in (("funding", read_funders), ("affiliations", read_places))
@@ -308,7 +308,7 @@ async def extract_structured_integrity(
         if not (read_funders or read_places):
             note_skipped(contents, "integrity")
         else:
-            # What is still left undone, for the LLM_SKIPPED message.
+            # Record what standard mode left to XL.
             note_skipped(contents, "integrity_parts")
             if not read_funders and funding_text and not metadata.funding:
                 note_skipped(contents, "integrity_funders")

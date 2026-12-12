@@ -23,7 +23,7 @@ bibr chew --sample -o sample.json   # the sample paper that ships with bibr
 bibr inspect sample.json
 ```
 
-There is nothing to configure: with no settings, bibr runs in lite mode, with local
+There is nothing to configure: by default, bibr runs in standard mode with local
 models only. The first run downloads about 1.5 GB of models once.
 
 [Get started](getting-started/quickstart.md){ .md-button .md-button--primary }
@@ -42,9 +42,9 @@ models only. The first run downloads about 1.5 GB of models once.
 
     ---
 
-    With nothing configured, bibr reads a paper with its own local models and makes
+    By default, bibr reads a paper with its own local models and makes
     no LLM call. Born-digital PDFs are read from their text layer; Word, JATS, HTML
-    and ePub files are parsed directly. A scanned PDF needs an OCR backend.
+    and ePub files are parsed directly. A scanned PDF needs an OCR backend or bibr XL.
     [Install bibr](getting-started/install.md).
 
 -   **See what you get**
@@ -65,13 +65,13 @@ models only. The first run downloads about 1.5 GB of models once.
     came from, and every result carries a validation block and coded warnings that
     say what to double-check. [Known limitations](limitations.md).
 
--   **Add an LLM for more accuracy**
+-   **bibr XL: OCR + LLM for hard papers**
 
     ---
 
-    `bibr setup` adds bibr's fine-tuned local model on an NVIDIA GPU or Apple
-    Silicon, a server you run, or Claude Haiku 5.5 in the cloud, and asks before
-    anything leaves your machine. [Choose a model](guides/extraction-models.md) ·
+    `bibr setup` configures **bibr XL** (`--xl`) with bibr's fine-tuned local model on
+    an NVIDIA GPU or Apple Silicon, a server you run, or Claude Haiku 5.5 in the cloud,
+    and asks before anything leaves your machine. [Choose a model](guides/extraction-models.md) ·
     [What leaves your machine](guides/privacy.md).
 
 </div>

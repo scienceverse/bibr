@@ -85,7 +85,7 @@ class _SettingsRecorder:
 
 
 @pytest.mark.asyncio
-async def test_a_lite_chunk_runs_on_the_overlay_and_a_full_chunk_on_the_pipelines_own():
+async def test_a_standard_chunk_runs_on_the_overlay_and_an_xl_chunk_on_the_pipelines_own():
     stage = _SettingsRecorder()
     pipeline = _make_pipeline([stage])
     pipeline.settings.ml.front_tagger_mode = "off"
@@ -93,37 +93,37 @@ async def test_a_lite_chunk_runs_on_the_overlay_and_a_full_chunk_on_the_pipeline
 
     await pipeline.process_chunk([FileState(path=Path("a.pdf"))], progress=NullProgress())
     await pipeline.process_chunk(
-        [FileState(path=Path("b.pdf"))], progress=NullProgress(), config=RunConfig(mode="lite")
+        [FileState(path=Path("b.pdf"))], progress=NullProgress(), config=RunConfig(mode="standard")
     )
     await pipeline.process_chunk(
-        [FileState(path=Path("c.pdf"))], progress=NullProgress(), config=RunConfig(mode="full")
+        [FileState(path=Path("c.pdf"))], progress=NullProgress(), config=RunConfig(mode="xl")
     )
 
-    default, lite, full = stage.seen
+    default, standard, xl = stage.seen
     assert default is pipeline.settings
-    assert full is pipeline.settings
-    assert lite is not pipeline.settings
-    assert lite.ml.front_tagger_mode == "only"
-    assert lite.IMPLICIT_SECTION_DETECTION is False
+    assert xl is pipeline.settings
+    assert standard is not pipeline.settings
+    assert standard.ml.front_tagger_mode == "only"
+    assert standard.IMPLICIT_SECTION_DETECTION is False
     # The overlay is a snapshot: the pipeline's settings did not change.
     assert pipeline.settings.ml.front_tagger_mode == "off"
     assert pipeline.settings.IMPLICIT_SECTION_DETECTION is True
 
 
 @pytest.mark.asyncio
-async def test_the_pipeline_default_config_can_be_lite():
+async def test_the_pipeline_default_config_can_be_standard():
     stage = _SettingsRecorder()
     pipeline = _make_pipeline([stage])
-    pipeline._config = RunConfig(mode="lite")
+    pipeline._config = RunConfig(mode="standard")
 
     await pipeline.process_chunk([FileState(path=Path("a.pdf"))], progress=NullProgress())
     await pipeline.process_chunk(
         [FileState(path=Path("b.pdf"))], progress=NullProgress(), config=RunConfig()
     )
 
-    lite, full = stage.seen
-    assert lite.ml.front_tagger_mode == "only"
-    assert full is pipeline.settings
+    standard, xl = stage.seen
+    assert standard.ml.front_tagger_mode == "only"
+    assert xl is pipeline.settings
 
 
 @pytest.mark.asyncio
@@ -140,7 +140,7 @@ async def test_no_llm_alone_keeps_the_pipelines_settings():
 
 
 @pytest.mark.asyncio
-async def test_no_llm_wins_over_lite_and_keeps_the_pipelines_settings():
+async def test_no_llm_wins_over_standard_and_keeps_the_pipelines_settings():
     """Structure only never turns the tagger on, so it loads or downloads no model."""
     stage = _SettingsRecorder()
     pipeline = _make_pipeline([stage])
@@ -149,7 +149,7 @@ async def test_no_llm_wins_over_lite_and_keeps_the_pipelines_settings():
     await pipeline.process_chunk(
         [FileState(path=Path("a.pdf"))],
         progress=NullProgress(),
-        config=RunConfig(mode="lite", no_llm=True),
+        config=RunConfig(mode="standard", no_llm=True),
     )
 
     assert stage.seen == [pipeline.settings]

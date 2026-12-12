@@ -627,7 +627,7 @@ groups a paper's paragraphs into calls therefore decides how much of the model's
 On a CPU the padding costs more than batching saves. On 20 born-digital papers (1,080
 paragraphs) the splitter took 41 s on four cores with one text per call, 52 s in groups of 8
 and 91 s in groups of 32, which is what bibr used up to 0.9.2; on two cores it took 63, 82 and
-143 s. End to end, a cold `bibr chew --lite` of one paper on four cores went from 14.6 to
+143 s. End to end, a cold `bibr chew` (standard mode) of one paper on four cores went from 14.6 to
 12.6 s for a 6-page paper, from 20.0 to 16.2 s for a 10-page one and from 25.0 to 22.9 s for a
 19-page one. Only a run of very short texts on many threads is a little slower one at a time:
 212 texts under 120 characters took 1.7 s on 20 threads, against 1.5 s in groups of 32.

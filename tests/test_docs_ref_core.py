@@ -244,14 +244,14 @@ def test_settings_md_leads_with_the_unconfigured_defaults(core):
     md = core.render_settings_md()
     box, rest = md.split("\n## ", 1)
     assert '!!! info "With nothing configured"' in box
-    assert "**lite mode**" in box
+    assert "**standard mode**" in box
     defaults = {d.env_name: d.default_repr for d in iter_setting_docs()}
     # The box quotes the shipped defaults, so it cannot drift from bibr.config.
-    assert defaults["PIPELINE_MODE"] == '"auto"'
-    assert "`PIPELINE_MODE` defaults to `auto`" in box
+    assert defaults["PIPELINE_MODE"] == '"standard"'
+    assert "`PIPELINE_MODE` defaults to `standard`" in box
     assert defaults["CROSSREF_ENRICH"] == "False"
     assert "`CROSSREF_ENRICH` is `false`" in box
-    assert f"(`{defaults['OCR_BACKEND'].strip(chr(34))}`) applies in full mode" in box
+    assert f"(`{defaults['OCR_BACKEND'].strip(chr(34))}`) applies in XL mode" in box
 
     headings = [line for line in md.splitlines() if line.startswith("## ")]
     assert headings[:4] == [
@@ -324,5 +324,8 @@ def test_cli_md_groups_chew_options_under_their_argparse_groups(core):
         flag = action.option_strings[0] if action.option_strings else action.dest
         assert section.count(f"| `{flag}`") == 1, flag
     run_mode = section.split("### Run mode\n", 1)[1].split("\n### ", 1)[0]
-    assert "| `--lite` |" in run_mode
+    assert "| `--standard` |" in run_mode
+    assert "| `--xl` |" in run_mode
+    assert "| `--lite` |" not in run_mode
     assert "| `--fast` |" not in run_mode
+    assert "| `--full` |" not in run_mode

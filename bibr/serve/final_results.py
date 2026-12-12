@@ -1,7 +1,7 @@
 """Whether an export is a final answer for its input: what serve may cache.
 
 Kept apart from ``bibr.serve.deployments.pipeline`` so it imports nothing from
-the ``serve`` extra: the lite-mode and text-layer tests of a core install ask
+the ``serve`` extra: the standard-mode and text-layer tests of a core install ask
 it of their exports too.
 """
 

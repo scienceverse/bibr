@@ -42,7 +42,7 @@ Checks MIME type, file corruption, and encryption. Refuses unsupported formats (
 - DOCX and JATS XML files are parsed natively (python-docx, and a JATS `<article>` parser respectively) to extract headings and text structure, skipping OCR entirely
 - HTML (`.html`/`.htm`) and ePub (`.epub`) files are also parsed natively — `HtmlHandlingStage` (`bibr/pipeline/stages/html.py`), backed by `bibr/input/html_native.py` and `bibr/input/epub_native.py` — skipping OCR the same way as DOCX/JATS
 - PP-DocLayoutV3 detects PDF regions (headings, body text, tables, formulas, figures, and more); regions then flow through native-text inspection and recognition
-- A lite run that names no OCR route reads PDFs with the text-layer backend and starts no OCR model (see below). Otherwise `OCR_BACKEND=paddle`, the default, selects one Paddle-first OCR runtime transactionally at startup; explicit `paddle-*`, `glm-*`, and cloud backends remain available through `OcrOptions`
+- A standard run that names no OCR route reads PDFs with the text-layer backend and starts no OCR model (see below). In XL mode (or when an OCR route is chosen), `OCR_BACKEND=paddle` selects one Paddle-first OCR runtime transactionally at startup; explicit `paddle-*`, `glm-*`, and cloud backends remain available through `OcrOptions`
 
 **PDF limits.** `PIPELINE_MAX_PAGES` limits the processed page count
 (default 200), counted from the first page processed (the start of `--pages`,
@@ -141,7 +141,7 @@ Disabling the bypass leaves metadata, outline, and geometry inspection available
 
 **Text-layer backend.** `bibr/ocr/text_layer.py` is an OCR backend that runs no
 model: it fills every text, table and formula region from the PDF text layer.
-A lite run that names no OCR route uses it (the route is chosen by
+A standard run that names no OCR route uses it (the route is chosen by
 `bibr.ocr.registry.ocr_route_chosen`, which `bibr chew`, `bibr doctor`,
 `--dry-run`, `LocalPipeline` and the demo share), and `--ocr text-layer` or
 `OCR_BACKEND=text-layer` selects it on any run. A page is read only when its
@@ -201,7 +201,7 @@ Post-parse pipeline runs after structure parsing:
 - **Equation extraction** -- regex + LLM fallback for statistical reporting decomposition (`equation_extractor.py`)
 - **IMRaD enforcement** -- deduplication of Abstract and References by classification-source trust; repeated Methods/Results/Discussion remain valid
 - **Source ownership** -- abstract spans, author grounding, and integrity-statement evidence are resolved against the selected article block. Ambiguous front matter can yield validation issues instead of metadata taken from another article in the file
-- **Field decisions** -- the title, authors, abstract, keywords, publication date, journal, publisher, paper type, integrity statements, structured funding and affiliations are each decided once, by one rule in `bibr/extract/field_decisions.py`, from the candidates their producers propose: the model's answer and its grounding repairs, the printed-row title fallbacks (`title_candidates.py`), the Abstract and Keywords sections, the PDF doc-info, the empty-author recovery and CRediT statement, the paper classifier, the integrity-statement resolver. The rule is the field's only writer; its receipt (the candidates considered, the one used, the rule) stays on `Paper.field_decisions` and gives `extraction.fields` its `source` and `rule`. The DOI is the identity stage's; the fields a record is built with (volume, issue, pages, ISSN, licence, language, identifiers) have one producer each; the JATS and HTML readers build the record they hand over; a run without an LLM decides no structured affiliations or funding, except what the lite-mode rules read: funders and award numbers (`bibr/extract/funding_rules.py`) and the city and country of each affiliation (`bibr/extract/affiliation_rules.py`). The structured-integrity call adds contribution roles to the decided authors afterwards, in place; the author receipt records it as a `contribution_roles` transform
+- **Field decisions** -- the title, authors, abstract, keywords, publication date, journal, publisher, paper type, integrity statements, structured funding and affiliations are each decided once, by one rule in `bibr/extract/field_decisions.py`, from the candidates their producers propose: the model's answer and its grounding repairs, the printed-row title fallbacks (`title_candidates.py`), the Abstract and Keywords sections, the PDF doc-info, the empty-author recovery and CRediT statement, the paper classifier, the integrity-statement resolver. The rule is the field's only writer; its receipt (the candidates considered, the one used, the rule) stays on `Paper.field_decisions` and gives `extraction.fields` its `source` and `rule`. The DOI is the identity stage's; the fields a record is built with (volume, issue, pages, ISSN, licence, language, identifiers) have one producer each; the JATS and HTML readers build the record they hand over; a run without an LLM decides no structured affiliations or funding, except what the standard-mode rules read: funders and award numbers (`bibr/extract/funding_rules.py`) and the city and country of each affiliation (`bibr/extract/affiliation_rules.py`). The structured-integrity call adds contribution roles to the decided authors afterwards, in place; the author receipt records it as a `contribution_roles` transform
 
 Identity validation and a core checkpoint run before enrichment. The identity
 stage alone sets the paper's DOI: it chooses among the DOIs the paper prints
@@ -304,9 +304,9 @@ instead of copying them. The superseded
 
 ### OCR selection and evidence
 
-PDF OCR starts with PP-DocLayoutV3 regions. A lite run that names no OCR route
-reads them from the text layer and starts no OCR runtime. Otherwise
-`OCR_BACKEND=paddle` (the default) selects a
+PDF OCR starts with PP-DocLayoutV3 regions. A standard run that names no OCR route
+reads them from the text layer and starts no OCR runtime. In XL mode (or when an
+OCR route is chosen), `OCR_BACKEND=paddle` selects a
 concrete runtime transactionally at startup: Linux x86_64 tries
 `paddle-vllm` (PaddleOCR-VL-1.6) when an NVIDIA GPU with at least 8 GB VRAM
 is detected, then `glm-llama`; without that GPU it uses `glm-llama` directly.
@@ -393,8 +393,8 @@ IMRaD+ section classification enum:
 
 | Service | Purpose | Required |
 |---|---|---|
-| OCR runtime (`paddle-*` by default in full mode; `glm-*` explicit/fallback; none for the text layer, which a lite run with no OCR setting uses) | PDF recognition after layout detection | `bibr chew` selects a local runtime; `bibr serve` proxies to an explicit external OCR service |
-| LLM API (Google/OpenAI/Anthropic/Groq/Ollama or managed local server) | Metadata extraction and fallback tasks | Standard extraction path; `no_llm=True` disables these tasks |
+| OCR runtime (`paddle-*` by default in XL mode; `glm-*` explicit/fallback; none for the text layer, which a standard run with no OCR setting uses) | PDF recognition after layout detection | `bibr chew` selects a local runtime; `bibr serve` proxies to an explicit external OCR service |
+| LLM API (Google/OpenAI/Anthropic/Groq/Ollama or managed local server) | Metadata extraction and fallback tasks | XL extraction path (`--xl`); standard mode uses local models only, and `no_llm=True` keeps structure only |
 | Crossref API | Reference enrichment (DOI lookup + search) | Optional |
 | Redis | Response caching (`bibr serve` mode) | Optional |
 
@@ -495,7 +495,7 @@ Key settings:
 | `LLM_REASONING_EFFORT` | Default reasoning effort for OpenAI models | `minimal` |
 | `LLM_REASONING_EFFORT_AUTHORS` | Reasoning effort override for author extraction | `low` |
 | `LLM_REASONING_EFFORT_CITATIONS` | Reasoning effort override for citation resolution | `low` |
-| `OCR_BACKEND` | OCR runtime selector/backend | `paddle` (a lite run with no OCR setting uses `text-layer`) |
+| `OCR_BACKEND` | OCR runtime selector/backend | `paddle` (a standard run with no OCR setting uses `text-layer`) |
 | `OCR_BASE_URL` | Base URL for an external HTTP OCR server | `http://localhost:8080` |
 | `CROSSREF_ENRICH` | Enable Crossref/resolver reference enrichment (per-run override: `--crossref`/`--no-crossref`, `chew(crossref=...)`, serve `crossref` field) | `false` |
 | `EQUATION_EXTRACTION` | Enable equation extraction | `true` |

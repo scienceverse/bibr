@@ -62,10 +62,10 @@ async def test_no_llm_skips_server_start():
 
 
 @pytest.mark.asyncio
-async def test_lite_mode_skips_server_start():
-    """Lite mode makes no LLM call, so it must not start a managed local server either."""
+async def test_standard_mode_skips_server_start():
+    """Standard mode makes no LLM call, so it must not start a managed local server either."""
     rm = MagicMock(start_llm_server=AsyncMock())
-    await LlmServerStage().run(_ctx(rm, RunConfig(llm_backend="vllm", mode="lite")))
+    await LlmServerStage().run(_ctx(rm, RunConfig(llm_backend="vllm", mode="standard")))
     rm.start_llm_server.assert_not_awaited()
 
 

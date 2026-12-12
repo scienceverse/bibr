@@ -34,7 +34,7 @@ from bibr.local.cli import ui
 from bibr.utils.redact import redact_url_secrets
 
 # The settings a new user is most likely to touch: the run mode, an LLM
-# provider and its key (full mode), an OCR backend (scanned PDFs), and a
+# provider and its key (XL mode), an OCR backend (scanned PDFs), and a
 # Crossref contact email (the "polite pool" rate limit for reference
 # enrichment). bibr runs with none of them set, so the template writes every
 # one commented out: saving it as .env unchanged changes nothing.
@@ -325,7 +325,7 @@ def render_env_example(full: bool = False, *, include_internal: bool = False) ->
         by_name = {d.env_name: d for d in iter_setting_docs(include_internal=True)}
         lines = [
             "# bibr .env — the settings most people touch.",
-            "# Everything is commented out: with nothing set, bibr runs in lite mode",
+            "# Everything is commented out: with nothing set, bibr runs in standard mode",
             "# (local models only, no LLM and no API key). Uncomment what you need,",
             "# or let `bibr setup` write this file for you.",
             "# `bibr config example --full` lists every setting.",

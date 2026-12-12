@@ -452,9 +452,11 @@ def test_form_fields_map_flags_to_the_job_api(tmp_path):
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
-        (["--lite"], {"mode": "lite"}),
-        (["--fast"], {"mode": "lite"}),
-        (["--full"], {"mode": "full"}),
+        (["--standard"], {"mode": "standard"}),
+        (["--lite"], {"mode": "standard"}),
+        (["--fast"], {"mode": "standard"}),
+        (["--xl"], {"mode": "xl"}),
+        (["--full"], {"mode": "xl"}),
         ([], {}),
     ],
 )
@@ -601,7 +603,7 @@ def test_remote_without_a_token_may_use_plain_http_to_any_host(tmp_path, capsys,
     assert "the bearer token goes to" not in output
 
 
-# --- run mode: --lite / --full on bibr batch ----------------------------------------------
+# --- run mode: --standard / --xl on bibr batch ----------------------------------------------
 
 _BATCH_KEY_VARS = (
     "GOOGLE_API_KEY",
@@ -654,93 +656,99 @@ def _capture_local(monkeypatch):
     return seen
 
 
-def test_batch_parser_takes_lite_and_full_and_refuses_both():
+def test_batch_parser_takes_standard_and_xl_and_refuses_both():
     parse = _build_parser().parse_args
-    assert parse(["batch", "p.pdf", "--out", "o", "--lite"]).lite is True
-    assert parse(["batch", "p.pdf", "--out", "o", "--fast"]).lite is True  # legacy alias
-    assert parse(["batch", "p.pdf", "--out", "o", "--full"]).full is True
-    assert parse(["batch", "p.pdf", "--out", "o"]).lite is False
+    assert parse(["batch", "p.pdf", "--out", "o", "--standard"]).standard is True
+    assert parse(["batch", "p.pdf", "--out", "o", "--lite"]).standard is True  # legacy alias
+    assert parse(["batch", "p.pdf", "--out", "o", "--fast"]).standard is True  # legacy alias
+    assert parse(["batch", "p.pdf", "--out", "o", "--xl"]).xl is True
+    assert parse(["batch", "p.pdf", "--out", "o", "--full"]).xl is True  # legacy alias
+    assert parse(["batch", "p.pdf", "--out", "o"]).standard is False
+    assert parse(["batch", "p.pdf", "--out", "o"]).xl is False
     for flags in (
+        ["--standard", "--xl"],
         ["--lite", "--full"],
         ["--fast", "--full"],
         ["--lite", "--fast"],
-        ["--lite", "--no-llm"],
-        ["--full", "--no-llm"],
+        ["--standard", "--lite"],
+        ["--xl", "--full"],
+        ["--standard", "--no-llm"],
+        ["--xl", "--no-llm"],
     ):
         with pytest.raises(SystemExit):
             parse(["batch", "p.pdf", "--out", "o", *flags])
 
 
 def test_chew_options_carry_the_mode():
-    full = chew_options_from_config(ResolvedRunConfig("glm-http", "balanced", "vllm", mode="full"))
-    assert full["mode"] == "full"
-    assert full["llm_backend"] == "vllm"
+    xl = chew_options_from_config(ResolvedRunConfig("glm-http", "balanced", "vllm", mode="xl"))
+    assert xl["mode"] == "xl"
+    assert xl["llm_backend"] == "vllm"
 
     structure_only = chew_options_from_config(
         ResolvedRunConfig("glm-http", "balanced", "cloud", no_llm=True)
     )
-    assert structure_only["mode"] == "full"
+    assert structure_only["mode"] == "xl"
     assert structure_only["no_llm"] is True
 
 
-def test_lite_chew_options_name_no_llm_backend():
-    """A lite run starts no LLM, so naming a backend beside it would be refused by the API."""
+def test_standard_chew_options_name_no_llm_backend():
+    """A standard run starts no LLM, so naming a backend beside it would be refused by the API."""
     from bibr.api import _pipeline_kwargs
 
     options = chew_options_from_config(
-        ResolvedRunConfig("glm-http", "balanced", "cloud", mode="lite")
+        ResolvedRunConfig("glm-http", "balanced", "cloud", mode="standard")
     )
 
-    assert options["mode"] == "lite"
+    assert options["mode"] == "standard"
     assert "llm_backend" not in options
-    assert _pipeline_kwargs(options)["mode"] == "lite"
+    assert _pipeline_kwargs(options)["mode"] == "standard"
 
 
 def test_an_ocr_route_nobody_chose_stays_unset_in_the_chew_options():
-    """So a lite run can tell the automatic chain from a request to bootstrap vLLM."""
+    """So a standard run can tell the automatic chain from a request to bootstrap vLLM."""
     automatic = chew_options_from_config(
-        ResolvedRunConfig("paddle", "balanced", "cloud", mode="lite", ocr_requested=False)
+        ResolvedRunConfig("paddle", "balanced", "cloud", mode="standard", ocr_requested=False)
     )
     chosen = chew_options_from_config(
-        ResolvedRunConfig("paddle", "balanced", "cloud", mode="lite", ocr_requested=True)
+        ResolvedRunConfig("paddle", "balanced", "cloud", mode="standard", ocr_requested=True)
     )
 
     assert automatic["ocr_backend"] is None
     assert chosen["ocr_backend"] == "paddle"
 
 
-def test_batch_without_an_llm_runs_lite_and_asks_for_no_key(tmp_path, keyless, monkeypatch):
+def test_batch_without_an_llm_runs_standard_and_asks_for_no_key(tmp_path, keyless, monkeypatch):
     seen = _capture_local(monkeypatch)
     monkeypatch.setattr(
         "bibr.clients.llm.preflight_credentials",
-        lambda settings=None: pytest.fail("a lite run must not ask for a key"),
+        lambda settings=None: pytest.fail("a standard run must not ask for a key"),
     )
     args = _build_parser().parse_args(["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o")])
 
     _run_batch(args)
 
     options = seen["local"].chew_options
-    assert options["mode"] == "lite"
+    assert options["mode"] == "standard"
     assert "llm_backend" not in options
     assert options["ocr_backend"] is None
 
 
-def test_batch_full_flag_is_carried_to_the_pipeline(tmp_path, keyless, monkeypatch):
+def test_batch_xl_flag_is_carried_to_the_pipeline(tmp_path, keyless, monkeypatch):
     seen = _capture_local(monkeypatch)
     args = _build_parser().parse_args(
-        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--full"]
+        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--xl"]
     )
 
     _run_batch(args)
 
     options = seen["local"].chew_options
-    assert options["mode"] == "full"
+    assert options["mode"] == "xl"
     assert options["llm_backend"] == "cloud"
 
 
-def test_batch_lite_with_an_llm_only_option_is_a_usage_error(tmp_path, keyless, capsys):
+def test_batch_standard_with_an_llm_only_option_is_a_usage_error(tmp_path, keyless, capsys):
     args = _build_parser().parse_args(
-        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--lite", "--refs", "llm"]
+        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--standard", "--refs", "llm"]
     )
 
     assert _run_batch(args) == 2
@@ -759,8 +767,8 @@ def test_batch_dry_run_states_the_mode(tmp_path, keyless, monkeypatch, capsys):
     assert _run_batch(args) == 0
 
     printed = capsys.readouterr().out
-    assert "mode lite: no LLM calls" in printed
-    assert "llm disabled (lite mode)" in printed
+    assert "mode standard: local models only, no LLM calls" in printed
+    assert "llm disabled (standard mode)" in printed
 
 
 def test_batch_announces_the_downloads_once_for_the_whole_run(tmp_path, keyless, monkeypatch):
@@ -806,7 +814,14 @@ def _remote_dry_run(tmp_path, *flags):
 
 
 @pytest.mark.parametrize(
-    ("flag", "expected"), [("--lite", "lite"), ("--fast", "lite"), ("--full", "full")]
+    ("flag", "expected"),
+    [
+        ("--standard", "standard"),
+        ("--lite", "standard"),
+        ("--fast", "standard"),
+        ("--xl", "xl"),
+        ("--full", "xl"),
+    ],
 )
 def test_remote_batch_sends_the_run_mode_as_a_form_field(
     tmp_path, capsys, monkeypatch, flag, expected

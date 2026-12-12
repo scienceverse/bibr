@@ -10,7 +10,8 @@ would use before it starts.
 
 For papers that must not leave the machine:
 
-- Run in lite mode: `PIPELINE_MODE=lite` in `.env`, or `--lite` on each run.
+- Keep standard mode (the default): `PIPELINE_MODE=standard` in `.env`, or `--standard`
+  on each run.
 - Set no OCR, or set `--ocr text-layer`. A scanned PDF then needs a local OCR
   backend (`--ocr paddle`) or an OCR server you run (`--ocr-url`).
 - Leave Crossref enrichment off (the default).
@@ -22,17 +23,17 @@ What a run contacts depends on how it is set up:
 
 | Setup | What is sent | Where |
 |---|---|---|
-| Lite mode with no OCR setting (the default when no LLM is configured, or `--lite`) | Nothing from the paper | — |
+| Standard mode with no OCR setting (the default, or `--standard`) | Nothing from the paper | — |
 | A local OCR or LLM server that bibr starts or that you run (`--ocr paddle`, `--llm local`, `--llm vllm`, `--ocr-url`, `LLM_BASE_URL` on your own host) | Page images and text from the paper | That server only |
 | A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND` or `OCR_CONSENSUS_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |
-| A cloud LLM (full mode with `LLM_PROVIDER` `google`, `openai`, `anthropic` or `groq`, or an `LLM_BASE_URL` on someone else's host) | Text from the paper | The LLM provider |
+| A cloud LLM (XL mode with `LLM_PROVIDER` `google`, `openai`, `anthropic` or `groq`, or an `LLM_BASE_URL` on someone else's host) | Text from the paper | The LLM provider |
 | Enrichment (`--crossref`, or `CROSSREF_ENRICH=true`; off by default) | The references' DOIs, titles and author names; affiliation strings and funder names unless `ROR_ENRICH=false`; your `CROSSREF_API_EMAIL` if set | `api.crossref.org`, `api.ror.org`, and the resolver at `BIBR_RESOLVER_URL` if you set one |
 | `bibr batch --serve-url` | The whole file | The bibr server you name |
 | The MCP tool `chew_url` | A request for the URL it is given | The site that hosts it |
 
 ### LLM routes
 
-An LLM is called only in full mode. Where the paper's text goes depends on the
+An LLM is called only in XL mode. Where the paper's text goes depends on the
 provider:
 
 | `LLM_PROVIDER` or `--llm` | Where the text goes |
@@ -72,12 +73,12 @@ the lookups.
   Face Hub. Those requests name the models and the library versions, nothing
   from a paper. Once the models are in the cache, `HF_HUB_OFFLINE=1` keeps bibr
   from contacting the Hub at all.
-- **A Google key in the environment.** With no mode chosen, bibr runs in full
-  mode when an LLM is configured and in lite mode when none is. A
-  `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `LLM_API_KEY` in the shell or in `.env`
-  counts as a configured LLM, even one exported for another tool, so a plain
-  `bibr chew paper.pdf` then sends the paper's text to Google. `--lite` or
-  `PIPELINE_MODE=lite` keeps a run on the machine whatever keys are set.
+- **API keys in your environment.** Because `PIPELINE_MODE` defaults to `standard`,
+  a `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `LLM_API_KEY` already exported in your shell
+  for another tool does **not** send paper text to the cloud on a plain `bibr chew`.
+  Those keys are used only when you opt into XL mode (`--xl`, `PIPELINE_MODE=xl`, or
+  `PIPELINE_MODE=auto`), or pass an explicit LLM flag (`--llm`, `--refs llm`,
+  `--ref-seg llm`). `--standard` forces local-only mode whatever `.env` sets.
 
 bibr turns off the usage statistics of the vLLM servers it starts
 (`VLLM_NO_USAGE_STATS`, unless you set that variable yourself); a vLLM server

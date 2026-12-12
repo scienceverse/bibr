@@ -7,8 +7,8 @@ import pytest
 import bibr.setup_wizard as _setup_wizard_module
 from bibr.clients.sdk_extras import module_installed
 from bibr.setup_wizard import (
-    LITE_MODE_PROMPT,
     LLM_DEFAULTS,
+    STANDARD_MODE_PROMPT,
     RecommendedSetup,
     SetupWizard,
     _available_extras,
@@ -38,6 +38,9 @@ def _machine_probes_pinned(monkeypatch):
     monkeypatch.setattr("bibr.setup_wizard._ocr_server_answers", lambda url: True)
     # pytest's stdin is not a terminal; the test of that refusal pins it again.
     monkeypatch.setattr("bibr.setup_wizard._stdin_is_a_terminal", lambda: True)
+    # Clear conftest's PIPELINE_MODE=auto pin so wizard tests see a clean shell;
+    # tests of an exported PIPELINE_MODE set it explicitly.
+    monkeypatch.delenv("PIPELINE_MODE", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -52,15 +55,15 @@ def _ml_extra_installed(monkeypatch):
     monkeypatch.setattr("bibr.setup_wizard._ml_extra_available", lambda: True)
 
 
-def _no_to_lite(confirm):
-    """A ``Confirm.ask`` stub that answers the lite-mode offer no and everything else with *confirm*.
+def _no_to_standard(confirm):
+    """A ``Confirm.ask`` stub that answers the standard-mode offer no and everything else with *confirm*.
 
-    The first question of the easy flow is the lite-mode offer; a test of one of the
-    LLM tiers has to get past it.
+    The first question of the easy flow is the standard-mode offer; a test of one of the
+    XL tiers has to get past it.
     """
 
     def ask(prompt, *args, **kwargs):
-        if prompt == LITE_MODE_PROMPT:
+        if prompt == STANDARD_MODE_PROMPT:
             return False
         return confirm(prompt, *args, **kwargs)
 
@@ -1035,7 +1038,7 @@ def test_easy_setup_accepts_recommendation_writes_env_and_preset(tmp_path, monke
     monkeypatch.setattr("bibr.local.pipeline._get_system_memory_gb", lambda: 64.0)
     monkeypatch.setattr("bibr.setup_wizard._build_recommended_setup", lambda **k: setup)
     monkeypatch.setattr("bibr.setup_wizard._ml_extra_available", lambda: True)
-    monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", _no_to_lite(lambda *a, **k: True))
+    monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", _no_to_standard(lambda *a, **k: True))
     monkeypatch.setattr(wizard, "_install_selected_extras", lambda *a, **k: None)
     monkeypatch.setattr(wizard, "_test_local_server", lambda: None)
     monkeypatch.setattr(wizard, "_step_smoke_test", lambda *a, **k: None)
@@ -1105,7 +1108,7 @@ def test_easy_private_server_prompts_for_urls(tmp_path, monkeypatch):
     monkeypatch.setattr("bibr.local.pipeline._get_system_memory_gb", lambda: 8.0)
     monkeypatch.setattr("bibr.setup_wizard._build_recommended_setup", lambda **k: setup)
     monkeypatch.setattr("bibr.setup_wizard.PresetManager", MagicMock())
-    monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", _no_to_lite(lambda *a, **k: True))
+    monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", _no_to_standard(lambda *a, **k: True))
     monkeypatch.setattr("bibr.setup_wizard.Prompt.ask", lambda *a, **k: next(prompts))
     # The private-server tier now gets the LLM connection test too.
     monkeypatch.setattr("bibr.clients.llm.ping_llm", lambda settings: "OK")
@@ -1395,7 +1398,7 @@ def test_recommended_setup_cuda_uses_fully_local_defaults():
 
     assert setup.tier == "fully_local"
     assert setup.preset_name == "recommended-local"
-    assert setup.env["PIPELINE_MODE"] == "full"
+    assert setup.env["PIPELINE_MODE"] == "xl"
     assert setup.env["LLM_BACKEND"] == "vllm"
     assert setup.env["OCR_BACKEND"] == "paddle"
     assert setup.env["REF_PARSE_STRATEGY"] == "ner"
@@ -1910,7 +1913,7 @@ def test_smoke_test_success_prints_title_authors_refs():
 
     fake_data = _smoke_export(n_authors=2, n_refs=10)
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}  # the lite test reads the references
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}  # the standard test reads the references
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
         patch("bibr.api.chew", return_value=Result(fake_data)) as mock_chew,
@@ -2296,7 +2299,7 @@ def test_install_failure_after_env_written_keeps_config(tmp_path, monkeypatch):
         "bibr.setup_wizard.subprocess.run",
         MagicMock(return_value=MagicMock(returncode=1, stderr="No solution found", stdout="")),
     )
-    monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", _no_to_lite(lambda *a, **k: True))
+    monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", _no_to_standard(lambda *a, **k: True))
 
     with pytest.raises(SystemExit):
         wizard.run()
@@ -2354,12 +2357,12 @@ def test_write_env_fresh_section_placement(tmp_path):
 
 def test_write_env_fresh_puts_the_run_mode_first(tmp_path):
     env_path = tmp_path / ".env"
-    _write_env_fresh(env_path, {"LLM_PROVIDER": "anthropic", "PIPELINE_MODE": "full"})
+    _write_env_fresh(env_path, {"LLM_PROVIDER": "anthropic", "PIPELINE_MODE": "xl"})
 
     lines = env_path.read_text().splitlines()
 
     assert lines.index("# --- Run mode ---") < lines.index("# --- LLM Provider ---")
-    assert lines[lines.index("# --- Run mode ---") + 1] == "PIPELINE_MODE=full"
+    assert lines[lines.index("# --- Run mode ---") + 1] == "PIPELINE_MODE=xl"
 
 
 def test_help_text_describes_new_flow():
@@ -2369,7 +2372,7 @@ def test_help_text_describes_new_flow():
     text = " ".join(_HELP_TEXT.split())
     assert "offers them as defaults" not in text
     # What setup is for, and that bibr works without it.
-    assert "bibr works without any setup" in text and "lite mode" in text
+    assert "bibr works without any setup" in text and "standard mode" in text
     # Where the answers go and when they apply.
     assert "saved to ./.env, which applies when you run bibr from this folder" in text
     assert "--global saves them to ~/.bibr/.env" in text
@@ -2986,7 +2989,7 @@ def test_the_pair_band_keeps_its_own_floor_if_vllm_reaches_smaller_cards(monkeyp
 
 
 # ---------------------------------------------------------------------------
-# Lite mode first: the easy flow offers it, writes PIPELINE_MODE, and never a wrong .env
+# Standard mode first: the easy flow offers it, writes PIPELINE_MODE, and never a wrong .env
 # ---------------------------------------------------------------------------
 
 # What a machine with nothing configured holds: none of these in the shell.
@@ -3009,7 +3012,7 @@ _MODE_ENV_VARS = (
 _PRIVATE_SERVER_PROMPT = "Do you have a private OCR/LLM server bibr can use?"
 _CLOUD_PROMPT = "Send document-derived content to Anthropic Claude?"
 _ADVANCED_PROMPT = "Switch to the advanced wizard for exact control now?"
-_LITE_INSTEAD_PROMPT = "Set up lite mode instead?"
+_STANDARD_INSTEAD_PROMPT = "Set up standard mode instead?"
 
 # (platform_key, accelerator GB, sys.platform, machine) of machines the plan is built for.
 _MACHINES = {
@@ -3023,7 +3026,7 @@ _MACHINES = {
 }
 
 
-def _lite_setup(machine: str, monkeypatch=None, **kwargs) -> RecommendedSetup:
+def _standard_setup(machine: str, monkeypatch=None, **kwargs) -> RecommendedSetup:
     platform_key, accel_gb, sys_platform, arch = _MACHINES[machine]
     if monkeypatch is not None:
         # The GPU-build rule asks nvidia-smi otherwise.
@@ -3034,19 +3037,19 @@ def _lite_setup(machine: str, monkeypatch=None, **kwargs) -> RecommendedSetup:
         system_memory_gb=16.0,
         sys_platform=sys_platform,
         machine=arch,
-        lite=True,
+        standard=True,
         **kwargs,
     )
 
 
 @pytest.mark.parametrize("machine", list(_MACHINES))
-def test_lite_setup_is_the_same_plan_on_every_machine(machine, monkeypatch):
-    """Lite mode needs no card, key, server or runtime, so no machine gets less than it."""
-    setup = _lite_setup(machine, monkeypatch)
+def test_standard_setup_is_the_same_plan_on_every_machine(machine, monkeypatch):
+    """Standard mode needs no card, key, server or runtime, so no machine gets less than it."""
+    setup = _standard_setup(machine, monkeypatch)
 
-    assert setup.tier == "lite"
-    assert setup.preset_name == "recommended-lite"
-    assert setup.env["PIPELINE_MODE"] == "lite"
+    assert setup.tier == "standard"
+    assert setup.preset_name == "recommended-standard"
+    assert setup.env["PIPELINE_MODE"] == "standard"
     assert setup.env["REF_PARSE_STRATEGY"] == "ner"
     assert setup.env["REF_SEG_STRATEGY"] == "geom"
     # Nothing to configure: no provider, key, endpoint or OCR route; the OCR route
@@ -3071,13 +3074,13 @@ def test_lite_setup_is_the_same_plan_on_every_machine(machine, monkeypatch):
         ("apple silicon", 8.6, False),
     ],
 )
-def test_lite_setup_installs_the_gpu_extra_only_where_it_was_measured(
+def test_standard_setup_installs_the_gpu_extra_only_where_it_was_measured(
     monkeypatch, machine, capability, installs_gpu
 ):
     from bibr.ocr import registry
 
     monkeypatch.setattr(registry, "_nvidia_compute_capability", lambda: capability)
-    assert ("gpu" in _lite_setup(machine).extras) is installs_gpu
+    assert ("gpu" in _standard_setup(machine).extras) is installs_gpu
 
 
 @pytest.mark.parametrize(
@@ -3090,15 +3093,15 @@ def test_lite_setup_installs_the_gpu_extra_only_where_it_was_measured(
         ("linux cpu", False),
     ],
 )
-def test_viable_local_gates_only_the_optional_llm_upgrade(machine, offers_local, monkeypatch):
-    """The hardware floor decides what the note offers beyond lite mode, not lite mode itself."""
-    setup = _lite_setup(machine, monkeypatch)
+def test_viable_local_gates_only_the_optional_xl_upgrade(machine, offers_local, monkeypatch):
+    """The hardware floor decides what the note offers beyond standard mode, not standard mode itself."""
+    setup = _standard_setup(machine, monkeypatch)
 
-    assert setup.tier == "lite"
+    assert setup.tier == "standard"
     assert ("a local model" in setup.note) is offers_local
     assert "a private server or Claude in the cloud" in setup.note
-    # `--full` with nothing configured only reaches blockers: setup is the way to an LLM.
-    assert "--full" not in setup.note
+    # `--xl` with nothing configured only reaches blockers: setup is the way to an LLM.
+    assert "--xl" not in setup.note
     assert "`bibr setup`" in setup.note
 
 
@@ -3110,7 +3113,7 @@ def test_viable_local_gates_only_the_optional_llm_upgrade(machine, offers_local,
         ("linux cpu", True, "cloud_fallback"),
     ],
 )
-def test_the_llm_tiers_write_full_mode_and_recommend_no_torch(machine, allow_cloud, tier):
+def test_the_xl_tiers_write_xl_mode_and_recommend_no_torch(machine, allow_cloud, tier):
     platform_key, accel_gb, sys_platform, arch = _MACHINES[machine]
     setup = _build_recommended_setup(
         platform_key=platform_key,
@@ -3122,7 +3125,7 @@ def test_the_llm_tiers_write_full_mode_and_recommend_no_torch(machine, allow_clo
     )
 
     assert setup.tier == tier
-    assert setup.env["PIPELINE_MODE"] == "full"
+    assert setup.env["PIPELINE_MODE"] == "xl"
     assert "ml" not in setup.extras
     assert "demo" not in setup.extras  # the web demo is not needed to extract
 
@@ -3213,12 +3216,12 @@ def _read_back(monkeypatch, env_file):
     return GlobalSettings()
 
 
-def test_easy_setup_offers_lite_mode_first_with_yes_as_the_default(monkeypatch, tmp_path):
+def test_easy_setup_offers_standard_mode_first_with_yes_as_the_default(monkeypatch, tmp_path):
     log: list = []
     _drive_easy_setup(monkeypatch, tmp_path, log=log)
 
-    assert log[0] == (LITE_MODE_PROMPT, True)
-    # The questions of the old dead end are never asked of someone who takes lite mode.
+    assert log[0] == (STANDARD_MODE_PROMPT, True)
+    # The questions of the old dead end are never asked of someone who takes standard mode.
     assert not [p for p, _d in log if "private" in p or "Anthropic" in p or "advanced" in p]
 
 
@@ -3227,8 +3230,8 @@ def test_easy_setup_offers_lite_mode_first_with_yes_as_the_default(monkeypatch, 
     [(None, None), ("cuda", 3.0), ("cuda", 8.0), ("cuda", 24.0)],
     ids=["cpu", "cuda 3 GB", "cuda 8 GB", "cuda 24 GB"],
 )
-def test_pressing_enter_everywhere_finishes_setup_in_lite_mode(monkeypatch, tmp_path, hardware):
-    """A user with no key and no GPU, or any other machine, ends with lite mode working."""
+def test_pressing_enter_everywhere_finishes_setup_in_standard_mode(monkeypatch, tmp_path, hardware):
+    """A user with no key and no GPU, or any other machine, ends with standard mode working."""
     wizard = _drive_easy_setup(monkeypatch, tmp_path, hardware=hardware)
 
     assert wizard.env_path.exists()
@@ -3242,8 +3245,8 @@ def test_pressing_enter_everywhere_finishes_setup_in_lite_mode(monkeypatch, tmp_
     settings = _read_back(monkeypatch, wizard.env_path)
     from bibr.run_mode import llm_configured, resolve_mode
 
-    assert settings.pipeline.mode == "lite"
-    assert resolve_mode(settings) == "lite"
+    assert settings.pipeline.mode == "standard"
+    assert resolve_mode(settings) == "standard"
     assert not llm_configured(settings)
     # The GPU build is offered on a card where bibr recommends it (not macOS or
     # Windows), never the demo or torch; Enter installs nothing, as it is large.
@@ -3262,28 +3265,28 @@ def test_pressing_enter_everywhere_finishes_setup_in_lite_mode(monkeypatch, tmp_
     [
         pytest.param(
             ("cuda", 24.0),
-            {LITE_MODE_PROMPT: False},
+            {STANDARD_MODE_PROMPT: False},
             {},
             {"LLM_BACKEND", "LLM_LOCAL_MODEL", "OCR_BACKEND"},
             id="local",
         ),
         pytest.param(
             (None, None),
-            {LITE_MODE_PROMPT: False, _PRIVATE_SERVER_PROMPT: True},
+            {STANDARD_MODE_PROMPT: False, _PRIVATE_SERVER_PROMPT: True},
             {"Private LLM API key": "private-key-000000"},
             {"LLM_PROVIDER", "LLM_BASE_URL", "OCR_BASE_URL"},
             id="private server",
         ),
         pytest.param(
             (None, None),
-            {LITE_MODE_PROMPT: False, _CLOUD_PROMPT: True},
+            {STANDARD_MODE_PROMPT: False, _CLOUD_PROMPT: True},
             {"Anthropic API key": "sk-ant-typed-000000"},
             {"LLM_PROVIDER", "ANTHROPIC_API_KEY", "OCR_BACKEND"},
             id="cloud",
         ),
     ],
 )
-def test_no_to_lite_enters_the_llm_tiers_and_writes_full(
+def test_no_to_standard_enters_the_xl_tiers_and_writes_xl(
     monkeypatch, tmp_path, hardware, answers, typed, keys
 ):
     wizard = _drive_easy_setup(
@@ -3294,21 +3297,21 @@ def test_no_to_lite_enters_the_llm_tiers_and_writes_full(
     settings = _read_back(monkeypatch, wizard.env_path)
     from bibr.run_mode import llm_configured, resolve_mode
 
-    assert settings.pipeline.mode == "full"
-    assert resolve_mode(settings) == "full"
+    assert settings.pipeline.mode == "xl"
+    assert resolve_mode(settings) == "xl"
     assert llm_configured(settings)
     # None of these tiers installs torch for the user.
     assert all("ml" not in extras for extras in wizard.installed)
 
 
-def test_declining_every_llm_route_ends_in_lite_mode_not_an_empty_setup(monkeypatch, tmp_path):
+def test_declining_every_xl_route_ends_in_standard_mode_not_an_empty_setup(monkeypatch, tmp_path):
     """The dead end: no private server, no cloud, no advanced wizard, and nothing saved."""
     log: list = []
     wizard = _drive_easy_setup(
         monkeypatch,
         tmp_path,
         answers={
-            LITE_MODE_PROMPT: False,
+            STANDARD_MODE_PROMPT: False,
             _PRIVATE_SERVER_PROMPT: False,
             _CLOUD_PROMPT: False,
             _ADVANCED_PROMPT: False,
@@ -3316,38 +3319,38 @@ def test_declining_every_llm_route_ends_in_lite_mode_not_an_empty_setup(monkeypa
         log=log,
     )
 
-    assert (_LITE_INSTEAD_PROMPT, True) in log
-    assert "PIPELINE_MODE=lite" in wizard.env_path.read_text()
-    assert "No LLM route chosen" in wizard.console.export_text()
+    assert (_STANDARD_INSTEAD_PROMPT, True) in log
+    assert "PIPELINE_MODE=standard" in wizard.env_path.read_text()
+    assert "No XL route chosen" in wizard.console.export_text()
 
 
-def test_declining_the_local_plan_also_ends_in_lite_mode(monkeypatch, tmp_path):
+def test_declining_the_local_plan_also_ends_in_standard_mode(monkeypatch, tmp_path):
     wizard = _drive_easy_setup(
         monkeypatch,
         tmp_path,
         hardware=("cuda", 24.0),
         answers={
-            LITE_MODE_PROMPT: False,
+            STANDARD_MODE_PROMPT: False,
             "Use this configuration?": False,
             _ADVANCED_PROMPT: False,
         },
     )
 
-    assert "PIPELINE_MODE=lite" in wizard.env_path.read_text()
+    assert "PIPELINE_MODE=standard" in wizard.env_path.read_text()
     assert "LLM_BACKEND" not in wizard.env_path.read_text()
 
 
 def test_a_user_who_declines_every_offer_saves_nothing(monkeypatch, tmp_path):
-    """Only an explicit no to lite mode, every LLM route and the handoff leaves .env alone."""
+    """Only an explicit no to standard mode, every XL route and the handoff leaves .env alone."""
     wizard = _drive_easy_setup(
         monkeypatch,
         tmp_path,
         answers={
-            LITE_MODE_PROMPT: False,
+            STANDARD_MODE_PROMPT: False,
             _PRIVATE_SERVER_PROMPT: False,
             _CLOUD_PROMPT: False,
             _ADVANCED_PROMPT: False,
-            _LITE_INSTEAD_PROMPT: False,
+            _STANDARD_INSTEAD_PROMPT: False,
         },
     )
 
@@ -3364,27 +3367,31 @@ def test_the_handoff_from_the_decline_path_still_reaches_the_advanced_wizard(mon
     wizard = _drive_easy_setup(
         monkeypatch,
         tmp_path,
-        answers={LITE_MODE_PROMPT: False, _PRIVATE_SERVER_PROMPT: False, _CLOUD_PROMPT: False},
+        answers={
+            STANDARD_MODE_PROMPT: False,
+            _PRIVATE_SERVER_PROMPT: False,
+            _CLOUD_PROMPT: False,
+        },
     )
 
     assert called == [True]
     assert not wizard.env_path.exists()
 
 
-def test_the_lite_plan_shows_what_it_runs_and_what_it_leaves_for_later(monkeypatch, tmp_path):
-    wizard = _drive_easy_setup(monkeypatch, tmp_path, answers={LITE_MODE_PROMPT: False})
+def test_the_standard_plan_shows_what_it_runs_and_what_it_leaves_for_later(monkeypatch, tmp_path):
+    wizard = _drive_easy_setup(monkeypatch, tmp_path, answers={STANDARD_MODE_PROMPT: False})
     text = " ".join(wizard.console.export_text().split())
 
-    assert "Recommended for this machine: lite mode" in text
-    assert "none (lite mode makes no LLM call)" in text
+    assert "Recommended for this machine: standard mode" in text
+    assert "none (standard mode makes no LLM call)" in text
     assert "no LLM and no key" in text
-    assert "Answer no to add an LLM instead" in text
+    assert "Answer no to set up bibr XL instead" in text
 
 
 # --- advanced: the none provider ---------------------------------------------
 
 
-def test_advanced_provider_none_writes_lite_and_asks_for_no_key():
+def test_advanced_provider_none_writes_standard_and_asks_for_no_key():
     wizard = _recording_wizard()
     asked: list = []
 
@@ -3398,7 +3405,7 @@ def test_advanced_provider_none_writes_lite_and_asks_for_no_key():
     ):
         wizard._step_llm_provider()
 
-    assert wizard.env_vars == {"PIPELINE_MODE": "lite"}
+    assert wizard.env_vars == {"PIPELINE_MODE": "standard"}
     assert asked == [("Provider", "none")]
     fetch.assert_not_called()
 
@@ -3416,11 +3423,11 @@ def test_advanced_provider_defaults_to_none():
 
     assert seen["default"] == "none"
     assert seen["choices"][0] == "none"
-    assert wizard.env_vars == {"PIPELINE_MODE": "lite"}
+    assert wizard.env_vars == {"PIPELINE_MODE": "standard"}
 
 
 @pytest.mark.parametrize("provider", ["google", "openai", "anthropic", "groq", "ollama"])
-def test_advanced_hosted_providers_write_full(monkeypatch, provider):
+def test_advanced_hosted_providers_write_xl(monkeypatch, provider):
     wizard = _recording_wizard()
     answers = iter([provider, "a-key", "", "a-model"])
     monkeypatch.setattr("bibr.setup_wizard.Prompt.ask", lambda *a, **k: next(answers))
@@ -3428,23 +3435,23 @@ def test_advanced_hosted_providers_write_full(monkeypatch, provider):
 
     wizard._step_llm_provider()
 
-    assert wizard.env_vars["PIPELINE_MODE"] == "full"
+    assert wizard.env_vars["PIPELINE_MODE"] == "xl"
     assert wizard.env_vars["LLM_PROVIDER"] == provider
 
 
-def test_advanced_local_provider_writes_full(monkeypatch):
+def test_advanced_local_provider_writes_xl(monkeypatch):
     wizard = _recording_wizard()
     monkeypatch.setattr("bibr.setup_wizard.Prompt.ask", lambda *a, **k: "local")
     monkeypatch.setattr(wizard, "_step_llm_local", lambda: None)
 
     wizard._step_llm_provider()
 
-    assert wizard.env_vars == {"PIPELINE_MODE": "full"}
+    assert wizard.env_vars == {"PIPELINE_MODE": "xl"}
 
 
-def test_advanced_lite_mode_has_no_connection_to_test(monkeypatch):
+def test_advanced_standard_mode_has_no_connection_to_test(monkeypatch):
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
     monkeypatch.setattr(
         "bibr.setup_wizard.Confirm.ask", lambda *a, **k: pytest.fail("asked a question")
     )
@@ -3455,10 +3462,10 @@ def test_advanced_lite_mode_has_no_connection_to_test(monkeypatch):
     assert "nothing to test" in wizard.console.export_text()
 
 
-def test_advanced_lite_mode_does_not_offer_the_llm_reference_parser(monkeypatch):
-    """The llm parser calls an LLM, which lite mode never does; a written ``llm`` would be a lie."""
+def test_advanced_standard_mode_does_not_offer_the_llm_reference_parser(monkeypatch):
+    """The llm parser calls an LLM, which standard mode never does; a written ``llm`` would be a lie."""
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
     asked: list[str] = []
 
     def prompt(question, *args, **kwargs):
@@ -3475,8 +3482,8 @@ def test_advanced_lite_mode_does_not_offer_the_llm_reference_parser(monkeypatch)
     assert "ner parser" in wizard.console.export_text()
 
 
-def test_advanced_with_provider_none_writes_a_lite_env(monkeypatch, tmp_path):
-    """The whole advanced wizard, Enter at every question: a lite .env and no LLM settings."""
+def test_advanced_with_provider_none_writes_a_standard_env(monkeypatch, tmp_path):
+    """The whole advanced wizard, Enter at every question: a standard .env and no LLM settings."""
     wizard = _recording_wizard()
     wizard.env_path = tmp_path / ".env"
     monkeypatch.setattr("bibr.setup_wizard.detect_hardware", lambda: (None, None))
@@ -3493,7 +3500,7 @@ def test_advanced_with_provider_none_writes_a_lite_env(monkeypatch, tmp_path):
     settings = _read_back(monkeypatch, wizard.env_path)
     from bibr.run_mode import llm_configured, resolve_mode
 
-    assert resolve_mode(settings) == "lite"
+    assert resolve_mode(settings) == "standard"
     assert not llm_configured(settings)
 
 
@@ -3517,8 +3524,8 @@ class _SmokePipeline:
         pass
 
 
-def test_smoke_test_runs_the_real_lite_pipeline_with_no_key(monkeypatch):
-    """``chew(mode="lite")`` checks no credential: the old ``no_llm=True`` never reached this path."""
+def test_smoke_test_runs_the_real_standard_pipeline_with_no_key(monkeypatch):
+    """``chew(mode="standard")`` checks no credential: the old ``no_llm=True`` never reached this path."""
     from bibr.clients import llm as llm_client
 
     def no_key(settings=None):
@@ -3530,56 +3537,56 @@ def test_smoke_test_runs_the_real_lite_pipeline_with_no_key(monkeypatch):
     for var in _MODE_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
 
     with patch("bibr.setup_wizard.Confirm.ask", return_value=True):
         wizard._step_smoke_test()
 
     [kwargs] = _SmokePipeline.built
-    assert kwargs["mode"] == "lite"
+    assert kwargs["mode"] == "standard"
     # The real path: references stay on, and nothing is switched to structure only.
     assert not kwargs.get("no_llm")
     assert "ref_parse_strategy" not in kwargs
     text = wizard.console.export_text()
     assert "Test extraction succeeded" in text
-    assert "lite mode" in text
+    assert "standard mode" in text
 
 
 def test_smoke_test_options_follow_the_mode_setup_chose():
     wizard = _recording_wizard()
 
     # The whole sample: page 1 alone has no reference section.
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
-    assert wizard._smoke_test_options() == {"mode": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
+    assert wizard._smoke_test_options() == {"mode": "standard"}
 
-    # The LLM tiers keep the structure-only check: a full run starts the LLM server,
+    # The XL tiers keep the structure-only check: an XL run starts the LLM server,
     # which has its own test.
-    wizard.env_vars = {"PIPELINE_MODE": "full"}
+    wizard.env_vars = {"PIPELINE_MODE": "xl"}
     assert wizard._smoke_test_options() == {"pages": "1", "no_llm": True, "refs": "off"}
 
 
-def test_lite_smoke_test_note_names_the_downloads_and_not_an_ocr_server(monkeypatch):
+def test_standard_smoke_test_note_names_the_downloads_and_not_an_ocr_server(monkeypatch):
     monkeypatch.setattr(
-        "bibr.setup_wizard._lite_mode_download_summary",
+        "bibr.setup_wizard._standard_mode_download_summary",
         lambda: "downloads 9 models (about 1.5 GB) on first use, once",
     )
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
 
     note = " ".join(wizard._smoke_test_note().split())
 
-    assert "lite mode" in note
+    assert "standard mode" in note
     assert "downloads 9 models (about 1.5 GB) on first use, once" in note
     assert "skips" not in note  # the structure-only note says it skips LLM/reference extraction
 
 
-def test_the_lite_download_size_is_the_one_the_dry_run_counts(monkeypatch, tmp_path):
+def test_the_standard_download_size_is_the_one_the_dry_run_counts(monkeypatch, tmp_path):
     """On an empty cache the plan's figure is the dry run's: same models, same sizes."""
     from pathlib import Path
 
     from bibr.local.cli.dry_run import _download_total, pending_downloads
     from bibr.local.cli.run_config import ResolvedRunConfig
-    from bibr.setup_wizard import _lite_mode_download_summary
+    from bibr.setup_wizard import _standard_mode_download_summary
 
     empty_hub = str(tmp_path / "empty-hub")
     monkeypatch.setenv("HF_HUB_CACHE", empty_hub)
@@ -3589,29 +3596,33 @@ def test_the_lite_download_size_is_the_one_the_dry_run_counts(monkeypatch, tmp_p
         ocr_backend="text-layer",
         memory_mode="balanced",
         llm_backend="cloud",
-        mode="lite",
+        mode="standard",
         ocr_requested=False,
     )
     pending = pending_downloads(config, [Path("paper.pdf")])
     assert pending, "an empty cache downloads every model"
 
-    summary = _lite_mode_download_summary()
+    summary = _standard_mode_download_summary()
 
     assert summary == f"downloads {_download_total([s for *_, s in pending])} on first use, once"
 
 
 # --- never a wrong .env ----------------------------------------------------------
 
-_OLD_FULL_ENV = (
+_OLD_XL_ENV = (
     "# my settings\n"
-    "export PIPELINE_MODE=full\n"
+    "export PIPELINE_MODE=xl\n"
     "LLM_PROVIDER=anthropic\n"
     "ANTHROPIC_API_KEY=sk-ant-old-key-000000\n"
     "REF_PARSE_STRATEGY=llm\n"
-    "PIPELINE_MODE=full\n"
+    "PIPELINE_MODE=xl\n"
     "MY_OWN_SETTING=keep-me\n"
 )
-_OLD_LITE_ENV = "PIPELINE_MODE=lite\nMY_OWN_SETTING=keep-me\n"
+_OLD_STANDARD_ENV = "PIPELINE_MODE=standard\nMY_OWN_SETTING=keep-me\n"
+# An .env with PIPELINE_MODE=auto and an LLM configured: resolves to xl until switched.
+_OLD_AUTO_ENV_WITH_LLM = (
+    "PIPELINE_MODE=auto\nLLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-ant-old-key-000000\n"
+)
 # An .env from before the mode existed: no PIPELINE_MODE, an LLM configured.
 _OLD_ENV_WITH_LLM = "LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-ant-old-key-000000\n"
 _OLD_ENV_WITHOUT_LLM = "WTPSPLIT_MODEL=sat-6l-sm\nREF_PARSE_STRATEGY=ner\n"
@@ -3628,53 +3639,52 @@ def _settings_as_of(monkeypatch, env_file):
     )
 
 
-def test_lite_over_an_existing_full_env_leaves_one_lite_entry(monkeypatch, tmp_path):
+def test_standard_over_an_existing_xl_env_leaves_one_standard_entry(monkeypatch, tmp_path):
     from bibr.run_mode import resolve_mode
 
     env = tmp_path / ".env"
-    env.write_text(_OLD_FULL_ENV, encoding="utf-8")
+    env.write_text(_OLD_XL_ENV, encoding="utf-8")
     before = _read_back(monkeypatch, env)
-    # Without an explicit entry the old file's LLM would decide: this is the failure.
-    assert resolve_mode(_read_back(monkeypatch, env)) == "full"
-    assert before.pipeline.mode == "full"
+    assert resolve_mode(_read_back(monkeypatch, env)) == "xl"
+    assert before.pipeline.mode == "xl"
     _settings_as_of(monkeypatch, env)
 
-    wizard = _drive_easy_setup(monkeypatch, tmp_path, existing=_OLD_FULL_ENV)
+    wizard = _drive_easy_setup(monkeypatch, tmp_path, existing=_OLD_XL_ENV)
 
     text = env.read_text()
-    assert _mode_lines(env) == ["PIPELINE_MODE=lite"]  # both old entries, one new one
+    assert _mode_lines(env) == ["PIPELINE_MODE=standard"]  # both old entries, one new one
     assert "MY_OWN_SETTING=keep-me" in text and "# my settings" in text
     assert "ANTHROPIC_API_KEY=sk-ant-old-key-000000" in text  # the user's key is not deleted
     assert "REF_PARSE_STRATEGY=ner" in text  # an LLM parser would only be coerced at run time
     assert "REF_PARSE_STRATEGY=llm" not in text
-    assert resolve_mode(_read_back(monkeypatch, env)) == "lite"
-    assert "runs in full mode; saving this switches it to lite" in " ".join(
+    assert resolve_mode(_read_back(monkeypatch, env)) == "standard"
+    assert "runs in xl mode; saving this switches it to standard" in " ".join(
         wizard.console.export_text().split()
     )
 
 
-def test_lite_over_an_old_env_with_an_llm_and_no_mode_stays_lite(monkeypatch, tmp_path):
-    """Enter at every question on a working LLM setup: saved as lite, and said to switch."""
+def test_standard_over_an_auto_env_with_an_llm_switches_to_standard(monkeypatch, tmp_path):
+    """Enter at every question on an auto+LLM setup: saved as standard, and said to switch."""
     from bibr.run_mode import resolve_mode
 
     env = tmp_path / ".env"
-    env.write_text(_OLD_ENV_WITH_LLM, encoding="utf-8")
+    env.write_text(_OLD_AUTO_ENV_WITH_LLM, encoding="utf-8")
     assert _read_back(monkeypatch, env).pipeline.mode == "auto"
-    assert resolve_mode(_read_back(monkeypatch, env)) == "full"
+    assert resolve_mode(_read_back(monkeypatch, env)) == "xl"
     _settings_as_of(monkeypatch, env)
 
-    wizard = _drive_easy_setup(monkeypatch, tmp_path, existing=_OLD_ENV_WITH_LLM)
+    wizard = _drive_easy_setup(monkeypatch, tmp_path, existing=_OLD_AUTO_ENV_WITH_LLM)
 
-    assert _mode_lines(env) == ["PIPELINE_MODE=lite"]
+    assert _mode_lines(env) == ["PIPELINE_MODE=standard"]
     assert "LLM_PROVIDER=anthropic" in env.read_text()
-    assert resolve_mode(_read_back(monkeypatch, env)) == "lite"
-    assert "switches it to lite" in " ".join(wizard.console.export_text().split())
+    assert resolve_mode(_read_back(monkeypatch, env)) == "standard"
+    assert "switches it to standard" in " ".join(wizard.console.export_text().split())
 
 
 _OLD_CLOUD_ENV = (
     "# bibr environment configuration\n"
     "# Generated by bibr setup\n"
-    "PIPELINE_MODE=full\n"
+    "PIPELINE_MODE=xl\n"
     "LLM_PROVIDER=anthropic\n"
     "ANTHROPIC_API_KEY=sk-ant-old-key-000000\n"
     "OCR_BACKEND=anthropic\n"
@@ -3683,8 +3693,8 @@ _OLD_CLOUD_ENV = (
 )
 
 
-def test_lite_over_an_earlier_cloud_ocr_route_turns_the_route_off(monkeypatch, tmp_path):
-    """Lite setup says contents stay local: an earlier OCR_BACKEND must not still apply."""
+def test_standard_over_an_earlier_cloud_ocr_route_turns_the_route_off(monkeypatch, tmp_path):
+    """Standard setup says contents stay local: an earlier OCR_BACKEND must not still apply."""
     from bibr.ocr.registry import ocr_route_chosen
 
     env = tmp_path / ".env"
@@ -3721,20 +3731,20 @@ def test_merge_env_comments_out_only_keys_it_does_not_set(tmp_path):
     ]
 
 
-def test_lite_over_an_existing_env_when_overwriting_writes_only_the_new_settings(
+def test_standard_over_an_existing_env_when_overwriting_writes_only_the_new_settings(
     monkeypatch, tmp_path
 ):
     env = tmp_path / ".env"
-    env.write_text(_OLD_FULL_ENV, encoding="utf-8")
+    env.write_text(_OLD_XL_ENV, encoding="utf-8")
 
     _drive_easy_setup(
         monkeypatch,
         tmp_path,
-        existing=_OLD_FULL_ENV,
+        existing=_OLD_XL_ENV,
         typed={f"{env} already exists": "overwrite"},
     )
 
-    assert _mode_lines(env) == ["PIPELINE_MODE=lite"]
+    assert _mode_lines(env) == ["PIPELINE_MODE=standard"]
     assert _written_keys(env) == {
         "PIPELINE_MODE",
         "WTPSPLIT_MODEL",
@@ -3747,68 +3757,74 @@ def test_lite_over_an_existing_env_when_overwriting_writes_only_the_new_settings
 
 def test_skipping_the_save_leaves_the_file_and_says_the_mode_was_not_saved(monkeypatch, tmp_path):
     env = tmp_path / ".env"
-    env.write_text(_OLD_FULL_ENV, encoding="utf-8")
+    env.write_text(_OLD_XL_ENV, encoding="utf-8")
 
     wizard = _drive_easy_setup(
-        monkeypatch, tmp_path, existing=_OLD_FULL_ENV, typed={f"{env} already exists": "skip"}
+        monkeypatch, tmp_path, existing=_OLD_XL_ENV, typed={f"{env} already exists": "skip"}
     )
 
-    assert env.read_text() == _OLD_FULL_ENV
+    assert env.read_text() == _OLD_XL_ENV
     text = " ".join(wizard.console.export_text().split())
-    assert "PIPELINE_MODE=lite was not saved" in text
-    assert "`bibr chew --lite`" in text
+    assert "PIPELINE_MODE=standard was not saved" in text
+    assert "`bibr chew --standard`" in text
 
 
-def test_a_full_answer_over_an_existing_lite_env_writes_full(monkeypatch, tmp_path):
+def test_an_xl_answer_over_an_existing_standard_env_writes_xl(monkeypatch, tmp_path):
     from bibr.run_mode import llm_configured, resolve_mode
 
     env = tmp_path / ".env"
-    env.write_text(_OLD_LITE_ENV, encoding="utf-8")
+    env.write_text(_OLD_STANDARD_ENV, encoding="utf-8")
     _settings_as_of(monkeypatch, env)
 
     wizard = _drive_easy_setup(
         monkeypatch,
         tmp_path,
-        existing=_OLD_LITE_ENV,
-        answers={LITE_MODE_PROMPT: False, _CLOUD_PROMPT: True},
+        existing=_OLD_STANDARD_ENV,
+        answers={STANDARD_MODE_PROMPT: False, _CLOUD_PROMPT: True},
         typed={"Anthropic API key": "sk-ant-typed-000000"},
     )
 
-    assert _mode_lines(env) == ["PIPELINE_MODE=full"]
+    assert _mode_lines(env) == ["PIPELINE_MODE=xl"]
     assert "MY_OWN_SETTING=keep-me" in env.read_text()
     settings = _read_back(monkeypatch, env)
-    assert resolve_mode(settings) == "full" and llm_configured(settings)
-    assert "runs in lite mode; saving this switches it to full" in " ".join(
+    assert resolve_mode(settings) == "xl" and llm_configured(settings)
+    assert "runs in standard mode; saving this switches it to xl" in " ".join(
         wizard.console.export_text().split()
     )
 
 
-def test_the_local_plan_over_an_existing_lite_env_writes_full(monkeypatch, tmp_path):
+def test_the_local_plan_over_an_existing_standard_env_writes_xl(monkeypatch, tmp_path):
     from bibr.run_mode import resolve_mode
 
     env = tmp_path / ".env"
-    env.write_text(_OLD_LITE_ENV, encoding="utf-8")
+    env.write_text(_OLD_STANDARD_ENV, encoding="utf-8")
 
     _drive_easy_setup(
         monkeypatch,
         tmp_path,
         hardware=("cuda", 24.0),
-        existing=_OLD_LITE_ENV,
-        answers={LITE_MODE_PROMPT: False},
+        existing=_OLD_STANDARD_ENV,
+        answers={STANDARD_MODE_PROMPT: False},
     )
 
-    assert _mode_lines(env) == ["PIPELINE_MODE=full"]
+    assert _mode_lines(env) == ["PIPELINE_MODE=xl"]
     assert "LLM_BACKEND=vllm" in env.read_text()
-    assert resolve_mode(_read_back(monkeypatch, env)) == "full"
+    assert resolve_mode(_read_back(monkeypatch, env)) == "xl"
 
 
 @pytest.mark.parametrize(
-    ("old", "runs_as"),
-    [(_OLD_ENV_WITH_LLM, "full"), (_OLD_ENV_WITHOUT_LLM, "lite")],
-    ids=["llm configured", "no llm"],
+    ("old", "expected_setting", "runs_as"),
+    [
+        (_OLD_ENV_WITH_LLM, "standard", "standard"),
+        (_OLD_ENV_WITHOUT_LLM, "standard", "standard"),
+        (_OLD_AUTO_ENV_WITH_LLM, "auto", "xl"),
+    ],
+    ids=["llm configured without mode", "no llm", "auto with llm"],
 )
-def test_an_old_env_with_no_entry_stays_on_auto(monkeypatch, tmp_path, old, runs_as):
-    """Setup does not migrate a file it does not write: no entry means auto, as before."""
+def test_an_old_env_is_unchanged_when_save_is_skipped(
+    monkeypatch, tmp_path, old, expected_setting, runs_as
+):
+    """Setup does not migrate a file it does not write: no entry defaults to standard."""
     from bibr.run_mode import resolve_mode
 
     env = tmp_path / ".env"
@@ -3817,7 +3833,7 @@ def test_an_old_env_with_no_entry_stays_on_auto(monkeypatch, tmp_path, old, runs
 
     assert env.read_text() == old
     settings = _read_back(monkeypatch, env)
-    assert settings.pipeline.mode == "auto"
+    assert settings.pipeline.mode == expected_setting
     assert resolve_mode(settings) == runs_as
 
 
@@ -3832,67 +3848,67 @@ def test_no_mode_change_is_announced_when_the_mode_stays_the_same(monkeypatch, t
 
 
 def test_a_mode_exported_in_the_shell_is_named_because_it_beats_the_file(monkeypatch, tmp_path):
-    """``PIPELINE_MODE=full`` in the shell overrides a ``lite`` .env; setup says so, once,
+    """``PIPELINE_MODE=xl`` in the shell overrides a ``standard`` .env; setup says so, once,
     and counts it as a failed check: what it saved does not apply."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BIBR_ENV_FILE", str(tmp_path / ".env"))
-    monkeypatch.setenv("PIPELINE_MODE", "full")
+    monkeypatch.setenv("PIPELINE_MODE", "xl")
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
 
     with patch("bibr.setup_wizard.Confirm.ask", return_value=False):
         wizard._step_write_env()
 
-    assert "PIPELINE_MODE=lite" in wizard.env_path.read_text()
+    assert "PIPELINE_MODE=standard" in wizard.env_path.read_text()
     text = " ".join(wizard.console.export_text().split())
-    assert "Your shell exports PIPELINE_MODE=full, which overrides .env" in text
-    # Not also the contradicting "saving this switches it to lite", nor a second warning.
+    assert "Your shell exports PIPELINE_MODE=xl, which overrides .env" in text
+    # Not also the contradicting "saving this switches it to standard", nor a second warning.
     assert "switches it to" not in text
     assert "with a different value" not in text
     assert [what for what, _fix in wizard.failed_checks] == [
-        "Your shell exports PIPELINE_MODE=full, so the lite mode saved here does not apply"
+        "Your shell exports PIPELINE_MODE=xl, so the standard mode saved here does not apply"
     ]
     from bibr.config import GlobalSettings
 
     # The reason it matters: what bibr reads is the exported value.
-    assert GlobalSettings().pipeline.mode == "full"
+    assert GlobalSettings().pipeline.mode == "xl"
 
 
 @pytest.mark.parametrize(
     ("hardware", "answers", "typed", "mode"),
     [
-        pytest.param((None, None), {}, {}, "lite", id="lite"),
-        pytest.param(("cuda", 24.0), {LITE_MODE_PROMPT: False}, {}, "full", id="local"),
+        pytest.param((None, None), {}, {}, "standard", id="standard"),
+        pytest.param(("cuda", 24.0), {STANDARD_MODE_PROMPT: False}, {}, "xl", id="local"),
         pytest.param(
             (None, None),
-            {LITE_MODE_PROMPT: False, _PRIVATE_SERVER_PROMPT: True},
+            {STANDARD_MODE_PROMPT: False, _PRIVATE_SERVER_PROMPT: True},
             {},
-            "full",
+            "xl",
             id="private server",
         ),
         pytest.param(
             (None, None),
-            {LITE_MODE_PROMPT: False, _CLOUD_PROMPT: True},
+            {STANDARD_MODE_PROMPT: False, _CLOUD_PROMPT: True},
             {"Anthropic API key": "sk-ant-typed-000000"},
-            "full",
+            "xl",
             id="cloud",
         ),
         pytest.param(
             (None, None),
             {
-                LITE_MODE_PROMPT: False,
+                STANDARD_MODE_PROMPT: False,
                 _PRIVATE_SERVER_PROMPT: False,
                 _CLOUD_PROMPT: False,
                 _ADVANCED_PROMPT: False,
             },
             {},
-            "lite",
-            id="every LLM route declined",
+            "standard",
+            id="every XL route declined",
         ),
     ],
 )
 @pytest.mark.parametrize(
-    "existing", [None, _OLD_FULL_ENV, _OLD_LITE_ENV, _OLD_ENV_WITH_LLM, _OLD_ENV_WITHOUT_LLM]
+    "existing", [None, _OLD_XL_ENV, _OLD_STANDARD_ENV, _OLD_ENV_WITH_LLM, _OLD_ENV_WITHOUT_LLM]
 )
 def test_an_answer_written_over_any_earlier_file_carries_its_own_mode(
     monkeypatch, tmp_path, hardware, answers, typed, mode, existing
@@ -3900,7 +3916,7 @@ def test_an_answer_written_over_any_earlier_file_carries_its_own_mode(
     """Every answer, over a fresh file and each kind of earlier one: one entry, the right one.
 
     The file is read back through the settings bibr loads: the mode it resolves to is the
-    mode answered, and a full answer resolves with an LLM configured.
+    mode answered, and an xl answer resolves with an LLM configured.
     """
     from bibr.run_mode import llm_configured, resolve_mode
 
@@ -3912,10 +3928,10 @@ def test_an_answer_written_over_any_earlier_file_carries_its_own_mode(
     settings = _read_back(monkeypatch, wizard.env_path)
     assert settings.pipeline.mode == mode
     assert resolve_mode(settings) == mode
-    if mode == "full":
+    if mode == "xl":
         assert llm_configured(settings)
-    # A lite answer written over a file with no earlier LLM settings configures none.
-    if mode == "lite" and existing in (None, _OLD_LITE_ENV, _OLD_ENV_WITHOUT_LLM):
+    # A standard answer written over a file with no earlier LLM settings configures none.
+    if mode == "standard" and existing in (None, _OLD_STANDARD_ENV, _OLD_ENV_WITHOUT_LLM):
         assert not llm_configured(settings)
 
 
@@ -3935,7 +3951,7 @@ def test_commands_on_this_interpreter_run_without_working_directory_imports():
 def test_a_failed_check_makes_the_closing_screen_say_so(tmp_path):
     wizard = _recording_wizard()
     wizard.env_path = tmp_path / ".env"
-    wizard.env_vars = {"PIPELINE_MODE": "full"}
+    wizard.env_vars = {"PIPELINE_MODE": "xl"}
     wizard._env_written = True
     wizard._record_failure("LLM connection test", "Check that the server at http://x is running")
 
@@ -3944,7 +3960,7 @@ def test_a_failed_check_makes_the_closing_screen_say_so(tmp_path):
     text = " ".join(wizard.console.export_text().split())
     flat = "".join(text.split())  # a long path wraps at the console width
     assert "Setup saved, but 1 check failed." in text
-    assert "".join(f"Saved to {tmp_path / '.env'} (full mode).".split()) in flat
+    assert "".join(f"Saved to {tmp_path / '.env'} (xl mode).".split()) in flat
     assert "LLM connection test" in text and "Check that the server at http://x is running" in text
     assert "Setup complete" not in text
     # Where it applies, and what to run next.
@@ -3955,14 +3971,14 @@ def test_a_failed_check_makes_the_closing_screen_say_so(tmp_path):
 def test_a_clean_run_ends_with_one_success_line_naming_the_file_and_mode(tmp_path):
     wizard = _recording_wizard()
     wizard.env_path = tmp_path / ".env"
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
     wizard._env_written = True
 
     wizard._print_done()
 
     text = " ".join(wizard.console.export_text().split())
     flat = "".join(text.split())  # a long path wraps at the console width
-    assert "".join(f"Setup complete. Saved to {tmp_path / '.env'} (lite mode).".split()) in flat
+    assert "".join(f"Setup complete. Saved to {tmp_path / '.env'} (standard mode).".split()) in flat
     assert "failed" not in text
     assert "bibr setup --global saves to ~/.bibr/.env for every folder instead" in text
 
@@ -4004,7 +4020,7 @@ def test_setup_without_a_terminal_says_how_to_configure_and_exits_2(monkeypatch,
     lines = captured.err.strip().splitlines()
     assert 2 <= len(lines) <= 3
     assert "needs a terminal" in lines[0]
-    assert "lite mode" in captured.err
+    assert "standard mode" in captured.err
     assert "bibr config set KEY VALUE" in captured.err
     assert "bibr config example > .env" in captured.err
     assert captured.out == ""
@@ -4048,7 +4064,7 @@ def test_declining_the_local_plan_still_offers_the_server_and_the_cloud(monkeypa
         tmp_path,
         hardware=("cuda", 24.0),
         answers={
-            LITE_MODE_PROMPT: False,
+            STANDARD_MODE_PROMPT: False,
             "Use this configuration?": False,
             _ADVANCED_PROMPT: False,
         },
@@ -4057,14 +4073,14 @@ def test_declining_the_local_plan_still_offers_the_server_and_the_cloud(monkeypa
 
     asked = [prompt for prompt, _default in log]
     assert asked[:4] == [
-        LITE_MODE_PROMPT,
+        STANDARD_MODE_PROMPT,
         "Use this configuration?",
         _PRIVATE_SERVER_PROMPT,
         _CLOUD_PROMPT,
     ]
-    # Then the old ending: advanced, else lite mode (the default).
-    assert asked[4:6] == [_ADVANCED_PROMPT, _LITE_INSTEAD_PROMPT]
-    assert _mode_lines(wizard.env_path) == ["PIPELINE_MODE=lite"]
+    # Then the old ending: advanced, else standard mode (the default).
+    assert asked[4:6] == [_ADVANCED_PROMPT, _STANDARD_INSTEAD_PROMPT]
+    assert _mode_lines(wizard.env_path) == ["PIPELINE_MODE=standard"]
 
 
 def test_a_private_server_after_the_local_plan_is_the_server_plan(monkeypatch, tmp_path):
@@ -4073,7 +4089,7 @@ def test_a_private_server_after_the_local_plan_is_the_server_plan(monkeypatch, t
         tmp_path,
         hardware=("cuda", 24.0),
         answers={
-            LITE_MODE_PROMPT: False,
+            STANDARD_MODE_PROMPT: False,
             "Use this configuration?": False,
             _PRIVATE_SERVER_PROMPT: True,
         },
@@ -4091,7 +4107,7 @@ def test_a_blocked_local_plan_says_why_and_defaults_to_no(monkeypatch, tmp_path)
         monkeypatch,
         tmp_path,
         hardware=("cuda", 6.0),
-        answers={LITE_MODE_PROMPT: False, _ADVANCED_PROMPT: False},
+        answers={STANDARD_MODE_PROMPT: False, _ADVANCED_PROMPT: False},
         log=log,
         blocker=blocker,
     )
@@ -4101,9 +4117,9 @@ def test_a_blocked_local_plan_says_why_and_defaults_to_no(monkeypatch, tmp_path)
     text = " ".join(wizard.console.export_text().split())
     assert "Status blocked — llama.cpp (llama-server) is not installed" in text
     assert "Install it from https://x." in text
-    # Enter declines it, so the user goes on to the other routes and ends in lite mode.
+    # Enter declines it, so the user goes on to the other routes and ends in standard mode.
     assert _PRIVATE_SERVER_PROMPT in [p for p, _d in log]
-    assert _mode_lines(wizard.env_path) == ["PIPELINE_MODE=lite"]
+    assert _mode_lines(wizard.env_path) == ["PIPELINE_MODE=standard"]
     assert not wizard.failed_checks
 
 
@@ -4114,7 +4130,7 @@ def test_a_blocked_plan_taken_anyway_is_a_failed_check(monkeypatch, tmp_path):
         tmp_path,
         hardware=("cuda", 6.0),
         answers={
-            LITE_MODE_PROMPT: False,
+            STANDARD_MODE_PROMPT: False,
             "Use this configuration anyway (it cannot run until that is fixed)?": True,
         },
         blocker=blocker,
@@ -4146,7 +4162,7 @@ def test_the_plan_blocker_names_a_missing_llama_cpp_once_with_its_install_hint(m
     assert _REAL_PLAN_BLOCKER({"LLM_BACKEND": "cloud", "OCR_BACKEND": "anthropic"}) is None
 
 
-def test_the_lite_plan_says_it_reads_the_text_layer_and_offers_no_demo(monkeypatch, tmp_path):
+def test_the_standard_plan_says_it_reads_the_text_layer_and_offers_no_demo(monkeypatch, tmp_path):
     wizard = _drive_easy_setup(monkeypatch, tmp_path, hardware=("cuda", 24.0))
     text = " ".join(wizard.console.export_text().split())
 
@@ -4306,7 +4322,7 @@ def test_the_test_extraction_keeps_logs_and_warnings_off_the_screen(monkeypatch,
         return Result(_smoke_export(n_authors=2, n_refs=3))
 
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
     monkeypatch.setattr("bibr.api.chew", chew)
     monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", lambda *a, **k: True)
 
@@ -4325,7 +4341,7 @@ def test_a_failed_test_extraction_is_one_line_and_a_failed_check(monkeypatch):
     from bibr.exceptions import UpstreamServiceError
 
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "full", "OCR_BACKEND": "glm-llama"}
+    wizard.env_vars = {"PIPELINE_MODE": "xl", "OCR_BACKEND": "glm-llama"}
     err = UpstreamServiceError(
         "llama.cpp is not installed. Install it from https://x.", "local inference"
     )
@@ -4351,7 +4367,7 @@ def test_a_merge_does_not_blame_setup_for_hand_written_values(monkeypatch, tmp_p
     lines = wizard.env_path.read_text().splitlines()
     assert "OCR_BACKEND=gemini" in lines
     assert "PIPELINE_MEMORY_MODE=aggressive" in lines
-    assert ("Comment it out so lite mode reads the text layer?", False) in log
+    assert ("Comment it out so standard mode reads the text layer?", False) in log
     text = " ".join(wizard.console.export_text().split())
     assert "earlier setup" not in text
     assert (
@@ -4366,7 +4382,7 @@ def test_a_merge_comments_out_a_hand_written_route_when_asked(monkeypatch, tmp_p
         monkeypatch,
         tmp_path,
         existing=existing,
-        answers={"Comment it out so lite mode reads the text layer?": True},
+        answers={"Comment it out so standard mode reads the text layer?": True},
     )
 
     lines = wizard.env_path.read_text().splitlines()
@@ -4383,12 +4399,12 @@ def test_overwrite_keeps_a_backup_and_names_the_dropped_settings(monkeypatch, tm
     wizard = _drive_easy_setup(
         monkeypatch,
         tmp_path,
-        existing=_OLD_FULL_ENV,
+        existing=_OLD_XL_ENV,
         typed={f"{env} already exists": "overwrite"},
     )
 
     backup = tmp_path / ".env.bak"
-    assert backup.read_text() == _OLD_FULL_ENV
+    assert backup.read_text() == _OLD_XL_ENV
     if os.name != "nt":  # sys.platform is faked as linux above
         assert stat.S_IMODE(backup.stat().st_mode) == 0o600
     text = " ".join(wizard.console.export_text().split())
@@ -4397,23 +4413,25 @@ def test_overwrite_keeps_a_backup_and_names_the_dropped_settings(monkeypatch, tm
     assert "merge update the settings this setup chose" in text
 
 
-def test_an_exported_cloud_ocr_route_in_lite_mode_is_named_and_fails_a_check(monkeypatch, tmp_path):
+def test_an_exported_cloud_ocr_route_in_standard_mode_is_named_and_fails_a_check(
+    monkeypatch, tmp_path
+):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BIBR_ENV_FILE", str(tmp_path / ".env"))
     monkeypatch.setenv("OCR_BACKEND", "anthropic")
     wizard = _recording_wizard()
     wizard.env_path = tmp_path / ".env"
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
 
     with patch("bibr.setup_wizard.Confirm.ask", return_value=False):
         wizard._step_write_env()
 
     text = " ".join(wizard.console.export_text().split())
-    assert "Your shell exports OCR_BACKEND=anthropic, so lite runs use that OCR route" in text
+    assert "Your shell exports OCR_BACKEND=anthropic, so standard runs use that OCR route" in text
     assert "page images go to the cloud" in text
     assert wizard.failed_checks == [
         (
-            "Your shell exports OCR_BACKEND=anthropic: lite runs send page images to the cloud",
+            "Your shell exports OCR_BACKEND=anthropic: standard runs send page images to the cloud",
             "Run: unset OCR_BACKEND",
         )
     ]
@@ -4421,7 +4439,7 @@ def test_an_exported_cloud_ocr_route_in_lite_mode_is_named_and_fails_a_check(mon
 
 @pytest.mark.parametrize(
     ("mode", "paddle_blocked", "default"),
-    [("lite", False, "text-layer"), ("full", True, "text-layer"), ("full", False, "paddle")],
+    [("standard", False, "text-layer"), ("xl", True, "text-layer"), ("xl", False, "paddle")],
 )
 def test_the_advanced_ocr_default_can_start_here(monkeypatch, mode, paddle_blocked, default):
     monkeypatch.setattr(sys, "platform", "linux")
@@ -4447,8 +4465,8 @@ def test_the_advanced_ocr_default_can_start_here(monkeypatch, mode, paddle_block
     assert "text-layer" in seen["choices"]
     # Apple-only backends are not offered on Linux.
     assert not {"paddle-rapid-mlx", "glm-rapid-mlx", "paddle-mlx-vlm"} & set(seen["choices"])
-    # The lite text layer writes no route, as the easy flow; a full run names it.
-    assert wizard.env_vars.get("OCR_BACKEND") == (None if mode == "lite" else default)
+    # The standard text layer writes no route, as the easy flow; an XL run names it.
+    assert wizard.env_vars.get("OCR_BACKEND") == (None if mode == "standard" else default)
     assert not wizard.failed_checks
     assert "requires OCR smoke" not in wizard.console.export_text()
 
@@ -4456,7 +4474,7 @@ def test_the_advanced_ocr_default_can_start_here(monkeypatch, mode, paddle_block
 def test_picking_an_ocr_route_that_cannot_start_is_a_failed_check(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     wizard = _recording_wizard()
-    wizard.env_vars = {"PIPELINE_MODE": "full"}
+    wizard.env_vars = {"PIPELINE_MODE": "xl"}
     monkeypatch.setattr(
         wizard,
         "_ocr_route_blocker",
@@ -4478,7 +4496,7 @@ def test_global_writes_the_user_wide_file(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     wizard = SetupWizard(global_env=True)
     wizard.console = _recording_wizard().console
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
 
     with patch("bibr.setup_wizard.Confirm.ask", return_value=False):
         wizard._step_write_env()
@@ -4486,7 +4504,7 @@ def test_global_writes_the_user_wide_file(monkeypatch, tmp_path):
 
     written = home / ".bibr" / ".env"
     assert wizard.env_path == written
-    assert "PIPELINE_MODE=lite" in written.read_text()
+    assert "PIPELINE_MODE=standard" in written.read_text()
     assert not (tmp_path / ".env").exists()
     text = " ".join(wizard.console.export_text().split())
     assert "bibr reads it wherever you run it" in text
@@ -4497,10 +4515,10 @@ def test_global_names_a_folder_env_that_overrides_it(monkeypatch, tmp_path):
     monkeypatch.setattr("pathlib.Path.home", lambda: home)
     monkeypatch.delenv("BIBR_ENV_FILE", raising=False)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".env").write_text("PIPELINE_MODE=full\n")
+    (tmp_path / ".env").write_text("PIPELINE_MODE=xl\n")
     wizard = SetupWizard(global_env=True)
     wizard.console = _recording_wizard().console
-    wizard.env_vars = {"PIPELINE_MODE": "lite"}
+    wizard.env_vars = {"PIPELINE_MODE": "standard"}
 
     with patch("bibr.setup_wizard.Confirm.ask", return_value=False):
         wizard._step_write_env()

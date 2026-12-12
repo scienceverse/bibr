@@ -91,7 +91,7 @@ def _run(corpus: Path, out: Path, **chew) -> int:
         inputs=[str(corpus)],
         out=out,
         local=LocalOptions(
-            chew_options={"memory_mode": "balanced", "crossref": False, "mode": "full", **chew},
+            chew_options={"memory_mode": "balanced", "crossref": False, "mode": "xl", **chew},
             batch_size=2,
         ),
         cli_options={"batch_size": 2},
@@ -415,7 +415,7 @@ def test_the_summary_counts_down_the_reruns_and_names_the_cap(
         out=out,
         retry_failed=True,
         local=LocalOptions(
-            chew_options={"memory_mode": "balanced", "crossref": False, "mode": "full"},
+            chew_options={"memory_mode": "balanced", "crossref": False, "mode": "xl"},
             batch_size=2,
         ),
         tables=False,

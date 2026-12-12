@@ -1812,10 +1812,10 @@
         },
         "mode": {
           "default": null,
-          "description": "The run mode that produced this export: 'lite' (no LLM call: the local models read the title, authors, abstract, references and sections; written as 'fast' in schema 12.4\u201312.5) or 'full' (the configured LLM is used). A --no-llm run is 'full' with extraction.llm null. Omitted before schema 12.4.",
+          "description": "The run mode that produced this export: 'standard' (default, no LLM call: the local models read the title, authors, abstract, references and sections; written as 'fast' in schema 12.4\u201312.5) or 'xl' (adds OCR and the configured LLM; written as 'full' in schema 12.4\u201312.5). A --no-llm run is 'xl' with extraction.llm null. Omitted before schema 12.4.",
           "examples": [
-            "lite",
-            "full"
+            "standard",
+            "xl"
           ],
           "title": "Mode",
           "type": [
@@ -2644,7 +2644,7 @@
         },
         "issue": {
           "default": null,
-          "description": "The paper's own issue, as printed. A lite run leaves it empty unless the input declares it or the paper's printed citation gives it (extraction.diagnostics.self_citation).",
+          "description": "The paper's own issue, as printed. A standard run leaves it empty unless the input declares it or the paper's printed citation gives it (extraction.diagnostics.self_citation).",
           "title": "Issue",
           "type": [
             "string",
@@ -2836,7 +2836,7 @@
         },
         "publisher": {
           "default": null,
-          "description": "The publisher, as printed. A lite run leaves it empty unless the input declares it.",
+          "description": "The publisher, as printed. A standard run leaves it empty unless the input declares it.",
           "title": "Publisher",
           "type": [
             "string",

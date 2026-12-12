@@ -1161,7 +1161,7 @@ class PaperContents:
     # segmentation falling back to CRF); surfaced onto
     # ``Paper.processing_warnings`` in post_parse.
     processing_warnings: list[ProcessingWarning] = field(default_factory=list)
-    # What a lite run left undone for want of an LLM, by name and count:
+    # What a standard run left to XL for want of an LLM, by name and count:
     # ``citations`` (author-year citations no regex tier linked), ``equations``
     # (sentences the regex pass kept alone) and ``integrity`` (1 when the
     # structured funders, author roles and affiliation parts were not parsed).

@@ -51,31 +51,39 @@ def test_demo_parser_accepts_explicit_memory_mode():
 
 def test_demo_parser_run_mode_flags_default_off():
     args = build_parser().parse_args([])
-    assert args.lite is False
-    assert args.full is False
+    assert args.standard is False
+    assert args.xl is False
 
 
-@pytest.mark.parametrize("flag", ["lite", "full"])
+@pytest.mark.parametrize("flag", ["standard", "xl"])
 def test_demo_parser_accepts_a_run_mode_flag(flag):
     args = build_parser().parse_args([f"--{flag}"])
     assert getattr(args, flag) is True
-    assert getattr(args, "full" if flag == "lite" else "lite") is False
+    assert getattr(args, "xl" if flag == "standard" else "standard") is False
 
 
-def test_demo_parser_accepts_legacy_fast_alias():
-    args = build_parser().parse_args(["--fast"])
-    assert args.lite is True
-    assert args.full is False
+@pytest.mark.parametrize("alias", ["--lite", "--fast"])
+def test_demo_parser_accepts_legacy_standard_aliases(alias):
+    args = build_parser().parse_args([alias])
+    assert args.standard is True
+    assert args.xl is False
+
+
+def test_demo_parser_accepts_legacy_full_alias():
+    args = build_parser().parse_args(["--full"])
+    assert args.xl is True
+    assert args.standard is False
 
 
 def test_demo_parser_run_mode_flags_are_mutually_exclusive(capsys):
     with pytest.raises(SystemExit) as exc_info:
-        build_parser().parse_args(["--lite", "--full"])
+        build_parser().parse_args(["--standard", "--xl"])
     assert exc_info.value.code == 2
     assert "not allowed with argument" in capsys.readouterr().err
-    with pytest.raises(SystemExit) as exc_info:
-        build_parser().parse_args(["--fast", "--full"])
-    assert exc_info.value.code == 2
+    for pair in (["--lite", "--full"], ["--fast", "--full"], ["--standard", "--lite"]):
+        with pytest.raises(SystemExit) as exc_info:
+            build_parser().parse_args(pair)
+        assert exc_info.value.code == 2
 
 
 def test_missing_gradio_names_the_tool_install(monkeypatch, capsys):
@@ -145,7 +153,7 @@ def test_demo_logs_warnings_only_by_default():
 class _Demo:
     """Stands in for the Gradio app: records how it was launched."""
 
-    status_summary = "**Lite mode:** local models only."
+    status_summary = "**Standard mode:** local models only."
 
     def __init__(self, launch_error: BaseException | None = None):
         self.launched: dict = {}
@@ -182,7 +190,7 @@ def test_demo_prints_its_own_banner(monkeypatch, capsys):
 
     out = " ".join(capsys.readouterr().out.split())
     assert "bibr demo is running at http://127.0.0.1:7999/" in out
-    assert "Lite mode: local models only." in out  # the page's summary, without Markdown
+    assert "Standard mode: local models only." in out  # the page's summary, without Markdown
     assert "Press Ctrl+C to stop." in out
     # Gradio's own lines (and its share=True advice) are off; bibr waits for Ctrl-C itself.
     assert demo.launched["quiet"] is True

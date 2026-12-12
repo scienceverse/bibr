@@ -25,7 +25,7 @@ class FieldState(StrEnum):
     ABSENT = "absent"  # the extractor ran and found none
     ABSTAINED = "abstained"  # the extractor declined to choose between candidates
     FAILED = "failed"  # the step that produces it failed; the value is missing
-    NOT_ATTEMPTED = "not_attempted"  # the run did not try (no LLM, lite mode, references off)
+    NOT_ATTEMPTED = "not_attempted"  # the run did not try (no LLM, standard mode, references off)
 
 
 # Export name of each tracked field: a ``metadata`` key, or a root table.
@@ -49,7 +49,7 @@ _FRONT_MATTER_FIELDS = frozenset(
 )
 # Produced by LLM calls unless the input declares them (JATS, HTML meta tags).
 _LLM_FIELDS = _FRONT_MATTER_FIELDS | {"funding"}
-# Read by the front-matter tagger of a lite run. The paper type is not: the
+# Read by the front-matter tagger of a standard run. The paper type is not: the
 # paper classifier decides it.
 _TAGGER_FIELDS = frozenset({"title", "author", "abstract", "keywords", "published", "journal"})
 
@@ -63,15 +63,16 @@ _FAILURE_CODES: Mapping[str, frozenset[str]] = {
     "VAL_REFERENCES_INCOMPLETE": frozenset({"bib"}),
     "REF_SEG_FAILED": frozenset({"bib"}),
 }
-# Codes whose presence means the run did not try a field. A lite run made no
-# LLM call, so it parsed no structured funding; an input with no page layout
+# Codes whose presence means the run did not try a field. Legacy ``LLM_SKIPPED``
+# (from older fast/lite exports) is still recognized; new standard runs record
+# this on ``FieldScope.standard_mode`` instead. An input with no page layout
 # gave the tagger nothing to read.
 _NOT_ATTEMPTED_CODES: Mapping[str, frozenset[str]] = {
     "LLM_SKIPPED": frozenset({"funding"}),
     "FRONT_MATTER_NOT_READ": _TAGGER_FIELDS,
 }
 # The rule a field's record carries when such a code, not a decision, says so.
-_NOT_ATTEMPTED_RULES: Mapping[str, str] = {"LLM_SKIPPED": "skipped_lite_mode"}
+_NOT_ATTEMPTED_RULES: Mapping[str, str] = {"LLM_SKIPPED": "skipped_standard_mode"}
 # Codes that qualify a field's state without deciding it.
 _QUALIFYING_CODES: Mapping[str, frozenset[str]] = {
     "AUTHORS_EMPTY": frozenset({"author"}),
@@ -98,6 +99,7 @@ class FieldScope:
     """
 
     no_llm: bool = False
+    standard_mode: bool = False  # standard mode (local models only, no LLM call)
     native_metadata: bool = False  # front matter declared by the input (JATS, HTML)
     references_off: bool = False
     # Where the reference list came from: "native" (the input's structured
@@ -180,6 +182,10 @@ def build_field_states(
             target[field].append(code)
             if code in _NOT_ATTEMPTED_CODES:
                 not_attempted[field] = _NOT_ATTEMPTED_RULES.get(code)
+    # Standard mode makes no LLM call, so structured funding is only attempted
+    # when the local funding rules ran (sources["funding"] == "rules").
+    if scope.standard_mode and "funding" not in not_attempted:
+        not_attempted["funding"] = "skipped_standard_mode"
     # Structured funding is parsed from the funding statement; without one
     # there was nothing for a failed call to parse, or for a skipped one to.
     if not present.get("funding_statement"):

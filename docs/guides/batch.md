@@ -145,11 +145,11 @@ pipeline flags apply: `--ocr`, `--ocr-url`, `--llm`, `--refs`, `--ref-seg`,
 `--consolidate`, `--no-crossref`, `--no-llm`, `--pages`, `--memory`,
 `--device`, `--figure-images`, `--include-regions`, `--preset`, …
 
-On the streaming path (a cloud LLM or a lite run, memory mode not
+On the streaming path (a cloud LLM or a standard run, memory mode not
 `aggressive`), a chunk starts as soon as the chunk before it has read its last
 page, so its pages are read while the last papers of the chunk before are
 parsed and exported. Without that, the reading of pages, the slowest part of a
-lite run, waited for each chunk's last paper. At most two chunks are in flight;
+standard run, waited for each chunk's last paper. At most two chunks are in flight;
 they share the limit of two files in the later stages at once, and
 each chunk's verdict lines are still written in order as it finishes. A paper
 run in a chunk of its own after a crash never overlaps another chunk.
@@ -345,12 +345,12 @@ compared by position, and two lists of different length count as one `length`
 difference. It exits 0 when both folders hold the same content and 1 otherwise,
 so it can gate a script; `--json` prints the counts and the changed papers.
 
-On the CPU path (`--lite` on the text-layer route) two runs of one build should
+On the CPU path (standard mode on the text-layer route) two runs of one build should
 give the same content, so a difference there is a change in what bibr read. In
 our check, 60 papers run on two x86 desktops, one of them capped at 8 GB and so
 in the other memory mode, came out the same; the largest score difference was
 0.0000016. (That 8 GB run finished with little room to spare; LIMITATIONS.md
-says how far a lite batch goes under 8 GB.) A route through an OCR or LLM
+says how far a standard batch goes under 8 GB.) A route through an OCR or LLM
 server is not exactly repeatable, and the comparison says little about it. The same functions
 are importable: `bibr.export.compare.diff_exports` for two exports and
 `compare_export_dirs` for two folders.
@@ -392,9 +392,9 @@ bibr batch report · results/
 - **warnings** counts the papers with a warning and lists the ten most
   frequent ones (`extraction.warnings[].code`), the common codes as short
   phrases ("OCR region failed" for `OCR_REGION_FAILED`) and any other as its
-  code. The JSON keeps the codes. `LLM_SKIPPED`, which every lite-mode paper
-  carries (it lists what an LLM would have added), is not counted: the JSON
-  has it under `warnings.expected`. An export older than 12.0 has prose
+  code. The JSON keeps the codes. Legacy `LLM_SKIPPED` warnings from older
+  fast/lite exports are not counted: the JSON keeps them under
+  `warnings.expected`. An export older than 12.0 has prose
   warnings, counted by the text before the first colon
   (`VALIDATION:<severity>:<CODE>` for validation findings).
 
