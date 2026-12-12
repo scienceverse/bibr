@@ -46,8 +46,13 @@ logger = logging.getLogger(__name__)
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
 # Leading numeric/statistic cell text used to stop multi-row spanner header
 # promotion before data rows (e.g. "57 (20/37)", "<.001", "-0.71", "1679 (54.65)").
+# Excludes hyphenated header words ("3-month follow-up", "2-way") and
+# confidence-interval column labels ("95% CI", "90% CrI").
 _TABLE_DATA_CELL_RE = re.compile(
-    r"^\s*[-+\u2212\u2013<>≤≥~≈]?\s*(?:\d[\d,]*\.?\d*|\.\d+)(?:\s*(?:%|±|\(|\[|/|–|-|to\b|\*|†|‡|$))"
+    r"^\s*[-+\u2212\u2013<>≤≥~≈]?\s*(?:\d[\d,]*\.?\d*|\.\d+)"
+    r"(?:\s*(?:%(?!\s*(?:CI|CrI|confidence|credible)\b)|±|\(|\[|/|"
+    r"(?:\u2013|-)(?=\s*[\d.\-+]|$)|to\b|\*|†|‡|$))",
+    re.IGNORECASE,
 )
 _SPAN_INT_RE = re.compile(r"\s*\+?(\d+)")
 _MAX_SPANNER_HEADER_DEPTH = 4
@@ -106,14 +111,24 @@ def _infer_spanner_header_depth(html: str, *, parser: HtmlParserName = "lxml") -
         non_empty = [txt for c in cells if (txt := c.get_text(" ", strip=True))]
         if not non_empty:
             break
+        # A single-cell row spanning multiple columns (e.g. a full-width
+        # section divider like "Primary Outcome" or "Theory of mind Measure")
+        # begins the table body, not another header tier.
+        if len(cells) == 1 and _parse_span_attr(cells[0].get("colspan")) > 1:
+            break
         data_like = sum(1 for txt in non_empty if _TABLE_DATA_CELL_RE.match(txt))
         if data_like / len(non_empty) >= 0.25:
             break
         depth = row_idx + 1
+        row_has_colspan = False
         for cell in cells:
+            if _parse_span_attr(cell.get("colspan")) > 1:
+                row_has_colspan = True
             rs = _parse_span_attr(cell.get("rowspan"))
             if 1 < rs <= _MAX_SPANNER_HEADER_DEPTH:
                 cand_depth = max(cand_depth, row_idx + rs)
+        if row_has_colspan and len(cells) >= 2:
+            cand_depth = max(cand_depth, row_idx + 2)
         row_idx += 1
     return depth
 
