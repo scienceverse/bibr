@@ -106,18 +106,18 @@ class Pipeline:
     def _settings_for(self, config: RunConfig) -> GlobalSettings:
         """The settings one chunk runs under.
 
-        A lite-mode run gets the pipeline's settings with the LLM paths turned
-        off (:func:`bibr.run_mode.lite_settings`); every other run gets the
+        A standard-mode run gets the pipeline's settings with the LLM paths turned
+        off (:func:`bibr.run_mode.standard_settings`); every other run gets the
         pipeline's own. Deciding it here, from the chunk's ``RunConfig``, lets a
-        long-lived pipeline (serve) run lite and full requests side by side.
-        ``no_llm`` is structure only and wins over lite: it never turns the
+        long-lived pipeline (serve) run standard and XL requests side by side.
+        ``no_llm`` is structure only and wins over standard: it never turns the
         front-matter tagger on, so it never loads or downloads it.
         """
-        if config.mode != "lite" or config.no_llm:
+        if config.mode != "standard" or config.no_llm:
             return self._settings
-        from bibr.run_mode import lite_settings
+        from bibr.run_mode import standard_settings
 
-        return lite_settings(self._settings)
+        return standard_settings(self._settings)
 
     async def process_file(
         self,

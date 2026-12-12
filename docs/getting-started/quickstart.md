@@ -32,7 +32,7 @@ bibr chew --sample -o sample.json
 ```
 
 ```text
-  mode lite · local models only, no LLM call · OCR text-layer (no OCR model; reads the PDF's own text)
+  mode standard · local models · OCR text-layer (no OCR model; reads the PDF's own text)
   [1/1] sample_paper.pdf
   [1/6] Checking file...
   [2/6] Analyzing layout...
@@ -47,10 +47,10 @@ bibr chew --sample -o sample.json
     4 warnings to review (abstract, authors, in-text citations) · 1 processing note · details: bibr inspect sample.json
 ```
 
-The first line says what kind of run this is. With nothing configured, bibr runs in
-**lite mode**: its own local models read the paper, and no LLM is called. A born-digital
-PDF is read from its **text layer**, the text the PDF already carries, so no OCR model
-is needed.
+The first line says what kind of run this is. By default, bibr runs in
+**standard mode**: its own local models read the paper, and no LLM is called. A
+born-digital PDF is read from its **text layer**, the text the PDF already carries, so no
+OCR model is needed.
 
 Then your own paper:
 
@@ -67,8 +67,8 @@ full-length paper took about half a minute on a CPU, and the sample about 10 sec
 To see what would download before anything does, run
 `bibr chew paper.pdf --dry-run`.
 
-**A scanned PDF** has no text layer, so lite mode stops with "no usable text layer".
-It needs an OCR backend; see [Troubleshooting](troubleshooting.md#a-scanned-pdf-stops-with-no-usable-text-layer).
+**A scanned PDF** has no text layer, so standard mode stops with "no usable text layer".
+It needs an OCR backend or bibr XL (`--xl`); see [Troubleshooting](troubleshooting.md#a-scanned-pdf-stops-with-no-usable-text-layer).
 
 ## 3. Look at the result
 
@@ -129,7 +129,8 @@ they are, and [Batch runs](../guides/batch.md) covers them for large corpora.
 |---|---|
 | Every paper in a folder (one `results/<name>.json` each) | `bibr chew papers/ -o results/` |
 | Only pages 1 to 3 | `bibr chew paper.pdf --pages 1-3` |
-| Never call an LLM, even if a key is set | `bibr chew paper.pdf --lite` |
+| Run in XL mode (OCR + configured LLM) | `bibr chew paper.pdf --xl` |
+| Force standard mode, even if XL is configured | `bibr chew paper.pdf --standard` |
 | Skip the reference list | `bibr chew paper.pdf --refs off` |
 | Look references up in Crossref (sends them to Crossref) | `bibr chew paper.pdf --crossref` |
 | See the plan and what would download, process nothing | `bibr chew paper.pdf --dry-run` |
@@ -143,17 +144,19 @@ A folder, a glob or several inputs always write one file per paper into the `-o`
 directory; `-o` names a single file only when you give one input file. Every flag is in
 the [CLI reference](../reference/cli.md).
 
-## 5. Optional: more accuracy with an LLM
+## 5. Optional: bibr XL (OCR + LLM)
 
-Lite mode reads titles, authors, abstracts and references with bibr's own local models.
-An LLM helps with the hard cases. To add one, run:
+Standard mode reads titles, authors, abstracts and references with bibr's own local
+models. **bibr XL** (`--xl`) adds OCR and an LLM for scanned PDFs, complex tables and
+LaTeX equations, DOCX authors, and maximum front-matter accuracy. To set it up, run:
 
 ```bash
 bibr setup
 ```
 
-The wizard first detects your hardware and asks whether to run in lite mode; pressing
-Enter keeps lite mode and finishes. Answer **No** and it proposes, for your machine:
+The wizard first detects your hardware and asks whether to keep standard mode; pressing
+Enter keeps standard mode and finishes. Answer **No** and it proposes an XL setup for
+your machine:
 
 - bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
   Apple Silicon;
@@ -162,9 +165,9 @@ Enter keeps lite mode and finishes. Answer **No** and it proposes, for your mach
   extracted text to Anthropic, so the wizard asks for your consent first (the default
   answer is No).
 
-It writes `.env` (including `PIPELINE_MODE=lite` or `full`), can install the extras the
-plan needs, and can run a one-page test on the sample paper. Runs then use full mode.
-`--lite` still keeps any single run free of LLM calls.
+It writes `.env` (including `PIPELINE_MODE=standard` or `xl`), can install the extras the
+plan needs, and can run a one-page test on the sample paper. Runs then use XL mode.
+`--standard` still keeps any single run free of LLM calls.
 
 For speeds, GPU memory tiers and OCR backends, see
 [Choosing an extraction model](../guides/extraction-models.md),

@@ -195,7 +195,7 @@ def limit_malloc_arenas(count: int) -> bool:
     per CPU core, and each arena keeps the memory freed into it. A batch's
     model and worker threads spread their buffers over dozens of arenas, so
     free memory piles up in each of them. Two arenas lowered the peak of a
-    60-paper lite batch by 0.6 to 0.8 GB.
+    60-paper standard batch by 0.6 to 0.8 GB.
 
     Skipped (``False``) when *count* is 0, when ``MALLOC_ARENA_MAX`` is set in
     the environment (glibc read it at start-up), off Linux, and where the C

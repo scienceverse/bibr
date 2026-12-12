@@ -177,9 +177,9 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "DPI was rendered at a lower DPI for layout and OCR.",
     WarningCode.SECTION_CLASSIFIER_DEGRADED: "The trained section classifier did not answer; "
     "the LLM classified the section headers.",
-    WarningCode.SECTION_CLASSIFIER_FAILED: "A lite run's trained section classifier did not answer "
-    "(it failed to load or to classify), and lite mode has no LLM tier to take over; the headers "
-    "the alias table does not settle keep their alias prior or stay unknown.",
+    WarningCode.SECTION_CLASSIFIER_FAILED: "A standard run's trained section classifier did not "
+    "answer (it failed to load or to classify), and standard mode has no LLM tier to take over; "
+    "the headers the alias table does not settle keep their alias prior or stay unknown.",
     WarningCode.SECTION_CLASSIFIER_LLM_FAILED: "The LLM section classification call failed; "
     "the headers it was asked about keep an alias prior or stay unknown.",
     WarningCode.IMPLICIT_SECTIONS_LLM_FAILED: "The LLM front-matter section detection call "
@@ -203,18 +203,17 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.LLM_RESPONSE_REPAIRED: "A finished core-metadata LLM response failed validation "
     "and was repaired locally (invalid backslash escapes, or prose around its JSON); the "
     "repaired response passed the same validation.",
-    WarningCode.LLM_SKIPPED: "A lite run made no LLM call, so what an LLM adds is missing: the "
-    "message lists what this paper's run left undone (author roles, affiliation parts the local "
-    "rules do not read, structured funders where they did not read them, ambiguous citations "
-    "left unlinked, statistics left to the regex pass). It is not a failure and an export carrying "
-    "it is final.",
-    WarningCode.FRONT_TAGGER_UNAVAILABLE: "A lite run could not read the front matter: the "
+    WarningCode.LLM_SKIPPED: "Legacy warning code from earlier fast/lite exports noting that no "
+    "LLM call was made; standard mode no longer emits it (extraction.settings.mode records the "
+    "mode). Kept for backwards compatibility with older exports; it is not a failure and an "
+    "export carrying it is final.",
+    WarningCode.FRONT_TAGGER_UNAVAILABLE: "A standard run could not read the front matter: the "
     "front-matter tagger's model was missing, failed to load or failed on this paper, so the "
     "title, authors and abstract are empty or come from fallbacks.",
-    WarningCode.FRONT_TAGGER_FLAGGED: "A lite run took the front-matter tagger's answer although "
-    "it reported problems with it (the message lists them); the title, authors or abstract may "
-    "be incomplete.",
-    WarningCode.FRONT_MATTER_NOT_READ: "A lite run has no page layout for the front-matter "
+    WarningCode.FRONT_TAGGER_FLAGGED: "A standard run took the front-matter tagger's answer "
+    "although it reported problems with it (the message lists them); the title, authors or "
+    "abstract may be incomplete.",
+    WarningCode.FRONT_MATTER_NOT_READ: "A standard run has no page layout for the front-matter "
     "tagger to read (a DOCX, for one): the title and abstract come from the document's headings "
     "and sections where it has them, and the authors were not read.",
     WarningCode.SELF_CITATION_FILLED: "The extraction found no title or no authors, and they "
@@ -251,7 +250,7 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.REF_SEG_REGION_RECOVERY: "References were segmented from layout regions after "
     "another tier declined.",
     WarningCode.REF_SEG_CRF_FALLBACK: "LLM reference segmentation failed, is disabled, or is not "
-    "part of a lite run; segmentation fell back to layout regions or the CRF.",
+    "part of a standard run; segmentation fell back to layout regions or the CRF.",
     WarningCode.REF_SEG_CRF_ERROR: "The CRF reference segmenter raised an error.",
     WarningCode.REF_SEG_MARKER_SPLIT_RECOVERY: "Every segmenter failed; the references were "
     "split on their printed markers.",

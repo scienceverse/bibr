@@ -41,9 +41,9 @@ _SCHEMA_VERSION = "12.6"
 #   - New ``metadata.title_formatted`` and ``metadata.abstract_formatted``:
 #     the title and abstract in the same markup. Omitted when absent, so
 #     every 12.5 export is still a valid 12.6 reader input.
-#   - ``extraction.settings.mode`` renames the no-LLM value from ``fast`` to
-#     ``lite`` (``lite`` or ``full``). ``PaperExportReader`` keeps accepting
-#     ``fast`` from 12.4–12.5 exports.
+#   - ``extraction.settings.mode`` renames the run modes from ``fast`` / ``full``
+#     to ``standard`` / ``xl``. ``PaperExportReader`` keeps accepting ``fast``,
+#     ``lite`` and ``full`` from older exports.
 #   - New root tables ``supplement``, ``subject``, ``contributor``,
 #     ``review`` and ``review_text``, and new ``metadata.article_type``,
 #     ``affiliation.ror`` and ``funding.funder_doi``: what a publisher's XML
@@ -602,7 +602,7 @@ class MetadataExport(BaseModel):
     volume: str | None = Field(default=None, description="The paper's own volume, as printed.")
     issue: str | None = Field(
         default=None,
-        description="The paper's own issue, as printed. A lite run leaves it empty unless the "
+        description="The paper's own issue, as printed. A standard run leaves it empty unless the "
         "input declares it or the paper's printed citation gives it "
         "(extraction.diagnostics.self_citation).",
     )
@@ -615,7 +615,7 @@ class MetadataExport(BaseModel):
     issn: str | None = Field(default=None, description="The journal ISSN, as printed.")
     publisher: str | None = Field(
         default=None,
-        description="The publisher, as printed. A lite run leaves it empty unless the input "
+        description="The publisher, as printed. A standard run leaves it empty unless the input "
         "declares it.",
     )
     published: str | None = Field(
@@ -2411,12 +2411,13 @@ class ExtractionSettingsExport(BaseModel):
         description="Whether formula_number regions could be read from the PDF text layer "
         "(OCR_NATIVE_TEXT_FORMULA_NUMBER). Omitted before schema 12.3.",
     )
-    mode: Literal["lite", "full"] | None = Field(
+    mode: Literal["standard", "xl"] | None = Field(
         default=None,
-        description="The run mode that produced this export: 'lite' (no LLM call: the local "
-        "models read the title, authors, abstract, references and sections; written as 'fast' "
-        "in schema 12.4–12.5) or 'full' (the configured LLM is used). A --no-llm run is 'full' "
-        "with extraction.llm null. Omitted before schema 12.4.",
+        description="The run mode that produced this export: 'standard' (default, no LLM call: "
+        "the local models read the title, authors, abstract, references and sections; written as "
+        "'fast' in schema 12.4–12.5) or 'xl' (adds OCR and the configured LLM; written as 'full' "
+        "in schema 12.4–12.5). A --no-llm run is 'xl' with extraction.llm null. Omitted before "
+        "schema 12.4.",
     )
     models: list[ModelProvenanceExport] | None = Field(
         default=None,

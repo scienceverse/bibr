@@ -475,11 +475,11 @@ class TestPrecheckStage:
         await LlmServerPrecheckStage().run(dead)
         rm.llm_start_refusal.assert_not_awaited()
 
-    async def test_lite_mode_is_not_checked(self):
+    async def test_standard_mode_is_not_checked(self):
         from bibr.pipeline.stages.llm_server import LlmServerPrecheckStage
 
         rm = MagicMock(llm_start_refusal=AsyncMock(return_value=None))
-        await LlmServerPrecheckStage().run(_ctx(rm, "a.pdf", mode="lite"))
+        await LlmServerPrecheckStage().run(_ctx(rm, "a.pdf", mode="standard"))
         rm.llm_start_refusal.assert_not_awaited()
 
     @pytest.mark.parametrize("answer", [RuntimeError("nvidia-smi hung"), MagicMock()])

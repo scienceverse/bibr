@@ -523,9 +523,9 @@ _REFERENCE_MODELS = (
 def unused_models(settings: Any, *, no_llm: bool = False) -> dict[str, str]:
     """``{setting: why}`` for each model setting a run with these settings never asks.
 
-    ``settings`` are the run's: for a lite run, :func:`bibr.run_mode.lite_settings`
+    ``settings`` are the run's: for a standard run, :func:`bibr.run_mode.standard_settings`
     of them, with the run's ``--refs`` / ``--ref-seg`` applied; ``no_llm`` is
-    ``--no-llm``, which wins over lite. A ``--no-llm`` run extracts no metadata
+    ``--no-llm``, which wins over standard. A ``--no-llm`` run extracts no metadata
     or references, types sections by the heading lookup alone and runs no
     statement tagger (``bibr.pipeline.stages.post_parse``), so it asks the
     front-role classifier and, when its mode is on, the front-matter tagger,
@@ -544,7 +544,7 @@ def unused_models(settings: Any, *, no_llm: bool = False) -> dict[str, str]:
         unused["ML_FRONT_ROLE_MODEL_ID"] = "ML_FRONT_ROLE_ENABLED=false turns it off"
     if getattr(ml, "front_tagger_mode", "off") == "off":
         unused["ML_FRONT_TAGGER_MODEL_ID"] = (
-            "ML_FRONT_TAGGER_MODE=off; a lite run, or the mode primary or only, turns it on"
+            "ML_FRONT_TAGGER_MODE=off; a standard run, or the mode primary or only, turns it on"
         )
     if not getattr(ml, "statement_tagger_model_id", None):
         unused["ML_STATEMENT_TAGGER_MODEL_ID"] = "it is set to null"

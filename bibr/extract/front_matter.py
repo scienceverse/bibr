@@ -3722,10 +3722,10 @@ def _select_tagger_record(
     contents: PaperContents,
     settings: GlobalSettings | None,
 ) -> tuple[FrontMatterBlock | None, tuple[str, ...]]:
-    """In lite mode, the block printing the title the tagger read, if one paper is in sight.
+    """In standard mode, the block printing the title the tagger read, if one paper is in sight.
 
     The abstention exists because a model reads the selected block only, so a
-    wrong block means another paper's metadata. Lite mode's tagger reads the
+    wrong block means another paper's metadata. Standard mode's tagger reads the
     page and has already answered: a second title on its own (a translation, a
     journal masthead, a running head) costs nothing there. Two blocks that each
     print a byline can be two papers (an abstract book, a proceedings page), so

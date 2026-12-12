@@ -11,11 +11,12 @@ The full contract, every field and its type, is in the [JSON schema reference](.
 (schema v{{ schema_version }}).
 
 !!! info "Five terms used on this page"
-    - **Lite mode**: the default when no LLM is configured. bibr's own local models read
-      the paper; no LLM is called and no API key is needed.
-    - **Full mode**: a run with a configured LLM (`bibr setup`, or `--full`), which
-      reads what the local models are unsure of.
-    - **Text layer**: the text a born-digital PDF already carries. Lite mode reads it
+    - **Standard mode**: the default. bibr's own local models read the paper; no LLM is
+      called and no API key is needed.
+    - **XL mode** (**bibr XL**): opt-in (`--xl` or `bibr setup`) with OCR and a
+      configured LLM for scanned PDFs, complex tables/equations, DOCX authors, and hard
+      front matter.
+    - **Text layer**: the text a born-digital PDF already carries. Standard mode reads it
       instead of running OCR; a scanned PDF has none.
     - **OCR backend**: what reads text from page images when there is no usable text
       layer: an OCR model on your machine, a server you run, or a cloud vision model.
@@ -55,7 +56,6 @@ Validation
   ! in-text citations: 10 references but zero in-text citation xrefs resolve to a bib  [VAL_XREF_ZERO]
 
 Processing notes
-  · Lite mode made no LLM calls. Not produced: author roles and affiliation institutions and departments.  [LLM_SKIPPED]
   · 1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model  [TEXT_LAYER_TABLE_REBUILT]
 
 LLM usage
@@ -121,8 +121,8 @@ out. The [schema reference](../reference/schema.md#nested-record-fields) lists t
  "author_ids": [1, 2]}
 ```
 
-In lite mode the affiliation is kept as printed; splitting it into institution and
-department needs an LLM (the `LLM_SKIPPED` note above says so).
+In standard mode the affiliation is kept as printed (with city and country parsed by
+local rules); splitting it into institution and department needs XL mode (`--xl`).
 
 **`section`**: headings, with a `section_type` such as `intro`, `method`, `results`
 or `references`, and `parent_section_id` for subsections.
@@ -265,8 +265,6 @@ that affect what you got, such as a skipped stage.
 
 ```json
 "warnings": [
-  {"code": "LLM_SKIPPED",
-   "message": "Lite mode made no LLM calls. Not produced: author roles and affiliation institutions and departments."},
   {"code": "TEXT_LAYER_TABLE_REBUILT",
    "message": "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model"}
 ]

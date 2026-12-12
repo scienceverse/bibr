@@ -7,7 +7,7 @@
 - [R library and JSON](r_library_demo.qmd): call `bibr.chew_file()` through
   reticulate, or read an existing export with the shared R helper.
 
-None of them needs `bibr setup`: with nothing configured, bibr runs in lite mode
+None of them needs `bibr setup`: by default, bibr runs in standard mode
 (local models only, no API key) and reads each PDF's own text layer. The
 notebooks are written for a clone of the bibr repository: they link to its
 `docs/`, and the R library notebook reads `../scripts/read_json_response.R` and

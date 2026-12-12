@@ -42,11 +42,11 @@ because bibr changes every week.
 
 ### Reading the paper
 
-The results on this page were measured in **full mode**, with a language model
-reading the front matter. bibr runs in **lite mode** (local models only, no
-language model and no API key) when none is configured, and this page does not
-yet report a lite-mode score on these answer keys; what it knows about lite
-mode is under [Choosing an extraction model](#choosing-an-extraction-model).
+The results on this page were measured in **XL mode** (OCR + LLM), with a
+language model reading the front matter. By default bibr runs in **standard
+mode** (local models only, no language model and no API key), and this page does
+not yet report a standard-mode score on these answer keys; what it knows about
+standard mode is under [Choosing an extraction model](#choosing-an-extraction-model).
 
 Most of these results use Qwen3.8-27B, a large open model, to read the front
 matter (title, authors, abstract and so on). The sealed whole-paper test used
@@ -92,8 +92,8 @@ than the 27B, and the 2B passed 4 fewer.
 
 ### Choosing an extraction model
 
-In full mode, a language model reads the title, authors and other front matter,
-and `bibr setup` picks one that fits your machine. We scored them the same way on
+In XL mode (`--xl` or `PIPELINE_MODE=xl`), a language model reads the title,
+authors and other front matter, and `bibr setup` picks one that fits your machine. We scored them the same way on
 252 development papers in October 2026. A paper passes when its title, DOI,
 author names and reference list are all right.
 
@@ -118,20 +118,20 @@ Haiku, it uses Claude for the OCR too, which we haven't scored yet. The
 comparison, and the [configuration guide](docs/guides/configuration.md) shows
 how to use another model.
 
-**Lite mode** (the default when no language model is configured) uses none of
-these models. It needs no GPU: it reads born-digital PDFs from their text layer
+**Standard mode** (the default) uses none of these models. It needs no GPU: it
+reads born-digital PDFs from their text layer
 (see [the text-layer route](#the-text-layer-route-reads-born-digital-pdfs-only)),
-and a scanned PDF needs an OCR route. This page has no lite-mode score on the
-252 papers above. What it does report: on 70 scanned papers of a development
-set, reading the scans' own OCR text layer let a lite run read 64 instead of 5,
-and 38 of the 59 it added met the pass floors (title, authors, reference
-matching), against 41 when the same build read them with an OCR model and 47
-for bibr 0.8.0 with an OCR model and the LLM. Under an 8 GB memory limit, a lite
-batch of 60 papers peaked at 4.7 GB.
+and a scanned PDF needs an OCR route (or `--xl`). This page has no standard-mode
+score on the 252 papers above. What it does report: on 70 scanned papers of a
+development set, reading the scans' own OCR text layer let a standard run read 64
+instead of 5, and 38 of the 59 it added met the pass floors (title, authors,
+reference matching), against 41 when the same build read them with an OCR model
+and 47 for bibr 0.8.0 with an OCR model and the LLM. Under an 8 GB memory limit,
+a standard batch of 60 papers peaked at 4.7 GB.
 
-On a computer with only a CPU, scanned PDFs, and the automatic OCR that full
-mode starts, need llama.cpp (which is slow there), your own OCR and model
-server, or cloud processing. Word, JATS, HTML and ePub files need no OCR.
+On a computer with only a CPU, scanned PDFs, and the automatic OCR that XL mode
+starts, need llama.cpp (which is slow there), your own OCR and model server, or
+cloud processing. Word, JATS, HTML and ePub files need no OCR.
 
 **Found a paper bibr gets wrong?** Please tell us with the
 [wrong-extraction form](https://github.com/scienceverse/bibr/issues/new?template=wrong-extraction.yml).
@@ -206,7 +206,7 @@ Known caveats:
 
 ## The text-layer route reads born-digital PDFs only
 
-A lite run (no LLM call) that names no OCR route reads each PDF from its
+A standard run (default, no LLM call) that names no OCR route reads each PDF from its
 embedded text layer and starts no OCR model, whatever GPU the machine has. That
 needs no GPU and no OCR server, but it reads less than OCR does. Naming a route
 (`--ocr`, `--ocr-url`, or `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE`) keeps
@@ -244,13 +244,13 @@ Known caveats:
   page, and `OCR_TEXT_LAYER_READ_OCR_LAYER=false` never reads it, so such a file
   is refused. Either way it reads only pages where the image covers the page, and
   names those pages in a `TEXT_LAYER_OCR_LAYER_READ` warning. A scan cropped to
-  its text block, or with no such layer, is still refused. On 70 scanned papers of a development set the setting let a lite run
+  its text block, or with no such layer, is still refused. On 70 scanned papers of a development set the setting let a standard run
   read 64 instead of 5. Of the 59 it added, 38 met the pass floors (title,
   authors, reference matching), against 41 when the same build read them with an
   OCR model and 47 for bibr 0.8.0 with an OCR model and the LLM.
 - This route has not been validated as the other rows of the table above have, and
   its accuracy on tables and formulas is not measured on its own.
-- Memory. Under an 8 GB limit bibr runs batches of 3, and a lite batch of 60
+- Memory. Under an 8 GB limit bibr runs batches of 3, and a standard batch of 60
   papers now finishes with swap off: it peaked at 4.7 GB, and the memory it keeps
   between papers stayed at 1.6 to 2.0 GB. Before 0.9.1 the same runs stopped after 33
   to 51 papers, because each model's onnxruntime CPU memory arena kept its largest
@@ -258,7 +258,7 @@ Known caveats:
   `ML_ONNX_CPU_ARENA_SHRINK=false` turns off post-run arena shrinkage and brings
   back that growth (`ML_ONNX_CPU_ARENA=false` disables CPU memory arenas
   altogether).
-- `bibr serve` takes this route under the same rule as the command line: a lite
+- `bibr serve` takes this route under the same rule as the command line: a standard
   server with no OCR setting, or any server started with `--ocr text-layer`. It
   answers a scanned PDF with a 422 and `error_code: scan_needs_ocr`. The route
   belongs to the server; a request cannot change it.

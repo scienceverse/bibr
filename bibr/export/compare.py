@@ -3,7 +3,7 @@
 Two runs of one PDF on one build do not write the same bytes: the export says
 when the run finished, how long each stage took and which build wrote it, and
 model scores differ in their last digits from one CPU to the next. Everything
-else is the same on the CPU path (lite mode on the text-layer route), which
+else is the same on the CPU path (standard mode on the text-layer route), which
 makes an exact comparison a usable regression check there: a difference is a
 change in what bibr read, not noise.
 

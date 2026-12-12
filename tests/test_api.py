@@ -211,7 +211,7 @@ def keyless(monkeypatch):
     return GlobalSettings()
 
 
-def test_chew_with_no_llm_configured_runs_lite_and_asks_for_no_key(
+def test_chew_with_no_llm_configured_runs_standard_and_asks_for_no_key(
     stub_pipeline, keyless, monkeypatch
 ):
     import bibr
@@ -220,61 +220,87 @@ def test_chew_with_no_llm_configured_runs_lite_and_asks_for_no_key(
     result = bibr.chew("paper.pdf", settings=keyless)
 
     assert result.ok
-    assert stub_pipeline.instances[0].kwargs["mode"] == "lite"
+    assert stub_pipeline.instances[0].kwargs["mode"] == "standard"
 
 
-def test_chew_with_a_configured_llm_runs_full(stub_pipeline, keyless):
+def test_chew_with_stray_key_and_default_mode_stays_standard(stub_pipeline, keyless, monkeypatch):
+    """Default PIPELINE_MODE is standard: a stray GOOGLE_API_KEY never silently triggers XL."""
+    import bibr
+
+    _fail_preflight(monkeypatch)
+    keyless.GOOGLE_API_KEY = "test-key"
+    result = bibr.chew("paper.pdf", settings=keyless)
+
+    assert result.ok
+    assert stub_pipeline.instances[0].kwargs["mode"] == "standard"
+
+
+def test_chew_with_a_configured_llm_and_auto_mode_runs_xl(stub_pipeline, keyless):
     import bibr
 
     keyless.GOOGLE_API_KEY = "test-key"
+    keyless.pipeline.mode = "auto"
     bibr.chew("paper.pdf", settings=keyless)
 
-    assert stub_pipeline.instances[0].kwargs["mode"] == "full"
+    assert stub_pipeline.instances[0].kwargs["mode"] == "xl"
 
 
-def test_chew_mode_lite_skips_the_llm_preflight_even_with_a_key(stub_pipeline, monkeypatch):
+def test_chew_mode_standard_skips_the_llm_preflight_even_with_a_key(stub_pipeline, monkeypatch):
     import bibr
 
     _fail_preflight(monkeypatch)
-    result = bibr.chew("paper.pdf", mode="lite")
+    result = bibr.chew("paper.pdf", mode="standard")
 
     assert result.ok
-    assert stub_pipeline.instances[0].kwargs["mode"] == "lite"
+    assert stub_pipeline.instances[0].kwargs["mode"] == "standard"
 
 
-def test_chew_mode_fast_legacy_alias_normalizes_to_lite(stub_pipeline, monkeypatch):
+@pytest.mark.parametrize(("alias", "expected"), [("lite", "standard"), ("fast", "standard")])
+def test_chew_mode_legacy_standard_aliases_normalize_to_standard(
+    stub_pipeline, monkeypatch, alias, expected
+):
     import bibr
 
     _fail_preflight(monkeypatch)
-    result = bibr.chew("paper.pdf", mode="fast")
+    result = bibr.chew("paper.pdf", mode=alias)
 
     assert result.ok
-    assert stub_pipeline.instances[0].kwargs["mode"] == "lite"
+    assert stub_pipeline.instances[0].kwargs["mode"] == expected
 
 
-def test_chew_mode_full_without_a_key_fails_and_points_at_lite(stub_pipeline, keyless):
+def test_chew_mode_legacy_full_alias_normalizes_to_xl(stub_pipeline, keyless):
     import bibr
 
-    with pytest.raises(ValueError, match="mode='lite'") as exc_info:
-        bibr.chew("paper.pdf", mode="full", settings=keyless)
+    keyless.GOOGLE_API_KEY = "test-key"
+    result = bibr.chew("paper.pdf", mode="full", settings=keyless)
+
+    assert result.ok
+    assert stub_pipeline.instances[0].kwargs["mode"] == "xl"
+
+
+def test_chew_mode_xl_without_a_key_fails_and_points_at_standard(stub_pipeline, keyless):
+    import bibr
+
+    with pytest.raises(ValueError, match="mode='standard'") as exc_info:
+        bibr.chew("paper.pdf", mode="xl", settings=keyless)
 
     assert "Google API key required" in str(exc_info.value)
     assert stub_pipeline.instances == []
 
 
-def test_chew_mode_auto_is_the_default(stub_pipeline, keyless):
+def test_chew_mode_standard_is_the_default(stub_pipeline, keyless):
     import bibr
 
     bibr.chew("paper.pdf", mode="auto", settings=keyless)
     bibr.chew("paper.pdf", settings=keyless)
 
-    assert [p.kwargs["mode"] for p in stub_pipeline.instances] == ["lite", "lite"]
+    assert [p.kwargs["mode"] for p in stub_pipeline.instances] == ["standard", "standard"]
 
 
 def test_chew_rejects_an_unknown_mode(stub_pipeline):
     import bibr
 
-    with pytest.raises(ValueError, match="mode must be 'auto', 'lite' or 'full'"):
+    with pytest.raises(ValueError, match="mode must be 'standard', 'xl' or 'auto'"):
         bibr.chew("paper.pdf", mode="turbo")
     assert stub_pipeline.instances == []
 
@@ -287,18 +313,18 @@ def test_chew_rejects_an_unknown_mode(stub_pipeline):
         ({"ref_seg": "llm"}, "ref_seg='llm'"),
     ],
 )
-def test_chew_mode_lite_refuses_an_option_that_needs_an_llm(stub_pipeline, option, name):
+def test_chew_mode_standard_refuses_an_option_that_needs_an_llm(stub_pipeline, option, name):
     import bibr
 
-    with pytest.raises(ValueError, match="lite mode") as exc_info:
-        bibr.chew("paper.pdf", mode="lite", **option)
+    with pytest.raises(ValueError, match="standard mode") as exc_info:
+        bibr.chew("paper.pdf", mode="standard", **option)
 
     assert name in str(exc_info.value)
     assert stub_pipeline.instances == []
 
 
 def test_an_llm_only_option_with_no_mode_asks_for_an_llm(stub_pipeline, keyless, monkeypatch):
-    """refs='llm' on a keyless machine is a full run that reaches the credential error."""
+    """refs='llm' on a keyless machine with default mode opts into XL and hits the key check."""
     import bibr
 
     with pytest.raises(ValueError, match="Google API key required"):
@@ -306,7 +332,18 @@ def test_an_llm_only_option_with_no_mode_asks_for_an_llm(stub_pipeline, keyless,
     assert stub_pipeline.instances == []
 
 
-@pytest.mark.parametrize("mode", [None, "lite", "full"])
+def test_an_llm_only_option_is_refused_when_pipeline_mode_is_explicitly_standard(
+    stub_pipeline, keyless
+):
+    import bibr
+
+    keyless.pipeline.mode = "standard"
+    with pytest.raises(ValueError, match="standard mode"):
+        bibr.chew("paper.pdf", refs="llm", settings=keyless)
+    assert stub_pipeline.instances == []
+
+
+@pytest.mark.parametrize("mode", [None, "standard", "xl", "lite", "full"])
 def test_no_llm_is_structure_only_whatever_the_mode_says(stub_pipeline, keyless, mode):
     import bibr
 
@@ -314,7 +351,7 @@ def test_no_llm_is_structure_only_whatever_the_mode_says(stub_pipeline, keyless,
     bibr.chew("paper.pdf", no_llm=True, settings=keyless, **options)
 
     kwargs = stub_pipeline.instances[0].kwargs
-    assert kwargs["mode"] == "full"
+    assert kwargs["mode"] == "xl"
     assert kwargs["no_llm"] is True
 
 
@@ -324,7 +361,7 @@ def test_chewer_resolves_its_mode_at_construction(stub_pipeline, keyless, monkey
     _fail_preflight(monkeypatch)
     chewer = bibr.Chewer(settings=keyless)
     try:
-        assert chewer._kwargs["mode"] == "lite"
+        assert chewer._kwargs["mode"] == "standard"
     finally:
         chewer.close()
 
@@ -332,18 +369,22 @@ def test_chewer_resolves_its_mode_at_construction(stub_pipeline, keyless, monkey
 def test_preflight_llm_returns_the_mode(keyless):
     import bibr.api as api_mod
 
-    assert api_mod._preflight_llm(keyless, {}) == "lite"
-    assert api_mod._preflight_llm(keyless, {"mode": "lite"}) == "lite"
-    assert api_mod._preflight_llm(keyless, {"no_llm": True}) == "full"
+    assert api_mod._preflight_llm(keyless, {}) == "standard"
+    assert api_mod._preflight_llm(keyless, {"mode": "standard"}) == "standard"
+    assert api_mod._preflight_llm(keyless, {"no_llm": True}) == "xl"
     keyless.GOOGLE_API_KEY = "test-key"
-    assert api_mod._preflight_llm(keyless, {}) == "full"
+    assert api_mod._preflight_llm(keyless, {}) == "standard"
+    assert api_mod._preflight_llm(keyless, {"mode": "xl"}) == "xl"
+    keyless.pipeline.mode = "auto"
+    assert api_mod._preflight_llm(keyless, {}) == "xl"
 
 
 def test_chew_documents_the_mode_option():
     import bibr
 
     assert "mode" in (bibr.chew.__doc__ or "")
-    assert "lite" in (bibr.chew.__doc__ or "")
+    assert "standard" in (bibr.chew.__doc__ or "")
+    assert "xl" in (bibr.chew.__doc__ or "")
 
 
 def test_chew_preflights_a_managed_local_backend(stub_pipeline, monkeypatch):

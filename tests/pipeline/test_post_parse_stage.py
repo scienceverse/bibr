@@ -320,15 +320,21 @@ def _skipped_codes(paper) -> list[WarningCode]:
 
 
 @pytest.mark.asyncio
-async def test_lite_run_records_what_it_skipped_in_one_warning():
+async def test_standard_run_emits_no_llm_skipped_warning_and_marks_funding_scope():
+    """Standard mode is the default, so it does not emit an LLM_SKIPPED warning on every paper.
+    When a funding statement is present and funding rules are off, field_states still marks
+    funding as not_attempted via FieldScope.standard_mode."""
     from bibr.clients.skipped import SkippedLlmClient
     from bibr.models import PaperMetadata
 
     contents = _root_only_contents()
-    # What the guards counted on their way through the stages.
     contents.llm_skipped = {"integrity": 1, "citations": 3, "equations": 12}
     extractor = MagicMock()
-    extractor.extract_all_metadata = AsyncMock(return_value=PaperMetadata(doi="", title="T"))
+    extractor.extract_all_metadata = AsyncMock(
+        return_value=PaperMetadata(
+            doi="", title="T", funding_statement="Supported by the Example Foundation."
+        )
+    )
 
     with patch("bibr.extract.extractor.MetadataExtractor", return_value=extractor):
         paper = await post_parse(
@@ -338,60 +344,21 @@ async def test_lite_run_records_what_it_skipped_in_one_warning():
             llm_client=SkippedLlmClient(),
         )
 
-    [warning] = [w for w in paper.contents.processing_warnings if w.code == WarningCode.LLM_SKIPPED]
-    assert warning.message == (
-        "Lite mode made no LLM calls. Not produced: structured funders, author roles and "
-        "affiliation parts; 3 ambiguous citations left unlinked; statistics in 12 sentences "
-        "left to the regex pass."
-    )
+    assert _skipped_codes(paper) == []
+    assert paper.field_scope is not None
+    assert paper.field_scope.standard_mode is True
+    from bibr.export.json_export import export_paper_to_json
 
-
-@pytest.mark.parametrize(
-    ("counted", "message"),
-    [
-        ({}, "Lite mode made no LLM calls."),
-        (
-            {"citations": 1},
-            "Lite mode made no LLM calls. Not produced: 1 ambiguous citation left unlinked.",
-        ),
-        (
-            {"equations": 1},
-            "Lite mode made no LLM calls. Not produced: "
-            "statistics in 1 sentence left to the regex pass.",
-        ),
-        (
-            {"integrity": 2},
-            "Lite mode made no LLM calls. Not produced: "
-            "structured funders, author roles and affiliation parts.",
-        ),
-        (
-            {"integrity_parts": 1, "integrity_affiliations": 1},
-            "Lite mode made no LLM calls. Not produced: author roles and affiliation parts.",
-        ),
-        (
-            {"integrity_parts": 1, "integrity_funders": 1, "integrity_institutions": 1},
-            "Lite mode made no LLM calls. Not produced: structured funders, author roles and "
-            "affiliation institutions and departments.",
-        ),
-        ({"integrity_parts": 1}, "Lite mode made no LLM calls. Not produced: author roles."),
-        # A count that is zero names nothing.
-        ({"citations": 0, "equations": 0}, "Lite mode made no LLM calls."),
-    ],
-)
-def test_llm_skipped_message_names_only_what_was_counted(counted, message):
-    from types import SimpleNamespace
-
-    from bibr.pipeline.stages.post_parse import _llm_skipped_warning
-
-    warning = _llm_skipped_warning(SimpleNamespace(llm_skipped=counted))
-
-    assert warning.code == WarningCode.LLM_SKIPPED
-    assert warning.message == message
+    assert export_paper_to_json(paper)["extraction"]["fields"]["funding"] == {
+        "state": "not_attempted",
+        "source": None,
+        "issues": [],
+        "rule": "skipped_standard_mode",
+    }
 
 
 @pytest.mark.asyncio
-async def test_no_llm_run_does_not_carry_the_lite_run_warning():
-    """--no-llm keeps the record it always had; LLM_SKIPPED belongs to lite mode."""
+async def test_no_llm_run_does_not_carry_llm_skipped_warning():
     paper = await post_parse(
         contents=_root_only_contents(), file_name="x.pdf", file_hash="deadbeef", no_llm=True
     )
@@ -400,7 +367,7 @@ async def test_no_llm_run_does_not_carry_the_lite_run_warning():
 
 
 @pytest.mark.asyncio
-async def test_full_run_does_not_carry_the_fast_run_warning():
+async def test_xl_run_does_not_carry_llm_skipped_warning():
     from bibr.models import PaperMetadata
 
     extractor = MagicMock()

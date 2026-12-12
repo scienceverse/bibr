@@ -31,7 +31,7 @@ def _export(**changes) -> dict:
             "completed_at": "2026-11-10T21:02:40Z",
             "producer": {"name": "bibr", "version": "0.9.0", "build_sha": "abc"},
             "timings": {"stages": {"layout": 2.7}, "total_seconds": 13.0},
-            "settings": {"mode": "lite"},
+            "settings": {"mode": "standard"},
             "warnings": [{"code": "REF_SEG_GEOM_CASCADE", "message": "10 < 12"}],
             "diagnostics": {
                 "paper_classification": {"oecd_confidence": 0.8699201941490173},
@@ -66,7 +66,7 @@ def test_canonical_export_drops_the_run_stamps_and_copies():
         "producer",
         "timings",
     }
-    assert canonical["extraction"]["settings"] == {"mode": "lite"}
+    assert canonical["extraction"]["settings"] == {"mode": "standard"}
     canonical["author"].clear()
     assert len(first["author"]) == 2  # the input is not touched
 

@@ -1346,7 +1346,7 @@ async def _read_printed_citation(
 
     Only with ``SELF_CITATION_METADATA`` on, on an input that does not declare
     its own metadata, and with the local reference parser (the ``ner``
-    strategy, which a lite run always uses): an LLM parse strategy would spend
+    strategy, which a standard run always uses): an LLM parse strategy would spend
     a call on it, and a run without an LLM parses no references. A failure
     leaves the paper without the line, never fails it.
     """
@@ -1809,39 +1809,6 @@ def _usage_totals_by_label(
     return collapsed
 
 
-def _llm_skipped_warning(contents) -> ProcessingWarning:
-    """The one warning a lite run carries: no LLM call was made, and what that left undone.
-
-    The counts come from the guards that skipped a call (``PaperContents.llm_skipped``),
-    so a paper that gave them nothing to skip says only that no call was made.
-    """
-    skipped = contents.llm_skipped
-    left = []
-    if skipped.get("integrity"):
-        left.append("structured funders, author roles and affiliation parts")
-    elif skipped.get("integrity_parts"):  # the local rules read some of them
-        parts = ["structured funders"] if skipped.get("integrity_funders") else []
-        parts.append("author roles")
-        if skipped.get("integrity_affiliations"):
-            parts.append("affiliation parts")
-        elif skipped.get("integrity_institutions"):
-            parts.append("affiliation institutions and departments")
-        left.append(", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0])
-    if citations := skipped.get("citations"):
-        left.append(
-            f"{citations} ambiguous {'citation' if citations == 1 else 'citations'} left unlinked"
-        )
-    if equations := skipped.get("equations"):
-        left.append(
-            f"statistics in {equations} {'sentence' if equations == 1 else 'sentences'} "
-            "left to the regex pass"
-        )
-    message = "Lite mode made no LLM calls."
-    if left:
-        message += f" Not produced: {'; '.join(left)}."
-    return ProcessingWarning(WarningCode.LLM_SKIPPED, message)
-
-
 def _build_paper(contents, paper_metadata, file_name: str, file_hash: str, paper_id: str | None):
     """Assemble the final ``Paper`` object from extracted parts."""
     from bibr.input.file import InputFile, InputFormat
@@ -2171,7 +2138,7 @@ async def post_parse(
             _start_stmt_task()
             _start_cite_task(paper_metadata)
             _start_printed_cite_task()
-            # A lite run on an input with no page layout (a DOCX) has no
+            # A standard run on an input with no page layout (a DOCX) has no
             # tagger reading to put in the front-matter record's place, so the
             # record owns nothing: the title and abstract come from the
             # document's headings and sections, and any doc-info can fill.
@@ -2469,13 +2436,10 @@ async def post_parse(
 
     build_section_tree(contents.sections)
 
-    if is_skipped(llm_client):
-        # Every guard that skipped a call has counted it by now.
-        contents.processing_warnings.append(_llm_skipped_warning(contents))
-
     paper = _build_paper(contents, paper_metadata, file_name, file_hash, paper_id)
     paper.field_scope = FieldScope(
         no_llm=no_llm,
+        standard_mode=is_skipped(llm_client),
         native_metadata=contents.preparsed_metadata is not None,
         references_off=parse_strategy == "off",
         # The reference list comes from the input's structured citations, the
@@ -2575,13 +2539,13 @@ class PostParseStage:
                         layout_hints=fs.contents.layout_hints or None if fs.contents else None,
                         no_llm=ctx.config.no_llm,
                         extract_equations=ctx.config.equations,
-                        # --no-llm passes none; a lite run, the client that makes no
+                        # --no-llm passes none; a standard run, the client that makes no
                         # call, so that nothing builds a real one.
                         llm_client=(
                             None
                             if ctx.config.no_llm
                             else SkippedLlmClient()
-                            if ctx.config.mode == "lite"
+                            if ctx.config.mode == "standard"
                             else ctx.resources.llm_client
                         ),
                         ref_seg_strategy=ctx.config.ref_seg_strategy,

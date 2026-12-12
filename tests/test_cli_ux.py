@@ -283,13 +283,12 @@ async def test_the_preamble_is_a_single_mode_line_on_the_text_layer_route(
     tmp_path, capsys, pipeline
 ):
     await _chew(
-        str(_pdf(tmp_path)), "--lite", "--ocr", "text-layer", "-o", str(tmp_path / "o.json")
+        str(_pdf(tmp_path)), "--standard", "--ocr", "text-layer", "-o", str(tmp_path / "o.json")
     )
 
     lines = [line.strip() for line in capsys.readouterr().err.splitlines()]
     assert lines[0] == (
-        "mode lite · local models only, no LLM call · "
-        "OCR text-layer (no OCR model; reads the PDF's own text)"
+        "mode standard · local models · OCR text-layer (no OCR model; reads the PDF's own text)"
     )
     # No OCR model runs, so no model/profile line follows the mode line.
     assert not any(line.startswith("OCR model") for line in lines)
@@ -315,12 +314,12 @@ async def test_the_preamble_adds_a_model_line_when_an_ocr_model_runs(tmp_path, c
 
 
 async def test_a_dry_run_prints_the_plan_but_no_preamble(tmp_path, capsys, pipeline):
-    await _chew(str(_pdf(tmp_path)), "--lite", "--dry-run")
+    await _chew(str(_pdf(tmp_path)), "--standard", "--dry-run")
 
     captured = capsys.readouterr()
     # The plan carries the mode and the OCR route; the one-line preamble would repeat it.
     assert "Plan" in captured.out
-    assert "local models only, no LLM call" not in captured.out + captured.err
+    assert "mode standard · local models" not in captured.out + captured.err
     assert pipeline.built == []
 
 
@@ -671,7 +670,7 @@ def test_the_text_layer_route_reads_the_pdf_text_layer_not_ocr():
 @pytest.mark.parametrize(
     ("argv", "labels"),
     [
-        (["--lite", "--ocr", "text-layer"], {"ocr": "Reading the PDF text layer"}),
+        (["--standard", "--ocr", "text-layer"], {"ocr": "Reading the PDF text layer"}),
         (["--no-llm", "--ocr", "paddle-http", "--ocr-url", "http://127.0.0.1:9"], None),
     ],
 )

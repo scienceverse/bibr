@@ -13,7 +13,7 @@ import pytest
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.export.models import ExtractionSettingsExport, ModelProvenanceExport
-from bibr.run_mode import lite_settings
+from bibr.run_mode import standard_settings
 from bibr.utils import model_provenance
 from bibr.utils.model_provenance import export_models, reset_model_provenance
 
@@ -56,8 +56,8 @@ def _by_setting(rows):
     return {row["setting"]: row for row in rows}
 
 
-def test_a_default_lite_run_lists_every_model_it_loads_by_hub_id_and_revision():
-    rows = export_models(lite_settings(_shipped()))
+def test_a_default_standard_run_lists_every_model_it_loads_by_hub_id_and_revision():
+    rows = export_models(standard_settings(_shipped()))
     assert [row["setting"] for row in rows] == [
         "LAYOUT_ONNX_MODEL_ID",
         "WTPSPLIT_MODEL",
@@ -302,7 +302,7 @@ def test_a_missing_local_model_drops_only_its_row(tmp_path, caplog):
 # -- in the export ------------------------------------------------------------------------
 
 
-def _ctx(settings, *, no_llm=False, mode="lite"):
+def _ctx(settings, *, no_llm=False, mode="standard"):
     from bibr.ocr.profiles import OcrRuntimeIdentity
     from bibr.pipeline.context import RunConfig
 
@@ -337,7 +337,7 @@ def _paper(name="paper.pdf", file_type="pdf", ext=".pdf"):
 def test_the_export_carries_the_rows_under_extraction_settings():
     from bibr.pipeline.stages.export import _build_extraction
 
-    settings = lite_settings(_shipped())
+    settings = standard_settings(_shipped())
     extraction = _build_extraction(_ctx(settings), _paper())
     block = ExtractionSettingsExport(**extraction["settings"])
     dumped = block.model_dump()
@@ -352,7 +352,7 @@ def test_the_export_follows_the_run_strategies():
     from bibr.pipeline.stages.export import _build_extraction
 
     settings = _shipped()
-    ctx = _ctx(settings, mode="full")
+    ctx = _ctx(settings, mode="xl")
     ctx.config.ref_parse_strategy = "off"
     extraction = _build_extraction(ctx, _paper())
     settings_rows = {m["setting"] for m in extraction["settings"]["models"]}

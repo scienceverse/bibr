@@ -98,27 +98,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_mode = parser.add_mutually_exclusive_group()
     run_mode.add_argument(
-        "--lite",
+        "--standard",
         action="store_true",
         help=(
-            "Lite mode: no LLM call and no API key, local models only (as for 'bibr chew'). "
-            "What the demo does with no LLM configured, without the flag. Overrides PIPELINE_MODE."
+            "Standard mode (default): local models only, no LLM call and no API key "
+            "(as for 'bibr chew'). Overrides PIPELINE_MODE."
         ),
     )
     run_mode.add_argument(
-        "--fast",
-        dest="lite",
+        "--lite",
+        dest="standard",
         action="store_true",
         default=argparse.SUPPRESS,
         help=argparse.SUPPRESS,
     )
     run_mode.add_argument(
-        "--full",
+        "--fast",
+        dest="standard",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
+    )
+    run_mode.add_argument(
+        "--xl",
         action="store_true",
         help=(
-            "Full mode: the configured LLM reads what the local models are unsure of "
+            "XL mode: adds OCR and the configured LLM for uncertain fields "
             "(as for 'bibr chew'). Overrides PIPELINE_MODE."
         ),
+    )
+    run_mode.add_argument(
+        "--full",
+        dest="xl",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
     )
     return parser
 
@@ -232,10 +246,10 @@ def main():
             llm_backend=args.llm,
             presets_enabled=args.presets,
             refs=args.refs,
-            mode="lite" if args.lite else "full" if args.full else None,
+            mode="standard" if args.standard else "xl" if args.xl else None,
         )
     except ValueError as e:
-        # --lite together with --llm or --refs llm.
+        # --standard together with --llm or --refs llm.
         from rich.console import Console
         from rich.markup import escape
 

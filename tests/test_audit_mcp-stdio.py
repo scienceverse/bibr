@@ -466,10 +466,10 @@ def _no_llm_at_all(monkeypatch):
     return GlobalSettings()
 
 
-async def test_a_server_with_no_llm_configured_extracts_in_lite_mode(
+async def test_a_server_with_no_llm_configured_extracts_in_standard_mode(
     monkeypatch, caplog, chews, root
 ):
-    """Nothing to call is a lite server, not an unavailable one."""
+    """Nothing to call is a standard server, not an unavailable one."""
     paper = root / "paper.pdf"
     paper.write_bytes(b"%PDF-1.4 stub")
     with caplog.at_level(logging.WARNING, logger="bibr.mcp_server"):
@@ -489,20 +489,20 @@ def test_the_server_pipeline_is_built_in_the_mode_the_settings_resolve(monkeypat
 
     monkeypatch.setattr("bibr.mcp_server.Chewer", _Recorder)
     build_server(allowed_dirs=[root], settings=_no_llm_at_all(monkeypatch))
-    build_server(allowed_dirs=[root], settings=_no_llm_at_all(monkeypatch), mode="full")
+    build_server(allowed_dirs=[root], settings=_no_llm_at_all(monkeypatch), mode="xl")
 
-    assert [kwargs.get("mode") for kwargs in built] == [None, "full"]
+    assert [kwargs.get("mode") for kwargs in built] == [None, "xl"]
 
 
-def test_an_explicit_full_mode_with_no_llm_keeps_extraction_unavailable(monkeypatch, caplog, root):
+def test_an_explicit_xl_mode_with_no_llm_keeps_extraction_unavailable(monkeypatch, caplog, root):
     with caplog.at_level(logging.WARNING, logger="bibr.mcp_server"):
-        build_server(allowed_dirs=[root], settings=_no_llm_at_all(monkeypatch), mode="full")
+        build_server(allowed_dirs=[root], settings=_no_llm_at_all(monkeypatch), mode="xl")
     assert "extraction is unavailable" in caplog.text
     assert "API key required" in caplog.text
-    assert "mode='lite'" in caplog.text
+    assert "mode='standard'" in caplog.text
 
 
-def test_the_fallback_build_for_a_server_with_no_llm_is_a_lite_run(monkeypatch, root):
+def test_the_fallback_build_for_a_server_with_no_llm_is_a_standard_run(monkeypatch, root):
     built = []
 
     class _Recorder:
@@ -515,28 +515,28 @@ def test_the_fallback_build_for_a_server_with_no_llm_is_a_lite_run(monkeypatch, 
     build_server(
         allowed_dirs=[root],
         settings=_no_llm_at_all(monkeypatch),
-        mode="full",
+        mode="xl",
         llm="vllm",
         ref_seg="llm",
         refs="llm",
     )
 
-    # The check that decides whether extraction is unavailable builds in lite mode,
-    # without the options that name an LLM (a lite run refuses them).
+    # The check that decides whether extraction is unavailable builds in standard mode,
+    # without the options that name an LLM (a standard run refuses them).
     _, fallback = built
-    assert fallback["mode"] == "lite"
+    assert fallback["mode"] == "standard"
     assert fallback["refs"] is None
     assert "llm" not in fallback
     assert "ref_seg" not in fallback or fallback["ref_seg"] != "llm"
 
 
 def test_an_llm_option_does_not_keep_a_server_with_no_llm_from_starting(monkeypatch, caplog, root):
-    """``--full --refs llm`` with no key disables extraction; it does not stop the server."""
+    """``--xl --refs llm`` with no key disables extraction; it does not stop the server."""
     with caplog.at_level(logging.WARNING, logger="bibr.mcp_server"):
         build_server(
             allowed_dirs=[root],
             settings=_no_llm_at_all(monkeypatch),
-            mode="full",
+            mode="xl",
             refs="llm",
             ref_seg="llm",
         )
@@ -545,7 +545,14 @@ def test_an_llm_option_does_not_keep_a_server_with_no_llm_from_starting(monkeypa
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
-    [(["--lite"], "lite"), (["--fast"], "lite"), (["--full"], "full"), ([], None)],
+    [
+        (["--standard"], "standard"),
+        (["--lite"], "standard"),
+        (["--fast"], "standard"),
+        (["--xl"], "xl"),
+        (["--full"], "xl"),
+        ([], None),
+    ],
 )
 def test_the_mcp_flags_pass_the_run_mode_to_the_server(monkeypatch, flags, expected):
     from bibr.local.cli.parser import _build_parser
@@ -568,7 +575,13 @@ def test_the_mcp_flags_pass_the_run_mode_to_the_server(monkeypatch, flags, expec
 
 @pytest.mark.parametrize(
     "pair",
-    [["--lite", "--full"], ["--fast", "--full"], ["--lite", "--no-llm"], ["--full", "--no-llm"]],
+    [
+        ["--standard", "--xl"],
+        ["--lite", "--full"],
+        ["--fast", "--full"],
+        ["--standard", "--no-llm"],
+        ["--xl", "--no-llm"],
+    ],
 )
 def test_the_mcp_run_mode_flags_are_mutually_exclusive(capsys, pair):
     from bibr.local.cli.parser import _build_parser
@@ -584,8 +597,10 @@ def test_mcp_no_llm_is_relabelled_structure_only():
 
     help_text = _build_parser()._subparsers._group_actions[0].choices["mcp"].format_help()
     assert "Structure only" in help_text
-    assert "--lite" in help_text
+    assert "--standard" in help_text
+    assert "--lite" not in help_text
     assert "--fast" not in help_text
+    assert "--full" not in help_text
 
 
 @pytest.mark.parametrize("credentials", [True, False])

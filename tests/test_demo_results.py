@@ -53,7 +53,7 @@ def _demo_with(monkeypatch, process_file, *, ocr_backend="text-layer", on_close=
     class _Pipeline:
         def __init__(self, **_kwargs):
             self.ocr_backend = ocr_backend
-            self.mode = "lite"
+            self.mode = "standard"
             self.llm_backend = None
 
         async def process_file(self, path, progress=None):
@@ -64,7 +64,7 @@ def _demo_with(monkeypatch, process_file, *, ocr_backend="text-layer", on_close=
                 on_close()
 
     monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
-    demo = local_app.create_local_demo(mode="lite")
+    demo = local_app.create_local_demo(mode="standard")
     handler = next(
         f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "_process_file"
     )
@@ -293,7 +293,7 @@ def test_notes_put_warnings_in_plain_words(export):
 
     notes = local_app._build_notes_md(export)
 
-    assert "lite mode" in notes
+    assert "standard mode" in notes
     assert "author roles" in notes
     assert "regex" not in notes
     assert "merged or multi-line cells" in notes
@@ -303,14 +303,14 @@ def test_notes_put_warnings_in_plain_words(export):
 
 
 def test_status_summary_is_plain_words():
-    lite = local_app._build_status_summary("text-layer", "lite", None)
-    assert "Lite mode" in lite
-    assert "scanned PDFs can't be read" in lite
-    full = local_app._build_status_summary("glm-mlx", "full", "cloud")
-    assert "Full mode" in full
-    assert "sent to it" in full
-    assert "Scanned pages are read with OCR" in full
-    assert "this machine" in local_app._build_status_summary("glm-mlx", "full", "llama-cpp")
+    standard = local_app._build_status_summary("text-layer", "standard", None)
+    assert "Standard mode" in standard
+    assert "scanned PDFs can't be read" in standard
+    xl = local_app._build_status_summary("glm-mlx", "xl", "cloud")
+    assert "XL mode" in xl
+    assert "sent to it" in xl
+    assert "Scanned pages are read with OCR" in xl
+    assert "this machine" in local_app._build_status_summary("glm-mlx", "xl", "llama-cpp")
 
 
 @pytest.mark.parametrize(
@@ -374,7 +374,7 @@ def test_presets_with_none_saved_say_how_to_save_one(monkeypatch, _demo_env):
             self.ocr_backend = "text-layer"
 
     monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
-    demo = local_app.create_local_demo(mode="lite", presets_enabled=True)
+    demo = local_app.create_local_demo(mode="standard", presets_enabled=True)
 
     texts = [b.value or "" for b in demo.blocks.values() if isinstance(b, gr.Markdown)]
     assert any("bibr preset save NAME" in t for t in texts)

@@ -1378,8 +1378,7 @@ def test_doctor_reports_an_unknown_llm_backend(monkeypatch):
 
     lines, code, fake = _run_doctor_lines(monkeypatch)
 
-    assert [line for line in lines if "LLM" in line] == [
-        "LLM",
+    assert _section(lines, "LLM") == [
         "✗ LLM backend: Unknown LLM backend 'vlm'. Valid values: cloud, local, vllm, "
         "vllm-mlx, rapid-mlx, llama-cpp, llmster.",
         "Fix LLM_BACKEND in your .env or environment",
@@ -1446,7 +1445,7 @@ _MODE_ENV = (
 )
 
 
-def _mode_settings(monkeypatch, *, key=None, mode="auto", backend="cloud", ocr=None):
+def _mode_settings(monkeypatch, *, key=None, mode=None, backend="cloud", ocr=None):
     """Replace the global settings with ones holding exactly what the test names."""
     from bibr.config import GlobalSettings
 
@@ -1455,7 +1454,8 @@ def _mode_settings(monkeypatch, *, key=None, mode="auto", backend="cloud", ocr=N
     settings = GlobalSettings()
     settings.GOOGLE_API_KEY = key
     settings.llm.backend = backend
-    settings.pipeline.mode = mode
+    if mode is not None:
+        settings.pipeline.mode = mode
     if ocr is not None:
         settings.ocr.backend = ocr
         settings.ocr.model_fields_set.add("backend")
@@ -1482,26 +1482,37 @@ _SECTION_NAMES = {
 }
 
 
-def test_doctor_reports_lite_when_no_llm_is_configured(monkeypatch):
-    _mode_settings(monkeypatch)
-
-    lines, _code, fake = _run_doctor_lines(monkeypatch)
-
-    (mode_line,) = _section(lines, "Mode")
-    assert mode_line.startswith("✓ Mode: lite (auto: no model or API key is configured)")
-    assert "makes no model calls" in mode_line
-
-
-def test_doctor_reports_full_when_an_llm_is_configured(monkeypatch):
+def test_doctor_reports_standard_by_default_even_with_a_stray_key(monkeypatch):
     _mode_settings(monkeypatch, key="test-key")
 
     lines, _code, _fake = _run_doctor_lines(monkeypatch)
 
     (mode_line,) = _section(lines, "Mode")
-    assert mode_line.startswith("✓ Mode: full (auto: a model or API key is configured)")
+    assert mode_line.startswith("✓ Mode: standard (default)")
+    assert "no LLM calls" in mode_line
 
 
-@pytest.mark.parametrize(("setting", "key"), [("lite", "test-key"), ("full", None)])
+def test_doctor_reports_standard_when_auto_has_no_llm_configured(monkeypatch):
+    _mode_settings(monkeypatch, mode="auto")
+
+    lines, _code, fake = _run_doctor_lines(monkeypatch)
+
+    (mode_line,) = _section(lines, "Mode")
+    assert mode_line.startswith("✓ Mode: standard (auto: no model or API key is configured)")
+    assert "no LLM calls" in mode_line
+    assert fake.requests == []
+
+
+def test_doctor_reports_xl_when_auto_has_an_llm_configured(monkeypatch):
+    _mode_settings(monkeypatch, key="test-key", mode="auto")
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    (mode_line,) = _section(lines, "Mode")
+    assert mode_line.startswith("✓ Mode: xl (auto: a model or API key is configured)")
+
+
+@pytest.mark.parametrize(("setting", "key"), [("standard", "test-key"), ("xl", None)])
 def test_doctor_names_a_pipeline_mode_override(monkeypatch, setting, key):
     _mode_settings(monkeypatch, key=key, mode=setting)
 
@@ -1511,20 +1522,22 @@ def test_doctor_names_a_pipeline_mode_override(monkeypatch, setting, key):
     assert f"Mode: {setting} (PIPELINE_MODE={setting})" in mode_line
 
 
-def test_doctor_in_lite_mode_does_not_fail_on_the_llm(monkeypatch):
-    """No key, no provider: the LLM section used to fail the whole report here."""
+def test_doctor_in_standard_mode_does_not_fail_on_the_llm(monkeypatch):
+    """No key, no provider: the LLM section does not fail the report in standard mode."""
     _mode_settings(monkeypatch)
 
     lines, code, fake = _run_doctor_lines(monkeypatch)
 
-    assert _section(lines, "LLM") == ["✓ LLM: not used in lite mode (no provider or key checked)"]
+    assert _section(lines, "LLM") == [
+        "✓ LLM: not used in standard mode (no provider or key checked)"
+    ]
     assert fake.requests == []  # no connection ping either
     assert not [line for line in lines if line.startswith("✗")]
     assert code == 0
 
 
-def test_doctor_in_full_mode_still_fails_on_a_missing_key(monkeypatch):
-    _mode_settings(monkeypatch, mode="full")
+def test_doctor_in_xl_mode_still_fails_on_a_missing_key(monkeypatch):
+    _mode_settings(monkeypatch, mode="xl")
 
     lines, code, _fake = _run_doctor_lines(monkeypatch)
 
@@ -1539,7 +1552,7 @@ def test_doctor_reports_a_bad_pipeline_mode_as_a_failed_check(monkeypatch):
     lines, code, _fake = _run_doctor_lines(monkeypatch)
 
     assert any(line.startswith("✗ Mode:") for line in _section(lines, "Mode"))
-    assert "Set PIPELINE_MODE to auto, lite or full" in " ".join(_section(lines, "Mode"))
+    assert "Set PIPELINE_MODE to standard, xl or auto" in " ".join(_section(lines, "Mode"))
     assert code == 1
 
 
@@ -1572,16 +1585,16 @@ def _ocr_calls(monkeypatch, **mode_args):
     return seen
 
 
-def test_doctor_vets_a_lite_run_with_no_ocr_route_as_the_text_layer(monkeypatch):
+def test_doctor_vets_a_standard_run_with_no_ocr_route_as_the_text_layer(monkeypatch):
     assert _ocr_calls(monkeypatch) == [{"llm_backend": "cloud", "text_layer": True}]
 
 
-def test_doctor_vets_a_lite_run_that_chose_the_ocr_route_against_the_cloud_chain(monkeypatch):
+def test_doctor_vets_a_standard_run_that_chose_the_ocr_route_against_the_cloud_chain(monkeypatch):
     assert _ocr_calls(monkeypatch, ocr="paddle") == [{"llm_backend": "cloud", "text_layer": False}]
 
 
-def test_doctor_passes_a_full_runs_llm_backend_to_the_ocr_check(monkeypatch):
-    assert _ocr_calls(monkeypatch, key="test-key") == [
+def test_doctor_passes_an_xl_runs_llm_backend_to_the_ocr_check(monkeypatch):
+    assert _ocr_calls(monkeypatch, key="test-key", mode="xl") == [
         {"llm_backend": "cloud", "text_layer": False}
     ]
 

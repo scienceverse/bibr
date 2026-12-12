@@ -2,9 +2,9 @@
 
 `bibr serve` runs the pipeline that `bibr chew` runs behind an HTTP API, for
 other programs, a team or a web front end. It needs no other infrastructure:
-with nothing configured it serves in lite mode (local models only, no LLM and
+by default it serves in standard mode (local models only, no LLM and
 no API key) and reads each PDF from its own text layer, on a CPU. An OCR
-server (for scanned PDFs), an LLM and Redis caching are optional additions.
+server (for scanned PDFs), an LLM (XL mode) and Redis caching are optional additions.
 This guide covers running it: the API itself, its concurrency model,
 authentication, the OCR server, the bundled Docker stack, reference
 extraction at scale, and hardware sizing.
@@ -35,13 +35,14 @@ choose the run mode and the OCR route:
 |---|---|---|
 | `--host` | Host to bind to | `127.0.0.1` |
 | `--port` | Port to bind to | `8000` |
-| `--lite` | Serve in lite mode: no LLM call and no API key, local models only (`PIPELINE_MODE=lite`) | follow what is configured |
-| `--full` | Serve in full mode, with the configured LLM; refuses to start with none (`PIPELINE_MODE=full`) | follow what is configured |
-| `--ocr text-layer` | Read each PDF's own text layer and contact no OCR server (`OCR_BACKEND=text-layer`); a scanned PDF is refused | text layer for a lite server with no OCR setting, else the server at `OCR_BASE_URL` |
+| `--standard` | Serve in standard mode (default): local models only, no LLM call and no API key (`PIPELINE_MODE=standard`) | follow `PIPELINE_MODE` (default: `standard`) |
+| `--xl` | Serve in XL mode, with OCR and the configured LLM; refuses to start with none (`PIPELINE_MODE=xl`) | follow `PIPELINE_MODE` (default: `standard`) |
+| `--ocr text-layer` | Read each PDF's own text layer and contact no OCR server (`OCR_BACKEND=text-layer`); a scanned PDF is refused | text layer for a standard server with no OCR setting, else the server at `OCR_BASE_URL` |
 
-With neither flag, `PIPELINE_MODE=auto` serves lite when no LLM is configured and
-full when one is. A request can name its own `mode` form field (`lite` or `full`);
-`mode=full` on a server with no LLM is refused with a 400 before any job is created, and
+With neither flag, `PIPELINE_MODE` defaults to `standard` (set `PIPELINE_MODE=xl`
+to serve XL by default, or `PIPELINE_MODE=auto` to follow whether an LLM is
+configured). A request can name its own `mode` form field (`standard` or `xl`);
+`mode=xl` on a server with no LLM is refused with a 400 before any job is created, and
 `/ready` names the server's mode to authenticated callers only.
 
 ```bash
@@ -344,14 +345,14 @@ the same worker path as `POST /papers/extract`.
 
 `bibr serve` reads PDFs by one of two routes, fixed when the server starts.
 
-**The text layer, with no OCR server.** A lite server where nobody chose an OCR
+**The text layer, with no OCR server.** A standard server where nobody chose an OCR
 route (none of `OCR_BACKEND`, `OCR_MODEL`, `OCR_PROFILE` and `OCR_BASE_URL` is
-set) reads each PDF from its own text layer, as a lite `bibr chew` does. So
+set) reads each PDF from its own text layer, as a standard `bibr chew` does. So
 does any server started with `bibr serve --ocr text-layer` or
 `OCR_BACKEND=text-layer`. This needs no GPU and no second service:
 
 ```bash
-bibr serve --lite          # no OCR setting: the text layer
+bibr serve                    # standard mode, no OCR setting: the text layer
 bibr serve --ocr text-layer   # the text layer, whatever else is configured
 ```
 
@@ -362,7 +363,7 @@ read as plain text (see `LIMITATIONS.md`), and a scanned PDF is answered with
 `422` and `error_code: scan_needs_ocr`. A request's `mode` field does not
 change the route.
 
-A lite server reads the title, the authors and the abstract with the
+A standard server reads the title, the authors and the abstract with the
 front-matter tagger alone. When the model named by `ML_FRONT_TAGGER_MODEL_ID`
 is not on the machine, `/ready` answers `503` with `classifiers:
 failed_required`, whatever `ML_CLASSIFIERS_REQUIRED` says: the server would
@@ -377,7 +378,7 @@ formats skip OCR, and eligible PDF regions use embedded text; the server checks
 the OCR service in `/ready`. A PDF job needs that service to be reachable, even
 for a born-digital paper: tables, formulas and regions without usable embedded
 text go to OCR, and when the service cannot be reached the whole job fails
-after about two minutes with `OCR server is unreachable`. A lite server with an
+after about two minutes with `OCR server is unreachable`. A standard server with an
 OCR server on the default address must say so (`OCR_BASE_URL=http://localhost:8080`),
 or it reads the text layer.
 
@@ -545,7 +546,7 @@ where `bibr-ocr` cannot run, choose one of two routes:
 The image builds on the PyTorch stack by default. `--build-arg ML_STACK=onnx` builds
 it without PyTorch or the `ml` extra: every model, layout included, runs on ONNX
 Runtime, and the image pins `ML_RUNTIME=onnx`. Either stack bakes the front-matter
-tagger's `onnx/` bundle, which lite mode reads titles, authors and abstracts with.
+tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
 
 ### Environment variables
 
@@ -554,7 +555,8 @@ Set these in `.env` (run `bibr config example --full` or see the
 
 | Variable | Description | Default |
 |---|---|---|
-| `LLM_PROVIDER` | LLM backend: `google`, `openai`, `anthropic`, `groq`, or `ollama` | `google` |
+| `PIPELINE_MODE` | Run mode: `standard` (local models only, no LLM), `xl` (OCR + LLM), or `auto` | `standard` |
+| `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq`, or `ollama` | `google` |
 | `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
 | `GOOGLE_API_KEY` | Google AI API key (`google` provider) | — |
 | `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider) | — |

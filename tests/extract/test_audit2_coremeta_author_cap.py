@@ -16,7 +16,7 @@ from bibr.extract.extractor import MetadataExtractor
 from bibr.front_tagger.assemble import TaggedFrontMatter
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, RegionSummary
 from bibr.processing_warnings import WarningCode
-from bibr.run_mode import lite_settings
+from bibr.run_mode import standard_settings
 from bibr.schemas import AuthorLLM, AuthorsLLM, CoreMetadataLLM, TitleKeywordsLLM
 
 _COUNT = 100
@@ -64,7 +64,7 @@ async def test_the_tagger_byline_is_not_cut_at_the_model_cap():
         problems=[],
     )
     ext = MetadataExtractor(
-        contents, llm_client=SkippedLlmClient(), settings=lite_settings(GlobalSettings())
+        contents, llm_client=SkippedLlmClient(), settings=standard_settings(GlobalSettings())
     )
 
     await ext.extract_core_metadata()

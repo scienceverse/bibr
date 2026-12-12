@@ -17,15 +17,15 @@ If you are not using uv, drop the `uv run` prefix.
          A scanned PDF needs an OCR backend; see which can run here with: bibr doctor
 ```
 
-**Why.** With nothing configured, bibr runs in lite mode and reads a PDF from its text
+**Why.** By default, bibr runs in standard mode and reads a PDF from its text
 layer, the text a born-digital PDF carries. A scan is only page images, so there is no
 text to read. The command exits with status 1.
 
-**Fix.** Give bibr an OCR backend, one of:
+**Fix.** Give bibr an OCR backend (or switch to bibr XL), one of:
 
 - Upload the paper at [try.bibr.org](https://try.bibr.org).
-- On an NVIDIA GPU or Apple Silicon, run `uv run bibr setup`, answer **No** to lite mode,
-  and accept a local OCR plan; or try `--ocr paddle` for one run. See
+- On an NVIDIA GPU or Apple Silicon, run `uv run bibr setup`, answer **No** to keeping
+  standard mode, and accept a local XL plan; or try `--ocr paddle` for one run. See
   [Choosing an extraction model](../guides/extraction-models.md) and
   [Windows and GPU setups](../guides/windows-gpu.md).
 - Point `--ocr-url` at an OCR server you run ([Deployment](../guides/deployment.md)).
@@ -43,57 +43,60 @@ Word, JATS, HTML and ePub files never need OCR.
 Alternatives: point --ocr-url at an external OCR server, use a cloud vision backend (--ocr gemini|openai|anthropic), or read born-digital PDFs from their text layer without OCR (--ocr text-layer, or OCR_FALLBACK_TO_TEXT_LAYER=auto).
 ```
 
-**Why.** Only a plain lite run reads PDFs from their text layer by default. Anything that
-makes the run a full run, or names an OCR setting, switches PDF reading to an OCR model,
-and on a machine without a GPU or llama.cpp none can start. Common causes:
+**Why.** Only a plain standard run reads PDFs from their text layer by default. Anything
+that makes the run an XL run, or names an OCR setting, switches PDF reading to an OCR
+model, and on a machine without a GPU or llama.cpp none can start. Common causes:
 
-- `--no-llm`. It sounds like the light option but is a *structure-only* full run: no
+- `--no-llm`. It sounds like the light option but is a *structure-only* XL run: no
   authors, references or equations for PDF and DOCX, and it needs an OCR backend.
-- `--full`, or `--refs llm`, `--llm` and other LLM options.
-- An LLM key or setting in your environment (see the [next entry](#a-key-in-your-environment-switches-the-run-to-full-mode)).
+- `--xl`, or `--refs llm`, `--llm` and other LLM options.
+- `PIPELINE_MODE=xl` (or `PIPELINE_MODE=auto` with an LLM key in your environment — see
+  the [next entry](#a-run-uses-xl-mode-when-you-expected-standard-mode)).
 - `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE` set in a `.env` file.
 
-**Fix.** To run without an LLM, use `--lite` (or nothing), not `--no-llm`. To keep a
-full run but read a born-digital PDF from its text layer, add `--ocr text-layer`. To
-find an OCR setting you did not expect, run `uv run bibr config show --sources`.
+**Fix.** To run without an LLM, use standard mode (`--standard`, or no mode flag), not
+`--no-llm`. To keep an XL run but read a born-digital PDF from its text layer, add
+`--ocr text-layer`. To find an OCR setting you did not expect, run
+`uv run bibr config show --sources`.
 
-## A key in your environment switches the run to full mode
+## A run uses XL mode when you expected standard mode
 
-The mode line says `full` although you never ran `bibr setup`:
+The mode line says `xl` although you passed no `--xl` flag:
 
 ```text
-  mode full · OCR glm-llama (automatic) · llm cloud · memory aggressive
+  mode xl · OCR glm-llama (automatic) · llm cloud · memory aggressive
 ```
 
 and `--dry-run` shows `llm        google/gemini-3.5-flash-lite`.
 
-**Why.** Unless `PIPELINE_MODE` says otherwise, bibr runs in full mode whenever an LLM
-is configured, and an LLM key already in your shell counts: `GOOGLE_API_KEY` (or
-`GEMINI_API_KEY`), `LLM_API_KEY`, or any of `LLM_PROVIDER`, `LLM_MODEL` and
-`LLM_BASE_URL`. With a Google key, the paper's text then goes to Google Gemini. On a
-machine without local OCR, the run may also stop with "No local OCR runtime can start".
+**Why.** By default `PIPELINE_MODE` is `standard` (so a stray `GOOGLE_API_KEY` in your
+shell does not switch modes). A run switches to XL mode without `--xl` only when
+`PIPELINE_MODE=xl` (or `full`) is set in `.env` or your shell, when `PIPELINE_MODE=auto`
+is set alongside an LLM key or provider (`GOOGLE_API_KEY`, `LLM_API_KEY`, `LLM_PROVIDER`,
+`LLM_MODEL` or `LLM_BASE_URL`), or when you pass an LLM option (`--llm`, `--refs llm`,
+`--ref-seg llm`).
 
-**Fix.** Pass `--lite` to keep one run local whatever is set. To make lite mode the
-default, run `uv run bibr setup` and keep lite mode (it writes `PIPELINE_MODE=lite` to
-`.env`), or run `uv run bibr config set PIPELINE_MODE lite`. If you did not mean to set
-the variable, remove it from your shell profile. What each mode sends where is in
-[What leaves your machine](../guides/privacy.md).
+**Fix.** Pass `--standard` to keep one run local whatever is set. Run
+`uv run bibr config show --sources` to see where `PIPELINE_MODE` came from, or run
+`uv run bibr config set PIPELINE_MODE standard` (or `uv run bibr setup` and keep standard
+mode). What each mode sends where is in [What leaves your machine](../guides/privacy.md).
 
 ## A run without a key stops with "Google API key required"
 
 ```text
   ✗ Google API key required. Set LLM_API_KEY or GOOGLE_API_KEY environment variable.
-    Run bibr setup to configure an LLM provider, or pass --lite to run on the local models alone (--no-llm for structural output only).
+    Run bibr setup to configure an LLM provider, or pass --standard to run on the local models alone (--no-llm for structural output only).
 ```
 
-**Why.** You asked for an LLM (`--full`, `--refs llm`, `--llm` …) but none is
+**Why.** You asked for XL mode or an LLM (`--xl`, `--refs llm`, `--llm` …) but none is
 configured, so bibr falls back to its default cloud provider, Google, which needs a key.
 
-**Fix.** Drop the option, or pass `--lite`; or configure an LLM with `uv run bibr setup`.
-In lite mode the same options are refused outright:
+**Fix.** Drop the option, or pass `--standard`; or configure an LLM with
+`uv run bibr setup`. When standard mode is set explicitly (`--standard` or
+`PIPELINE_MODE=standard`), LLM options are refused outright:
 
 ```text
-  ✗ Invalid option: --refs llm calls an LLM, which lite mode (--lite) never does. Run in full mode to use the LLM, or drop the option.
+  ✗ Invalid option: --refs llm calls an LLM, which standard mode (--standard) never does. Run in XL mode (--xl) to use the LLM, or drop the option.
 ```
 
 ## A Gemini or Claude run stops with "needs the … extra"
@@ -106,8 +109,8 @@ In lite mode the same options are refused outright:
 LLM or cloud OCR needs one stops before any work.
 
 **Fix.** Install the extra the message names (`uv add 'bibr[google]'` or
-`uv add 'bibr[anthropic]'`), or pass `--lite`. `bibr setup` installs the extra for the
-provider you pick.
+`uv add 'bibr[anthropic]'`), or pass `--standard`. `bibr setup` installs the extra for
+the provider you pick.
 
 ## `bibr.chew()` fails in Jupyter
 
@@ -136,7 +139,7 @@ the cache.
 
 **Fix.** Wait for it; it happens once. To see what will download before you start, run
 `uv run bibr chew paper.pdf --dry-run`: each model is listed as cached or
-`will download`, with its size. A full run with a local LLM or OCR model downloads
+`will download`, with its size. An XL run with a local LLM or OCR model downloads
 several GB more, and a managed server can take minutes to start; bibr prints those
 start-up lines.
 

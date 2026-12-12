@@ -27,6 +27,10 @@ os.environ["REDIS_PASSWORD"] = "test-redis-password"
 os.environ["GOOGLE_API_KEY"] = "test-google-key"
 os.environ["LLM_PROVIDER"] = "google"
 os.environ["LLM_BACKEND"] = "cloud"
+# Production default is "standard" (local models, no LLM); pinned to "auto"
+# here alongside GOOGLE_API_KEY so existing unit/smoke tests exercise the XL
+# (LLM) pipeline path. Mode-default tests clear PIPELINE_MODE first.
+os.environ["PIPELINE_MODE"] = "auto"
 os.environ["LLM_INSTRUCTOR_MODE"] = ""
 os.environ["ENVIRONMENT"] = "development"
 os.environ["LLM_TRACK_USAGE"] = "false"
@@ -272,9 +276,9 @@ def _no_pinned_build_downloads(monkeypatch, request):
 
 @pytest.fixture(autouse=True)
 def _front_tagger_bundle_present(monkeypatch, tmp_path_factory):
-    """Keep ``bibr chew --lite`` and ``bibr batch --lite`` off the Hub.
+    """Keep ``bibr chew`` and ``bibr batch`` in standard mode off the Hub.
 
-    Before a lite run starts, the CLI resolves the front-matter tagger's bundle
+    Before a standard run starts, the CLI resolves the front-matter tagger's bundle
     (``bibr.local.cli.run_config._preflight_front_tagger``), which downloads it
     on a first run. Tests that run those commands with a fake pipeline get a
     path that is never opened; tests of the check replace this themselves."""

@@ -183,10 +183,10 @@ async def test_chew_paper_passes_mode_through():
     async with _tool_session(tracker) as client:
         await client.call_tool(
             "chew_paper",
-            {"filename": "paper.pdf", "content_base64": PDF_B64, "mode": "lite"},
+            {"filename": "paper.pdf", "content_base64": PDF_B64, "mode": "standard"},
         )
         (descriptor,) = tracker.descriptors
-        assert descriptor["mode"] == "lite"
+        assert descriptor["mode"] == "standard"
 
 
 async def test_chew_paper_omits_mode_when_not_given():
@@ -197,16 +197,16 @@ async def test_chew_paper_omits_mode_when_not_given():
         assert "mode" not in descriptor
 
 
-async def test_chew_paper_refuses_mode_full_with_no_llm_before_dispatch(monkeypatch):
-    """A server with no LLM turns ``mode=full`` into a tool error, not a failed run."""
+async def test_chew_paper_refuses_mode_xl_with_no_llm_before_dispatch(monkeypatch):
+    """A server with no LLM turns ``mode=xl`` into a tool error, not a failed run."""
     monkeypatch.setattr("bibr.run_mode.llm_configured", lambda *_a, **_k: False)
     tracker = _FakeTracker()
     async with _tool_session(tracker) as client:
         result = await client.call_tool(
             "chew_paper",
-            {"filename": "paper.pdf", "content_base64": PDF_B64, "mode": "full"},
+            {"filename": "paper.pdf", "content_base64": PDF_B64, "mode": "xl"},
         )
-        assert "mode=full needs an LLM" in _error_text(result)
+        assert "mode=xl needs an LLM" in _error_text(result)
         assert tracker.descriptors == []
 
 

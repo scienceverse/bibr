@@ -1040,7 +1040,7 @@ async def detect_implicit_sections(
             _apply_positional_abstract_fallback(contents)
         return
 
-    # A lite run has no LLM to detect with: the positional fallback decides, as
+    # A standard run has no LLM to detect with: the positional fallback decides, as
     # it does with detection off, and no failure is recorded.
     if not effective.IMPLICIT_SECTION_DETECTION or is_skipped(llm_client):
         if CanonicalSection.ABSTRACT not in section_types:

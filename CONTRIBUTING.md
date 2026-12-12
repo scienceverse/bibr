@@ -14,7 +14,7 @@ cd bibr
 # (local, vllm, local-mlx, gpu) that match your hardware.
 uv sync --locked --extra all --all-groups
 
-# Optional: add an LLM or OCR (live extraction works without it, in lite mode)
+# Optional: set up bibr XL (OCR + LLM); standard mode works out of the box
 uv run bibr setup
 ```
 
@@ -23,8 +23,8 @@ uv run bibr setup
 - Python 3.11–3.14 (3.12 is the primary CI version; optional serving runtimes
   may require a narrower version range)
 - [uv](https://docs.astral.sh/uv/) package manager
-- Live extraction works out of the box in lite mode (local models, no LLM, no key).
-  An OCR backend or an LLM is needed only for scanned PDFs or full mode; the
+- Live extraction works out of the box in standard mode (local models, no LLM, no key).
+  An OCR backend or an LLM is needed only for scanned PDFs or XL mode; the
   [Quickstart](https://bibr.org/getting-started/quickstart/) shows how `bibr setup`
   adds them for your hardware.
 

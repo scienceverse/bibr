@@ -104,7 +104,7 @@ def test_format_run_summary_shows_mode_route_then_model_and_profile():
 
     mode_line, model_line = summary.splitlines()
     assert "[dim]OCR[/dim] paddle-http" in mode_line
-    assert "mode[/dim] full" in mode_line
+    assert "mode[/dim] xl" in mode_line
     assert "[dim]llm[/dim] cloud" in mode_line
     assert "[dim]memory[/dim] balanced" in mode_line
     assert "OCR model[/dim] paddle-ocr-vl-1.6" in model_line
@@ -118,13 +118,13 @@ def test_format_run_summary_is_one_line_on_the_text_layer_route():
 
     summary = _format_run_summary(
         ResolvedRunConfig(
-            ocr_backend="text-layer", mode="lite", memory_mode="balanced", llm_backend="cloud"
+            ocr_backend="text-layer", mode="standard", memory_mode="balanced", llm_backend="cloud"
         )
     )
 
     assert "\n" not in summary
-    assert "mode[/dim] lite" in summary
-    assert "local models only, no LLM call" in summary
+    assert "mode[/dim] standard" in summary
+    assert "local models" in summary
     assert "OCR[/dim] text-layer (no OCR model; reads the PDF's own text)" in summary
     assert "profile" not in summary
 
@@ -135,7 +135,7 @@ def test_format_run_summary_names_the_unresolved_model_at_startup():
 
     summary = _format_run_summary(
         ResolvedRunConfig(
-            ocr_backend="paddle", mode="full", memory_mode="balanced", llm_backend="cloud"
+            ocr_backend="paddle", mode="xl", memory_mode="balanced", llm_backend="cloud"
         )
     )
 

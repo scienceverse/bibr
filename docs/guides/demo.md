@@ -33,7 +33,7 @@ prints where it runs and opens that page in your browser:
 
 ```text
 bibr demo is running at http://127.0.0.1:7860/
-  Lite mode: local models only, no AI language model. PDFs are read from their text layer, so scanned PDFs can't be read.
+  Standard mode: local models only, no AI language model. PDFs are read from their text layer, so scanned PDFs can't be read.
   Press Ctrl+C to stop.
 ```
 
@@ -44,7 +44,7 @@ running, for example), it says so and suggests the next one; pick a port with
 The terminal shows warnings only. `--log-level info` shows bibr's log as well, and
 `--log-level debug` everything.
 
-With nothing configured, the demo runs in **lite mode**: local models only, no LLM
+By default, the demo runs in **standard mode**: local models only, no LLM
 (large language model), no API key, and PDFs read from their text layer. On a fresh
 machine, the demo shows a notice under the status line (and in the terminal banner)
 telling you how much will download from Hugging Face on the first paper and why the first
@@ -55,8 +55,8 @@ reuse the cached, loaded models.
 
 1. A line under the title says how the demo reads papers, followed by the first-paper
    notice until the first run warms the models and an **Extraction mode** toggle
-   (**Lite** vs. **Full**). When an LLM is configured (and `--lite` was not passed), you
-   can switch between Lite and Full right on the page without restarting the demo.
+   (**Standard** vs. **XL**). When an LLM is configured (and `--standard` was not passed),
+   you can switch between Standard and XL right on the page without restarting the demo.
    **Settings in use** opens the details: the mode, how PDF text is read, the LLM, and
    the reference parser (`bibr demo --help` lists the startup options).
 2. Choose a paper: a PDF, Word (.docx), JATS XML, HTML or ePub file, up to 10 MB by default. Then
@@ -67,9 +67,9 @@ reuse the cached, loaded models.
    marks a corresponding author), the journal, year, volume, pages and DOI (a link to
    doi.org), the keywords and the abstract. Below them are the paper type and field,
    and counts of what was found.
-4. **Notes on this extraction** says in plain words what the run did not do (a lite run
-   makes no LLM call, so it leaves out author roles, for example) and which fields
-   bibr is less sure of, so you can check them against the paper. The full list is in
+4. **Notes on this extraction** says in plain words what the run did differently (for
+   example, if tables were rebuilt from the text layer) and which fields bibr is less
+   sure of, so you can check them against the paper. The full list is in
    `extraction.warnings` and `extraction.validation` of the JSON
    ([What you get](../getting-started/output.md#validation-and-warnings)).
 5. The tabs:
@@ -103,7 +103,7 @@ The demo deletes uploaded papers and downloads after an hour (see
 
 ## Scanned PDFs
 
-In lite mode the demo reads a PDF's text layer: the text a born-digital PDF carries. A
+In standard mode the demo reads a PDF's text layer: the text a born-digital PDF carries. A
 scan has only page images, so the demo says **This PDF is a scan, so the demo can't read
 it**. Word, JATS XML, HTML and ePub files never need OCR (optical character recognition,
 which reads text from page images).
@@ -119,24 +119,25 @@ To read scans, start the demo with an OCR backend:
 
 The hosted demo at [try.bibr.org](https://try.bibr.org) reads scans too.
 
-## An LLM, presets and other options
+## bibr XL, presets and other options
 
-The demo picks its mode as `bibr chew` does. With an LLM configured (by `bibr setup`, or
-`GOOGLE_API_KEY` or `LLM_*` settings already in the environment), it runs in **full
-mode**, and the configured LLM reads what the local models are unsure of; parts of the
-paper's text then go to that LLM's provider. The options:
+The demo picks its mode as `bibr chew` does: **standard mode** by default, or **XL
+mode** when `--xl` is passed, `PIPELINE_MODE=xl` is set (for example by `bibr setup`),
+or an explicit LLM option (`--llm`, `--refs llm`) is given. In XL mode, the configured
+LLM reads what the local models are unsure of; parts of the paper's text then go to that
+LLM's provider. The options:
 
 | Option | What it does |
 |---|---|
-| `--lite` | Lite mode whatever is configured: no LLM call. |
-| `--full` | Full mode, with the configured LLM. |
+| `--standard` | Standard mode whatever is configured: local models only, no LLM call. |
+| `--xl` | XL mode, with OCR and the configured LLM. |
 | `--llm BACKEND` | The LLM backend: `cloud`, or a managed local server (`local`, `vllm`, `vllm-mlx`, `rapid-mlx`, `llama-cpp`, `llmster`). |
 | `--refs llm` / `--refs ner` | Parse references with the LLM, or with the local model (the default). |
 | `--ocr BACKEND` | The OCR backend, as above. |
 | `--memory MODE` | `aggressive`, `balanced` or `keep_all`: how many models stay loaded at once ([Pages and memory](configuration.md#pages-and-memory)). Left out, bibr chooses from the machine. |
 | `--presets` | A preset menu under **Settings in use**, listing the presets saved with `bibr preset save NAME` ([Presets](configuration.md#presets)). A switch applies to everyone using the demo. |
 
-`--lite` together with `--llm` or `--refs llm` is refused, since both call an LLM.
+`--standard` together with `--llm` or `--refs llm` is refused, since both call an LLM.
 
 ## Settings for a shared demo
 
@@ -181,7 +182,7 @@ that variable yourself.
 
 By default the demo listens on `127.0.0.1`, so only your own machine can reach it.
 Anyone who reaches a demo can process papers on your machine, and on your LLM quota in
-full mode, and with `--presets` switch the configuration for everyone. So:
+XL mode, and with `--presets` switch the configuration for everyone. So:
 
 - Without `GRADIO_PASSWORD`, `bibr demo` refuses to start with `--share` (a temporary
   public link from Gradio) or with a `--host` other than a loopback address, such as

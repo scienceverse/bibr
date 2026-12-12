@@ -1,4 +1,4 @@
-"""The lite-mode readings (``rules``) of the abstract and the title's first region."""
+"""The standard-mode readings (``rules``) of the abstract and the title's first region."""
 
 from __future__ import annotations
 

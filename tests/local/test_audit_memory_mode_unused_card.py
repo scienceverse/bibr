@@ -200,13 +200,13 @@ def test_torch_that_is_installed_but_not_imported_counts_as_able_to_use_the_card
     assert device.torch_cuda_possible() is False
 
 
-def test_the_cli_plans_a_default_lite_run_with_its_text_layer_route(small_card, monkeypatch):
-    """The lite run's OCR route is chosen after the flags are read: the memory
+def test_the_cli_plans_a_default_standard_run_with_its_text_layer_route(small_card, monkeypatch):
+    """The standard run's OCR route is chosen after the flags are read: the memory
     mode and the chunk size follow the route the run ends up with."""
     from bibr.local.cli import _build_parser, resolve_run_config
 
     _install(monkeypatch, onnx_cuda=False, torch_cuda=False)
-    args = _build_parser().parse_args(["chew", "paper.pdf", "--lite"])
+    args = _build_parser().parse_args(["chew", "paper.pdf", "--standard"])
 
     config = resolve_run_config(args)
 
@@ -215,7 +215,7 @@ def test_the_cli_plans_a_default_lite_run_with_its_text_layer_route(small_card, 
     assert config.chunk_size == 8
 
 
-def test_a_default_lite_run_on_a_cpu_only_install_is_planned_without_nvidia_smi(monkeypatch):
+def test_a_default_standard_run_on_a_cpu_only_install_is_planned_without_nvidia_smi(monkeypatch):
     """The whole run plan, not only the memory mode: no step of it starts nvidia-smi."""
     import subprocess
 
@@ -231,7 +231,7 @@ def test_a_default_lite_run_on_a_cpu_only_install_is_planned_without_nvidia_smi(
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", run)
-    args = _build_parser().parse_args(["chew", "paper.pdf", "--lite"])
+    args = _build_parser().parse_args(["chew", "paper.pdf", "--standard"])
 
     config = resolve_run_config(args)
 

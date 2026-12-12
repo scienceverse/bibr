@@ -6,16 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Changed — rename fast mode to lite mode
+### Changed — make local standard mode the default and introduce XL mode
 
-- Renamed the no-LLM local run mode from **fast** to **lite** across the CLI
-  (`--lite`), environment (`PIPELINE_MODE=lite`), Python API (`mode="lite"`),
-  REST API (`mode=lite`), Gradio demo, `bibr setup`, `bibr doctor`, and
-  Schema 12.6 (`extraction.settings.mode = "lite"`).
-- Kept `fast` as a backwards-compatible input alias (`--fast`,
-  `PIPELINE_MODE=fast`, `mode="fast"`, REST `mode=fast`) so existing `.env`
-  files, scripts, and clients keep working; `PaperExportReader` continues to
-  accept `"fast"` from Schema 12.4–12.5 exports.
+- Promoted the local, no-LLM pipeline (previously `fast` / `lite`) to the
+  default **standard** mode (`PIPELINE_MODE=standard`, `--standard`,
+  `mode="standard"`, Schema 12.6 `extraction.settings.mode = "standard"`), and
+  renamed the LLM + OCR pipeline from **full** to **XL** (`PIPELINE_MODE=xl`,
+  `--xl`, `mode="xl"`, `extraction.settings.mode = "xl"`).
+- Changed `PIPELINE_MODE`'s default from `auto` to `standard`, so an API key
+  such as `GOOGLE_API_KEY` in the shell no longer switches a plain `bibr chew`
+  run to cloud/LLM extraction unless you opt in (`--xl`, `PIPELINE_MODE=xl`,
+  `bibr setup`, explicit `--llm` / `--refs llm` / `--ref-seg llm`, or
+  `PIPELINE_MODE=auto`).
+- Stopped emitting `LLM_SKIPPED` in `extraction.warnings` during standard-mode
+  runs; `extraction.settings.mode = "standard"` records the run mode and
+  `FieldScope.standard_mode` tracks `funding` `not_attempted` states directly.
+  Legacy `LLM_SKIPPED` warnings from older exports remain recognized by
+  `bibr inspect`, `bibr batch report`, `build_field_states`, and the demo UI.
+- Kept `fast`, `lite`, and `full` as backwards-compatible input aliases across
+  the CLI (`--fast`, `--lite`, `--full`), `PIPELINE_MODE`, Python API, REST
+  API, and `PaperExportReader`.
 
 ### Changed — paper classifier v2 (multilingual hierarchical model)
 

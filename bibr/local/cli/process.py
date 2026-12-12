@@ -31,6 +31,7 @@ from bibr.local.cli.run_config import (
     apply_text_layer_fallback,
     resolve_run_config,
 )
+from bibr.processing_warnings import WarningCode
 from bibr.validation import payload_validation
 
 if TYPE_CHECKING:
@@ -85,7 +86,7 @@ _VALIDATION_SUBJECTS = (
 )
 
 # Processing notes every run of a mode carries: saying so on each paper is noise.
-_ROUTINE_NOTES = frozenset({"LLM_SKIPPED"})
+_ROUTINE_NOTES = frozenset({WarningCode.LLM_SKIPPED})
 
 
 def validation_subject(code: object) -> str | None:
@@ -206,12 +207,12 @@ def _format_mode_line(config: ResolvedRunConfig) -> str:
     if config.no_llm:
         head = "[dim]mode[/dim] structure only (--no-llm)"
         tail = "skips authors, references, equations and Crossref"
-    elif config.mode == "lite":
-        head = "[dim]mode[/dim] lite"
-        tail = "local models only, no LLM call"
+    elif config.mode == "standard":
+        head = "[dim]mode[/dim] standard"
+        tail = "local models"
     else:
         return (
-            f"  [dim]mode[/dim] full{sep}{route}{sep}[dim]llm[/dim] "
+            f"  [dim]mode[/dim] xl{sep}{route}{sep}[dim]llm[/dim] "
             f"{escape(str(config.llm_backend))}{sep}[dim]memory[/dim] "
             f"{escape(str(config.memory_mode))}"
         )
@@ -240,9 +241,9 @@ def _cloud_credential_problem(config: ResolvedRunConfig) -> str | None:
     """Why the cloud LLM this run needs cannot be called, or ``None``.
 
     The provider would otherwise raise only on the first LLM call, after the
-    user already sat through OCR. A lite run calls no LLM and needs no key (it
-    is what a run with none configured takes without a flag), so only a full
-    run is asked. This builds a real provider client but makes no network call.
+    user already sat through OCR. A standard run calls no LLM and needs no key
+    (it is the default), so only an XL run is asked. This builds a real provider
+    client but makes no network call.
     """
     if not (config.uses_llm and config.llm_backend == "cloud"):
         return None
@@ -260,7 +261,7 @@ def _report_missing_llm(console, problem: str) -> None:
         console,
         escape(problem),
         hint="Run [cyan]bibr setup[/cyan] to configure an LLM provider, "
-        "or pass [cyan]--lite[/cyan] to run on the local models alone "
+        "or pass [cyan]--standard[/cyan] to run on the local models alone "
         "([cyan]--no-llm[/cyan] for structural output only).",
     )
 
@@ -708,7 +709,7 @@ async def _run_process(args) -> None:
                 _report_missing_llm(console, credential_problem)
             ui.error(console, escape(ocr_reason))
             sys.exit(1)
-        # A lite run reads the front matter with the tagger alone; without its
+        # A standard run reads the front matter with the tagger alone; without its
         # bundle every paper would come out with no title, authors or abstract.
         # The check fetches the bundle on a first run, so the download notice
         # comes first: it used to follow, with the largest model already
@@ -733,9 +734,9 @@ async def _run_process(args) -> None:
     # mistyped path is reported as such — the provider would otherwise
     # raise only on the first LLM call, after the user already sat through OCR.
     # It comes after the OCR check above: a machine that cannot OCR at all
-    # should hear that before it is asked for a key. A lite run calls no LLM and
-    # needs no key (it is what a run with none configured takes without a flag),
-    # so only a full run is asked. Skipped under --dry-run: it constructs a real
+    # should hear that before it is asked for a key. A standard run calls no LLM
+    # and needs no key (it is the default), so only an XL run is asked. Skipped
+    # under --dry-run: it constructs a real
     # provider client (no network call, but --dry-run previews the plan without
     # touching any client/model machinery at all — see ``_print_dry_run_plan``).
     if not args.dry_run:
