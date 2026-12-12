@@ -257,3 +257,108 @@ def test_same_page_only_leaves_the_same_page_figure_to_its_caption():
 
     assert assignment.object_id == "figure:11"
     assert "same_page" in assignment.reasons
+
+
+def test_margin_side_caption_right_sidebar_attaches_for_wide_and_narrow_tables():
+    """Ubiquity-style right-margin captions (wide and narrow tables, top- or
+    bottom-aligned) attach to their horizontally adjacent table."""
+    captions = [
+        _caption(
+            "t2", "Table 2 Attentional engagement (Q6).", "table", 12, (739, 109, 925, 137), 9
+        ),
+        _caption("t4", "Table 4 Experience (Q2).", "table", 12, (739, 553, 889, 595), 10),
+        _caption("t8", "Table 8 Layered profiles.", "table", 13, (738, 467, 905, 521), 22),
+    ]
+    targets = [
+        _target("table:1", "table", 12, (69, 51, 465, 132), 0),
+        _target("table:2", "table", 12, (70, 559, 595, 684), 4),
+        _target("table:3", "table", 13, (70, 471, 705, 563), 16),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t2"].object_id == "table:1"
+    assert "margin_side_caption" in assigned["t2"].reasons
+    assert "vertical_overlap" in assigned["t2"].reasons
+    assert assigned["t4"].object_id == "table:2"
+    assert assigned["t8"].object_id == "table:3"
+
+
+def test_margin_side_caption_left_sidebar_attaches_to_main_column_float():
+    """Springer-style left-margin captions attach to the main-column table beside them."""
+    caption = _caption("t3", "Table 3 Binary probit model", "table", 12, (80, 71, 271, 137), 0)
+    target = _target("table:3", "table", 12, (288, 72, 918, 863), 1)
+
+    assignment = _assigned([caption], [target], same_page_only=True)["t3"]
+
+    assert assignment.object_id == "table:3"
+    assert "margin_side_caption" in assignment.reasons
+
+
+def test_margin_side_caption_rejects_cross_column_unnumbered_and_intervening_cases():
+    """Side-margin matching does not jump across 2-column splits, unnumbered margin
+    notes, or horizontally intervening floats of the same type."""
+    two_col_caption = _caption("c1", "Table 1. Short title.", "table", 1, (50, 360, 220, 380), 0)
+    right_col_table = _target("table:1", "table", 1, (520, 355, 950, 500), 1)
+    assert _assigned([two_col_caption], [right_col_table])["c1"].object_id is None
+
+    unnumbered = _caption("c2", "Margin summary note", "table", 2, (740, 200, 920, 260), 0)
+    main_table = _target("table:2", "table", 2, (70, 200, 700, 380), 1)
+    assert _assigned([unnumbered], [main_table])["c2"].object_id is None
+
+    right_margin = _caption("c3", "Table 3. Overview", "table", 3, (740, 200, 920, 260), 0)
+    left_table = _target("table:3", "table", 3, (60, 200, 360, 360), 1)
+    middle_table = _target("table:4", "table", 3, (400, 200, 700, 360), 2)
+    assigned = _assigned([right_margin], [left_table, middle_table])["c3"]
+    assert assigned.object_id == "table:4"
+
+
+def test_near_contact_bonus_disambiguates_stacked_tables_while_preserving_equidistant_abstention():
+    """Stacked tables whose captions directly abut their own table disambiguate cleanly,
+    including letter-prefixed appendix labels (A1-A3), while genuinely equidistant
+    captions still abstain as ambiguous."""
+    captions = [
+        _caption("a1", "Table A1 Participants", "table", 10, (54, 108, 480, 121), 0),
+        _caption("a2", "Table A2 Time x condition", "table", 10, (54, 608, 480, 621), 2),
+        _caption("a3", "Table A3 Cognitive responses", "table", 10, (54, 767, 480, 780), 4),
+    ]
+    targets = [
+        _target("table:1", "table", 10, (54, 121, 945, 551), 1),
+        _target("table:2", "table", 10, (54, 621, 945, 723), 3),
+        _target("table:3", "table", 10, (54, 780, 945, 920), 5),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["a1"].object_id == "table:1"
+    assert assigned["a2"].object_id == "table:2"
+    assert assigned["a3"].object_id == "table:3"
+    assert "explicit_number" in assigned["a2"].reasons
+
+    equidistant = _caption("eq", "Table 1. Ambiguous", "table", 11, (100, 300, 800, 320), 0)
+    above = _target("table:10", "table", 11, (100, 150, 800, 290), 1)
+    below = _target("table:11", "table", 11, (100, 335, 800, 480), 2)
+    eq_assigned = _assigned([equidistant], [above, below], same_page_only=True)["eq"]
+    assert eq_assigned.object_id is None
+    assert eq_assigned.ambiguous is True
+
+
+def test_near_contact_bonus_triggers_offset_vote_past_continuation_table():
+    """When a multi-page continuation table shifts provisional ids ahead of printed
+    numbers, a caption directly abutting its own table votes the page offset rather
+    than getting pulled upward onto the continuation table by a stale id match."""
+    captions = [
+        _caption("t1", "Table 1. Baseline", "table", 7, (66, 263, 407, 276), 7),
+        _caption("t2", "Table 2. Primary outcomes", "table", 8, (66, 659, 932, 700), 22),
+    ]
+    targets = [
+        _target("table:1", "table", 7, (67, 277, 926, 908), 8),
+        _target("table:2", "table", 8, (67, 64, 929, 445), 12),
+        _target("table:3", "table", 8, (69, 701, 929, 895), 23),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t1"].object_id == "table:1"
+    assert assigned["t2"].object_id == "table:3"
+    assert "explicit_number_match" in assigned["t2"].reasons

@@ -24,7 +24,12 @@ from bibr.paper_contents import (
     PaperTablePart,
     Provenance,
 )
-from bibr.structure.caption_matcher import CaptionTarget, assign_captions
+from bibr.structure.caption_matcher import (
+    CaptionTarget,
+    _horizontal_overlap,
+    _vertical_overlap,
+    assign_captions,
+)
 from bibr.structure.float_images import composite_panel_image
 from bibr.structure.float_labels import (
     LABEL,
@@ -2160,11 +2165,26 @@ class MediaHandlersMixin:
             and bool(self._BARE_TABLE_LABEL_RE.fullmatch(candidate.text))
             and abs(candidate.source_index - target.source_index) <= 2
         )
-        if not bare_table_label_nearby and any(
-            min(candidate.source_index, target.source_index)
-            < barrier
-            < max(candidate.source_index, target.source_index)
-            for barrier in self._caption_barriers
+        # Side-margin/rotated captions sit horizontally beside their float at
+        # the same vertical band; column-wise reading order can read main-column
+        # headings between the float and the sidebar without crossing sections.
+        same_page_side_by_side = (
+            candidate.page_number is not None
+            and candidate.page_number == target.page_number
+            and candidate.bbox is not None
+            and target.bbox is not None
+            and _horizontal_overlap(candidate.bbox, target.bbox) < 0.2
+            and _vertical_overlap(candidate.bbox, target.bbox) >= 0.5
+        )
+        if (
+            not bare_table_label_nearby
+            and not same_page_side_by_side
+            and any(
+                min(candidate.source_index, target.source_index)
+                < barrier
+                < max(candidate.source_index, target.source_index)
+                for barrier in self._caption_barriers
+            )
         ):
             return "heading_boundary"
         return None

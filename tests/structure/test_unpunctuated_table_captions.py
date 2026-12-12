@@ -114,3 +114,28 @@ def test_frontiers_continued_table_caption_read_as_footnote_merges_continuation(
     assert table.df is not None
     assert len(table.df) == 2
     assert list(parser._footnotes) == []
+
+
+def test_right_margin_table_caption_not_vetoed_by_lower_main_column_heading() -> None:
+    """Column reading order reads lower main-column headings before a right-margin
+    sidebar caption; same-page side-by-side captions must not suffer heading_boundary."""
+    page = [
+        _region(0, "table", _TABLE, [69, 366, 704, 641]),
+        _region(1, "paragraph_title", "3.2 Discussion", [66, 851, 500, 870]),
+        _region(
+            2,
+            "text",
+            "Table 1 Mixed Models on Reaction Times and Errors of Experiment 1.",
+            [737, 367, 915, 528],
+        ),
+    ]
+
+    parser, contents = _parse([page])
+
+    (table,) = contents.tables
+    assert table.label == "1"
+    assert table.caption == "Table 1 Mixed Models on Reaction Times and Errors of Experiment 1."
+    assert [e.text for e in parser.assembler.entries] == []
+    receipt = contents.caption_assignment_receipt
+    assert receipt is not None
+    assert all("heading_boundary" not in a.reasons for a in receipt.assignments)
