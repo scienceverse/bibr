@@ -20,6 +20,10 @@ def _defaults(monkeypatch) -> GlobalSettings:
         "ML_FRONT_ROLE_REVISION",
         "ML_FRONT_TAGGER_MODEL_ID",
         "ML_FRONT_TAGGER_REVISION",
+        "OCR_FORMULA_SPECIALIST_MODEL_ID",
+        "OCR_FORMULA_SPECIALIST_REVISION",
+        "OCR_TABLE_SPECIALIST_MODEL_ID",
+        "OCR_TABLE_SPECIALIST_REVISION",
         "WTPSPLIT_MODEL_REVISION",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -36,6 +40,8 @@ def test_config_defaults_pin_every_hub_model(monkeypatch):
         s.layout.onnx_revision,
         s.ml.front_role_revision,
         s.ml.front_tagger_revision,
+        s.ocr.formula_specialist_revision,
+        s.ocr.table_specialist_revision,
         s.NER_PARSER_REVISION,
         s.NER_SEG_REVISION,
     ):

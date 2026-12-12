@@ -4,7 +4,7 @@ Runs on CPU (or CUDA when ``onnxruntime-gpu`` is installed) with zero PyTorch
 or ``transformers`` dependencies — only ``onnxruntime``, ``tokenizers``,
 ``numpy``, and ``PIL`` (all core ``bibr`` dependencies).
 
-Intended for ``--ocr text-layer`` (default/lite mode): standalone
+Intended for ``--ocr text-layer`` (default standard mode): standalone
 ``display_formula`` regions are cropped directly from the 100 DPI page images
 that ``LayoutStage`` already rendered, adjacent ``formula_number`` boxes are
 trimmed out, and the resulting LaTeX is checked by a deterministic PDF

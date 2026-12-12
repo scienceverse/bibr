@@ -50,6 +50,10 @@ def test_static_model_pins_and_docs_pass(monkeypatch):
         "ML_FRONT_TAGGER_REVISION",
         "ML_STATEMENT_TAGGER_MODEL_ID",
         "ML_STATEMENT_TAGGER_REVISION",
+        "OCR_FORMULA_SPECIALIST_MODEL_ID",
+        "OCR_FORMULA_SPECIALIST_REVISION",
+        "OCR_TABLE_SPECIALIST_MODEL_ID",
+        "OCR_TABLE_SPECIALIST_REVISION",
     ):
         monkeypatch.delenv(var, raising=False)
     settings = GlobalSettings(_env_file=None)

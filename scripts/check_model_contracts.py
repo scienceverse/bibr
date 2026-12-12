@@ -106,6 +106,16 @@ def pinned_onnx_table_entries(settings: GlobalSettings) -> list[tuple[str, str, 
             settings.ml.front_tagger_model_id or "",
             settings.ml.front_tagger_revision or "",
         ),
+        (
+            "Formula specialist",
+            settings.ocr.formula_specialist_model_id or "",
+            settings.ocr.formula_specialist_revision or "",
+        ),
+        (
+            "Table structure specialist",
+            settings.ocr.table_specialist_model_id or "",
+            settings.ocr.table_specialist_revision or "",
+        ),
     ]
 
 
@@ -122,6 +132,8 @@ def validate_static_pins(
         "layout.model_revision": s.layout.model_revision,
         "layout.onnx_revision": s.layout.onnx_revision,
         "ocr.paddle_revision": s.ocr.paddle_revision,
+        "ocr.formula_specialist_revision": s.ocr.formula_specialist_revision,
+        "ocr.table_specialist_revision": s.ocr.table_specialist_revision,
         "ml.section_classifier_revision": s.ml.section_classifier_revision,
         "ml.paper_classifier_revision": s.ml.paper_classifier_revision,
         "ml.front_role_revision": s.ml.front_role_revision,

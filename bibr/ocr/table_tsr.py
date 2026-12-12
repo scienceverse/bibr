@@ -5,7 +5,7 @@ MIT license upstream, ~116 MB FP32 ONNX) on CPU (or CUDA when ``onnxruntime-gpu`
 is installed) with zero PyTorch or ``transformers`` dependencies — only
 ``onnxruntime``, ``numpy``, and ``PIL`` (all core ``bibr`` dependencies).
 
-Intended for ``--ocr text-layer`` (default/lite mode): table regions are cropped
+Intended for ``--ocr text-layer`` (default standard mode): table regions are cropped
 directly from the 100 DPI page images ``LayoutStage`` already rendered, TATR
 predicts row/column/header/span geometry, exact PDF words from the repaired text
 layer are snapped into the resulting cell boxes, and a deterministic arbitration
