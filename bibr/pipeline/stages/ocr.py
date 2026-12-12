@@ -1199,6 +1199,9 @@ class OcrStage:
             consensus_missing = (
                 bool(settings.ocr.consensus_backend) and engine_needed and recognizers is None
             )
+            mfr_missing_files: set[int] = (
+                ctx.scratch.get("formula_specialist_missing_files") or set()
+            )
             if cache_on and (engine_needed or not automatic_backend) and not consensus_missing:
                 for fs in pending:
                     # A page read from its text layer while OCR returned
@@ -1207,13 +1210,19 @@ class OcrStage:
                         warning.code == WarningCode.OCR_TEXT_LAYER_FALLBACK
                         for warning in fs.warnings
                     )
-                    if fs.error is None and fs.ocr_regions is not None and not layer_read:
+                    if (
+                        fs.error is None
+                        and fs.ocr_regions is not None
+                        and not layer_read
+                        and id(fs) not in mfr_missing_files
+                    ):
                         ocr_cache.store(fs, cfg, identity, fs.ocr_regions, settings)
         finally:
             # Always close the Rich Live progress so a CancelledError or
             # mid-stage exception doesn't leave the terminal in alt-screen mode.
             ctx.progress.ocr_end()
             ctx.scratch.pop("scan_recognizers", None)
+            ctx.scratch.pop("formula_specialist_missing_files", None)
             if recognizers is not None:
                 for recognizer in recognizers:
                     if recognizer is not None:
@@ -1241,7 +1250,10 @@ class OcrStage:
 
         The native-text stage reads them when the run starts in text-layer
         mode. A file it passed before the automatic backend fell back is read
-        here. Any region still waiting for OCR after that is marked unread.
+        here. Any region still waiting for OCR after that is marked unread,
+        and standalone ``display_formula`` regions on usable pages are
+        optionally upgraded to verified LaTeX by the local ONNX formula
+        specialist (``OCR_FORMULA_SPECIALIST=auto``).
         """
         from bibr.ocr.text_layer import read_file_text_layer, text_layer_fallback_reason
 
@@ -1255,6 +1267,210 @@ class OcrStage:
                         continue
                     if not region.get("_native_text_used"):
                         region["_text_layer_unread"] = True
+
+        if getattr(getattr(ctx.settings, "ocr", None), "formula_specialist", "off") == "auto":
+            await OcrStage._run_formula_specialist(ctx, pending)
+
+    @staticmethod
+    async def _run_formula_specialist(ctx, pending: list) -> None:
+        """Upgrade standalone display formulas on text-layer-ok pages with Pix2Text MFR 1.5."""
+        from collections import Counter
+
+        from bibr.ocr.formula_mfr import (
+            crop_excluding_formula_numbers,
+            verify_mfr_output,
+        )
+
+        containment_threshold = getattr(
+            getattr(ctx.settings, "layout", None), "containment_threshold", 0.5
+        )
+        # Collect (fs, page_pos, page_number_1based, region, page_img, fnum_boxes, was_unread)
+        candidates: list[tuple] = []
+        for fs in pending:
+            layout_results = getattr(fs, "layout_results", None) or []
+            page_images = getattr(fs, "page_images", None) or []
+            if not layout_results or not page_images:
+                continue
+            page_indices = getattr(fs, "page_indices", None)
+            inspection = getattr(fs, "pdf_inspection", None)
+            if inspection is not None and getattr(inspection, "pages", None):
+                ok_pages = {p.index for p in inspection.pages if p.text_layer_ok is True}
+            else:
+                ok_pages = None
+            for pos, page_regions in enumerate(layout_results):
+                if pos >= len(page_images) or page_images[pos] is None:
+                    continue
+                pdf_idx = page_indices[pos] if page_indices and pos < len(page_indices) else pos
+                if ok_pages is not None:
+                    if pdf_idx not in ok_pages:
+                        continue
+                elif not any(r.get("_native_text_used") for r in page_regions):
+                    continue
+                dropped = _contained_formula_indices(
+                    page_regions, containment_threshold, pre_ocr=True
+                )
+                fnum_boxes = [
+                    r["bbox_2d"]
+                    for r in page_regions
+                    if r.get("label") == "formula_number"
+                    and r.get("bbox_2d")
+                    and len(r["bbox_2d"]) >= 4
+                ]
+                for idx, region in enumerate(page_regions):
+                    if idx in dropped:
+                        continue
+                    if region.get("task_type", "text") in ("abandon", "skip"):
+                        continue
+                    if region.get("label") not in {"display_formula", "formula"}:
+                        continue
+                    bbox = region.get("bbox_2d")
+                    if not bbox or len(bbox) < 4:
+                        continue
+                    if region.get("_formula_source") == "mfr":
+                        continue
+                    was_unread = bool(region.get("_text_layer_unread")) and not region.get(
+                        "_native_text_used"
+                    )
+                    candidates.append(
+                        (fs, pos, pdf_idx + 1, region, page_images[pos], fnum_boxes, was_unread)
+                    )
+
+        if not candidates:
+            return
+        ensure_mfr = getattr(ctx.resources, "ensure_formula_mfr", None)
+        if not callable(ensure_mfr):
+            ctx.scratch["formula_specialist_missing_files"] = {id(c[0]) for c in candidates}
+            return
+        recognizer = await asyncio.to_thread(ensure_mfr)
+        if recognizer is None:
+            ctx.scratch["formula_specialist_missing_files"] = {id(c[0]) for c in candidates}
+            return
+
+        def _run_all() -> tuple[int, int, set[int], set[tuple[int, int]]]:
+            accepted = 0
+            rejected = 0
+            touched_files: set[int] = set()
+            rescued_pages: set[tuple[int, int]] = set()
+            for fs, _pos, page_num, region, page_img, fnum_boxes, was_unread in candidates:
+                try:
+                    if hasattr(page_img, "load"):
+                        page_img.load()
+                    crop = crop_excluding_formula_numbers(
+                        page_img, region["bbox_2d"], fnum_boxes, pad_px=4
+                    )
+                    pred = recognizer.recognize(crop)
+                except Exception:  # noqa: BLE001 — single formula failure keeps text-layer fallback
+                    logger.debug(
+                        "Display formula specialist failed on %s page %d",
+                        getattr(getattr(fs, "path", None), "name", "pdf"),
+                        page_num,
+                        exc_info=True,
+                    )
+                    region["_mfr_gate"] = "error"
+                    rejected += 1
+                    continue
+
+                plain_text = region.get("_text_layer_formula_plain") or (
+                    region.get("content") if region.get("_formula_source") == "text_layer" else None
+                )
+                has_pua = (
+                    bool(region.get("_private_use_dropped"))
+                    or region.get("_native_gate") == "pua_math_glyph"
+                )
+                ok, reason = verify_mfr_output(
+                    pred.latex,
+                    hit_eos=pred.hit_eos and not pred.aborted_repeat,
+                    n_tokens=pred.n_tokens,
+                    plain_text=plain_text,
+                    has_pua_glyphs=has_pua,
+                )
+                region["_mfr_gate"] = reason
+                if ok:
+                    region["content"] = pred.latex
+                    region["_native_text_used"] = True
+                    region.pop("_text_layer_unread", None)
+                    region["_formula_source"] = "mfr"
+                    region["_text_layer_kind"] = "formula_latex"
+                    accepted += 1
+                    touched_files.add(id(fs))
+                    if was_unread:
+                        rescued_pages.add((id(fs), page_num))
+                else:
+                    rejected += 1
+            return accepted, rejected, touched_files, rescued_pages
+
+        accepted, rejected, touched_files, rescued_pages = await asyncio.to_thread(_run_all)
+        if accepted or rejected:
+            logger.info(
+                "Display formula specialist: %d/%d accepted as LaTeX (%d kept text-layer fallback)",
+                accepted,
+                accepted + rejected,
+                rejected,
+            )
+
+        # Reconcile file warnings so TEXT_LAYER_FORMULA_TEXT and
+        # TEXT_LAYER_REGION_UNREAD reflect only formulas still plain/unread.
+        for fs in pending:
+            if id(fs) not in touched_files:
+                continue
+            remaining_plain = sum(
+                1
+                for page in fs.layout_results or []
+                for region in page
+                if region.get("_formula_source") == "text_layer"
+            )
+            page_indices = getattr(fs, "page_indices", None)
+            unread_by_page: dict[int, Counter] = {}
+            for pos, page in enumerate(fs.layout_results or []):
+                pnum = (page_indices[pos] if page_indices and pos < len(page_indices) else pos) + 1
+                if (id(fs), pnum) not in rescued_pages:
+                    continue
+                counts: Counter = Counter()
+                for region in page:
+                    if region.get("task_type", "text") in ("abandon", "skip"):
+                        continue
+                    if region.get("_text_layer_unread") and not region.get("_native_text_used"):
+                        counts[str(region.get("label") or "")] += 1
+                unread_by_page[pnum] = counts
+
+            updated_warnings: list[ProcessingWarning] = []
+            for warning in fs.warnings:
+                if warning.code == WarningCode.TEXT_LAYER_FORMULA_TEXT:
+                    if remaining_plain > 0:
+                        updated_warnings.append(
+                            ProcessingWarning(
+                                WarningCode.TEXT_LAYER_FORMULA_TEXT,
+                                f"{remaining_plain} formula region(s) were read from the PDF "
+                                "text layer as plain text, not LaTeX",
+                            )
+                        )
+                    continue
+                if warning.code == WarningCode.TEXT_LAYER_REGION_UNREAD and unread_by_page:
+                    matched_pnum = next(
+                        (
+                            pnum
+                            for pnum in unread_by_page
+                            if warning.message.startswith(f"page {pnum}: ")
+                        ),
+                        None,
+                    )
+                    if matched_pnum is not None:
+                        counts = unread_by_page[matched_pnum]
+                        if counts:
+                            listed = ", ".join(
+                                f"{lbl} x{cnt}" for lbl, cnt in sorted(counts.items())
+                            )
+                            updated_warnings.append(
+                                ProcessingWarning(
+                                    WarningCode.TEXT_LAYER_REGION_UNREAD,
+                                    f"page {matched_pnum}: {sum(counts.values())} region(s) have "
+                                    "no usable text in the PDF text layer and are empty without "
+                                    f"OCR ({listed})",
+                                )
+                            )
+                        continue
+                updated_warnings.append(warning)
+            fs.warnings = updated_warnings
 
     @staticmethod
     def _check_text_layer_success(fs, threshold: float) -> None:

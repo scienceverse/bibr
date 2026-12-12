@@ -168,6 +168,9 @@ class ResourceManager:
         self._front_role_lock = threading.Lock()
         self._front_tagger = None
         self._front_tagger_resolved = False
+        self._formula_mfr = None
+        self._formula_mfr_resolved = False
+        self._formula_mfr_lock = threading.Lock()
         self._ocr: OcrBackend | None = None
         self._ocr_executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._ocr_future: concurrent.futures.Future[OcrBackend] | None = None
@@ -922,10 +925,68 @@ class ResourceManager:
             self._ocr = None
             self.ocr_runtime_identity = None
             self.ocr_fallback_reason = None
+            self.unload_formula_mfr()
 
     @property
     def ocr(self):
         return self._ocr
+
+    # -- Display-formula specialist (text-layer mode) --
+
+    def ensure_formula_mfr(self):
+        """Lazy-load the ONNX display-formula specialist, or return ``None`` if unavailable."""
+        with self._formula_mfr_lock:
+            if self._formula_mfr is not None and getattr(self._formula_mfr, "loaded", False):
+                return self._formula_mfr
+            if self._formula_mfr_resolved:
+                return None
+            self._formula_mfr_resolved = True
+            if getattr(self._settings.ocr, "formula_specialist", "auto") == "off":
+                return None
+            from bibr.ocr.formula_mfr import (
+                MFR_DEFAULT_MODEL_ID,
+                MFR_DEFAULT_REVISION,
+                Pix2TextMfrRecognizer,
+            )
+
+            model_id = getattr(
+                self._settings.ocr, "formula_specialist_model_id", MFR_DEFAULT_MODEL_ID
+            )
+            revision = getattr(
+                self._settings.ocr, "formula_specialist_revision", MFR_DEFAULT_REVISION
+            )
+            max_tokens = getattr(self._settings.ocr, "formula_specialist_max_tokens", 512)
+            try:
+                rec = Pix2TextMfrRecognizer(
+                    model_id=model_id,
+                    revision=revision,
+                    device=self.device,
+                    max_tokens=max_tokens,
+                )
+            except Exception as exc:  # noqa: BLE001 — degrade gracefully to plain text
+                logger.warning(
+                    "Display formula specialist initialization failed (%s); "
+                    "falling back to text-layer plain formulas",
+                    exc,
+                )
+                return None
+            if not rec.loaded:
+                return None
+            self._formula_mfr = rec
+            return self._formula_mfr
+
+    def unload_formula_mfr(self) -> None:
+        """Unload the display-formula specialist sessions and release memory."""
+        with self._formula_mfr_lock:
+            rec = self._formula_mfr
+            self._formula_mfr = None
+            self._formula_mfr_resolved = False
+        if rec is not None and hasattr(rec, "unload"):
+            rec.unload()
+
+    @property
+    def formula_mfr(self):
+        return self._formula_mfr
 
     # -- LLM server (vllm-mlx on Apple Silicon, vllm on Linux/CUDA) --
 

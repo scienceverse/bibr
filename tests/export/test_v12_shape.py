@@ -1032,7 +1032,7 @@ def test_a_region_names_how_the_text_layer_read_it_only_when_it_did():
 
     base = {"page": 1, "index": 0, "label": "text", "bbox": [0.0, 0.0, 1.0, 1.0]}
     assert "read_as" not in RegionExport(**base).model_dump()
-    for read_as in ("text", "table_rebuilt", "formula_plain", "unread"):
+    for read_as in ("text", "table_rebuilt", "formula_plain", "formula_latex", "unread"):
         assert RegionExport(**base, read_as=read_as).model_dump()["read_as"] == read_as
     with pytest.raises(ValidationError):
         RegionExport(**base, read_as="ocr")
@@ -1054,6 +1054,7 @@ def test_both_12_4_keys_are_optional_in_the_strict_schema():
         "text",
         "table_rebuilt",
         "formula_plain",
+        "formula_latex",
         "unread",
         None,
     ]

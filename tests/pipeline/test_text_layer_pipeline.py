@@ -172,6 +172,7 @@ class _FormulaLayout:
 async def test_a_numbered_formula_and_a_table_are_read_as_printed(
     tmp_path, monkeypatch, created_backends
 ):
+    monkeypatch.setattr(Settings.ocr, "formula_specialist", "off")
     pdf = tmp_path / "formula.pdf"
     pdf.write_bytes(smoke._build_pdf(_FORMULA_LINES))
     pipeline, _ = _pipeline(monkeypatch, layout=_FormulaLayout(), ocr_backend="text-layer")
@@ -189,6 +190,44 @@ async def test_a_numbered_formula_and_a_table_are_read_as_printed(
     ]
     codes = _codes(result)
     assert "TEXT_LAYER_FORMULA_TEXT" in codes and "TEXT_LAYER_TABLE_REBUILT" in codes
+
+
+async def test_formula_specialist_upgrades_numbered_display_formula_to_latex(
+    tmp_path, monkeypatch, created_backends
+):
+    from types import SimpleNamespace
+
+    from bibr.export.json_export import validate_export
+    from bibr.ocr.formula_mfr import MfrPrediction
+
+    monkeypatch.setattr(Settings.ocr, "formula_specialist", "auto")
+    pdf = tmp_path / "formula_mfr.pdf"
+    pdf.write_bytes(smoke._build_pdf(_FORMULA_LINES))
+    pipeline, rm = _pipeline(
+        monkeypatch, layout=_FormulaLayout(), ocr_backend="text-layer", include_regions=True
+    )
+    rm._formula_mfr = SimpleNamespace(
+        loaded=True,
+        recognize=lambda crop: MfrPrediction(
+            r"y = a + b x", r"y = a + b x", n_tokens=6, hit_eos=True
+        ),
+        unload=lambda: None,
+    )
+
+    result = await _run(pipeline, pdf)
+
+    assert validate_export(result) == []
+    [equation] = [entry for entry in result["text"] if entry["text"] == "[equation]"]
+    assert equation["formatted"] == r"y = a + b x \tag{1}"
+    codes = _codes(result)
+    assert "TEXT_LAYER_FORMULA_TEXT" not in codes
+    assert "TEXT_LAYER_TABLE_REBUILT" in codes
+    formula_regions = [
+        r
+        for r in result["extraction"]["regions"]
+        if r.get("label") in {"display_formula", "formula"}
+    ]
+    assert formula_regions and formula_regions[0]["read_as"] == "formula_latex"
 
 
 async def test_scanned_pdf_fails_as_needing_ocr(tmp_path, monkeypatch, created_backends):

@@ -1125,6 +1125,31 @@ class OcrOptions(_BibrSettings):
         "named in a TEXT_LAYER_OCR_LAYER_READ warning. A scan with no such layer, or one "
         "cropped to its text block, is still refused.",
     )
+    formula_specialist: Literal["auto", "off"] = Field(
+        "auto",
+        description="Lightweight local ONNX display-formula recognizer used with the text-layer "
+        'backend: "auto" (default, lazy-loads and auto-downloads Pix2Text MFR 1.5 on demand '
+        "when a PDF contains standalone display formulas, degrading to plain text if offline "
+        'before first fetch) or "off" (read display formulas from the PDF text layer as plain '
+        "text only).",
+    )
+    formula_specialist_model_id: str = Field(
+        "strangelab/pix2text-mfr-1.5-onnx-cache",
+        description="HF Hub repo id (or local directory path) holding encoder_model.onnx, "
+        "decoder_model_merged.onnx, and tokenizer.json for the display-formula specialist.",
+    )
+    formula_specialist_revision: str = Field(
+        "876b9db2c04562782a112fa036f8e2abec20e431",
+        description="HF Hub revision (commit SHA or branch) of OCR_FORMULA_SPECIALIST_MODEL_ID "
+        "to load. Pinned so a Hub push cannot change formula output; 'main' tracks the head.",
+    )
+    formula_specialist_max_tokens: int = Field(
+        512,
+        ge=32,
+        le=1024,
+        description="Maximum autoregressive tokens decoded per display formula by the local "
+        "formula specialist.",
+    )
     # Scan path (bibr.scan.consensus): a second recognizer re-reads the text
     # regions of scanned pages and the regions where the two disagree most are
     # escalated. Off until a backend is named; only server or cloud clients

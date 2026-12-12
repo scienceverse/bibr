@@ -1339,10 +1339,28 @@ _LATEX_TEXT_WRAP_RE = re.compile(r"^\$\$\s*((?:\\text\s*\{[^}]*\}\s*)+)\s*\$\$$"
 _LATEX_TEXT_PREFIX_RE = re.compile(r"\\text\s*\{")
 
 # Matches lone $$ display-math blocks that contain broken/garbled LaTeX
-# (e.g., \begin{array} with spaced-out characters from OCR misrecognition).
+# (e.g., unclosed \begin{array} fragments from OCR misrecognition).
 _BROKEN_LATEX_RE = re.compile(r"^\$\$\s*\\begin\{array\}", re.DOTALL)
+_VALID_LATEX_ARRAY_RE = re.compile(
+    r"^\$\$\s*\\begin\{array\}\s*\{[lcr|p{}\s.@*]+\}.*\\end\{array\}(?:\s*\\tag\*?\s*\{[^{}]*\})?\s*\$\$$",
+    re.DOTALL,
+)
 # Matches trailing \end{array}$$ fragments (split across text entries)
 _TRAILING_LATEX_RE = re.compile(r"^\s*\\end\{array\}\s*\$\$\s*$", re.DOTALL)
+
+
+def _is_broken_latex_array(stripped: str) -> bool:
+    """True when *stripped* starts with ``$$\\begin{array}`` but is truncated or malformed.
+
+    Valid, balanced multi-line ``$$\\begin{array}{l} ... \\end{array}$$`` blocks
+    (such as those emitted by display-formula recognizers) are preserved.
+    """
+    if not _BROKEN_LATEX_RE.match(stripped):
+        return False
+    if not _VALID_LATEX_ARRAY_RE.match(stripped):
+        return True
+    return stripped.count(r"\begin{array}") != stripped.count(r"\end{array}")
+
 
 # Matches inline math $ ... $ (single dollar, NOT $$ display math).
 # Used to strip OCR-inserted inline LaTeX delimiters from body text.
@@ -1779,7 +1797,7 @@ def clean_text_content(text: str) -> str | None:
         return None
 
     # Discard broken LaTeX blocks that ended up labeled as text
-    if _BROKEN_LATEX_RE.match(stripped):
+    if _is_broken_latex_array(stripped):
         return None
     if _TRAILING_LATEX_RE.match(stripped):
         return None
@@ -2032,8 +2050,8 @@ def clean_formula_text(text: str) -> str | None:
     """
     stripped = text.strip()
 
-    # Discard broken \begin{array} blocks with spaced-out characters
-    if _BROKEN_LATEX_RE.match(stripped):
+    # Discard broken/truncated \begin{array} blocks while keeping valid closed arrays
+    if _is_broken_latex_array(stripped):
         return None
 
     # Discard trailing \end{array}$$ fragments

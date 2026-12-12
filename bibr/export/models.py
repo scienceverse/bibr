@@ -71,7 +71,7 @@ _SCHEMA_VERSION = "12.7"
 #     that produced the export. A ``--no-llm`` run is ``full`` with
 #     ``extraction.llm`` null.
 #   - New ``extraction.regions[].read_as`` (``text``, ``table_rebuilt``,
-#     ``formula_plain`` or ``unread``): how the text-layer OCR backend read
+#     ``formula_plain``, ``formula_latex`` or ``unread``): how the text-layer OCR backend read
 #     the region. Omitted on every other route.
 #   - New ``extraction.settings.models``: one row per model the run was set to
 #     load, {setting, model, id, revision, files, override}; a local model is
@@ -1599,14 +1599,17 @@ class RegionExport(BaseModel):
         "consensus or escalation recognizer whose reading replaced it. Omitted for other regions, "
         "and before schema 12.3.",
     )
-    read_as: Literal["text", "table_rebuilt", "formula_plain", "unread"] | None = Field(
-        default=None,
-        description="How the text-layer OCR backend (--ocr text-layer, or the automatic "
-        "fallback to it) read the region: 'text' (the PDF's text), 'table_rebuilt' (a table "
-        "rebuilt from glyph positions: merged cells and multi-line cells may be split), "
-        "'formula_plain' (a display formula as plain text, not LaTeX) or 'unread' (no usable "
-        "text in the layer: the region is empty). Omitted on every other route, and before "
-        "schema 12.4.",
+    read_as: Literal["text", "table_rebuilt", "formula_plain", "formula_latex", "unread"] | None = (
+        Field(
+            default=None,
+            description="How the text-layer OCR backend (--ocr text-layer, or the automatic "
+            "fallback to it) read the region: 'text' (the PDF's text), 'table_rebuilt' (a table "
+            "rebuilt from glyph positions: merged cells and multi-line cells may be split), "
+            "'formula_plain' (a display formula as plain text, not LaTeX), 'formula_latex' (a "
+            "display formula reconstructed as verified LaTeX by the local formula specialist) or "
+            "'unread' (no usable text in the layer: the region is empty). Omitted on every other "
+            "route, and before schema 12.4 ('formula_latex' added in schema 12.7).",
+        )
     )
 
     # A reader of a 12.2 export finds none of these keys (source and ocr_backend are 12.3,

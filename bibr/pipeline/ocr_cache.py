@@ -257,6 +257,25 @@ def _key(
     # Appended only when on, so existing cache entries (flag off) keep their keys.
     if effective.ocr.native_text_formula_number:
         parts.append("native_text_formula_number=1")
+    # Display-formula specialist in text-layer mode rewrites standalone display
+    # formula regions from plain text into LaTeX.
+    if (
+        identity.backend == TEXT_LAYER_BACKEND
+        and getattr(effective.ocr, "formula_specialist", "off") == "auto"
+    ):
+        from bibr.ocr.formula_mfr import (
+            MFR_DEFAULT_MODEL_ID,
+            MFR_DEFAULT_REVISION,
+            MFR_NORMALIZER_VERSION,
+        )
+
+        mfr_id = getattr(effective.ocr, "formula_specialist_model_id", MFR_DEFAULT_MODEL_ID)
+        mfr_rev = getattr(effective.ocr, "formula_specialist_revision", MFR_DEFAULT_REVISION)
+        mfr_max = getattr(effective.ocr, "formula_specialist_max_tokens", 512)
+        parts.append(
+            f"formula_specialist={effective.ocr.formula_specialist}:"
+            f"{mfr_id}@{mfr_rev}:{mfr_max}:{MFR_NORMALIZER_VERSION}"
+        )
     # Scan-path consensus rewrites scanned regions. Appended only when it is
     # on, so turning it on does not invalidate the entries of runs without it.
     if effective.ocr.consensus_backend:

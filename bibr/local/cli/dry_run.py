@@ -55,6 +55,8 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "segment-any-text/sat-6l-sm": "0.45 GB",
     # ONNX layout detector (onnx/model.onnx).
     "scienceverse/bibr-layout-onnx": "0.13 GB",
+    # Pix2Text MFR 1.5 ONNX display-formula specialist (encoder + merged KV-cache decoder).
+    "strangelab/pix2text-mfr-1.5-onnx-cache": "120 MB",
     # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
     # jhu-clsp/mmBERT two-head multilingual section classifiers (v6 ONNX).
@@ -476,6 +478,17 @@ def _dry_run_model_specs(
         _, ocr_weight_repo = _dry_run_ocr_model(config)
         if ocr_weight_repo:
             specs.append(("OCR weights", ocr_weight_repo))
+        if (
+            config.ocr_backend == "text-layer"
+            and getattr(Settings.ocr, "formula_specialist", "auto") == "auto"
+            and getattr(Settings.ocr, "formula_specialist_model_id", None)
+        ):
+            specs.append(
+                (
+                    "formula specialist (Pix2Text MFR 1.5)",
+                    _hub_or_local(Settings.ocr.formula_specialist_model_id),
+                )
+            )
     if config.uses_llm:
         from bibr.local.pipeline import LOCAL_LLM_BACKENDS
 
