@@ -611,6 +611,7 @@ def fake_hf_v4_outputs(logits, boxes, relative, successor):
         pred_boxes=torch.as_tensor(boxes),
         relative_order_logits=torch.as_tensor(relative),
         successor_order_logits=torch.as_tensor(successor),
+        warp_params=None,
     )
 
 

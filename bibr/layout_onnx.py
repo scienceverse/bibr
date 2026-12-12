@@ -403,21 +403,21 @@ def _resize_float_from_u8_hwc(
     hwc: np.ndarray,
     out_h: int,
     out_w: int,
-    factor: np.float32,
     *,
     parallel: bool = False,
 ) -> np.ndarray:
-    """Cache-blocked V4 float bicubic directly from ``(H, W, C)`` uint8.
+    """Cache-blocked V4 float bicubic directly from ``(H, W, C)`` uint8 to uint8.
 
-    Rescales each 32-row block in L2 cache instead of materializing a 92 MB
-    full-page float32 array, executing the exact same float32 ops in the exact
-    same order as ``resize_bicubic_float(chw.astype(float32) * factor)``.
+    Matches shipped ``PPDocLayoutV4ImageProcessor`` (``transformers>=5.25``):
+    converts uint8 to float32, runs ATen's float bicubic kernel without
+    rounding between the x and y passes, then rounds and saturates once back
+    to uint8 before rescaling (reproducing ``cv2.resize`` on uint8).
     """
     in_h, in_w, c = hwc.shape
     src = np.ascontiguousarray(hwc)
-    rescale_lut = np.arange(256, dtype=np.float32) * factor
     if (in_h, in_w) == (out_h, out_w):
-        return rescale_lut[src]
+        return src
+    u8_to_f32 = np.arange(256, dtype=np.float32)
     ix, wx = _resize_plan(in_w, out_w, float_kernel=True)
     iy, wy = _resize_plan(in_h, out_h, float_kernel=True)
 
@@ -432,7 +432,7 @@ def _resize_float_from_u8_hwc(
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
             bh = hi - lo
-            src_block = rescale_lut[src[lo:hi]]
+            src_block = u8_to_f32[src[lo:hi]]
             acc = acc_buf[:bh]
             term = term_buf[:bh]
             acc.fill(np.float32(0.0))
@@ -452,7 +452,7 @@ def _resize_float_from_u8_hwc(
         for fut in futures:
             fut.result()
 
-    out = np.empty((out_h, out_w, c), dtype=np.float32)
+    out = np.empty((out_h, out_w, c), dtype=np.uint8)
 
     def _y_range(row_lo: int, row_hi: int) -> None:
         buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
@@ -470,6 +470,8 @@ def _resize_float_from_u8_hwc(
                 taps = np.take(mid, iy[lo:hi, k], axis=0)
                 np.multiply(taps, wy[lo:hi, k, None, None], out=term)
                 acc += term
+            np.rint(acc, out=acc)
+            np.clip(acc, np.float32(0.0), np.float32(255.0), out=acc)
             out[lo:hi] = acc
 
     y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
@@ -496,11 +498,13 @@ def preprocess_images(
 ) -> np.ndarray:
     """PIL images → ``(B, 3, H, W)`` float32 ``pixel_values``.
 
-    ``rescale_before_resize`` selects PP-DocLayoutV4's order (rescale, float
-    resize, clip to the rescaled uint8 range) over V3's (uint8 resize, then
-    rescale). V4's reference resizes uint8 with ``cv2.resize``, which rounds
-    once; resizing an integer tensor rounds twice, and the drift is enough to
-    permute the predicted reading order.
+    ``rescale_before_resize`` selects PP-DocLayoutV4's single-round float
+    bicubic path (cast uint8 to float32, resize across x and y without
+    intermediate saturation, round and clip once to uint8, then rescale) over
+    V3's uint8 resize (which rounds between passes). V4's reference resizes
+    uint8 with ``cv2.resize``, which rounds once; resizing an integer tensor
+    rounds twice, and the drift is enough to permute the predicted reading
+    order.
     """
     out_h, out_w = size
     n = len(images)
@@ -510,16 +514,9 @@ def preprocess_images(
     mean = np.asarray(image_mean, dtype=np.float32)[:, None, None]
     std = np.asarray(image_std, dtype=np.float32)[:, None, None]
     factor = np.float32(rescale_factor)
-    upper = np.float32(255.0 * rescale_factor)
-    identity_norm = bool(np.all(mean == np.float32(0.0)) and np.all(std == np.float32(1.0)))
-    v3_luts = (
-        None
-        if rescale_before_resize
-        else [
-            (np.arange(256, dtype=np.float32) * factor - mean[c, 0, 0]) / std[c, 0, 0]
-            for c in range(3)
-        ]
-    )
+    luts = [
+        (np.arange(256, dtype=np.float32) * factor - mean[c, 0, 0]) / std[c, 0, 0] for c in range(3)
+    ]
     # Parallelize across pages for multi-page batches, or across row blocks for a single page.
     batch_parallel = n > 1 and _RESIZE_THREADS > 1
     inner_parallel = allow_inner_parallel and not batch_parallel and _RESIZE_THREADS > 1
@@ -533,18 +530,11 @@ def preprocess_images(
     def _process_one(i: int) -> None:
         hwc = np.asarray(rgb_images[i], dtype=np.uint8)
         if rescale_before_resize:
-            resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, factor, parallel=inner_parallel)
-            np.clip(resized, np.float32(0.0), upper, out=resized)
-            chw = resized.transpose(2, 0, 1)
-            if identity_norm:
-                batch[i] = chw
-            else:
-                batch[i] = (chw - mean) / std
+            resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, parallel=inner_parallel)
         else:
             resized = _resize_u8_hwc(hwc, out_h, out_w, parallel=inner_parallel)
-            assert v3_luts is not None
-            for c in range(3):
-                batch[i, c] = v3_luts[c][resized[:, :, c]]
+        for c in range(3):
+            batch[i, c] = luts[c][resized[:, :, c]]
 
     if batch_parallel:
         pool = _get_resize_pool()
@@ -654,77 +644,59 @@ def decode_detections(
 # results are identical.
 
 
-def _strong_components(num_nodes: int, edges) -> list[int]:
-    """Strongly connected component label per node (iterative Tarjan)."""
+def _find_cycle(num_nodes: int, edges: dict[tuple[int, int], float]) -> list[int] | None:
+    """First DFS cycle, visiting nodes by index and neighbours in edge insertion order.
+
+    Matches ``PPDocLayoutV4ImageProcessor._find_cycle`` (and PaddleX's reading
+    order decoder): iterative DFS avoids recursion limits on dense graphs while
+    preserving the exact traversal order.
+    """
     graph: list[list[int]] = [[] for _ in range(num_nodes)]
-    for i, j in edges:
-        graph[i].append(j)
-    index = [-1] * num_nodes
-    low = [0] * num_nodes
-    labels = [-1] * num_nodes
-    on_stack = [False] * num_nodes
-    stack: list[int] = []
-    counter = 0
-    component = 0
-    for root in range(num_nodes):
-        if index[root] != -1:
+    for source, target in edges:
+        graph[source].append(target)
+    visited = [False] * num_nodes
+    on_path = [False] * num_nodes
+    for start in range(num_nodes):
+        if visited[start]:
             continue
-        work = [(root, 0)]
-        index[root] = low[root] = counter
-        counter += 1
-        stack.append(root)
-        on_stack[root] = True
+        visited[start] = True
+        on_path[start] = True
+        path = [start]
+        work = [(start, 0)]
         while work:
-            node, child = work[-1]
-            if child < len(graph[node]):
-                work[-1] = (node, child + 1)
-                succ = graph[node][child]
-                if index[succ] == -1:
-                    index[succ] = low[succ] = counter
-                    counter += 1
-                    stack.append(succ)
-                    on_stack[succ] = True
-                    work.append((succ, 0))
-                elif on_stack[succ]:
-                    low[node] = min(low[node], index[succ])
-                continue
-            work.pop()
-            if work:
-                parent = work[-1][0]
-                low[parent] = min(low[parent], low[node])
-            if low[node] == index[node]:
-                while True:
-                    member = stack.pop()
-                    on_stack[member] = False
-                    labels[member] = component
-                    if member == node:
-                        break
-                component += 1
-    return labels
+            node, idx = work[-1]
+            if idx < len(graph[node]):
+                work[-1] = (node, idx + 1)
+                neighbour = graph[node][idx]
+                if not visited[neighbour]:
+                    visited[neighbour] = True
+                    on_path[neighbour] = True
+                    path.append(neighbour)
+                    work.append((neighbour, 0))
+                elif on_path[neighbour]:
+                    return path[path.index(neighbour) :]
+            else:
+                work.pop()
+                on_path[path.pop()] = False
+    return None
 
 
 def _remove_cycles(num_nodes: int, edges: dict[tuple[int, int], float]) -> list[tuple[int, int]]:
-    """Drop the lowest-confidence edge of every cyclic component until the graph is a DAG.
+    """Drop the weakest edge of the first DFS cycle repeatedly until the graph is a DAG.
 
-    A strongly connected component of more than one node is exactly a set of
-    nodes on a common cycle, so every edge inside one is a cycle edge and
-    dropping the weakest always breaks at least one cycle.
+    Mirrors ``PPDocLayoutV4ImageProcessor._remove_cycles`` (``transformers>=5.25``):
+    dropping the weakest edge across an entire SCC can remove additional
+    successor relations when cycles overlap. Confidence ties keep the first
+    edge in the cycle's traversal order.
     """
     edges = dict(edges)
     while True:
-        labels = _strong_components(num_nodes, edges)
-        weakest: dict[int, tuple[int, int]] = {}
-        for edge, confidence in edges.items():
-            component = labels[edge[0]]
-            if component != labels[edge[1]]:
-                continue
-            # Ties keep the first edge in insertion order (deterministic decode).
-            if component not in weakest or confidence < edges[weakest[component]]:
-                weakest[component] = edge
-        if not weakest:
+        cycle = _find_cycle(num_nodes, edges)
+        if cycle is None:
             return list(edges)
-        for edge in weakest.values():
-            del edges[edge]
+        cycle_edges = zip(cycle, cycle[1:] + cycle[:1], strict=True)
+        weakest = min(cycle_edges, key=edges.__getitem__)
+        del edges[weakest]
 
 
 def _weak_components(num_nodes: int, edges) -> list[list[int]]:

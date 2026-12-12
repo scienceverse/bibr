@@ -346,16 +346,25 @@ def test_v4_preprocess_clips_the_overshoot_to_the_unit_interval():
         rescale_before_resize=True,
     )
     unclipped = [
-        resize_bicubic_float(np.asarray(p, dtype=np.float32).transpose(2, 0, 1) / 255, 64, 64)
+        resize_bicubic_float(np.asarray(p, dtype=np.float32).transpose(2, 0, 1), 64, 64)
         for p in pages
     ]
-    # The sharp bars ring past [0, 1]; the processor clips, it does not rescale.
-    assert min(u.min() for u in unclipped) < 0 or max(u.max() for u in unclipped) > 1
+    # The sharp bars ring past [0, 255]; the processor rounds and clips once to uint8 before rescaling.
+    assert min(u.min() for u in unclipped) < 0 or max(u.max() for u in unclipped) > 255
     assert ours.min() >= 0.0 and ours.max() <= 1.0
     for got, raw in zip(ours, unclipped, strict=True):
-        np.testing.assert_allclose(got, np.clip(raw, 0, 1), atol=1e-6)
-    # V4 stays in float: unlike V3 it does not land on the uint8 grid.
-    assert not np.allclose(ours * 255, np.rint(ours * 255))
+        expected = np.clip(np.rint(raw), 0, 255).astype(np.uint8).astype(np.float32) / 255
+        np.testing.assert_allclose(got, expected, atol=1e-6)
+    # V4 rounds once after both passes, unlike V3 which rounds between x and y.
+    v3 = preprocess_images(
+        pages,
+        size=(64, 64),
+        rescale_factor=1 / 255,
+        image_mean=[0, 0, 0],
+        image_std=[1, 1, 1],
+        rescale_before_resize=False,
+    )
+    assert not np.array_equal(ours, v3)
 
 
 def test_v4_preprocess_matches_hf_image_processor():
@@ -531,17 +540,17 @@ def test_torch_runtime_decodes_a_v4_checkpoint_with_the_shared_decoder(tmp_path,
     regions = asyncio.run(det.detect_batch(pages))
     assert len(regions) == 2 and any(regions)
 
-    inputs = det._image_processor(images=pages, return_tensors="pt")
-    with torch.inference_mode():
-        out = det._model(**inputs)
-    raw = [
-        getattr(out, name).numpy()
-        for name in ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits")
-    ]
-    sizes = [(p.height, p.width) for p in pages]
-    expected = [
-        det._postprocess(r, w, h)
-        for r, (h, w) in zip(decode_detections_v4(*raw, sizes, det.threshold), sizes, strict=True)
-    ]
+    # Match CPU effective_layout_batch_size=1 so GEMM batching produces identical float32 scores.
+    expected = []
+    for p in pages:
+        inputs = det._image_processor(images=[p], return_tensors="pt")
+        with torch.inference_mode():
+            out = det._model(**inputs)
+        raw = [
+            getattr(out, name).numpy()
+            for name in ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits")
+        ]
+        (decoded,) = decode_detections_v4(*raw, [(p.height, p.width)], det.threshold)
+        expected.append(det._postprocess(decoded, p.width, p.height))
     assert regions == expected
     det.unload()
