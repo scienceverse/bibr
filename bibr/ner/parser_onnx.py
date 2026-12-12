@@ -175,9 +175,13 @@ class OnnxRefParser:
 
         truncated = 0
         chunks = [slots[start : start + step] for start in range(0, len(slots), step)]
-        if not on_gpu and len(chunks) > 1:
+        ov_requests = getattr(self.session, "_optimal_requests", None)
+        if not on_gpu and ov_requests != 1 and len(chunks) > 1:
             has_shrink = callable(getattr(self.session, "defer_shrink", None))
-            parallel_chunks = chunks[:-1] if has_shrink else chunks
+            # Longest-first (LPT) sliding window: when arena shrinkage is active,
+            # save the shortest chunk (chunks[0]) for the final single-threaded
+            # call so ORT shrinks cleanly; without shrinkage, every chunk joins.
+            parallel_chunks = list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
             workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=4))
             if workers > 1:
 
@@ -190,10 +194,6 @@ class OnnxRefParser:
                             return chunk_slots, self._parse_chunk(texts)
                     return chunk_slots, self._parse_chunk(texts)
 
-                # When CPU arena shrinkage is enabled, run all non-final chunks
-                # concurrently with deferred shrink, then run the final chunk
-                # once so ORT shrinks the arena cleanly. Without arena
-                # shrinkage (default), every chunk joins the sliding window.
                 for chunk_slots, parsed in run_cpu_dp_bounded(
                     parallel_chunks, _run_chunk_deferred, workers=workers
                 ):
@@ -201,7 +201,7 @@ class OnnxRefParser:
                         results[slot] = result
                         truncated += cut
                 if has_shrink:
-                    last_slots = chunks[-1]
+                    last_slots = chunks[0]
                     last_texts = [strip_lone_surrogates(ref_texts[i]) for i in last_slots]
                     for slot, (result, cut) in zip(
                         last_slots, self._parse_chunk(last_texts), strict=True
@@ -287,6 +287,8 @@ class OnnxRefParser:
                     device="cpu",
                     model_name="NER reference parser (ONNX, CPU)",
                     disable_cpu_arena=True,
+                    allow_openvino=False,
+                    allow_mlx=False,
                 )
             return self._cpu_session
 

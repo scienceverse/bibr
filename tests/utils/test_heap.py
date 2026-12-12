@@ -70,9 +70,28 @@ def test_a_failing_trim_never_raises(monkeypatch):
     assert heap.release_free_heap(min_interval=0) is False
 
 
-def test_off_linux_there_is_nothing_to_resolve(monkeypatch):
-    monkeypatch.setattr(heap.sys, "platform", "darwin")
+def test_off_linux_and_macos_there_is_nothing_to_resolve(monkeypatch):
+    monkeypatch.setattr(heap.sys, "platform", "win32")
     assert heap._resolve() is None
+
+
+def test_macos_resolves_malloc_zone_pressure_relief(monkeypatch):
+    calls: list[tuple[object, int]] = []
+
+    def _pressure_relief(zone, goal):
+        calls.append((zone, goal))
+        return 0
+
+    class _DarwinLibc:
+        def __init__(self, name):
+            self.malloc_zone_pressure_relief = _pressure_relief
+
+    monkeypatch.setattr(heap.sys, "platform", "darwin")
+    monkeypatch.setattr(heap.ctypes, "CDLL", _DarwinLibc)
+    fn = heap._resolve()
+    assert fn is not None
+    assert fn(0) == 1
+    assert calls == [(None, 0)]
 
 
 def test_libc_without_malloc_trim_resolves_to_none(monkeypatch):

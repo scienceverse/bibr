@@ -1228,7 +1228,12 @@ class OcrStage:
             if not ctx.signals.defer_ocr_teardown and _should_unload_ocr_after_chunk(
                 cfg.memory_mode, cfg.llm_backend, settings, cfg.ocr_backend
             ):
-                await rm.shutdown_ocr()
+                from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+                if vllm_sleep_mode_enabled() and hasattr(rm, "release_ocr_between_chunks"):
+                    await rm.release_ocr_between_chunks()
+                else:
+                    await rm.shutdown_ocr()
 
     @staticmethod
     async def _read_pending_text_layer(ctx, pending: list) -> None:

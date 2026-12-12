@@ -98,6 +98,20 @@ class TestAuto:
         assert choice.config is None
         assert "restarts every chunk" in choice.reason
 
+    @pytest.mark.parametrize(("model", "floor"), [(BF16, 12.0), (W4A16, 7.25)])
+    def test_sleep_mode_enables_mtp_even_when_swapping_with_ocr(self, model, floor):
+        choice = choose_spec_decode(
+            _settings(), model, swaps_with_ocr=True, budget_gb=floor, sleep_mode=True
+        )
+        assert choice.server_args() == MTP_ARGS
+        assert "sleep mode keeps the server warm" in choice.reason
+
+        below = choose_spec_decode(
+            _settings(), model, swaps_with_ocr=True, budget_gb=floor - 0.05, sleep_mode=True
+        )
+        assert below.config is None
+        assert "below MTP's" in below.reason
+
     def test_an_unknown_budget_gets_none(self):
         choice = choose_spec_decode(_settings(), BF16, swaps_with_ocr=False, budget_gb=None)
         assert choice.config is None

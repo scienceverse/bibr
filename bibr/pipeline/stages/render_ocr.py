@@ -292,19 +292,29 @@ class InterleavedRenderOcrStage:
 
         pending = await self._probe_cache(ctx)
 
-        # Let each window's OcrStage skip the per-chunk engine teardown; we do
-        # it once below so a local LLM backend still reclaims VRAM without
-        # reloading the OCR engine per window.
+        # Let each window's LayoutStage and OcrStage skip per-window teardowns;
+        # we do them once below so aggressive/local-LLM runs reclaim VRAM
+        # between chunks without reloading layout or OCR on every file.
         ctx.signals.defer_ocr_teardown = True
+        ctx.signals.defer_layout_teardown = True
 
-        await self._run_windows(ctx, pending)
+        try:
+            await self._run_windows(ctx, pending)
+        finally:
+            if cfg.memory_mode == "aggressive":
+                ctx.resources.unload_layout()
 
         # Single per-chunk teardown, matching what OcrStage would have done once
         # had it processed the whole chunk in one pass.
         if _should_unload_ocr_after_chunk(
             cfg.memory_mode, cfg.llm_backend, ctx.settings, cfg.ocr_backend
         ):
-            await ctx.resources.shutdown_ocr()
+            from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+            if vllm_sleep_mode_enabled() and hasattr(ctx.resources, "release_ocr_between_chunks"):
+                await ctx.resources.release_ocr_between_chunks()
+            else:
+                await ctx.resources.shutdown_ocr()
 
 
 class StreamingRenderOcrStage(InterleavedRenderOcrStage):
@@ -402,6 +412,7 @@ class StreamingRenderOcrStage(InterleavedRenderOcrStage):
                 tasks.append((task, group))
 
         ctx.signals.defer_ocr_teardown = True
+        ctx.signals.defer_layout_teardown = True
 
         try:
             # Spawn the bypass back half inside the try so its task is settled
@@ -463,7 +474,12 @@ class StreamingRenderOcrStage(InterleavedRenderOcrStage):
         if _should_unload_ocr_after_chunk(
             cfg.memory_mode, cfg.llm_backend, ctx.settings, cfg.ocr_backend
         ):
-            await ctx.resources.shutdown_ocr()
+            from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+            if vllm_sleep_mode_enabled() and hasattr(ctx.resources, "release_ocr_between_chunks"):
+                await ctx.resources.release_ocr_between_chunks()
+            else:
+                await ctx.resources.shutdown_ocr()
 
     def _backhalf_semaphore(self, ctx: PipelineContext | None = None) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()

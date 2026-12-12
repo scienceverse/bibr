@@ -271,6 +271,20 @@ def import_onnxruntime(feature: str = "ONNX Runtime inference"):
     return ort
 
 
+def _coreml_cache_dir() -> Path:
+    """Directory for CoreML EP compiled ``.mlmodelc`` cache on macOS."""
+    override = os.environ.get("BIBR_COREML_CACHE_DIR", "").strip()
+    if override:
+        path = Path(override)
+    else:
+        xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+        base = Path(xdg) if xdg else Path.home() / ".cache"
+        path = base / "bibr" / "coreml_cache"
+    with contextlib.suppress(OSError):
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def get_ort_providers(
     *,
     enable_cuda: bool = True,
@@ -310,6 +324,7 @@ def get_ort_providers(
         cuda_opts: dict[str, str | int | bool] = {
             "arena_extend_strategy": "kSameAsRequested",
             "do_copy_in_default_stream": True,
+            "cudnn_conv_algo_search": "HEURISTIC",
         }
         if gpu_mem_limit is not None:
             cuda_opts["gpu_mem_limit"] = gpu_mem_limit
@@ -318,7 +333,12 @@ def get_ort_providers(
         providers.append(("CUDAExecutionProvider", cuda_opts))
 
     if enable_coreml and "CoreMLExecutionProvider" in available:
-        providers.append("CoreMLExecutionProvider")
+        coreml_opts: dict[str, str] = {
+            "ModelFormat": "MLProgram",
+            "MLComputeUnits": "ALL",
+            "ModelCacheDirectory": str(_coreml_cache_dir()),
+        }
+        providers.append(("CoreMLExecutionProvider", coreml_opts))
 
     providers.append("CPUExecutionProvider")
 
@@ -618,6 +638,46 @@ _T = TypeVar("_T")
 _R = TypeVar("_R")
 
 
+def run_bounded_pool(pool: ThreadPoolExecutor, fn, items: Sequence, max_in_flight: int) -> list:
+    """Submit *items* to *pool* keeping at most *max_in_flight* concurrent tasks.
+
+    Unlike fixed wave barriers (where a single straggler blocks all other
+    workers until the wave finishes), a sliding window submits the next item as
+    soon as any worker finishes, preserving input order in the returned list.
+    """
+    n = len(items)
+    if n == 0:
+        return []
+    limit = max(1, min(int(max_in_flight), n))
+    if limit == 1:
+        return [fn(item) for item in items]
+    results: list = [None] * n
+    in_flight: dict[Future, int] = {}
+    next_idx = 0
+
+    def _fill() -> None:
+        nonlocal next_idx
+        while next_idx < n and len(in_flight) < limit:
+            in_flight[pool.submit(fn, items[next_idx])] = next_idx
+            next_idx += 1
+
+    try:
+        _fill()
+        while in_flight:
+            done, _ = _wait_futures(in_flight, return_when=FIRST_COMPLETED)
+            for fut in done:
+                idx = in_flight.pop(fut)
+                results[idx] = fut.result()
+            _fill()
+    except BaseException:
+        for fut in in_flight:
+            fut.cancel()
+        if in_flight:
+            _wait_futures(in_flight)
+        raise
+    return results
+
+
 def run_cpu_dp_bounded(
     items: Sequence[_T],
     fn: Callable[[_T], _R],
@@ -637,34 +697,7 @@ def run_cpu_dp_bounded(
     cap = max(1, min(int(workers), n))
     if cap == 1:
         return [fn(item) for item in items]
-
-    pool = get_cpu_inference_pool()
-    results: list[_R] = [None] * n  # type: ignore[list-item]
-    in_flight: dict[Future[_R], int] = {}
-    next_idx = 0
-
-    def _fill() -> None:
-        nonlocal next_idx
-        while next_idx < n and len(in_flight) < cap:
-            fut = pool.submit(fn, items[next_idx])
-            in_flight[fut] = next_idx
-            next_idx += 1
-
-    try:
-        _fill()
-        while in_flight:
-            done, _ = _wait_futures(in_flight, return_when=FIRST_COMPLETED)
-            for fut in done:
-                idx = in_flight.pop(fut)
-                results[idx] = fut.result()
-            _fill()
-    except BaseException:
-        for fut in in_flight:
-            fut.cancel()
-        if in_flight:
-            _wait_futures(in_flight)
-        raise
-    return results
+    return run_bounded_pool(get_cpu_inference_pool(), fn, items, cap)
 
 
 def _read_onnx_ml_settings() -> tuple[int, bool, bool, bool]:
@@ -815,9 +848,43 @@ def _has_external_data(model_path: Path) -> bool:
 _MIN_DEFAULT_CACHE_BYTES = 1_048_576
 
 
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _model_content_fingerprint(model_path: Path, resolved: Path, size: int) -> str:
+    """Fast content fingerprint for a model file (0-I/O for HF content-addressed blobs).
+
+    Avoids serving stale caches when a local checkpoint is overwritten in place
+    with the same byte size and preserved mtime.
+    """
+    name = resolved.name
+    if len(name) in (40, 64) and all(ch in _HEX_CHARS for ch in name):
+        return f"blob:{name.lower()}"
+    h = hashlib.blake2b(digest_size=16)
+    h.update(str(size).encode())
+    sample = 65_536
+    try:
+        with open(resolved, "rb") as fh:
+            if size <= sample * 3:
+                h.update(fh.read())
+            else:
+                h.update(fh.read(sample))
+                fh.seek(size // 2 - sample // 2)
+                h.update(fh.read(sample))
+                fh.seek(max(0, size - sample))
+                h.update(fh.read(sample))
+    except OSError:
+        h.update(str(model_path).encode())
+    return h.hexdigest()
+
+
 def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
     """Deterministic cache file for a CPU-optimized ONNX graph, or ``None`` to bypass."""
-    if selected_device(providers) != "cpu":
+    # Only cache pure-CPU chains: CUDA and CoreML perform EP-specific graph
+    # partitioning that must not be shared with CPUExecutionProvider cache files.
+    if not providers or any(
+        (p[0] if isinstance(p, tuple) else p) != "CPUExecutionProvider" for p in providers
+    ):
         return None
     ort_version = getattr(ort, "__version__", None)
     if not isinstance(ort_version, str) or not hasattr(ort, "GraphOptimizationLevel"):
@@ -837,10 +904,12 @@ def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
         and st.st_size < _MIN_DEFAULT_CACHE_BYTES
     ):
         return None
-    if _has_external_data(resolved):
+    # Check both unresolved (HF snapshot symlink dir) and resolved (blob dir).
+    if _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved)):
         return None
+    fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
     digest = hashlib.sha256(
-        f"v1|{resolved}|{st.st_size}|{st.st_mtime_ns}|{ort_version}|cpu|{platform.machine()}".encode()
+        f"v2|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}".encode()
     ).hexdigest()[:24]
     return cache_dir / f"{digest}.onnx"
 
@@ -900,10 +969,21 @@ def open_ort_session(
             session = ort.InferenceSession(
                 str(model_path), sess_options=options, providers=providers
             )
-        except Exception:
+        except Exception as cache_exc:
             if tmp_path is not None:
                 with contextlib.suppress(OSError):
                     tmp_path.unlink()
+                # A read-only or full cache directory must not fail model load:
+                # clear optimized_model_filepath and retry cleanly uncached.
+                logger.warning(
+                    "ORT graph cache write failed for %s (%s); retrying uncached",
+                    model_path,
+                    cache_exc,
+                )
+                options.optimized_model_filepath = ""
+                return ort.InferenceSession(
+                    str(model_path), sess_options=options, providers=providers
+                )
             raise
 
         if tmp_path is not None:
@@ -929,6 +1009,8 @@ def create_session(
     gpu_mem_limit: int | None = None,
     disable_cpu_arena: bool = False,
     allow_coreml: bool = True,
+    allow_openvino: bool = True,
+    allow_mlx: bool = True,
 ):
     """Open an ``InferenceSession`` on ``model_path`` and report its device.
 
@@ -968,6 +1050,69 @@ def create_session(
         enable_coreml=allow_coreml and coreml_requested(device),
         cuda_device_id=cuda_device_id_for(device),
     )
+    # Native Apple Silicon Metal GPU (MLX float32) for float ModernBERT models
+    # and PP-DocLayout ONNX graphs. Fails closed cleanly to ORT for unsupported graphs.
+    if allow_mlx and len(providers) == 1 and providers[0] == "CPUExecutionProvider":
+        from bibr.utils.mlx_layout import (
+            create_mlx_layout_session,
+            mlx_layout_mode,
+            should_try_mlx_layout,
+        )
+        from bibr.utils.mlx_modernbert import (
+            create_mlx_mmbert_session,
+            mlx_mmbert_mode,
+            should_try_mlx_mmbert,
+        )
+
+        if should_try_mlx_mmbert(Path(model_path), model_name=model_name):
+            try:
+                mlx_session = create_mlx_mmbert_session(model_path, model_name=model_name)
+                if mlx_session is not None:
+                    return mlx_session, "cpu"
+            except Exception as exc:  # noqa: BLE001 — auto mode falls back cleanly to ORT
+                if mlx_mmbert_mode() == "on":
+                    raise
+                logger.warning(
+                    "MLX ModernBERT load failed for %s (%s); falling back to ONNX Runtime",
+                    model_name or Path(model_path).name,
+                    exc,
+                )
+        elif should_try_mlx_layout(Path(model_path), model_name=model_name):
+            try:
+                mlx_layout_session = create_mlx_layout_session(model_path, model_name=model_name)
+                if mlx_layout_session is not None:
+                    return mlx_layout_session, "cpu"
+            except Exception as exc:  # noqa: BLE001 — auto mode falls back cleanly to ORT
+                if mlx_layout_mode() == "on":
+                    raise
+                logger.warning(
+                    "MLX layout load failed for %s (%s); falling back to ONNX Runtime",
+                    model_name or Path(model_path).name,
+                    exc,
+                )
+    # Optional OpenVINO CPU backend (pip install 'bibr[openvino]'): when this
+    # session targets pure CPU and OpenVINO is installed + compatible with the
+    # graph, route through OpenVINO (1.45x-3.5x faster & ~50% less RAM via
+    # cached WC-INT8_SYM / hybrid INT8). Falls back to ORT in auto mode.
+    if allow_openvino and len(providers) == 1 and providers[0] == "CPUExecutionProvider":
+        from bibr.utils.openvino_runtime import (
+            create_openvino_session,
+            openvino_backend_mode,
+            should_use_openvino_cpu,
+        )
+
+        if should_use_openvino_cpu(Path(model_path), model_name=model_name):
+            try:
+                ov_session = create_openvino_session(model_path, model_name=model_name)
+                return ov_session, "cpu"
+            except Exception as exc:  # noqa: BLE001 — auto mode falls back cleanly to ORT
+                if openvino_backend_mode() == "openvino":
+                    raise
+                logger.warning(
+                    "OpenVINO CPU load failed for %s (%s); falling back to ONNX Runtime",
+                    model_name or Path(model_path).name,
+                    exc,
+                )
     options = ort.SessionOptions()
     options.log_severity_level = 3  # errors only; ORT's warnings are noisy at load
     cpu_arena_enabled = False
@@ -1002,6 +1147,24 @@ def create_session(
         )
         session = open_ort_session(ort, model_path, options, providers)
     device = session_device(session, providers, model_name=model_name)
+    if device == "cpu" and selected_device(providers) == "cuda":
+        # ORT silently dropped the CUDA provider (e.g. missing cuDNN) and
+        # opened on CPU with unbounded threads, spinning, and unshrunk arena.
+        # Drop that session and reopen cleanly with tuned CPU options.
+        session = None
+        cpu_providers = get_ort_providers(
+            enable_cuda=False, enable_coreml=False, model_name=model_name
+        )
+        cpu_options = ort.SessionOptions()
+        cpu_options.log_severity_level = 3
+        if onnx_ml_settings is None:
+            onnx_ml_settings = _read_onnx_ml_settings()
+        req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
+        apply_cpu_threading(cpu_options, requested=req_threads, spinning=spinning)
+        cpu_arena_enabled = apply_cpu_memory(
+            cpu_options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
+        )
+        session = open_ort_session(ort, model_path, cpu_options, cpu_providers)
     shrink_opt = (
         onnx_ml_settings[3] if onnx_ml_settings is not None else _onnx_cpu_arena_shrink_setting()
     )

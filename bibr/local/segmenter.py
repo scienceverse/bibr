@@ -57,6 +57,13 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         """Release model and free memory."""
         if not self._loaded:
             return
+        import contextlib
+
+        for mdl in (self.model, getattr(self, "_cpu_model", None)):
+            sess = getattr(getattr(mdl, "model", None), "ort_session", None)
+            if sess is not None and hasattr(sess, "close"):
+                with contextlib.suppress(Exception):
+                    sess.close()
         del self.model
         self.model = None
         self._cpu_model = None

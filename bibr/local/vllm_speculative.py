@@ -100,12 +100,15 @@ def choose_spec_decode(
     *,
     swaps_with_ocr: bool,
     budget_gb: float | None,
+    sleep_mode: bool = False,
 ) -> SpecDecodeChoice:
     """The speculative config a managed vLLM start for *model* launches with.
 
     *swaps_with_ocr*: a managed PaddleOCR-VL server takes turns with the LLM
-    server, which then restarts every chunk. *budget_gb*: the start's
-    ``--gpu-memory-utilization`` x CUDA's total (None: not known).
+    server, which restarts every chunk unless *sleep_mode* is active
+    (``BIBR_VLLM_SLEEP_MODE=1`` keeps the process resident and wakes in ~0.7 s).
+    *budget_gb*: the start's ``--gpu-memory-utilization`` x CUDA's total
+    (None: not known).
     """
     if user_sets_speculative(settings.llm.vllm_extra_args):
         return SpecDecodeChoice(None, "LLM_VLLM_EXTRA_ARGS sets --speculative-config")
@@ -131,7 +134,7 @@ def choose_spec_decode(
     mtp = _listed_config(model, "mtp")
     if mtp is None:
         return SpecDecodeChoice(None, "auto: no MTP config is listed for the model")
-    if swaps_with_ocr:
+    if swaps_with_ocr and not sleep_mode:
         return SpecDecodeChoice(
             None,
             "auto: the server restarts every chunk to take turns with PaddleOCR-VL, where "
@@ -144,6 +147,12 @@ def choose_spec_decode(
             None,
             f"auto: the {budget_gb:.2f} GiB budget is below MTP's {mtp.min_budget_gb:.2f} GiB "
             "floor",
+        )
+    if swaps_with_ocr and sleep_mode:
+        return SpecDecodeChoice(
+            mtp,
+            f"auto: sleep mode keeps the server warm across OCR turns and its {budget_gb:.2f} GiB "
+            f"budget meets MTP's {mtp.min_budget_gb:.2f} GiB floor",
         )
     return SpecDecodeChoice(
         mtp,

@@ -21,6 +21,7 @@ from bibr.config import snapshot_settings
 from bibr.local.http_runtime import (
     MANAGED_LOCAL_LLM_RATE_LIMIT_RPM,
     LocalHttpError,
+    bearer_headers,
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
@@ -31,6 +32,7 @@ from bibr.local.http_runtime import (
     request_bytes,
     unregister_server_key,
     vllm_server_env,
+    vllm_sleep_mode_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,6 +156,8 @@ class VllmLlmServer:
         self._process: subprocess.Popen | None = None
         self._stderr_fh = None
         self._stderr_log: Path | None = None
+        self._sleep_mode = False
+        self._sleeping = False
         self._reused = reuses_running_server(self._model, self._port)
         if self._reused:
             # Another pipeline in this process may have started it.
@@ -187,6 +191,11 @@ class VllmLlmServer:
         from bibr.local.llm_models import registry_server_args
 
         user_args = shlex.split(self._settings.llm.vllm_extra_args or "")
+        self._sleep_mode = vllm_sleep_mode_enabled() and (
+            "--enable-sleep-mode" in user_args or swaps_with_ocr
+        )
+        if self._sleep_mode and "--enable-sleep-mode" not in user_args:
+            cmd.append("--enable-sleep-mode")
         cmd.extend(registry_server_args(self._model))
         cmd.extend(
             self._spec_decode_args(
@@ -219,7 +228,9 @@ class VllmLlmServer:
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=True,
-                env=vllm_server_env(self.api_key),
+                env=vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
+                if self._sleep_mode
+                else vllm_server_env(self.api_key),
             )
             self._wait_until_healthy()
         except BaseException:
@@ -261,7 +272,11 @@ class VllmLlmServer:
             if total_gb is not None and total_gb > 0:
                 budget_gb = share * total_gb
         choice = vllm_speculative.choose_spec_decode(
-            self._settings, self._model, swaps_with_ocr=swaps_with_ocr, budget_gb=budget_gb
+            self._settings,
+            self._model,
+            swaps_with_ocr=swaps_with_ocr,
+            budget_gb=budget_gb,
+            sleep_mode=self._sleep_mode,
         )
         logger.info("Managed vLLM LLM speculative decoding: %s", choice.describe())
         return choice.server_args()
@@ -356,6 +371,68 @@ class VllmLlmServer:
     @property
     def base_url(self) -> str:
         return _server_url(self._port)
+
+    @property
+    def sleeping(self) -> bool:
+        return self._sleeping and self._process is not None and self._process.poll() is None
+
+    def sleep(self, level: int = 1) -> bool:
+        """Offload weights/KV cache to CPU RAM via ``POST /sleep`` (opt-in sleep mode)."""
+        if not self._sleep_mode or self._reused or self._process is None:
+            return False
+        if self._process.poll() is not None:
+            self._sleeping = False
+            return False
+        if self._sleeping:
+            return True
+        try:
+            status, reason, _body = request_bytes(
+                f"{self.base_url}/sleep?level={level}",
+                method="POST",
+                headers=bearer_headers(self.api_key),
+                timeout=60.0,
+            )
+        except LocalHttpError as exc:
+            logger.warning("vLLM LLM /sleep failed (%s); falling back to full shutdown", exc)
+            return False
+        if status != 200:
+            logger.warning(
+                "vLLM LLM /sleep returned HTTP %d %s; falling back to full shutdown",
+                status,
+                reason,
+            )
+            return False
+        self._sleeping = True
+        logger.info("vLLM LLM server sleeping (level=%d, port=%d)", level, self._port)
+        return True
+
+    def wake_up(self) -> bool:
+        """Restore a sleeping vLLM LLM server onto GPU via ``POST /wake_up``."""
+        if not self._sleeping or self._process is None or self._process.poll() is not None:
+            self._sleeping = False
+            return False
+        try:
+            status, reason, _body = request_bytes(
+                f"{self.base_url}/wake_up",
+                method="POST",
+                headers=bearer_headers(self.api_key),
+                timeout=60.0,
+            )
+        except LocalHttpError as exc:
+            logger.warning("vLLM LLM /wake_up failed (%s); falling back to cold restart", exc)
+            self._sleeping = False
+            return False
+        if status != 200:
+            logger.warning(
+                "vLLM LLM /wake_up returned HTTP %d %s; falling back to cold restart",
+                status,
+                reason,
+            )
+            self._sleeping = False
+            return False
+        self._sleeping = False
+        logger.info("vLLM LLM server woke up (port=%d)", self._port)
+        return True
 
     @property
     def _effective_settings(self):
@@ -460,6 +537,7 @@ class VllmLlmServer:
 
     def shutdown(self) -> None:
         """SIGTERM the process group, escalate to SIGKILL after a grace period."""
+        self._sleeping = False
         if self._process is None:
             self._close_stderr_fh()
             return

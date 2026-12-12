@@ -80,6 +80,11 @@ def _make_settings_aware(callable_obj, settings: GlobalSettings, **kwargs):
     return callable_obj(**kwargs)
 
 
+def _is_sleeping(server: object) -> bool:
+    """Return True only when *server* explicitly reports ``sleeping is True``."""
+    return getattr(server, "sleeping", False) is True
+
+
 class ResourceManager:
     """Manages layout, segmenter, OCR engine, and LLM server lifecycle."""
 
@@ -169,6 +174,7 @@ class ResourceManager:
         # Set to stop the preload's managed-server startup early (the preload
         # is cancelled or discarded); None when no preload is in flight.
         self._ocr_preload_stop: threading.Event | None = None
+        self._ocr_preload_backend: str | None = None
         self._ocr_init_lock = asyncio.Lock()
         self._llm_server: VllmMlxLlmServer | None = None
         self._llm_server_backend: str | None = None
@@ -371,6 +377,11 @@ class ResourceManager:
         self._front_tagger = load_front_tagger(settings, device=self.device)
         self._front_tagger_resolved = self._front_tagger is not None
         return self._front_tagger
+
+    def unload_front_tagger(self) -> None:
+        """Drop the cached front-matter tagger to reclaim RAM/VRAM."""
+        self._front_tagger = None
+        self._front_tagger_resolved = False
 
     # -- OCR --
 
@@ -595,16 +606,26 @@ class ResourceManager:
         if self._ocr_future is not None:
             return
         candidates = self._resolve_ocr_candidates()
-        if len(candidates) > 1:
-            # A fallback chain is transactional only after the candidate has
-            # passed readiness checks, so preload cannot safely select one.
+        if not candidates:
             return
-        if self._llm_server_blocks_ocr(candidates[0].backend):
+        primary = candidates[0]
+        if len(candidates) > 1:
+            # On an automatic fallback chain (e.g. ``paddle``), only preload
+            # the primary candidate when a cheap local preflight confirms its
+            # runtime is installed; if readiness still fails in await_ocr(),
+            # the loop falls through to candidates[1:].
+            from bibr.ocr.registry import local_runtime_unavailable_reason
+
+            if local_runtime_unavailable_reason(primary.backend) is not None:
+                return
+            if primary.backend == "paddle-mlx-vlm" and importlib.util.find_spec("mlx_vlm") is None:
+                return
+        if self._llm_server_blocks_ocr(primary.backend):
             # await_ocr stops the LLM server first; a preload would start beside it.
             return
         # Import the backend module on the main thread before submitting to
         # the worker so registration completes before the client factory runs.
-        backend_name = self._resolve_ocr_backend_name(candidates[0].backend)
+        backend_name = self._resolve_ocr_backend_name(primary.backend)
         if backend_name in self._VISION_BACKENDS:
             from bibr.local import ocr_cloud  # noqa: F401 — triggers @register
         else:
@@ -617,11 +638,12 @@ class ResourceManager:
                 register(vllm_ocr.PaddleVllmOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
-        logger.info("Pre-loading OCR engine in background...")
+        logger.info("Pre-loading OCR engine in background (%s)...", primary.backend)
         self._ocr_executor = concurrent.futures.ThreadPoolExecutor(1)
         self._ocr_preload_stop = threading.Event()
+        self._ocr_preload_backend = primary.backend
         self._ocr_future = self._ocr_executor.submit(
-            self._create_ocr_client_for, candidates[0], self._ocr_preload_stop
+            self._create_ocr_client_for, primary, self._ocr_preload_stop
         )
 
     async def _shutdown_client(self, client) -> None:
@@ -652,6 +674,7 @@ class ResourceManager:
             # cleanup, before we forget the preload handle.
             self._ocr_future = None
             self._ocr_preload_stop = None
+            self._ocr_preload_backend = None
             if self._ocr_executor is not None:
                 self._ocr_executor.shutdown(wait=False)
                 self._ocr_executor = None
@@ -710,13 +733,27 @@ class ResourceManager:
         """
         async with self._ocr_init_lock:
             if self._ocr is not None and getattr(self._ocr, "loaded", False):
-                return
+                if not _is_sleeping(self._ocr):
+                    return
+                if self._llm_server_blocks_ocr(self.ocr_backend):
+                    logger.info(
+                        "Suspending the managed %s LLM server to free VRAM for %s OCR",
+                        self._llm_server_backend,
+                        self.ocr_backend,
+                    )
+                    await self.suspend_or_close_llm_server()
+                wake_up = getattr(self._ocr, "wake_up", None)
+                if callable(wake_up) and await asyncio.to_thread(wake_up):
+                    return
+                await self._shutdown_ocr_locked()
             from bibr.exceptions import UpstreamServiceError
 
             candidates = self._resolve_ocr_candidates()
-            if self._ocr_future is not None:
-                # Preload is only supported for one concrete candidate. Keep
-                # that contract for embedders that supply their own future.
+            if self._ocr_future is not None and self._ocr_preload_backend is None:
+                # Embedder-supplied future without a tagged backend: keep the
+                # single-candidate contract. Managed preloads from
+                # start_ocr_preload() tag _ocr_preload_backend so fallback to
+                # candidates[1:] still runs if candidate 0 fails readiness.
                 candidates = candidates[:1]
             failures: list[str] = []
             for candidate in candidates:
@@ -724,13 +761,27 @@ class ResourceManager:
                 published = False
                 try:
                     if self._llm_server_blocks_ocr(candidate.backend):
-                        logger.info(
-                            "Stopping the managed %s LLM server to free VRAM for %s OCR; "
-                            "the LLM stage restarts it",
-                            self._llm_server_backend,
-                            candidate.backend,
-                        )
-                        await self.close_llm_server()
+                        from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+                        if (
+                            candidate.backend == "paddle-vllm"
+                            and self._llm_server_backend == "vllm"
+                            and vllm_sleep_mode_enabled()
+                        ):
+                            logger.info(
+                                "Suspending the managed %s LLM server to free VRAM for %s OCR",
+                                self._llm_server_backend,
+                                candidate.backend,
+                            )
+                            await self.suspend_or_close_llm_server()
+                        else:
+                            logger.info(
+                                "Stopping the managed %s LLM server to free VRAM for %s OCR; "
+                                "the LLM stage restarts it",
+                                self._llm_server_backend,
+                                candidate.backend,
+                            )
+                            await self.close_llm_server()
                     client = await self._construct_ocr_candidate(candidate)
                     if client is None:
                         raise RuntimeError("factory returned no client")
@@ -836,6 +887,22 @@ class ResourceManager:
         """Shutdown OCR client to free GPU memory."""
         await await_owned(self._shutdown_ocr())
 
+    async def release_ocr_between_chunks(self) -> None:
+        """Put a sleep-capable PaddleOCR-VL vLLM server to sleep, else shut down OCR."""
+        from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+        if vllm_sleep_mode_enabled():
+            async with self._ocr_init_lock:
+                client = self._ocr
+                if (
+                    client is not None
+                    and self.ocr_backend == "paddle-vllm"
+                    and hasattr(client, "sleep")
+                    and await asyncio.to_thread(client.sleep)
+                ):
+                    return
+        await self.shutdown_ocr()
+
     async def _shutdown_ocr(self) -> None:
         async with self._ocr_init_lock:
             await self._shutdown_ocr_locked()
@@ -919,8 +986,20 @@ class ResourceManager:
         in the aggressive memory mode, and in any other when the memory free
         then cannot also hold GLM-OCR (``_llama_cpp_llm_blocks_glm_ocr``).
         """
+        if _is_sleeping(self._llm_server):
+            return False
         if ocr_backend == "glm-llama" and self._llm_server_backend == "llama-cpp":
             return self._llama_cpp_llm_blocks_glm_ocr()
+        if self._llm_server_backend in {"vllm-mlx", "rapid-mlx"} and ocr_backend in {
+            "paddle-mlx-vlm",
+            "paddle-rapid-mlx",
+            "glm-rapid-mlx",
+            "glm-mlx",
+        }:
+            # On Apple Silicon unified memory, OCR is torn down between chunks
+            # in balanced/aggressive modes, so chunk 2+ must stop the resident
+            # MLX LLM server before starting MLX OCR to avoid double allocation.
+            return self.memory_mode != "keep_all"
         return (
             ocr_backend == "paddle-vllm"
             and self._llm_server_backend == "vllm"
@@ -1084,6 +1163,9 @@ class ResourceManager:
         if ner_parser_loaded():
             self.unload_ner_parser()
             released.append("NER reference parser")
+        if self._front_tagger is not None:
+            self.unload_front_tagger()
+            released.append("front-matter tagger")
         if self._ocr is not None or self._ocr_future is not None:
             from bibr.pipeline.stages.ocr import REMOTE_OCR_BACKENDS
 
@@ -1128,16 +1210,23 @@ class ResourceManager:
         """
         if (
             backend == "vllm"
-            and self._llm_server is None
+            and (self._llm_server is None or _is_sleeping(self._llm_server))
             and self._ocr is not None
             and self.ocr_backend == "paddle-vllm"
+            and not _is_sleeping(self._ocr)
             and self._vllm_shares_overcommit()
         ):
             # OCR kept resident (keep_all, OCR_UNLOAD_BETWEEN_CHUNKS=never)
             # holds its share, and vLLM would refuse to start beside it. Done
             # outside the LLM lock: await_ocr takes the locks the other way.
-            logger.info("Stopping PaddleOCR-VL vLLM to free VRAM for the vLLM LLM server")
-            await self.shutdown_ocr()
+            from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+            if vllm_sleep_mode_enabled():
+                logger.info("Suspending PaddleOCR-VL vLLM to free VRAM for the vLLM LLM server")
+                await self.release_ocr_between_chunks()
+            else:
+                logger.info("Stopping PaddleOCR-VL vLLM to free VRAM for the vLLM LLM server")
+                await self.shutdown_ocr()
         if (
             backend == "vllm"
             and self._llm_server is None
@@ -1154,7 +1243,13 @@ class ResourceManager:
                 await self._release_for_llm_start(refusal)
         async with self._llm_init_lock:
             if self._llm_server is not None:
-                return
+                if not _is_sleeping(self._llm_server):
+                    return
+                wake_up = getattr(self._llm_server, "wake_up", None)
+                if callable(wake_up) and await asyncio.to_thread(wake_up):
+                    self._llm_server.configure_llm_client()
+                    return
+                await asyncio.to_thread(self.shutdown_llm_server)
             server = None
             if backend == "vllm-mlx":
                 from bibr.local.llm import VllmMlxLlmServer
@@ -1227,6 +1322,22 @@ class ResourceManager:
         server, self._llm_server = self._llm_server, None
         self._llm_server_backend = None
         server.shutdown()
+
+    async def suspend_or_close_llm_server(self) -> None:
+        """Sleep a sleep-capable vLLM LLM server between chunks, else close it."""
+        from bibr.local.http_runtime import vllm_sleep_mode_enabled
+
+        if vllm_sleep_mode_enabled():
+            async with self._llm_init_lock:
+                server = self._llm_server
+                if (
+                    server is not None
+                    and self._llm_server_backend == "vllm"
+                    and hasattr(server, "sleep")
+                    and await asyncio.to_thread(server.sleep)
+                ):
+                    return
+        await self.close_llm_server()
 
     async def close_llm_server(self) -> None:
         """Wait for startup before shutdown so close cannot miss a late server."""

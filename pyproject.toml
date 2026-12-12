@@ -196,6 +196,12 @@ batch = ["bibr[anthropic]"]
 # Keep onnxruntime installed: `uv run` reinstalls a missing one over the GPU
 # build. See docs/getting-started/install.md, "GPU ONNX Runtime".
 gpu = ["onnxruntime-gpu[cuda,cudnn]; sys_platform == 'linux' or sys_platform == 'win32'"]
+# Optional OpenVINO CPU runtime + NNCF weight compression (1.45x-3.5x faster
+# CPU inference and ~50% lower model RAM on x86_64 and Apple Silicon arm64).
+openvino = [
+    "openvino>=2025.0",
+    "nncf>=2.14.0",
+]
 # vllm-mlx 0.4.x is the first release line bibr has validated for both local
 # NuExtract-style LLM serving and GLM-OCR MLLM serving on Apple Silicon.
 # On CUDA the local-LLM runtime is the `vllm` extra; GPU OCR is `paddle-vllm`.
@@ -400,5 +406,11 @@ module = [
     "lxml.*",
     "pyarrow",
     "pyarrow.*",
+    "mlx",
+    "mlx.*",
+    "openvino",
+    "openvino.*",
+    "nncf",
+    "nncf.*",
 ]
 ignore_missing_imports = true

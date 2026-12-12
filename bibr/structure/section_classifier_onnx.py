@@ -177,9 +177,13 @@ class OnnxSectionClassifierModel:
 
         chunks = [ordered[start : start + batch_step] for start in range(0, n, batch_step)]
         results: list[SectionPrediction] = []
-        if not on_gpu and len(chunks) > 1:
+        # On CPU with multiple micro-batches, run chunks concurrently via the
+        # shared bounded pool (LPT sliding window, bit-exact). Skip DP for
+        # single-stream MLX / OpenVINO LATENCY sessions.
+        ov_requests = getattr(self.session, "_optimal_requests", None)
+        if not on_gpu and ov_requests != 1 and len(chunks) > 1:
             has_shrink = callable(getattr(self.session, "defer_shrink", None))
-            parallel_chunks = chunks[:-1] if has_shrink else chunks
+            parallel_chunks = list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
             workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=4))
             if workers > 1:
 
@@ -189,12 +193,11 @@ class OnnxSectionClassifierModel:
                             return self._forward_chunk(part, max_length)
                     return self._forward_chunk(part, max_length)
 
-                for part_results in run_cpu_dp_bounded(
-                    parallel_chunks, _run_cpu_chunk, workers=workers
-                ):
-                    results.extend(part_results)
+                lpt_outputs = run_cpu_dp_bounded(parallel_chunks, _run_cpu_chunk, workers=workers)
                 if has_shrink:
-                    results.extend(self._forward_chunk(chunks[-1], max_length))
+                    results.extend(self._forward_chunk(chunks[0], max_length))
+                for part_out in reversed(lpt_outputs):
+                    results.extend(part_out)
                 if order is None:
                     return results
                 ordered_out: list[SectionPrediction] = [results[0]] * n
@@ -252,6 +255,8 @@ class OnnxSectionClassifierModel:
                     device="cpu",
                     model_name="section classifier (ONNX, CPU)",
                     disable_cpu_arena=True,
+                    allow_openvino=False,
+                    allow_mlx=False,
                 )
             return self._cpu_session
 

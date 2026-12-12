@@ -616,7 +616,7 @@ Valid section types:
                 {
                     "role": "user",
                     "content": [
-                        part(instructions, nuextract_role="instructions"),
+                        part(instructions, cache=True, nuextract_role="instructions"),
                         part(document, nuextract_role="document"),
                     ],
                 }

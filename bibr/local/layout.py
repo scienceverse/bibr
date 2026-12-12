@@ -8,6 +8,7 @@ runs inference in the default thread executor.
 
 import gc
 import logging
+from typing import Any
 
 from bibr.layout.registry import register
 from bibr.layout_base import BaseLayoutDetector
@@ -66,6 +67,8 @@ class LayoutDetector(BaseLayoutDetector):
         gc.collect()
         if self._device.type == "cuda":
             torch.cuda.empty_cache()
+        elif self._device.type == "mps" and hasattr(torch, "mps"):
+            torch.mps.empty_cache()
         logger.info("LayoutDetector unloaded (device=%s)", self._device)
 
     async def detect_batch(self, images: list) -> list[list[dict]]:
@@ -83,19 +86,33 @@ class LayoutDetector(BaseLayoutDetector):
         if not images:
             return []
 
-        # On CPU the effective batch is 1 unless LAYOUT_BATCH_SIZE was set
-        # explicitly: batch 8 costs GBs of ORT arena for no throughput gain.
+        # On CPU the effective batch is 1 and on CUDA ONNX it is 2 unless
+        # LAYOUT_BATCH_SIZE was set explicitly: larger ONNX batches add GBs of
+        # arena/VRAM for worse per-page latency.
         batch_size = effective_layout_batch_size(
-            self._settings, getattr(self._device, "type", None)
+            self._settings,
+            getattr(self._device, "type", None),
+            runtime=getattr(self, "_runtime", None),
+        )
+        model = getattr(self, "_model", None)
+        session = getattr(model, "session", None)
+        is_mlx_session = bool(
+            session is not None
+            and hasattr(session, "get_providers")
+            and "MLXExecutionProvider" in (session.get_providers() or ())
         )
         # On CPU ONNX with bs=1, ORT InferenceSession.run is thread-safe: running
         # independent pages across a bounded worker pool (~6w x 2t) delivers
         # 2.7x-3.0x faster layout with 1.8x lower CPU-seconds and bit-exact outputs.
+        # Single-stream backends (MLX Metal GPU, single-stream OpenVINO) skip CPU DP.
+        optimal_reqs = getattr(session, "_optimal_requests", None)
         if (
             batch_size == 1
             and len(images) > 1
             and getattr(self, "_runtime", "torch") == "onnx"
             and not self._runs_on_gpu()
+            and not is_mlx_session
+            and optimal_reqs != 1
         ):
             from bibr.utils.onnx_providers import (
                 cpu_data_parallel_workers,
@@ -103,6 +120,8 @@ class LayoutDetector(BaseLayoutDetector):
             )
 
             workers = min(len(images), cpu_data_parallel_workers(cap=6))
+            if isinstance(optimal_reqs, int) and optimal_reqs > 0:
+                workers = min(workers, optimal_reqs)
             if workers > 1:
                 for img in images:
                     if hasattr(img, "load"):
@@ -112,8 +131,38 @@ class LayoutDetector(BaseLayoutDetector):
                 # documents without idling workers on dense-page stragglers.
                 return run_cpu_dp_bounded(images, self._detect_single_cpu_dp, workers=workers)
 
+        chunks = [images[i : i + batch_size] for i in range(0, len(images), batch_size)]
+        # On GPU ONNX (CUDA or Apple Metal MLX), double-buffer CPU bicubic
+        # preprocessing for chunk k+1 while the GPU executes chunk k (~13.5 ms
+        # CPU resize hidden under GPU forward, +7.7 MB peak RAM, bit-exact).
+        preprocess_fn = getattr(model, "preprocess", None)
+        if (
+            len(chunks) > 1
+            and getattr(self, "_runtime", "torch") == "onnx"
+            and (self._runs_on_gpu() or is_mlx_session)
+            and callable(preprocess_fn)
+            and hasattr(model, "run_preprocessed")
+        ):
+            from concurrent.futures import Future, ThreadPoolExecutor
+
+            for img in images:
+                if hasattr(img, "load"):
+                    img.load()
+            all_results = []
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="layout-pre") as pre_pool:
+                next_fut: Future[Any] | None = pre_pool.submit(preprocess_fn, chunks[0])
+                for idx, chunk in enumerate(chunks):
+                    assert next_fut is not None
+                    pv = next_fut.result()
+                    next_fut = (
+                        pre_pool.submit(preprocess_fn, chunks[idx + 1])
+                        if idx + 1 < len(chunks)
+                        else None
+                    )
+                    all_results.extend(self._detect_images(chunk, pixel_values=pv))
+            return all_results
+
         all_results = []
-        for i in range(0, len(images), batch_size):
-            chunk = images[i : i + batch_size]
+        for chunk in chunks:
             all_results.extend(self._detect_images(chunk))
         return all_results

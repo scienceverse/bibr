@@ -522,10 +522,13 @@ class ChunkProcessor:
         if self.is_batch and total_chunks > 1:
             console.print(f"  [dim]Chunk done in {chunk_elapsed:.1f}s[/dim]")
         if self.is_batch:
-            # Hand the chunk's freed heap back before the next one renders
-            # (PIPELINE_HEAP_TRIM, see bibr.utils.heap).
+            # Collect cyclic garbage from the chunk *before* handing freed heap
+            # pages back to the OS (PIPELINE_HEAP_TRIM, see bibr.utils.heap).
+            import gc
+
             from bibr.utils.heap import trim_after_chunk
 
+            gc.collect()
             await trim_after_chunk(getattr(self.pipeline, "settings", None))
 
         return file_states

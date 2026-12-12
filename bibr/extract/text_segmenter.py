@@ -70,6 +70,7 @@ ATTENTION_MASK = "attention_mask"
 OUTPUT_NAME = "logits"
 _LABEL = "text reference segmenter"
 _WINDOW_BATCH_SIZE = 16
+_CPU_WINDOW_BATCH_SIZE = 4
 # What the load probe tokenises: a short reference list in the shapes papers print.
 _PROBE_TEXT = (
     "[1] Smith, J. A., & Müller, K. (2019). A title of the first work. Journal of "
@@ -262,15 +263,14 @@ class OnnxTextSegmenter:
     def __init__(
         self, path: str | Path, revision: str | None = None, *, probe: bool = True
     ) -> None:
-        from tokenizers import Tokenizer
-
         from bibr.utils.onnx_providers import create_session
+        from bibr.utils.onnx_tokenizer import load_shared_tokenizer
 
         self.onnx_path, manifest_path, tokenizer_path = segmenter_bundle_files(path, revision)
         manifest = read_segmenter_manifest(manifest_path)
         self.window, self.stride = manifest.window, manifest.stride
         try:
-            self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
+            self._tokenizer = load_shared_tokenizer(tokenizer_path)
         except Exception as exc:
             raise ConfigurationError(
                 f"{_LABEL} tokenizer {tokenizer_path} is unreadable ({type(exc).__name__}: {exc})"
@@ -279,7 +279,7 @@ class OnnxTextSegmenter:
         self._tokenizer.no_truncation()
         self._tokenizer.no_padding()
         self.files: tuple[Path, ...] = (self.onnx_path, manifest_path, tokenizer_path)
-        self._session, _device = create_session(self.onnx_path, device="cpu", model_name=_LABEL)
+        self._session, self.device = create_session(self.onnx_path, device=None, model_name=_LABEL)
         in_metas = self._session.get_inputs()
         inputs = [i.name for i in in_metas]
         outputs = [o.name for o in self._session.get_outputs()]
@@ -288,8 +288,8 @@ class OnnxTextSegmenter:
                 f"{self.onnx_path}: graph inputs {inputs} / outputs {outputs}; want "
                 f"{INPUT_IDS!r} and {ATTENTION_MASK!r} in and {OUTPUT_NAME!r} out"
             )
-        id_shape = next((i.shape for i in in_metas if i.name == INPUT_IDS), None) or ()
-        self._dynamic_batch = bool(id_shape) and id_shape[0] != 1
+        id_shape = tuple(next((i.shape for i in in_metas if i.name == INPUT_IDS), ()))
+        self._dynamic_batch = len(id_shape) > 0 and id_shape[0] != 1
         # CPU ORT InferenceSession.run and immutable Rust tokenizers are thread-safe.
         if probe:
             self._check_graph()
@@ -356,23 +356,41 @@ class OnnxTextSegmenter:
 
     def tag(self, text: str) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]], int]:
         """``(tags, kept softmax, offsets, windows)`` for ``text`` (already surrogate-free)."""
+        from contextlib import nullcontext
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
         ids, offsets = self.encode(text)
         spans = windows(len(ids), self.window, self.stride)
         full = [(idx, a, b) for idx, (a, b) in enumerate(spans) if b - a == self.window]
+        on_gpu = getattr(self, "device", "cpu") == "cuda"
+        step = _WINDOW_BATCH_SIZE if on_gpu else _CPU_WINDOW_BATCH_SIZE
         if self._dynamic_batch and len(full) > 1:
             logits: list[tuple[int, int, np.ndarray] | None] = [None] * len(spans)
-            for start in range(0, len(full), _WINDOW_BATCH_SIZE):
-                chunk = full[start : start + _WINDOW_BATCH_SIZE]
-                batch = np.stack([ids[a:b] for _, a, b in chunk], axis=0)
-                batch_out = self._run_batch(batch)
+            rem_indices = [idx for idx, (a, b) in enumerate(spans) if b - a != self.window]
+            chunks = [full[start : start + step] for start in range(0, len(full), step)]
+            for c_idx, chunk in enumerate(chunks):
+                is_last = (c_idx == len(chunks) - 1) and not rem_indices
+                shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
+                with shrink_ctx:
+                    batch = np.stack([ids[a:b] for _, a, b in chunk], axis=0)
+                    batch_out = self._run_batch(batch)
                 for row, (idx, a, b) in enumerate(chunk):
                     logits[idx] = (a, b, batch_out[row])
-            for idx, (a, b) in enumerate(spans):
-                if logits[idx] is None:
+            for r_i, idx in enumerate(rem_indices):
+                a, b = spans[idx]
+                is_last = r_i == len(rem_indices) - 1
+                shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
+                with shrink_ctx:
                     logits[idx] = (a, b, self._run(ids[a:b])[0])
             tags, probs = merge_windows(len(ids), [item for item in logits if item is not None])
         else:
-            logits_seq = [(a, b, self._run(ids[a:b])[0]) for a, b in spans]
+            logits_seq: list[tuple[int, int, np.ndarray]] = []
+            for s_i, (a, b) in enumerate(spans):
+                is_last = s_i == len(spans) - 1
+                shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
+                with shrink_ctx:
+                    logits_seq.append((a, b, self._run(ids[a:b])[0]))
             tags, probs = merge_windows(len(ids), logits_seq)
         return tags, probs, offsets, len(spans)
 

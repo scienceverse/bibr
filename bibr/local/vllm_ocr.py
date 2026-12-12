@@ -30,6 +30,7 @@ from bibr.local.http_runtime import (
     request_bytes,
     unregister_server_key,
     vllm_server_env,
+    vllm_sleep_mode_enabled,
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import paddle_vllm_gpu_memory_utilization, register
@@ -64,6 +65,8 @@ class VllmOcrServer:
         self._process: subprocess.Popen | None = None
         self._stderr_fh = None
         self._stderr_log: Path | None = None
+        self._sleep_mode = False
+        self._sleeping = False
         self._reused = guard_managed_server_port(
             "ocr",
             base_url=self.base_url,
@@ -116,7 +119,11 @@ class VllmOcrServer:
                 "0",
             ]
         )
-        cmd.extend(shlex.split(self._settings.ocr.paddle_vllm_extra_args or ""))
+        extra_args = shlex.split(self._settings.ocr.paddle_vllm_extra_args or "")
+        self._sleep_mode = vllm_sleep_mode_enabled()
+        if self._sleep_mode and "--enable-sleep-mode" not in extra_args:
+            cmd.append("--enable-sleep-mode")
+        cmd.extend(extra_args)
 
         from bibr.utils.secure_temp import open_subprocess_log
 
@@ -130,7 +137,9 @@ class VllmOcrServer:
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=True,
-                env=vllm_server_env(self.api_key),
+                env=vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
+                if self._sleep_mode
+                else vllm_server_env(self.api_key),
             )
             self._wait_until_ready()
         except BaseException:
@@ -184,6 +193,68 @@ class VllmOcrServer:
     @property
     def loaded(self) -> bool:
         return self._reused or (self._process is not None and self._process.poll() is None)
+
+    @property
+    def sleeping(self) -> bool:
+        return self._sleeping and self._process is not None and self._process.poll() is None
+
+    def sleep(self, level: int = 1) -> bool:
+        """Offload PaddleOCR-VL weights/KV cache to CPU RAM via ``POST /sleep``."""
+        if not self._sleep_mode or self._reused or self._process is None:
+            return False
+        if self._process.poll() is not None:
+            self._sleeping = False
+            return False
+        if self._sleeping:
+            return True
+        try:
+            status, reason, _body = request_bytes(
+                f"{self.base_url}/sleep?level={level}",
+                method="POST",
+                headers=bearer_headers(self.api_key),
+                timeout=60.0,
+            )
+        except LocalHttpError as exc:
+            logger.warning("PaddleOCR-VL vLLM /sleep failed (%s); falling back to shutdown", exc)
+            return False
+        if status != 200:
+            logger.warning(
+                "PaddleOCR-VL vLLM /sleep returned HTTP %d %s; falling back to shutdown",
+                status,
+                reason,
+            )
+            return False
+        self._sleeping = True
+        logger.info("PaddleOCR-VL vLLM server sleeping (level=%d, port=%d)", level, self._port)
+        return True
+
+    def wake_up(self) -> bool:
+        """Restore a sleeping PaddleOCR-VL vLLM server onto GPU via ``POST /wake_up``."""
+        if not self._sleeping or self._process is None or self._process.poll() is not None:
+            self._sleeping = False
+            return False
+        try:
+            status, reason, _body = request_bytes(
+                f"{self.base_url}/wake_up",
+                method="POST",
+                headers=bearer_headers(self.api_key),
+                timeout=60.0,
+            )
+        except LocalHttpError as exc:
+            logger.warning("PaddleOCR-VL vLLM /wake_up failed (%s); falling back to restart", exc)
+            self._sleeping = False
+            return False
+        if status != 200:
+            logger.warning(
+                "PaddleOCR-VL vLLM /wake_up returned HTTP %d %s; falling back to restart",
+                status,
+                reason,
+            )
+            self._sleeping = False
+            return False
+        self._sleeping = False
+        logger.info("PaddleOCR-VL vLLM server woke up (port=%d)", self._port)
+        return True
 
     def _wait_until_ready(self) -> None:
         """Poll the vLLM model listing until it advertises our served alias."""
@@ -253,6 +324,7 @@ class VllmOcrServer:
 
     def shutdown(self) -> None:
         """Terminate the owned process group and close its log handle."""
+        self._sleeping = False
         if self._process is None:
             self._close_stderr_fh()
             return
@@ -309,6 +381,16 @@ class PaddleVllmOcrClient:
     @property
     def loaded(self) -> bool:
         return self._server.loaded
+
+    @property
+    def sleeping(self) -> bool:
+        return self._server.sleeping
+
+    def sleep(self, level: int = 1) -> bool:
+        return self._server.sleep(level=level)
+
+    def wake_up(self) -> bool:
+        return self._server.wake_up()
 
     async def recognize(self, image, prompt: str) -> str:
         return await self._http_client.recognize(image, prompt)

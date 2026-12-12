@@ -79,12 +79,31 @@ def env_with_api_key(variable: str, api_key: str) -> dict[str, str]:
     return {**os.environ, variable: api_key}
 
 
-def vllm_server_env(api_key: str) -> dict[str, str]:
+def vllm_sleep_mode_enabled() -> bool:
+    """Whether opt-in vLLM Sleep Mode (``BIBR_VLLM_SLEEP_MODE=1``) is enabled.
+
+    When enabled on single-user hosts where managed PaddleOCR-VL and vLLM LLM
+    servers swap on one GPU, bibr launches vLLM with ``--enable-sleep-mode``
+    and ``VLLM_SERVER_DEV_MODE=1`` so chunk swaps offload weights to CPU RAM
+    via ``POST /sleep?level=1`` and restore via ``POST /wake_up`` (~0.7s vs
+    ~43s cold restart on L4, freeing ~95% of VRAM).
+
+    Opt-in because ``VLLM_SERVER_DEV_MODE=1`` exposes vLLM's unauthenticated
+    localhost development endpoints (outside ``/v1``), which is inappropriate
+    on shared multi-user machines.
+    """
+    raw = os.environ.get("BIBR_VLLM_SLEEP_MODE", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[str, str]:
     """Environment for a managed vLLM server: its key, venv bin on PATH, and usage stats off.
 
     vLLM reports anonymous usage statistics to its maintainers unless
     ``VLLM_NO_USAGE_STATS`` is set. bibr turns that off for the servers it
-    starts; a value already in the environment wins.
+    starts; a value already in the environment wins. When *enable_sleep_mode*
+    is True, also sets ``VLLM_SERVER_DEV_MODE=1`` so ``/sleep`` and
+    ``/wake_up`` are registered.
 
     Prepending ``sys.executable``'s bin directory to ``PATH`` ensures helpers
     installed beside vLLM (such as ``ninja`` for FlashInfer JIT compilation)
@@ -98,6 +117,8 @@ def vllm_server_env(api_key: str) -> dict[str, str]:
     parts = current_path.split(os.pathsep) if current_path else []
     if bin_dir and bin_dir not in parts:
         env["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
+    if enable_sleep_mode:
+        env["VLLM_SERVER_DEV_MODE"] = "1"
     return env
 
 

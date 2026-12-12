@@ -729,20 +729,84 @@ async def _resolve_with_llm(
         }
         for r in references
     ]
-    results = await asyncio.gather(
-        *(
-            _resolve_batch_with_llm(
-                ambiguous[index : index + _TIER3_BATCH_SIZE],
+    shared_boundary: str | None = None
+    if len(ambiguous) > _TIER3_BATCH_SIZE:
+        import inspect
+
+        try:
+            sig = inspect.signature(llm_client.resolve_citations)
+            accepts_boundary = "boundary" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_boundary = False
+        if accepts_boundary:
+            from bibr.clients.prompts import fence_boundary
+
+            ref_block = "\n".join(
+                f'  bib_id={r["bib_id"]}: {r["author"]} ({r["year"]}) "{r["title"]}"'
+                for r in reference_summary
+            )
+            all_cites = "\n".join(f"  text_id={tid}: {ctext}" for tid, ctext in ambiguous)
+            shared_boundary = fence_boundary("citation_resolution", ref_block, all_cites)
+
+    batches = [
+        ambiguous[index : index + _TIER3_BATCH_SIZE]
+        for index in range(0, len(ambiguous), _TIER3_BATCH_SIZE)
+    ]
+    results: list[list[PaperXref] | BaseException] = []
+    if len(batches) > 1 and shared_boundary is not None:
+        # Prime the provider prompt cache on the shared reference block with
+        # batch 0 before fanning out batches 1..N concurrently; launching all
+        # batches simultaneously races cache creation on Anthropic and causes
+        # every batch to pay the cache-write surcharge.
+        try:
+            first_res = await _resolve_batch_with_llm(
+                batches[0],
                 reference_summary,
                 references,
                 llm_client,
                 file_hash,
                 failures,
+                boundary=shared_boundary,
             )
-            for index in range(0, len(ambiguous), _TIER3_BATCH_SIZE)
-        ),
-        return_exceptions=True,
-    )
+            results.append(first_res)
+        except BaseException as exc:  # noqa: BLE001
+            results.append(exc)
+        tail_results = await asyncio.gather(
+            *(
+                _resolve_batch_with_llm(
+                    batch,
+                    reference_summary,
+                    references,
+                    llm_client,
+                    file_hash,
+                    failures,
+                    boundary=shared_boundary,
+                )
+                for batch in batches[1:]
+            ),
+            return_exceptions=True,
+        )
+        results.extend(tail_results)
+    else:
+        results = list(
+            await asyncio.gather(
+                *(
+                    _resolve_batch_with_llm(
+                        batch,
+                        reference_summary,
+                        references,
+                        llm_client,
+                        file_hash,
+                        failures,
+                        boundary=shared_boundary,
+                    )
+                    for batch in batches
+                ),
+                return_exceptions=True,
+            )
+        )
     xrefs: list[PaperXref] = []
     for result in results:
         if isinstance(result, BaseException):
@@ -773,14 +837,23 @@ def _resolve_with_rules(ambiguous, references) -> list[PaperXref]:
 
 
 async def _resolve_batch_with_llm(
-    ambiguous, reference_summary, references, llm_client, file_hash, failures=None
+    ambiguous,
+    reference_summary,
+    references,
+    llm_client,
+    file_hash,
+    failures=None,
+    *,
+    boundary: str | None = None,
 ) -> list[PaperXref]:
     """Resolve one Tier-3 batch; returns gracefully with [] on any failure."""
     try:
+        kwargs = {"boundary": boundary} if boundary is not None else {}
         result = await llm_client.resolve_citations(
             ambiguous_citations=ambiguous,
             reference_summary=reference_summary,
             file_hash=file_hash,
+            **kwargs,
         )
         # Gate on real bib_ids, mirroring Tier 1's valid_bib_ids check — a
         # hallucinated bib_id would otherwise flow unvalidated into the

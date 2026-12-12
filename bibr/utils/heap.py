@@ -64,16 +64,31 @@ _executor: ThreadPoolExecutor | None = None
 
 
 def _resolve() -> Callable[[int], int] | None:
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        # The process's own symbols: glibc exports malloc_trim, musl does not.
-        fn = ctypes.CDLL(None).malloc_trim
-    except (OSError, AttributeError):
-        return None
-    fn.argtypes = [ctypes.c_size_t]
-    fn.restype = ctypes.c_int
-    return fn
+    if sys.platform.startswith("linux"):
+        try:
+            # The process's own symbols: glibc exports malloc_trim, musl does not.
+            fn = ctypes.CDLL(None).malloc_trim
+        except (OSError, AttributeError):
+            return None
+        fn.argtypes = [ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        return fn
+    if sys.platform == "darwin":
+        try:
+            # macOS libsystem_malloc: malloc_zone_pressure_relief(NULL, 0) purges
+            # freed pages from all malloc zones back to the kernel VM subsystem.
+            fn = ctypes.CDLL(None).malloc_zone_pressure_relief
+        except (OSError, AttributeError):
+            return None
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_size_t
+
+        def _darwin_trim(_pad: int) -> int:
+            fn(None, 0)
+            return 1
+
+        return _darwin_trim
+    return None
 
 
 def _resolved_trim() -> object:

@@ -232,6 +232,7 @@ class StatementTagger:
         session_options: Any = None,
         providers: Sequence[str | tuple[str, dict[str, Any]]] | None = None,
         session: Any = None,
+        tokenizer: Any = None,
         run_batch: Callable[
             [Sequence[tuple[str, str]], Callable[[Sequence[tuple[str, str]]], np.ndarray]],
             np.ndarray,
@@ -246,6 +247,7 @@ class StatementTagger:
         ]
         | None = None,
         batch_size: int = DEFAULT_BATCH,
+        map_chunks: Callable[[Callable[[Any], Any], list[Any]], list[Any]] | None = None,
         probe: bool = True,
     ) -> None:
         self.directory = bundle_dir(path)
@@ -260,6 +262,7 @@ class StatementTagger:
         self.context_chars = int(rule["context_chars"])
         self.version = str(manifest.get("model_version") or "")
         self.batch_size = max(1, int(batch_size))
+        self._map_chunks = map_chunks
         model_path = _member(self.directory, manifest.get("model_file", "model.onnx"))
         tokenizer_path = _member(self.directory, manifest.get("tokenizer_file", "tokenizer.json"))
         missing = [p.name for p in (model_path, tokenizer_path) if not p.is_file()]
@@ -270,12 +273,13 @@ class StatementTagger:
         self._run_batch = run_batch
         self._run_batches = run_batches
 
-        from tokenizers import Tokenizer
+        if tokenizer is None:
+            from tokenizers import Tokenizer
 
-        try:
-            tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        except Exception as exc:
-            raise StatementTaggerError(f"{tokenizer_path} is not a tokenizer: {exc}") from exc
+            try:
+                tokenizer = Tokenizer.from_file(str(tokenizer_path))
+            except Exception as exc:
+                raise StatementTaggerError(f"{tokenizer_path} is not a tokenizer: {exc}") from exc
         pad_id = int(manifest.get("pad_token_id", 0))
         tokenizer.enable_truncation(max_length=self.max_length, strategy="longest_first")
         tokenizer.enable_padding(pad_id=pad_id, pad_token=str(manifest.get("pad_token", "[PAD]")))
@@ -393,22 +397,47 @@ class StatementTagger:
             for begin in range(0, len(order), step)
         ]
         run_batches = getattr(self, "_run_batches", None)
-        if run_batches is not None and self._run_batch is None and not on_gpu and len(chunks) > 1:
-            has_shrink = callable(defer)
-            parallel_chunks = chunks[:-1] if has_shrink else chunks
-            if len(parallel_chunks) > 1:
+        map_chunks = getattr(self, "_map_chunks", None)
+        if not on_gpu and self._run_batch is None and len(chunks) > 1:
+            if run_batches is not None:
+                has_shrink = callable(defer)
+                parallel_chunks = (
+                    list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
+                )
+                if len(parallel_chunks) > 1:
 
-                def _forward_chunk(batch_pairs: Sequence[tuple[str, str]]) -> np.ndarray:
+                    def _forward_chunk(batch_pairs: Sequence[tuple[str, str]]) -> np.ndarray:
+                        if callable(defer):
+                            with defer():
+                                return self._forward(batch_pairs)
+                        return self._forward(batch_pairs)
+
+                    batch_outputs = run_batches([bp for _, bp in parallel_chunks], _forward_chunk)
+                    for (idx, _), probs in zip(parallel_chunks, batch_outputs, strict=True):
+                        out[idx] = np.asarray(probs, dtype=np.float32)
+                    if has_shrink:
+                        last_idx, last_pairs = chunks[0]
+                        out[last_idx] = np.asarray(self._forward(last_pairs), dtype=np.float32)
+                    return out
+            elif map_chunks is not None:
+                has_shrink = callable(defer)
+                parallel_chunks = (
+                    list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
+                )
+
+                def _run_deferred(
+                    item: tuple[np.ndarray, list[tuple[str, str]]],
+                ) -> tuple[np.ndarray, np.ndarray]:
+                    idx_arr, batch_pairs = item
                     if callable(defer):
                         with defer():
-                            return self._forward(batch_pairs)
-                    return self._forward(batch_pairs)
+                            return idx_arr, self._forward(batch_pairs)
+                    return idx_arr, self._forward(batch_pairs)
 
-                batch_outputs = run_batches([bp for _, bp in parallel_chunks], _forward_chunk)
-                for (idx, _), probs in zip(parallel_chunks, batch_outputs, strict=True):
-                    out[idx] = np.asarray(probs, dtype=np.float32)
+                for idx_arr, probs in map_chunks(_run_deferred, parallel_chunks):
+                    out[idx_arr] = np.asarray(probs, dtype=np.float32)
                 if has_shrink:
-                    last_idx, last_pairs = chunks[-1]
+                    last_idx, last_pairs = chunks[0]
                     out[last_idx] = np.asarray(self._forward(last_pairs), dtype=np.float32)
                 return out
 

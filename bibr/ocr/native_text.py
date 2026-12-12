@@ -2959,7 +2959,13 @@ def _prints_in_ink(pdfium_c, obj, mode: int) -> bool:
 
 
 def _marks_beside_small_print(
-    pdfium_c, page, objects: list, tiny: list, unreadable: set[int]
+    pdfium_c,
+    page,
+    objects: list,
+    tiny: list,
+    unreadable: set[int],
+    *,
+    box_by_entry: dict[int, _Box | None] | None = None,
 ) -> set[int]:
     """``id()`` of the *tiny* entries that are a sub- or superscript of readable small print.
 
@@ -2977,11 +2983,15 @@ def _marks_beside_small_print(
             continue
         if pdfium_c.FPDFTextObj_GetTextRenderMode(obj) in _INVISIBLE_TEXT_RENDER_MODES:
             continue
-        bounds = _object_bounds(pdfium_c, obj)
+        if box_by_entry is not None and id(entry) in box_by_entry:
+            box = box_by_entry[id(entry)]
+        else:
+            bounds = _object_bounds(pdfium_c, obj)
+            box = None if bounds is None else (_transform_box(matrix, bounds) if matrix else bounds)
         sizes = _glyph_sizes(pdfium_c, obj, matrix)
-        if bounds is None or sizes is None:
+        if box is None or sizes is None:
             continue
-        readable.append((_transform_box(matrix, bounds) if matrix else bounds, sizes[1]))
+        readable.append((box, sizes[1]))
     if len(tiny) * len(readable) > _HIDDEN_TEXT_MAX_MARK_PAIRS:
         return set()
     beside: list[tuple] = []
@@ -3070,10 +3080,12 @@ def _find_hidden_text(
     transparent: list[tuple[tuple, tuple[int, int, int, int], _Box]] = []
     tiny: list[tuple[tuple, _Box | None, bool]] = []
     boxes: list[tuple[tuple, _Box]] = []
+    box_by_entry: dict[int, _Box | None] = {}
     for entry in objects:
         _parent, obj, matrix = entry
         bounds = _object_bounds(pdfium_c, obj)
         box = None if bounds is None else _transform_box(matrix, bounds) if matrix else bounds
+        box_by_entry[id(entry)] = box
         if box is not None:
             boxes.append((entry, box))
         mode = pdfium_c.FPDFTextObj_GetTextRenderMode(obj)
@@ -3120,13 +3132,22 @@ def _find_hidden_text(
         unreadable.update(id(entry) for entry, _reason, _box in hidden)
         inked = [(entry, box) for entry, box, in_ink in tiny if in_ink]
         marks = (
-            _marks_beside_small_print(pdfium_c, page, objects, inked, unreadable)
+            _marks_beside_small_print(
+                pdfium_c, page, objects, inked, unreadable, box_by_entry=box_by_entry
+            )
             if inked
             else set()
         )
         hidden.extend((entry, "tiny", box) for entry, box, _inked in tiny if id(entry) not in marks)
     taken = {id(entry) for entry, _reason, _box in hidden}
-    hidden.extend(_overprints(pdfium_c, page, [e for e in objects if id(e) not in taken]))
+    hidden.extend(
+        _overprints(
+            pdfium_c,
+            page,
+            [e for e in objects if id(e) not in taken],
+            box_by_entry=box_by_entry,
+        )
+    )
     taken = {id(entry) for entry, _reason, _box in hidden}
     invisible = [item for item in invisible if id(item[0]) not in taken]
     taken.update(id(item[0]) for item in invisible)
@@ -3166,7 +3187,13 @@ def _overlap_share(box: _Box, other: _Box) -> float:
     return width * height / smaller if smaller > 0 else 0.0
 
 
-def _overprints(pdfium_c, page, objects: list) -> list[tuple[tuple, str, _Box]]:
+def _overprints(
+    pdfium_c,
+    page,
+    objects: list,
+    *,
+    box_by_entry: dict[int, _Box | None] | None = None,
+) -> list[tuple[tuple, str, _Box]]:
     """Later copies of an earlier text object drawn over it (see the overprint rule).
 
     Copies have the same box size, so only objects whose rounded box size
@@ -3175,10 +3202,15 @@ def _overprints(pdfium_c, page, objects: list) -> list[tuple[tuple, str, _Box]]:
     groups: dict[tuple[float, float], list[tuple[int, tuple, _Box]]] = {}
     for order, entry in enumerate(objects):
         _parent, obj, matrix = entry
-        bounds = _object_bounds(pdfium_c, obj)
-        if bounds is None:
-            continue
-        box = _transform_box(matrix, bounds) if matrix else bounds
+        if box_by_entry is not None and id(entry) in box_by_entry:
+            box = box_by_entry[id(entry)]
+            if box is None:
+                continue
+        else:
+            bounds = _object_bounds(pdfium_c, obj)
+            if bounds is None:
+                continue
+            box = _transform_box(matrix, bounds) if matrix else bounds
         if box[2] - box[0] <= 0 or box[3] - box[1] <= 0:
             continue
         key = (round(box[2] - box[0], 1), round(box[3] - box[1], 1))
