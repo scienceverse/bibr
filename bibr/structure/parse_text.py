@@ -120,7 +120,10 @@ class TextHandlersMixin:
         # Detect table/figure captions that OCR labeled as plain content.
         # Route them through the caption handlers so they get attached to
         # their adjacent table/figure rather than appearing as body text.
-        if self._TABLE_CAPTION_RE.match(text):
+        if self._TABLE_CAPTION_RE.match(text) or (
+            self._UNPUNCTUATED_TABLE_CAPTION_RE.match(text)
+            and self._page_has_float_kind(page_number - 1, {"table"})
+        ):
             self._handle_table_caption(text, bbox, page_number, from_ocr=from_ocr)
             return
         if self._FIGURE_CAPTION_RE.match(text):

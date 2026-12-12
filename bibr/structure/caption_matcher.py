@@ -22,7 +22,7 @@ _VALID_ROMAN_RE = re.compile(rf"^{_ROMAN_BODY}$", re.IGNORECASE)
 
 _NUMBERED_CAPTION_RE = re.compile(
     rf"^(?:fig(?:ure)?\.?|table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})\s+"
-    rf"(?P<number>s\d+|\d+|{_ROMAN_BODY})(?![A-Za-z0-9])",
+    rf"(?P<number>[A-Za-z]\d+|\d+|{_ROMAN_BODY})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -128,6 +128,28 @@ def _intervening_count(
     return count
 
 
+def _has_horizontal_intervening_target(
+    caption: CaptionCandidate, target: CaptionTarget, targets: tuple[CaptionTarget, ...]
+) -> bool:
+    if caption.bbox is None or target.bbox is None or caption.page_number != target.page_number:
+        return False
+    caption_x = (caption.bbox[0] + caption.bbox[2]) / 2
+    target_x = (target.bbox[0] + target.bbox[2]) / 2
+    low, high = sorted((caption_x, target_x))
+    for other in targets:
+        if (
+            other.object_id == target.object_id
+            or other.object_type != target.object_type
+            or other.page_number != target.page_number
+            or other.bbox is None
+        ):
+            continue
+        other_x = (other.bbox[0] + other.bbox[2]) / 2
+        if low < other_x < high and _vertical_overlap(caption.bbox, other.bbox) >= 0.5:
+            return True
+    return False
+
+
 def _score_edge(
     caption: CaptionCandidate,
     target: CaptionTarget,
@@ -152,6 +174,7 @@ def _score_edge(
     page_delta = target.page_number - caption.page_number
     if abs(page_delta) > 1:
         return None
+    number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
     overlap = _horizontal_overlap(caption.bbox, target.bbox)
     caption_width = caption.bbox[2] - caption.bbox[0]
     caption_height = caption.bbox[3] - caption.bbox[1]
@@ -165,7 +188,32 @@ def _score_edge(
         and rotated_overlap >= 0.5
         and horizontal_gap <= 80
     )
-    if overlap < 0.2 and not rotated_side_caption:
+    edge_aligned = (
+        abs(caption.bbox[1] - target.bbox[1]) <= 35 or abs(caption.bbox[3] - target.bbox[3]) <= 35
+    )
+    in_right_margin = (
+        caption.bbox[0] >= 680 and target.bbox[2] <= caption.bbox[0] + 10 and horizontal_gap <= 320
+    )
+    in_left_margin = (
+        caption.bbox[2] <= 350
+        and target.bbox[0] >= caption.bbox[2] - 10
+        and target.bbox[0] <= 420
+        and horizontal_gap <= 120
+    )
+    margin_side_caption = bool(
+        not rotated_side_caption
+        and page_delta == 0
+        and overlap < 0.2
+        and number_match is not None
+        and caption_width <= 260
+        and caption_height >= 15
+        and rotated_overlap >= 0.5
+        and (in_right_margin or in_left_margin)
+        and (horizontal_gap <= 80 or edge_aligned or rotated_overlap >= 0.8)
+        and not _has_horizontal_intervening_target(caption, target, targets)
+    )
+    side_caption = rotated_side_caption or margin_side_caption
+    if overlap < 0.2 and not side_caption:
         return None
     if page_delta:
         for other in targets:
@@ -195,28 +243,49 @@ def _score_edge(
             )
             if blocks_caption_page or blocks_target_page:
                 return None
-    if rotated_side_caption:
-        gap, direction = horizontal_gap, "rotated_side_caption"
+    if side_caption:
+        gap = horizontal_gap
+        direction = "rotated_side_caption" if rotated_side_caption else "margin_side_caption"
         overlap = rotated_overlap
     else:
         gap, direction = _vertical_gap(caption.bbox, target.bbox, page_delta)
     if gap > 500:
         return None
     intervening = _intervening_count(caption, target, targets)
+    # Symmetric near-contact bonus rewards captions directly abutting a float
+    # (stacked multi-table pages and continuation tables shifting provisional
+    # ids) without breaking equidistant ambiguity abstention.
+    near_contact = 0.6 * max(0.0, 1.0 - gap / 60.0) if page_delta == 0 and not side_caption else 0.0
+    side_edge_align = (
+        0.2
+        * max(
+            0.0,
+            1.0
+            - min(
+                abs(caption.bbox[1] - target.bbox[1]),
+                abs(caption.bbox[3] - target.bbox[3]),
+            )
+            / 40.0,
+        )
+        if margin_side_caption
+        else 0.0
+    )
     score = (
         (3.0 if page_delta == 0 else 0.8)
         + 3.0 * overlap
         + max(0.0, 2.0 - gap / 250.0)
+        + near_contact
+        + side_edge_align
         + 0.3
         - 0.75 * intervening
     )
     reasons = (
         "same_page" if page_delta == 0 else "adjacent_page",
-        "vertical_overlap" if rotated_side_caption else "horizontal_overlap",
+        "vertical_overlap" if side_caption else "horizontal_overlap",
         direction,
         f"intervening_object:{intervening}",
     )
-    if number_match := _NUMBERED_CAPTION_RE.match(caption.text.strip()):
+    if number_match:
         # A numbered caption is stronger ownership evidence than a nearby
         # unnumbered internal heading. Physical object IDs can include
         # unrelated decorative media, so number mismatch remains a modest

@@ -24,7 +24,12 @@ from bibr.paper_contents import (
     PaperTablePart,
     Provenance,
 )
-from bibr.structure.caption_matcher import CaptionTarget, assign_captions
+from bibr.structure.caption_matcher import (
+    CaptionTarget,
+    _horizontal_overlap,
+    _vertical_overlap,
+    assign_captions,
+)
 from bibr.structure.float_images import composite_panel_image
 from bibr.structure.float_labels import (
     LABEL,
@@ -46,8 +51,13 @@ logger = logging.getLogger(__name__)
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
 # Leading numeric/statistic cell text used to stop multi-row spanner header
 # promotion before data rows (e.g. "57 (20/37)", "<.001", "-0.71", "1679 (54.65)").
+# Excludes hyphenated header words ("3-month follow-up", "2-way") and
+# confidence-interval column labels ("95% CI", "90% CrI").
 _TABLE_DATA_CELL_RE = re.compile(
-    r"^\s*[-+\u2212\u2013<>≤≥~≈]?\s*(?:\d[\d,]*\.?\d*|\.\d+)(?:\s*(?:%|±|\(|\[|/|–|-|to\b|\*|†|‡|$))"
+    r"^\s*[-+\u2212\u2013<>≤≥~≈]?\s*(?:\d[\d,]*\.?\d*|\.\d+)"
+    r"(?:\s*(?:%(?!\s*(?:CI|CrI|confidence|credible)\b)|±|\(|\[|/|"
+    r"(?:\u2013|-)(?=\s*[\d.\-+]|$)|to\b|\*|†|‡|$))",
+    re.IGNORECASE,
 )
 _SPAN_INT_RE = re.compile(r"\s*\+?(\d+)")
 _MAX_SPANNER_HEADER_DEPTH = 4
@@ -106,14 +116,24 @@ def _infer_spanner_header_depth(html: str, *, parser: HtmlParserName = "lxml") -
         non_empty = [txt for c in cells if (txt := c.get_text(" ", strip=True))]
         if not non_empty:
             break
+        # A single-cell row spanning multiple columns (e.g. a full-width
+        # section divider like "Primary Outcome" or "Theory of mind Measure")
+        # begins the table body, not another header tier.
+        if len(cells) == 1 and _parse_span_attr(cells[0].get("colspan")) > 1:
+            break
         data_like = sum(1 for txt in non_empty if _TABLE_DATA_CELL_RE.match(txt))
         if data_like / len(non_empty) >= 0.25:
             break
         depth = row_idx + 1
+        row_has_colspan = False
         for cell in cells:
+            if _parse_span_attr(cell.get("colspan")) > 1:
+                row_has_colspan = True
             rs = _parse_span_attr(cell.get("rowspan"))
             if 1 < rs <= _MAX_SPANNER_HEADER_DEPTH:
                 cand_depth = max(cand_depth, row_idx + rs)
+        if row_has_colspan and len(cells) >= 2:
+            cand_depth = max(cand_depth, row_idx + 2)
         row_idx += 1
     return depth
 
@@ -2145,11 +2165,26 @@ class MediaHandlersMixin:
             and bool(self._BARE_TABLE_LABEL_RE.fullmatch(candidate.text))
             and abs(candidate.source_index - target.source_index) <= 2
         )
-        if not bare_table_label_nearby and any(
-            min(candidate.source_index, target.source_index)
-            < barrier
-            < max(candidate.source_index, target.source_index)
-            for barrier in self._caption_barriers
+        # Side-margin/rotated captions sit horizontally beside their float at
+        # the same vertical band; column-wise reading order can read main-column
+        # headings between the float and the sidebar without crossing sections.
+        same_page_side_by_side = (
+            candidate.page_number is not None
+            and candidate.page_number == target.page_number
+            and candidate.bbox is not None
+            and target.bbox is not None
+            and _horizontal_overlap(candidate.bbox, target.bbox) < 0.2
+            and _vertical_overlap(candidate.bbox, target.bbox) >= 0.5
+        )
+        if (
+            not bare_table_label_nearby
+            and not same_page_side_by_side
+            and any(
+                min(candidate.source_index, target.source_index)
+                < barrier
+                < max(candidate.source_index, target.source_index)
+                for barrier in self._caption_barriers
+            )
         ):
             return "heading_boundary"
         return None
