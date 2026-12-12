@@ -16,9 +16,11 @@ from evaluation.aspect_metrics import (
     score_xrefs,
 )
 from evaluation.table_metrics import (
+    check_html_contents_consistency,
     evaluate_table_exports,
     grits_score,
     has_latex_residue,
+    has_multiindex_tuple_header,
     is_numeric_cell,
     parse_table,
     score_paper_tables,
@@ -298,3 +300,146 @@ class TestAspectMetrics:
         assert out["simple_summary"]["matched_tables"] == 1
         assert out["metrics"]["teds"]["mean"] == pytest.approx(1.0)
         assert out["metrics"]["grits_con"]["mean"] == pytest.approx(1.0)
+
+    def test_html_contents_consistency_catches_header_leak_and_multiindex_tuples(self, tmp_path):
+        two_hdr_html = (
+            "<table><thead>"
+            "<tr><th rowspan='2'>Group</th><th colspan='2'>Treatment A</th></tr>"
+            "<tr><th>Mean</th><th>SD</th></tr>"
+            "</thead><tbody>"
+            "<tr><td>Control</td><td>12.4</td><td>1.2</td></tr>"
+            "<tr><td>Treated</td><td>18.1</td><td>2.3</td></tr>"
+            "</tbody></table>"
+        )
+        # Good Schema 12.7 export: flattened header row + 2 body rows + header_rows=2
+        good_table = {
+            "html": two_hdr_html,
+            "header_rows": 2,
+            "contents": [
+                ["Group", "Treatment A | Mean", "Treatment A | SD"],
+                ["Control", "12.4", "1.2"],
+                ["Treated", "18.1", "2.3"],
+            ],
+        }
+        chk_good = check_html_contents_consistency(good_table)
+        assert chk_good is not None
+        assert chk_good["consistent"] == 1.0
+        assert chk_good["cols_match"] == 1.0
+        assert chk_good["body_rows_match"] == 1.0
+        assert chk_good["header_rows_match"] == 1.0
+        assert chk_good["has_multiindex_tuple_header"] == 0.0
+
+        # Bug 1: preparsed_rows shortcut leaks 2nd header row into body rows
+        leaked_hdr_table = {
+            "html": two_hdr_html,
+            "contents": [
+                ["Group", "Treatment A", "Treatment A"],
+                ["Group", "Mean", "SD"],
+                ["Control", "12.4", "1.2"],
+                ["Treated", "18.1", "2.3"],
+            ],
+        }
+        chk_leak = check_html_contents_consistency(leaked_hdr_table)
+        assert chk_leak is not None
+        assert chk_leak["consistent"] == 0.0
+        assert chk_leak["body_rows_match"] == 0.0
+        assert chk_leak["html_body_rows"] == 2
+        assert chk_leak["contents_body_rows"] == 3
+
+        # Bug 2: pandas MultiIndex str(c) emits literal Python tuple strings
+        tuple_hdr_table = {
+            "html": two_hdr_html,
+            "contents": [
+                ["('Group', 'Group')", "('Treatment A', 'Mean')", "('Treatment A', 'SD')"],
+                ["Control", "12.4", "1.2"],
+                ["Treated", "18.1", "2.3"],
+            ],
+        }
+        chk_tuple = check_html_contents_consistency(tuple_hdr_table)
+        assert chk_tuple is not None
+        assert chk_tuple["consistent"] == 0.0
+        assert chk_tuple["has_multiindex_tuple_header"] == 1.0
+
+        # Normal parenthesized headers must NOT false-positive as MultiIndex tuples
+        assert not has_multiindex_tuple_header(["Mean (SD)", "(n, %)", "p-value"])
+        assert has_multiindex_tuple_header(["Group", "('Treatment A', 'Mean')"])
+
+        # Continued multi-<table> HTML with repeated header on piece 2 stays consistent
+        continued_table = {
+            "html": (
+                "<table><thead><tr><th>Var</th><th>Val</th></tr></thead>"
+                "<tbody><tr><td>A</td><td>1</td></tr></tbody></table>\n"
+                "<table><thead><tr><th>Var</th><th>Val</th></tr></thead>"
+                "<tbody><tr><td>B</td><td>2</td></tr></tbody></table>"
+            ),
+            "contents": [["Var", "Val"], ["A", "1"], ["B", "2"]],
+        }
+        chk_cont = check_html_contents_consistency(continued_table)
+        assert chk_cont is not None
+        assert chk_cont["consistent"] == 1.0
+
+        # Directory-level summary exposes html_contents_consistency_rate & tuple rate
+        gold_dir = tmp_path / "gold"
+        pred_dir = tmp_path / "pred"
+        gold_dir.mkdir()
+        pred_dir.mkdir()
+        (gold_dir / "p1.json").write_text(
+            json.dumps({"table": [{"html": two_hdr_html}, {"html": two_hdr_html}]}),
+            encoding="utf-8",
+        )
+        (pred_dir / "p1.json").write_text(
+            json.dumps({"table": [good_table, tuple_hdr_table]}),
+            encoding="utf-8",
+        )
+        rep = evaluate_table_exports(pred_dir, gold_dir)
+        assert rep["simple_summary"]["html_contents_checked"] == 2
+        assert rep["simple_summary"]["html_contents_consistency_rate"] == pytest.approx(0.5)
+        assert rep["simple_summary"]["multiindex_tuple_header_rate"] == pytest.approx(0.5)
+
+    def test_equation_canonicalization_tags_and_matched_counts(self):
+        assert canonicalize_formula(r"$$\displaystyle E = m \, c^2 \tag{1}$$") == "E=mc^2"
+        assert canonicalize_formula(r"x = \sum\limits_{i=1}^n a_i \tag*{2a}") == r"x=\sum_{i=1}^na_i"
+        res = score_equations(
+            [{"latex": r"$$a + b = c \tag{1}$$"}],
+            [{"latex": r"a + b = c"}, {"latex": r"x^2 + y^2 = z^2"}],
+        )
+        assert res["n_pred_formulas"] == 1
+        assert res["n_gold_formulas"] == 2
+        assert res["n_matched_formulas"] == 1
+        assert res["formula_ned_matched"] == 1.0
+        assert res["formula_ned"] == 0.5
+        assert res["formula_norm_match"] == 0.5
+
+    def test_score_equations_supports_schema12_lhs_comp_rhs(self):
+        schema12_preds = [
+            {
+                "eq_id": 1,
+                "text_id": 10,
+                "start": None,
+                "end": None,
+                "grp_id": 1,
+                "verbatim": None,
+                "lhs": "E",
+                "df": None,
+                "comp": "=",
+                "rhs": "m c^2",
+            },
+            {
+                "eq_id": 2,
+                "text_id": 12,
+                "start": 5,
+                "end": 18,
+                "grp_id": 2,
+                "verbatim": "t(28) = 2.10",
+                "lhs": "t",
+                "df": "28",
+                "comp": "=",
+                "rhs": "2.10",
+            },
+        ]
+        gold = [{"latex": "E = mc^2"}, {"latex": "t(28) = 2.10"}]
+        res = score_equations(schema12_preds, gold)
+        assert res["n_pred_formulas"] == 2
+        assert res["n_matched_formulas"] == 2
+        assert res["formula_norm_match"] == 1.0
+        assert res["formula_ned"] == 1.0

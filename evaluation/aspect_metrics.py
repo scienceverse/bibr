@@ -36,7 +36,7 @@ ASPECT_FAMILY_VERSIONS: dict[str, int] = {
     "urls": 1,
     "xref": 1,
     "statements": 1,
-    "equations": 1,
+    "equations": 2,
     "affiliations": 1,
 }
 
@@ -434,7 +434,10 @@ def score_statements(
 # 4. Equation & statistical triple metrics
 # ---------------------------------------------------------------------------
 
-_LATEX_SPACING_RE = re.compile(r"\\(?:[,;!:]|(?:quad|qquad|left|right)\b)")
+_LATEX_SPACING_RE = re.compile(
+    r"\\(?:[,;!:]|(?:quad|qquad|left|right|displaystyle|textstyle|scriptstyle|scriptscriptstyle|limits|nolimits|[Bb]igg?[lrm]?)(?![A-Za-z]))"
+)
+_LATEX_TAG_RE = re.compile(r"\\tag\*?\s*\{[^{}]*\}")
 
 
 def canonicalize_formula(formula: str) -> str:
@@ -446,6 +449,7 @@ def canonicalize_formula(formula: str) -> str:
         text = text[1:-1]
     elif text.startswith(r"\[") and text.endswith(r"\]"):
         text = text[2:-2]
+    text = _LATEX_TAG_RE.sub("", text)
     text = _LATEX_SPACING_RE.sub("", text)
     text = text.replace("\u2212", "-").replace("\u2013", "-")
     text = re.sub(r"\s+", "", text)
@@ -474,6 +478,22 @@ def _stat_triple_key(eq: Mapping[str, Any]) -> tuple[str, ...] | None:
     return (test, df_str, _norm_num(stat_val), _norm_num(p_val))
 
 
+def _extract_formula_text(eq: Mapping[str, Any]) -> str:
+    """Extract formula text from legacy gold keys or Schema 12 ``eq[]`` fields."""
+    for key in ("latex", "formula", "text", "verbatim"):
+        val = eq.get(key)
+        if val is not None and str(val).strip():
+            return str(val)
+    lhs = str(eq.get("lhs") or "").strip()
+    comp = str(eq.get("comp") or "").strip()
+    rhs = str(eq.get("rhs") or "").strip()
+    if lhs and comp and rhs:
+        df = eq.get("df")
+        lhs_full = f"{lhs}({df})" if df is not None and str(df).strip() else lhs
+        return f"{lhs_full} {comp} {rhs}"
+    return ""
+
+
 def score_equations(
     pred_eqs: Sequence[Mapping[str, Any]],
     gold_eqs: Sequence[Mapping[str, Any]],
@@ -495,23 +515,20 @@ def score_equations(
     stat_p, stat_r, stat_f1 = _prf(stat_tp, len(p_stats), len(g_stats))
 
     # Formula matching via bipartite greedy on canonicalized formula NED.
-    p_forms = [
-        canonicalize_formula(str(eq.get("latex") or eq.get("formula") or eq.get("text") or ""))
-        for eq in pred_eqs
-    ]
-    g_forms = [
-        canonicalize_formula(str(eq.get("latex") or eq.get("formula") or eq.get("text") or ""))
-        for eq in gold_eqs
-    ]
+    p_forms = [canonicalize_formula(_extract_formula_text(eq)) for eq in pred_eqs]
+    g_forms = [canonicalize_formula(_extract_formula_text(eq)) for eq in gold_eqs]
     p_forms = [f for f in p_forms if f]
     g_forms = [f for f in g_forms if f]
 
+    n_matched_formulas = 0
     if not g_forms and not p_forms:
         formula_norm_match: float | None = None
         formula_ned: float | None = None
+        formula_ned_matched: float | None = None
     elif not g_forms or not p_forms:
         formula_norm_match = 0.0
         formula_ned = 0.0
+        formula_ned_matched = 0.0
     else:
         scored: list[tuple[float, int, int]] = []
         for gi, gf in enumerate(g_forms):
@@ -520,6 +537,7 @@ def score_equations(
                 if sim > 0.0:
                     scored.append((sim, gi, pi))
         matched = _greedy_match_pairs(scored)
+        n_matched_formulas = len(matched)
         exact_hits = sum(1 for gi, pi in matched if p_forms[pi] == g_forms[gi])
         ned_sum = sum(
             Levenshtein.normalized_similarity(p_forms[pi], g_forms[gi]) for gi, pi in matched
@@ -527,10 +545,14 @@ def score_equations(
         denom = max(len(p_forms), len(g_forms))
         formula_norm_match = round(exact_hits / denom, 4)
         formula_ned = round(ned_sum / denom, 4)
+        formula_ned_matched = round(ned_sum / n_matched_formulas, 4) if n_matched_formulas else 0.0
 
     return {
         "n_pred_eqs": n_p,
         "n_gold_eqs": n_g,
+        "n_pred_formulas": len(p_forms),
+        "n_gold_formulas": len(g_forms),
+        "n_matched_formulas": n_matched_formulas,
         "eq_count_ratio": count_ratio,
         "eq_count_exact": count_exact,
         "stat_triple_precision": stat_p,
@@ -538,6 +560,7 @@ def score_equations(
         "stat_triple_exact_f1": stat_f1,
         "formula_norm_match": formula_norm_match,
         "formula_ned": formula_ned,
+        "formula_ned_matched": formula_ned_matched,
     }
 
 
