@@ -1239,6 +1239,7 @@ def build_table_structure(
     aspect: float | None = None,
     *,
     rules: Sequence[RulingLine] | None = None,
+    tsr_meta: dict[str, Any] | None = None,
 ) -> RebuiltTable | None:
     """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
     visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
@@ -1392,6 +1393,11 @@ def build_table_structure(
     else:
         out.extend(_render_row(spec, "td") for spec in row_specs)
     out.append("</table>")
+    if tsr_meta is not None:
+        tsr_meta["words_turned"] = [(w.text, w.x0, w.y0, w.x1, w.y1) for w in all_words]
+        tsr_meta["turn"] = turn
+        tsr_meta["n_h_rules"] = len(h_rules)
+        tsr_meta["tl_has_spans"] = any(row_has_span)
     return RebuiltTable("".join(out), grid, header_rows)
 
 

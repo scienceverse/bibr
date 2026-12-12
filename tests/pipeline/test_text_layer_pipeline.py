@@ -173,6 +173,7 @@ async def test_a_numbered_formula_and_a_table_are_read_as_printed(
     tmp_path, monkeypatch, created_backends
 ):
     monkeypatch.setattr(Settings.ocr, "formula_specialist", "off")
+    monkeypatch.setattr(Settings.ocr, "table_specialist", "off")
     pdf = tmp_path / "formula.pdf"
     pdf.write_bytes(smoke._build_pdf(_FORMULA_LINES))
     pipeline, _ = _pipeline(monkeypatch, layout=_FormulaLayout(), ocr_backend="text-layer")
@@ -201,6 +202,7 @@ async def test_formula_specialist_upgrades_numbered_display_formula_to_latex(
     from bibr.ocr.formula_mfr import MfrPrediction
 
     monkeypatch.setattr(Settings.ocr, "formula_specialist", "auto")
+    monkeypatch.setattr(Settings.ocr, "table_specialist", "off")
     pdf = tmp_path / "formula_mfr.pdf"
     pdf.write_bytes(smoke._build_pdf(_FORMULA_LINES))
     pipeline, rm = _pipeline(
@@ -228,6 +230,60 @@ async def test_formula_specialist_upgrades_numbered_display_formula_to_latex(
         if r.get("label") in {"display_formula", "formula"}
     ]
     assert formula_regions and formula_regions[0]["read_as"] == "formula_latex"
+
+
+async def test_table_specialist_upgrades_table_with_tatr_structure(
+    tmp_path, monkeypatch, created_backends
+):
+    from types import SimpleNamespace
+
+    from bibr.export.json_export import validate_export
+    from bibr.ocr.table_tsr import TatrPrediction
+    from bibr.ocr.text_layer_tables import RebuiltTable
+
+    monkeypatch.setattr(Settings.ocr, "formula_specialist", "off")
+    monkeypatch.setattr(Settings.ocr, "table_specialist", "auto")
+    pdf = tmp_path / "table_tsr.pdf"
+    pdf.write_bytes(smoke._build_pdf(_FORMULA_LINES))
+    pipeline, rm = _pipeline(
+        monkeypatch, layout=_FormulaLayout(), ocr_backend="text-layer", include_regions=True
+    )
+    tsr_rebuilt = RebuiltTable(
+        "<table><thead><tr><th>Name</th><th>Age</th><th>Score</th></tr></thead>"
+        "<tbody><tr><td>Ann</td><td>34</td><td>12.5</td></tr>"
+        "<tr><td>Bob</td><td>41</td><td>9.0</td></tr></tbody></table>",
+        [["Name", "Age", "Score"], ["Ann", "34", "12.5"], ["Bob", "41", "9.0"]],
+        1,
+    )
+    rm._table_tsr = SimpleNamespace(
+        loaded=True,
+        recognize=lambda crop, words: TatrPrediction(
+            tsr_rebuilt,
+            n_rows=3,
+            n_cols=3,
+            header_rows=1,
+            has_spans=False,
+            n_raw_preds=7,
+            char_coverage=1.0,
+        ),
+        unload=lambda: None,
+    )
+
+    result = await _run(pipeline, pdf)
+
+    assert validate_export(result) == []
+    [table] = result["table"]
+    assert table["header_rows"] == 1
+    assert table["contents"] == [
+        ["Name", "Age", "Score"],
+        ["Ann", "34", "12.5"],
+        ["Bob", "41", "9.0"],
+    ]
+    codes = _codes(result)
+    assert "TEXT_LAYER_TABLE_REBUILT" not in codes
+    assert "TEXT_LAYER_FORMULA_TEXT" in codes
+    table_regions = [r for r in result["extraction"]["regions"] if r.get("label") == "table"]
+    assert table_regions and table_regions[0]["read_as"] == "table_tsr"
 
 
 async def test_scanned_pdf_fails_as_needing_ocr(tmp_path, monkeypatch, created_backends):

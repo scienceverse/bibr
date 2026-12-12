@@ -171,6 +171,9 @@ class ResourceManager:
         self._formula_mfr = None
         self._formula_mfr_resolved = False
         self._formula_mfr_lock = threading.Lock()
+        self._table_tsr = None
+        self._table_tsr_resolved = False
+        self._table_tsr_lock = threading.Lock()
         self._ocr: OcrBackend | None = None
         self._ocr_executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._ocr_future: concurrent.futures.Future[OcrBackend] | None = None
@@ -926,6 +929,7 @@ class ResourceManager:
             self.ocr_runtime_identity = None
             self.ocr_fallback_reason = None
             self.unload_formula_mfr()
+            self.unload_table_tsr()
 
     @property
     def ocr(self):
@@ -987,6 +991,61 @@ class ResourceManager:
     @property
     def formula_mfr(self):
         return self._formula_mfr
+
+    # -- Table-structure specialist (text-layer mode) --
+
+    def ensure_table_tsr(self):
+        """Lazy-load the ONNX table-structure specialist, or return ``None`` if unavailable."""
+        with self._table_tsr_lock:
+            if self._table_tsr is not None and getattr(self._table_tsr, "loaded", False):
+                return self._table_tsr
+            if self._table_tsr_resolved:
+                return None
+            self._table_tsr_resolved = True
+            if getattr(self._settings.ocr, "table_specialist", "auto") == "off":
+                return None
+            from bibr.ocr.table_tsr import (
+                TATR_DEFAULT_MODEL_ID,
+                TATR_DEFAULT_REVISION,
+                TatrTableRecognizer,
+            )
+
+            model_id = getattr(
+                self._settings.ocr, "table_specialist_model_id", TATR_DEFAULT_MODEL_ID
+            )
+            revision = getattr(
+                self._settings.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION
+            )
+            try:
+                rec = TatrTableRecognizer(
+                    model_id=model_id,
+                    revision=revision,
+                    device=self.device,
+                )
+            except Exception as exc:  # noqa: BLE001 — degrade gracefully to text-layer tables
+                logger.warning(
+                    "Table structure specialist initialization failed (%s); "
+                    "falling back to text-layer table rebuilder",
+                    exc,
+                )
+                return None
+            if not rec.loaded:
+                return None
+            self._table_tsr = rec
+            return self._table_tsr
+
+    def unload_table_tsr(self) -> None:
+        """Unload the table-structure specialist session and release memory."""
+        with self._table_tsr_lock:
+            rec = self._table_tsr
+            self._table_tsr = None
+            self._table_tsr_resolved = False
+        if rec is not None and hasattr(rec, "unload"):
+            rec.unload()
+
+    @property
+    def table_tsr(self):
+        return self._table_tsr
 
     # -- LLM server (vllm-mlx on Apple Silicon, vllm on Linux/CUDA) --
 

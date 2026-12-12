@@ -920,14 +920,17 @@ def _fill_region(
         region_rules = (
             ruling_lines_in_box(page.ruling_lines, table_bbox) if page.ruling_lines else None
         )
+        tsr_meta: dict[str, Any] = {}
         rebuilt = build_table_structure(
-            chars, aspect=_page_aspect(page), rules=region_rules or None
+            chars, aspect=_page_aspect(page), rules=region_rules or None, tsr_meta=tsr_meta
         )
         if rebuilt is None:
             return "empty"
+        tsr_meta["crop_bbox"] = [table_bbox[0], float(bbox[1]), table_bbox[2], float(bbox[3])]
         region["content"] = rebuilt.html
         region["_text_layer_table_rows"] = rebuilt.grid
         region["_text_layer_table_header_rows"] = rebuilt.header_rows
+        region["_text_layer_table_tsr_meta"] = tsr_meta
         _accept(region)
         region["_text_layer_table"] = True
         region["_text_layer_kind"] = "table_rebuilt"
@@ -1064,6 +1067,7 @@ def _blank(region: dict[str, Any]) -> None:
     region.pop("_text_layer_table", None)
     region.pop("_text_layer_table_rows", None)
     region.pop("_text_layer_table_header_rows", None)
+    region.pop("_text_layer_table_tsr_meta", None)
     region["_text_layer_kind"] = "unread"
     region["_text_layer_unread"] = True
 

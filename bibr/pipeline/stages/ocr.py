@@ -1202,6 +1202,7 @@ class OcrStage:
             mfr_missing_files: set[int] = (
                 ctx.scratch.get("formula_specialist_missing_files") or set()
             )
+            tsr_missing_files: set[int] = ctx.scratch.get("table_specialist_missing_files") or set()
             if cache_on and (engine_needed or not automatic_backend) and not consensus_missing:
                 for fs in pending:
                     # A page read from its text layer while OCR returned
@@ -1215,6 +1216,7 @@ class OcrStage:
                         and fs.ocr_regions is not None
                         and not layer_read
                         and id(fs) not in mfr_missing_files
+                        and id(fs) not in tsr_missing_files
                     ):
                         ocr_cache.store(fs, cfg, identity, fs.ocr_regions, settings)
         finally:
@@ -1223,6 +1225,7 @@ class OcrStage:
             ctx.progress.ocr_end()
             ctx.scratch.pop("scan_recognizers", None)
             ctx.scratch.pop("formula_specialist_missing_files", None)
+            ctx.scratch.pop("table_specialist_missing_files", None)
             if recognizers is not None:
                 for recognizer in recognizers:
                     if recognizer is not None:
@@ -1270,6 +1273,8 @@ class OcrStage:
 
         if getattr(getattr(ctx.settings, "ocr", None), "formula_specialist", "off") == "auto":
             await OcrStage._run_formula_specialist(ctx, pending)
+        if getattr(getattr(ctx.settings, "ocr", None), "table_specialist", "off") == "auto":
+            await OcrStage._run_table_specialist(ctx, pending)
 
     @staticmethod
     async def _run_formula_specialist(ctx, pending: list) -> None:
@@ -1469,6 +1474,151 @@ class OcrStage:
                                 )
                             )
                         continue
+                updated_warnings.append(warning)
+            fs.warnings = updated_warnings
+
+    @staticmethod
+    async def _run_table_specialist(ctx, pending: list) -> None:
+        """Refine text-layer tables on text-layer-ok pages with gated TATR v1.1 FP32."""
+        from bibr.ocr.table_tsr import (
+            arbitrate_table_structure,
+            crop_table_image_with_norm_box,
+            normalize_words_to_crop,
+        )
+        from bibr.ocr.text_layer_tables import RebuiltTable
+
+        # Collect (fs, page_num_1based, region, page_img, tsr_meta)
+        candidates: list[tuple] = []
+        for fs in pending:
+            layout_results = getattr(fs, "layout_results", None) or []
+            page_images = getattr(fs, "page_images", None) or []
+            if not layout_results or not page_images:
+                continue
+            page_indices = getattr(fs, "page_indices", None)
+            inspection = getattr(fs, "pdf_inspection", None)
+            if inspection is not None and getattr(inspection, "pages", None):
+                ok_pages = {p.index for p in inspection.pages if p.text_layer_ok is True}
+            else:
+                ok_pages = None
+            for pos, page_regions in enumerate(layout_results):
+                if pos >= len(page_images) or page_images[pos] is None:
+                    continue
+                pdf_idx = page_indices[pos] if page_indices and pos < len(page_indices) else pos
+                if ok_pages is not None:
+                    if pdf_idx not in ok_pages:
+                        continue
+                elif not any(r.get("_native_text_used") for r in page_regions):
+                    continue
+                for region in page_regions:
+                    if not region.get("_text_layer_table"):
+                        continue
+                    if region.get("_text_layer_kind") == "table_tsr":
+                        continue
+                    tsr_meta = region.get("_text_layer_table_tsr_meta")
+                    tl_rows = region.get("_text_layer_table_rows")
+                    if (
+                        not isinstance(tsr_meta, dict)
+                        or not tsr_meta.get("words_turned")
+                        or not tsr_meta.get("crop_bbox")
+                        or not tl_rows
+                    ):
+                        continue
+                    candidates.append((fs, pdf_idx + 1, region, page_images[pos], tsr_meta))
+
+        if not candidates:
+            return
+        ensure_tsr = getattr(ctx.resources, "ensure_table_tsr", None)
+        if not callable(ensure_tsr):
+            ctx.scratch["table_specialist_missing_files"] = {id(c[0]) for c in candidates}
+            return
+        recognizer = await asyncio.to_thread(ensure_tsr)
+        if recognizer is None:
+            ctx.scratch["table_specialist_missing_files"] = {id(c[0]) for c in candidates}
+            return
+
+        def _run_all() -> tuple[int, int, set[int]]:
+            accepted = 0
+            rejected = 0
+            touched_files: set[int] = set()
+            for fs, page_num, region, page_img, tsr_meta in candidates:
+                try:
+                    if hasattr(page_img, "load"):
+                        page_img.load()
+                    turn = int(tsr_meta.get("turn") or 0)
+                    crop, exact_norm = crop_table_image_with_norm_box(
+                        page_img, tsr_meta["crop_bbox"], turn, pad_px=4
+                    )
+                    words_rel = normalize_words_to_crop(tsr_meta["words_turned"], exact_norm, turn)
+                    pred = recognizer.recognize(crop, words_rel)
+                except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
+                    logger.debug(
+                        "Table structure specialist failed on %s page %d",
+                        getattr(getattr(fs, "path", None), "name", "pdf"),
+                        page_num,
+                        exc_info=True,
+                    )
+                    region["_tsr_gate"] = "error"
+                    region.pop("_text_layer_table_tsr_meta", None)
+                    rejected += 1
+                    continue
+
+                tl_rebuilt = RebuiltTable(
+                    str(region.get("content") or ""),
+                    region["_text_layer_table_rows"],
+                    int(region.get("_text_layer_table_header_rows") or 0),
+                )
+                chosen, reason, used_tsr = arbitrate_table_structure(
+                    tl_rebuilt,
+                    pred,
+                    words_rel=words_rel,
+                    n_h_rules=int(tsr_meta.get("n_h_rules") or 0),
+                    tl_has_spans=bool(tsr_meta.get("tl_has_spans")),
+                )
+                region["_tsr_gate"] = reason
+                region.pop("_text_layer_table_tsr_meta", None)
+                if used_tsr:
+                    region["content"] = chosen.html
+                    region["_text_layer_table_rows"] = chosen.grid
+                    region["_text_layer_table_header_rows"] = chosen.header_rows
+                    region["_text_layer_kind"] = "table_tsr"
+                    accepted += 1
+                    touched_files.add(id(fs))
+                else:
+                    rejected += 1
+            return accepted, rejected, touched_files
+
+        accepted, rejected, touched_files = await asyncio.to_thread(_run_all)
+        if accepted or rejected:
+            logger.info(
+                "Table structure specialist: %d/%d accepted (%d kept text-layer fallback)",
+                accepted,
+                accepted + rejected,
+                rejected,
+            )
+
+        # Reconcile TEXT_LAYER_TABLE_REBUILT warning so only heuristic-rebuilt tables are listed.
+        for fs in pending:
+            if id(fs) not in touched_files:
+                continue
+            remaining_rebuilt = sum(
+                1
+                for page in fs.layout_results or []
+                for region in page
+                if region.get("_text_layer_table")
+                and region.get("_text_layer_kind") == "table_rebuilt"
+            )
+            updated_warnings: list[ProcessingWarning] = []
+            for warning in fs.warnings:
+                if warning.code == WarningCode.TEXT_LAYER_TABLE_REBUILT:
+                    if remaining_rebuilt > 0:
+                        updated_warnings.append(
+                            ProcessingWarning(
+                                WarningCode.TEXT_LAYER_TABLE_REBUILT,
+                                f"{remaining_rebuilt} table(s) were rebuilt from text-layer "
+                                "glyph positions, not read by an OCR model",
+                            )
+                        )
+                    continue
                 updated_warnings.append(warning)
             fs.warnings = updated_warnings
 

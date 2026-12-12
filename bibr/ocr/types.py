@@ -74,7 +74,7 @@ class OcrRegionResult:
     # text-layer backend (bibr.ocr.text_layer): plain text, not LaTeX.
     formula_source: str | None = None
     # How the text-layer backend read the region, for the export's
-    # ``regions[].read_as``: "text", "table_rebuilt", "formula_plain", "formula_latex" or
+    # ``regions[].read_as``: "text", "table_rebuilt", "table_tsr", "formula_plain", "formula_latex" or
     # "unread". None on every other route.
     text_layer_kind: str | None = None
     # The region's inline formatting as a styled source (bibr.utils.inline_markup),

@@ -432,6 +432,14 @@ def _header_key(label: object) -> str:
     return _NON_ALNUM_RE.sub("", normalize_label(unicodedata.normalize("NFKC", str(label))))
 
 
+_HEADER_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _header_tokens(columns: pd.Index) -> set[str]:
+    joined = " ".join(unicodedata.normalize("NFKC", str(c)).casefold() for c in columns)
+    return set(_HEADER_TOKEN_RE.findall(joined))
+
+
 def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.DataFrame] | None:
     """Frames to append to a survivor with *s_columns*, or None on column-count mismatch."""
     if len(s_columns) != len(c_df.columns):
@@ -446,6 +454,16 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
         # continuation page; the first page's labels stand and the rows align by
         # position.
         return [body]
+    # Multi-row headers on continuation pages can flatten with slightly different
+    # parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact
+    # same header vocabulary). Treat high vocabulary overlap as a repeated header.
+    s_toks = _header_tokens(s_columns)
+    c_toks = _header_tokens(c_df.columns)
+    overlap = s_toks & c_toks
+    if len(s_toks) >= 3 and sum(1 for t in overlap if any(ch.isalpha() for ch in t)) >= 2:
+        jaccard = len(overlap) / len(s_toks | c_toks)
+        if jaccard >= 0.75:
+            return [body]
     # Headerless continuation page: the HTML parser promoted its first data
     # row to column names — restore it and align positionally. A header that
     # differs by more than that is restored as well: a page whose first row is
