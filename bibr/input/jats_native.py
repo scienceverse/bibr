@@ -2827,6 +2827,9 @@ class JatsParser:
         else:
             logger.warning("JATS table-wrap produced no parseable table; skipping")
             return
+        from bibr.ocr.table_headers import count_html_header_rows
+
+        header_rows = count_html_header_rows(html, df) if len(df.columns) > 0 else None
         record = PaperTable(
             table_id=self._table_counter,
             df=df,
@@ -2843,6 +2846,7 @@ class JatsParser:
                 )
             ],
             label=self._float_label(table_wrap, caption, "table"),
+            header_rows=header_rows,
             _in_paragraph=in_paragraph,
         )
         self.tables.append(record)

@@ -59,9 +59,9 @@ def test_paddle_table_output_is_decoded_and_retains_raw_content():
     normalized = normalize_ocr_output(PADDLE_PROFILE, "table", raw)
 
     assert normalized.content == (
-        '<table><tr><td colspan="2">Access this article online</td></tr>'
-        "<tr><td>Quick Response Code:</td><td>Website:www.ijem.in</td></tr>"
-        "<tr><td></td><td>DOI:<br>10.4103/2230-8210.152787</td></tr></table>"
+        '<table><thead><tr><th colspan="2">Access this article online</th></tr>'
+        "<tr><th>Quick Response Code:</th><th>Website:www.ijem.in</th></tr></thead>"
+        "<tbody><tr><td></td><td>DOI:<br>10.4103/2230-8210.152787</td></tr></tbody></table>"
     )
     assert normalized.raw_content == raw
 

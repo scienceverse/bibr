@@ -962,6 +962,8 @@ def _page_char_records(
     """
     import pypdfium2 as pdfium
 
+    from bibr.ocr.math_font_repair import REPAIRABLE_CODES, PageMathFontRepair
+
     pdfium_c = pdfium.raw
     raw_handle = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
@@ -975,6 +977,10 @@ def _page_char_records(
             return float(get_angle(raw_handle, index))
         except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
             return -1.0
+
+    math_repair = PageMathFontRepair(textpage)
+    repair_at = math_repair.repair_at
+    repairable_codes = REPAIRABLE_CODES
 
     if isinstance(textpage, pdfium.PdfTextPage):
         _c_l = ctypes.c_double()
@@ -1066,6 +1072,8 @@ def _page_char_records(
     i = 0
     while i < n_chars:
         code_unit = get_unicode(raw_handle, i)
+        if code_unit in repairable_codes:
+            code_unit = repair_at(i, code_unit)
         consumed = 1
         unmapped_minus = False
         box0 = _charbox(i)

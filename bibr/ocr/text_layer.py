@@ -746,11 +746,140 @@ def _clean_table_chars(chars: list[_TableChar], region: dict[str, Any]) -> list[
     return kept
 
 
+# B9: small outward horizontal pad (in 0..1000 layout space) around detected
+# table boxes so edge glyphs sitting 1-3 units outside a 100 DPI layout box are
+# not clipped. Vertical edges are NOT blindly padded (which pulls in captions
+# directly above the table); instead, clipped ascenders/descenders on the first
+# or last existing table line are recovered via baseline matching in
+# :func:`_collect_table_chars`, while ruling-line lookup snaps to enclosing
+# horizontal rules within ``_TABLE_RULE_SNAP_TOL``.
+_TABLE_BBOX_PAD = 3.5
+_TABLE_RULE_SNAP_TOL = 6.0
+_TABLE_VERTICAL_GLYPH_EDGE_TOL = 4.0
+_TABLE_VERTICAL_BASELINE_TOL = 1.8
+
+
+def _expanded_table_bbox(
+    bbox: Sequence[float],
+    page: _PageText,
+    page_regions: Sequence[dict[str, Any]] = (),
+    current_region: dict[str, Any] | None = None,
+) -> list[float]:
+    """Pad *bbox* horizontally and snap ruling-line bounds without crossing sibling regions.
+
+    Returns ``[nx0, ny0, nx1, ny1]`` suitable for ruling-line clipping (with
+    ``nx0``/``nx1`` also safe for glyph collection). Vertical glyph collection
+    uses the original ``bbox[1]``/``bbox[3]`` plus baseline-matched edge
+    recovery in :func:`_collect_table_chars` so nearby captions never bleed in.
+    """
+    bx0, by0, bx1, by1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+    nx0 = max(0.0, bx0 - _TABLE_BBOX_PAD)
+    ny0 = by0
+    nx1 = min(1000.0, bx1 + _TABLE_BBOX_PAD)
+    ny1 = by1
+
+    # Snap top/bottom edges to enclosing horizontal rules just outside the box
+    # (used for ruling-line clipping so booktabs top/bottom rules are captured).
+    bw = max(1.0, bx1 - bx0)
+    ruling_lines = getattr(page, "ruling_lines", None) or ()
+    for r in ruling_lines:
+        if r.orientation != "h":
+            continue
+        ov = min(r.x1, nx1) - max(r.x0, nx0)
+        if ov < 0.5 * bw:
+            continue
+        if (by0 - _TABLE_RULE_SNAP_TOL) <= r.y0 < ny0:
+            ny0 = max(0.0, r.y0 - 0.5)
+        if ny1 < r.y1 <= (by1 + _TABLE_RULE_SNAP_TOL):
+            ny1 = min(1000.0, r.y1 + 0.5)
+
+    # Guard: never expand an edge into an adjacent sibling region (captions, prose, footnotes).
+    for other in page_regions:
+        if other is current_region:
+            continue
+        ob = other.get("bbox_2d")
+        if not ob or len(ob) < 4:
+            continue
+        ox0, oy0, ox1, oy1 = float(ob[0]), float(ob[1]), float(ob[2]), float(ob[3])
+        # Horizontal neighbor check (same vertical band)
+        if min(by1, oy1) > max(by0, oy0):
+            if ox1 <= bx0 and nx0 < ox1:
+                nx0 = min(bx0, ox1)
+            if ox0 >= bx1 and nx1 > ox0:
+                nx1 = max(bx1, ox0)
+        # Vertical neighbor check (same horizontal band)
+        if min(bx1, ox1) > max(bx0, ox0):
+            if oy1 <= by0 and ny0 < oy1:
+                ny0 = min(by0, oy1)
+            if oy0 >= by1 and ny1 > oy0:
+                ny1 = max(by1, oy0)
+
+    return [nx0, ny0, nx1, ny1]
+
+
+def _collect_table_chars(
+    page_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
+    *,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> list[tuple[str, float, float, float, float]]:
+    """Collect table glyphs inside ``[x0, y0, x1, y1]`` plus baseline-matched edge glyphs.
+
+    When a layout box's top or bottom edge cuts through the first or last row of
+    a table, short x-height characters (``e``, ``r``, ``a``) stay inside while
+    taller ascenders (``V``, ``t``, ``l``) on the *same* baseline can have their
+    centres 1-3 units outside ``[y0, y1]``. Recovering only glyphs whose
+    baseline matches an existing edge line restores clipped table rows without
+    ever pulling in a separate caption line printed above the table.
+    """
+    core_box = (x0, y0, x1, y1)
+    top_baselines: list[float] = []
+    bot_tops: list[float] = []
+    for ch, box in page_chars:
+        if ch.isspace():
+            continue
+        if _centre_in(box, core_box):
+            if box[1] <= y0 + 12.0:
+                top_baselines.append(box[3])
+            if box[3] >= y1 - 12.0:
+                bot_tops.append(box[1])
+
+    out: list[tuple[str, float, float, float, float]] = []
+    for ch, box in page_chars:
+        if ch.isspace():
+            out.append((ch, *box))
+            continue
+        cx = (box[0] + box[2]) / 2.0
+        cy = (box[1] + box[3]) / 2.0
+        if not (x0 <= cx <= x1):
+            continue
+        if (
+            y0 <= cy <= y1
+            or (
+                (y0 - _TABLE_VERTICAL_GLYPH_EDGE_TOL) <= cy < y0
+                and box[3] > y0
+                and top_baselines
+                and any(abs(box[3] - tb) <= _TABLE_VERTICAL_BASELINE_TOL for tb in top_baselines)
+            )
+            or (
+                y1 < cy <= (y1 + _TABLE_VERTICAL_GLYPH_EDGE_TOL)
+                and box[1] < y1
+                and bot_tops
+                and any(abs(box[1] - bt) <= _TABLE_VERTICAL_BASELINE_TOL for bt in bot_tops)
+            )
+        ):
+            out.append((ch, *box))
+    return out
+
+
 def _fill_region(
     page: _PageText,
     region: dict[str, Any],
     *,
     min_printable_ratio: float,
+    page_regions: Sequence[dict[str, Any]] = (),
 ) -> str:
     """Fill one region from the text layer: "filled", "rejected" or "empty"."""
     from bibr.input.consolidate_text import fix_ocr_artifacts
@@ -761,16 +890,24 @@ def _fill_region(
         _is_native_text_usable,
         _normalized_bbox_to_pdf_points,
     )
-    from bibr.ocr.text_layer_tables import build_table_grid, ruling_lines_in_box
+    from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 
     label = str(region.get("label") or "")
     bbox = region.get("bbox_2d")
     if not bbox or len(bbox) < 4:
         return "empty"
     if _region_task(region) == "table":
+        table_bbox = _expanded_table_bbox(bbox, page, page_regions, region)
         # Whitespace stays in, wherever it sits: it only ever ends a word.
         chars = _clean_table_chars(
-            [(ch, *box) for ch, box in page.chars if ch.isspace() or _centre_in(box, bbox)], region
+            _collect_table_chars(
+                page.chars,
+                x0=table_bbox[0],
+                y0=float(bbox[1]),
+                x1=table_bbox[2],
+                y1=float(bbox[3]),
+            ),
+            region,
         )
         text = "".join(" " if g[0].isspace() else g[0] for g in chars)
         if region.get("_unmapped_glyphs"):
@@ -780,13 +917,17 @@ def _fill_region(
         if not _is_native_text_usable(text, min_printable_ratio):
             region["_native_gate"] = "usability"
             return "rejected"
-        region_rules = ruling_lines_in_box(page.ruling_lines, bbox) if page.ruling_lines else None
-        rebuilt = build_table_grid(chars, aspect=_page_aspect(page), rules=region_rules or None)
+        region_rules = (
+            ruling_lines_in_box(page.ruling_lines, table_bbox) if page.ruling_lines else None
+        )
+        rebuilt = build_table_structure(
+            chars, aspect=_page_aspect(page), rules=region_rules or None
+        )
         if rebuilt is None:
             return "empty"
-        table, table_rows = rebuilt
-        region["content"] = table
-        region["_text_layer_table_rows"] = table_rows
+        region["content"] = rebuilt.html
+        region["_text_layer_table_rows"] = rebuilt.grid
+        region["_text_layer_table_header_rows"] = rebuilt.header_rows
         _accept(region)
         region["_text_layer_table"] = True
         region["_text_layer_kind"] = "table_rebuilt"
@@ -799,15 +940,16 @@ def _fill_region(
         text = fix_ocr_artifacts(text, reference=label in _REFERENCE_LABELS, links=page.links)
     if not text.strip():
         return "empty"
+    is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
     text, dropped, inside = _drop_private_use(text)
     region.pop("_private_use_dropped", None)
     region.pop("_private_use_inside", None)
+    region.pop("_text_layer_formula_plain", None)
     if dropped:
         region["_private_use_dropped"] = dropped
         region["_private_use_inside"] = inside
     if not text.strip():
         return "empty"
-    is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
     min_chars = (
         _FORMULA_MIN_CHARS
         if is_formula or label == "formula_number"
@@ -815,6 +957,15 @@ def _fill_region(
     )
     if len(text.strip()) < min_chars:
         return "empty"
+    if is_formula:
+        # B10: always stash the plain reading so downstream specialists/fallbacks can
+        # verify against it even when the formula is downgraded to unread.
+        region["_text_layer_formula_plain"] = text.strip()
+        if dropped:
+            # In math fonts, private-use code points are commonly operators/symbols;
+            # silently dropping them corrupts the equation. Downgrade to unread.
+            region["_native_gate"] = "pua_math_glyph"
+            return "rejected"
     region.pop("_unmapped_glyphs", None)
     if not _is_native_text_usable(text, min_printable_ratio):
         # A formula stays unread: its control characters are usually math symbols.
@@ -911,6 +1062,8 @@ def _blank(region: dict[str, Any]) -> None:
     region.pop("_native_text_used", None)
     region.pop("_formula_source", None)
     region.pop("_text_layer_table", None)
+    region.pop("_text_layer_table_rows", None)
+    region.pop("_text_layer_table_header_rows", None)
     region["_text_layer_kind"] = "unread"
     region["_text_layer_unread"] = True
 
@@ -1153,7 +1306,10 @@ def _read_page(
                 continue
             try:
                 outcomes[id(region)] = _fill_region(
-                    page, region, min_printable_ratio=min_printable_ratio
+                    page,
+                    region,
+                    min_printable_ratio=min_printable_ratio,
+                    page_regions=regions,
                 )
             except Exception:  # noqa: BLE001 - a fault in one region must not cost the paper its text
                 label = str(region.get("label") or "")

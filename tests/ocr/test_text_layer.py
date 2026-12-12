@@ -106,8 +106,8 @@ def test_sample_paper_fills_every_readable_region():
         by_label["figure_title"]["content"] == "Table 1. Simulated sample characteristics by group."
     )
     assert by_label["table"]["content"].startswith(
-        "<table><tr><td>Group</td><td>N</td><td>Mean CRE</td><td>SD</td></tr>"
-        "<tr><td>A</td><td>12</td><td>0.91</td><td>0.14</td></tr>"
+        "<table><thead><tr><th>Group</th><th>N</th><th>Mean CRE</th><th>SD</th></tr></thead>"
+        "<tbody><tr><td>A</td><td>12</td><td>0.91</td><td>0.14</td></tr>"
     )
     assert by_label["table"]["_text_layer_table"] is True
     # A figure is not read, and not counted unread.
@@ -268,11 +268,12 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
     html = read.layout_results[0][0]["content"]
     assert read.layout_results[0][0]["_text_layer_kind"] == "table_rebuilt"
     assert html == (
-        "<table>"
-        "<tr><td>Name</td><td>Age</td><td>Score</td></tr>"
+        "<table><thead>"
+        "<tr><th>Name</th><th>Age</th><th>Score</th></tr>"
+        "</thead><tbody>"
         "<tr><td>Ann</td><td>31</td><td>0.82</td></tr>"
         "<tr><td>Bob</td><td>27</td><td>0.75</td></tr>"
-        "</table>"
+        "</tbody></table>"
     )
     frame = MediaHandlersMixin._parse_html_table(html)
     assert list(frame.columns) == ["Name", "Age", "Score"]
@@ -299,7 +300,9 @@ def test_table_builder_lets_a_spanning_header_cross_a_column_gap():
     assert html is not None
     # The header crosses the first gap: it spans columns, so it goes whole
     # into the column it starts in, and the columns stay those of the data.
-    assert html.startswith("<table><tr><td>Reaction time condition</td><td></td><td></td></tr>")
+    assert html.startswith(
+        "<table><thead><tr><th>Reaction time condition</th><th></th><th></th></tr></thead>"
+    )
     assert "<tr><td>r1</td><td>10</td><td>1.5</td></tr>" in html
     assert html.count("<tr>") == 8
 
@@ -321,7 +324,9 @@ def _table_glyphs(rows: list[list[tuple[str, float]]], *, top: float = 10.0) -> 
 def _cells(html: str) -> list[list[str]]:
     import re
 
-    return [re.findall(r"<td>(.*?)</td>", row) for row in re.findall(r"<tr>(.*?)</tr>", html)]
+    return [
+        re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row) for row in re.findall(r"<tr>(.*?)</tr>", html)
+    ]
 
 
 @pytest.mark.parametrize(

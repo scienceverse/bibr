@@ -47,9 +47,20 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
+
+from bibr.ocr.table_headers import detect_header_rows
 
 logger = logging.getLogger(__name__)
+
+
+class RebuiltTable(NamedTuple):
+    """Canonical rebuilt table: HTML, 2D expanded cell grid, and ``<thead>`` row count."""
+
+    html: str
+    grid: list[list[str]]
+    header_rows: int
+
 
 #: One char: its text and box ``(x0, y0, x1, y1)`` in layout space, y down.
 Glyph = tuple[str, float, float, float, float]
@@ -226,6 +237,7 @@ def _column_bounds(rows: list[list[_Word]], unit: float) -> list[float]:
     allowed = int(_MAX_CROSSING_ROW_SHARE * len(voters))
     if len(voters) >= _MIN_ROWS_FOR_ONE_CROSSING:
         allowed = max(1, allowed)
+    min_gap = _MIN_COLUMN_GAP * unit
     bounds: list[float] = []
     run_start: int | None = None
     for x, count in enumerate(crossing):
@@ -234,7 +246,7 @@ def _column_bounds(rows: list[list[_Word]], unit: float) -> list[float]:
                 run_start = x
         elif run_start is not None:
             # Only a gap with words on both sides separates columns.
-            if run_start > 0 and x - run_start >= _MIN_COLUMN_GAP * unit:
+            if run_start > 0 and x - run_start >= min_gap:
                 bounds.append(left + (run_start + x) / 2.0)
             run_start = None
     return bounds
@@ -373,6 +385,66 @@ def merge_ruling_lines(rules: Sequence[RulingLine]) -> tuple[RulingLine, ...]:
     return tuple(merged)
 
 
+def _compose_affine(
+    outer: tuple[float, float, float, float, float, float],
+    inner: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    """Compose two PDFium affine matrices ``(a, b, c, d, e, f)``: ``outer(inner(p))``."""
+    a2, b2, c2, d2, e2, f2 = outer
+    a1, b1, c1, d1, e1, f1 = inner
+    return (
+        a2 * a1 + c2 * b1,
+        b2 * a1 + d2 * b1,
+        a2 * c1 + c2 * d1,
+        b2 * c1 + d2 * d1,
+        a2 * e1 + c2 * f1 + e2,
+        b2 * e1 + d2 * f1 + f2,
+    )
+
+
+def _container_matrix(obj: Any) -> tuple[float, float, float, float, float, float] | None:
+    """Return the composed Form XObject transform mapping *obj*'s space to page space, or None."""
+    container = getattr(obj, "container", None)
+    if container is None:
+        return None
+    import pypdfium2.raw as pdfium_c
+
+    mats: list[tuple[float, float, float, float, float, float]] = []
+    cur = container
+    while cur is not None:
+        m = pdfium_c.FS_MATRIX()
+        if pdfium_c.FPDFPageObj_GetMatrix(cur.raw, ctypes.byref(m)):
+            mats.append((m.a, m.b, m.c, m.d, m.e, m.f))
+        cur = getattr(cur, "container", None)
+    if not mats:
+        return None
+    # Innermost container first, outer container last.
+    acc = mats[0]
+    for outer in mats[1:]:
+        acc = _compose_affine(outer, acc)
+    return acc
+
+
+def _transform_bounds(
+    left: float,
+    bottom: float,
+    right: float,
+    top: float,
+    mat: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Transform an axis-aligned box by affine *mat* into its bounding box."""
+    a, b, c, d, e, f = mat
+    corners = (
+        (a * left + c * bottom + e, b * left + d * bottom + f),
+        (a * right + c * bottom + e, b * right + d * bottom + f),
+        (a * left + c * top + e, b * left + d * top + f),
+        (a * right + c * top + e, b * right + d * top + f),
+    )
+    xs = [pt[0] for pt in corners]
+    ys = [pt[1] for pt in corners]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def _emit_path_subpaths(
     obj_raw: Any,
     *,
@@ -382,6 +454,7 @@ def _emit_path_subpaths(
     crop_box: tuple[float, float, float, float],
     rotation: int,
     out: list[RulingLine],
+    container_mat: tuple[float, float, float, float, float, float] | None = None,
 ) -> None:
     """Walk segments of one PDFium path object and append axis-aligned ruling lines."""
     import pypdfium2.raw as pdfium_c
@@ -390,7 +463,13 @@ def _emit_path_subpaths(
 
     mat = pdfium_c.FS_MATRIX()
     if not pdfium_c.FPDFPageObj_GetMatrix(obj_raw, ctypes.byref(mat)):
-        mat.a, mat.b, mat.c, mat.d, mat.e, mat.f = 1.0, 0.0, 0.0, 1.0, 0.0, 0.0
+        obj_affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    else:
+        obj_affine = (mat.a, mat.b, mat.c, mat.d, mat.e, mat.f)
+    if container_mat is not None:
+        ma, mb, mc, md, me, mf = _compose_affine(container_mat, obj_affine)
+    else:
+        ma, mb, mc, md, me, mf = obj_affine
 
     px = ctypes.c_float(0.0)
     py = ctypes.c_float(0.0)
@@ -428,8 +507,8 @@ def _emit_path_subpaths(
             continue
         if not pdfium_c.FPDFPathSegment_GetPoint(seg, ctypes.byref(px), ctypes.byref(py)):
             continue
-        tx = mat.a * px.value + mat.c * py.value + mat.e
-        ty = mat.b * px.value + mat.d * py.value + mat.f
+        tx = ma * px.value + mc * py.value + me
+        ty = mb * px.value + md * py.value + mf
         cur = (tx, ty)
         seg_type = pdfium_c.FPDFPathSegment_GetType(seg)
         closed = bool(pdfium_c.FPDFPathSegment_GetClose(seg))
@@ -470,8 +549,9 @@ def extract_page_ruling_lines(
 
     * thin filled rectangles (LaTeX ``booktabs`` ``\\toprule``/``\\midrule``/
       ``\\cmidrule``/``\\bottomrule``, Word/InDesign rules);
-    * stroked lines and stroked grid rectangles (``m l S``, ``re S``); and
-    * batched filled multi-rule paths (multiple thin closed subpaths in one path).
+    * stroked lines and stroked grid rectangles (``m l S``, ``re S``);
+    * batched filled multi-rule paths (multiple thin closed subpaths in one path); and
+    * paths nested inside Form XObjects (with container affine transforms composed).
 
     Returns coalesced :class:`RulingLine` instances in 0..1000 layout space (y down).
     """
@@ -481,7 +561,8 @@ def extract_page_ruling_lines(
 
     raw_rules: list[RulingLine] = []
     try:
-        objs = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_PATH], max_depth=1)
+        # B8: max_depth=4 descends into nested Form XObjects (max_depth=1 never descended).
+        objs = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_PATH], max_depth=4)
     except Exception:  # noqa: BLE001 — ruling lines are best-effort
         return ()
 
@@ -507,12 +588,15 @@ def extract_page_ruling_lines(
         if right <= left and top <= bottom:
             continue
 
+        cmat = _container_matrix(obj)
         n_segs = pdfium_c.FPDFPath_CountSegments(obj.raw)
         # Fast path only for single-subpath paths (a single line <= 2 segs or a
         # single rectangle <= 5 segs). Multi-subpath paths (e.g. two collinear
         # \cmidrule rectangles batched into one PDF path) must walk subpaths so
         # the intentional gap between them is preserved.
         if n_segs <= 5:
+            if cmat is not None:
+                left, bottom, right, top = _transform_bounds(left, bottom, right, top, cmat)
             nx0, ny0, nx1, ny1 = _pdf_points_to_normalized_bbox(
                 (left, bottom, right, top), crop_box, rotation
             )
@@ -530,6 +614,7 @@ def extract_page_ruling_lines(
             crop_box=crop_box,
             rotation=rotation,
             out=raw_rules,
+            container_mat=cmat,
         )
 
     return merge_ruling_lines(raw_rules)
@@ -754,6 +839,35 @@ def _rule_separates_lines(
     return False
 
 
+def _full_rule_reference_width(h_rules: Sequence[RulingLine], table_w: float) -> float:
+    """Reference width for distinguishing full-width rules from partial ``\\cmidrule``s.
+
+    B3: a wide note line inside the table bbox can inflate *table_w* past the
+    actual rule span, misclassifying true ``\\toprule``/``\\midrule``/``\\bottomrule``
+    lines as partial rules. When horizontal rules cover at least half of
+    *table_w*, measure full-width rules against the longest horizontal rule.
+    """
+    max_h = max((r.length for r in h_rules), default=0.0)
+    if max_h >= 0.50 * table_w:
+        return max_h
+    return table_w
+
+
+def _enclosing_rule_band(
+    y_a: float,
+    y_b: float,
+    full_h_ys: Sequence[float],
+) -> tuple[float, float] | None:
+    """Return ``(y_lo, y_hi)`` if *y_a* and *y_b* sit strictly between the same
+    pair of adjacent full horizontal rules, else None."""
+    if len(full_h_ys) < 2:
+        return None
+    for y_lo, y_hi in zip(full_h_ys, full_h_ys[1:], strict=False):
+        if y_lo < y_a < y_hi and y_lo < y_b < y_hi:
+            return (y_lo, y_hi)
+    return None
+
+
 def _table_rows(
     lines: list[_Line],
     bounds: list[float],
@@ -766,6 +880,21 @@ def _table_rows(
     table_w = (
         max(1.0, max(w.x1 for w in all_words) - min(w.x0 for w in all_words)) if all_words else 1.0
     )
+    full_ref_w = _full_rule_reference_width(h_rules, table_w)
+    full_h_ys = sorted(r.y0 for r in h_rules if r.length >= 0.85 * full_ref_w)
+    # Count full rules sitting strictly between consecutive lines (B5: row-ruled grid check).
+    line_mids = [sum(w.y_centre for w in ln) / len(ln) for ln in lines]
+    interior_full_rules = (
+        sum(
+            1
+            for ry in full_h_ys
+            if any(a < ry < b for a, b in zip(line_mids, line_mids[1:], strict=False))
+        )
+        if len(line_mids) >= 2
+        else 0
+    )
+    is_row_ruled = interior_full_rules >= 3
+
     cells_of = [_line_cells(line, bounds) for line in lines]
     gaps = [0.0] + [
         (min(w.y0 for w in line) - max(w.y1 for w in prev)) / height
@@ -787,13 +916,16 @@ def _table_rows(
     bottoms: dict[int, float] = {}
     numbers: dict[int, bool] = {}
     prev_line: _Line | None = None
-    for line, cells, is_data, is_full in zip(lines, cells_of, data, full, strict=True):
+    prev_mid = 0.0
+    for line, cur_mid, cells, is_data, is_full in zip(
+        lines, line_mids, cells_of, data, full, strict=True
+    ):
         continues = False
         if rows and not is_data:
             rule_break = (
                 prev_line is not None
                 and bool(h_rules)
-                and _rule_separates_lines(prev_line, line, h_rules, table_w)
+                and _rule_separates_lines(prev_line, line, h_rules, full_ref_w)
             )
             if not rule_break:
                 top = min(w.y0 for w in line)
@@ -803,11 +935,19 @@ def _table_rows(
                     numbers.get(column) and _has_number(words) for column, words in cells.items()
                 )
                 continues = not clash and gap < leading[0 if is_full else 1] * height
+                # B5: inside a row-ruled bordered table, two lines enclosed between
+                # the same pair of adjacent full horizontal rules belong to one cell
+                # even when compressed row leading would otherwise split them.
+                if not continues and not clash and is_row_ruled and gap < 2.0 * height:
+                    band = _enclosing_rule_band(prev_mid, cur_mid, full_h_ys)
+                    if band is not None and (band[1] - band[0]) <= 6.5 * height:
+                        continues = True
         if not continues:
             rows.append([])
             bottoms, numbers = {}, {}
         rows[-1].append(line)
         prev_line = line
+        prev_mid = cur_mid
         for column, words in cells.items():
             bottoms[column] = max(bottoms.get(column, words[0].y1), *(w.y1 for w in words))
             numbers[column] = numbers.get(column, False) or _has_number(words)
@@ -833,12 +973,16 @@ def _column_ink_ranges(
                 # Ignore words that cross a column boundary.
                 if w.x0 < edges[col] - 2.0 or w.x1 > edges[col + 1] + 2.0:
                     continue
-                mins[col] = w.x0 if mins[col] is None else min(mins[col], w.x0)
-                maxs[col] = w.x1 if maxs[col] is None else max(maxs[col], w.x1)
+                cur_min = mins[col]
+                cur_max = maxs[col]
+                mins[col] = w.x0 if cur_min is None else min(cur_min, w.x0)
+                maxs[col] = w.x1 if cur_max is None else max(cur_max, w.x1)
     out: list[tuple[float, float]] = []
     for c in range(ncols):
-        lo = mins[c] if mins[c] is not None else edges[c]
-        hi = maxs[c] if maxs[c] is not None else edges[c + 1]
+        c_min = mins[c]
+        c_max = maxs[c]
+        lo = c_min if c_min is not None else edges[c]
+        hi = c_max if c_max is not None else edges[c + 1]
         out.append((lo, max(lo + 1.0, hi)))
     return out
 
@@ -889,37 +1033,49 @@ def _detect_row_colspans(
 
     # --- Signal 1: partial horizontal rules (\cmidrule) directly below this row ---
     if h_rules:
+        full_ref_w = _full_rule_reference_width(h_rules, table_w)
         full_below = [
             r.y0
             for r in h_rules
-            if r.length >= 0.85 * table_w and row_y_mid < r.y0 < next_y0 + 0.5 * height
+            if r.length >= 0.85 * full_ref_w and row_y_mid < r.y0 < next_y0 + 0.5 * height
         ]
         nearest_full_y = min(full_below) if full_below else float("inf")
         max_rule_y = min(next_y0 + 0.5 * height, row_y1 + 2.5 * height, nearest_full_y - 1.0)
         cmidrules = [
             r
             for r in h_rules
-            if 0.10 * table_w <= r.length < 0.85 * table_w and row_y_mid < r.y0 <= max_rule_y
+            if 0.10 * full_ref_w <= r.length < 0.85 * full_ref_w and row_y_mid < r.y0 <= max_rule_y
         ]
-        for r in cmidrules:
-            covered_cols: list[int] = []
-            for c, (ix0, ix1) in enumerate(col_inks):
-                ink_w = max(1.0, ix1 - ix0)
-                ink_mid = (ix0 + ix1) / 2.0
-                ov = min(r.x1, ix1) - max(r.x0, ix0)
-                if (r.x0 - 2.0 <= ink_mid <= r.x1 + 2.0) or (ov >= 0.35 * ink_w):
-                    covered_cols.append(c)
-            if len(covered_cols) < 2:
-                continue
-            c_start, c_end = covered_cols[0], covered_cols[-1]
-            # Confirm the row actually has text sitting above this rule.
-            has_text = any(
-                (r.x0 - width) <= w.x_centre <= (r.x1 + width)
-                or c_start <= _column(w.x_centre, bounds) <= c_end
-                for w in row_words
-            )
-            if has_text:
-                candidates.append((c_start, c_end))
+        # B2: never merge a numeric data row above a partial subtotal/cline rule.
+        row_cells = _line_cells(row_words, bounds)
+        row_is_data = _is_data_line(row_cells)
+        row_phrases = [p for line in row_lines for p in _phrases(line, width)]
+        if cmidrules and not row_is_data:
+            for r in cmidrules:
+                covered_cols: list[int] = []
+                for c, (ix0, ix1) in enumerate(col_inks):
+                    ink_w = max(1.0, ix1 - ix0)
+                    ink_mid = (ix0 + ix1) / 2.0
+                    ov = min(r.x1, ix1) - max(r.x0, ix0)
+                    if (r.x0 - 2.0 <= ink_mid <= r.x1 + 2.0) or (ov >= 0.35 * ink_w):
+                        covered_cols.append(c)
+                if len(covered_cols) < 2:
+                    continue
+                c_start, c_end = covered_cols[0], covered_cols[-1]
+                # B2 guard: mirror Signal 2 — only merge when the row does not
+                # already populate every column in the span with separate
+                # uncrossed phrases (e.g., body cells above \cline{2-n}).
+                span_cols = set(range(c_start, c_end + 1))
+                populated = {
+                    col for w in row_words if (col := _column(w.x_centre, bounds)) in span_cols
+                }
+                phrase_crosses_bound = any(
+                    phrase[0].x0 < bounds[b] < phrase[-1].x1
+                    for phrase in row_phrases
+                    for b in range(c_start, c_end)
+                )
+                if populated and (len(populated) < len(span_cols) or phrase_crosses_bound):
+                    candidates.append((c_start, c_end))
 
     # --- Signal 2: bordered-grid table where an interior vertical rule stops ---
     if v_rule_backed and v_rules:
@@ -979,25 +1135,112 @@ def _cell_text(lines: list[str]) -> str:
     return _dehyphenate_word_linewraps(_resolve_stx_marks("\n".join(lines))).replace("\n", " ")
 
 
-def build_table_grid(
+def _collapse_vertical_header_runs(
+    chars: Sequence[Glyph],
+    height: float,
+    width: float,
+) -> list[Glyph]:
+    """B6: collapse upward-running 90°-rotated column-header glyph runs into upright words.
+
+    In dense upright tables whose column headers are printed vertically (text
+    running up the page in text-layer order), leaving the glyphs as-is turns
+    each header word into a stack of single-letter rows. When >=2 distinct
+    upward vertical runs of >=3 letters sit in the header band strictly above
+    the first horizontal multi-glyph row, each run is replaced by a single
+    upright glyph token centered on its x-column at the header band's bottom y.
+    """
+    visible_indices = [
+        i
+        for i, g in enumerate(chars)
+        if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]
+    ]
+    if len(visible_indices) < 6:
+        return list(chars)
+
+    # Identify upward vertical runs in text-layer order: same x column, dy < 0.
+    runs: list[list[int]] = []
+    cur_run: list[int] = []
+    for ci in visible_indices:
+        g = chars[ci]
+        if cur_run:
+            prev = chars[cur_run[-1]]
+            dx = abs((g[1] + g[3]) / 2.0 - (prev[1] + prev[3]) / 2.0)
+            dy = (prev[2] + prev[4]) / 2.0 - (g[2] + g[4]) / 2.0  # > 0 when running upward
+            if dx <= 0.65 * max(width, height) and 0.0 < dy <= 1.8 * max(width, height):
+                cur_run.append(ci)
+                continue
+            if len(cur_run) >= 3:
+                runs.append(cur_run)
+        cur_run = [ci]
+    if len(cur_run) >= 3:
+        runs.append(cur_run)
+
+    if len(runs) < 2:
+        return list(chars)
+
+    # Only keep runs sitting in the top header band (no upright multi-char word above them).
+    run_idx_set = {ci for run in runs for ci in run}
+    # Find lowest bottom y of all vertical runs and check that upright body sits below them.
+    run_y_max = max(chars[ci][4] for ci in run_idx_set)
+    body_glyphs = [chars[ci] for ci in visible_indices if ci not in run_idx_set]
+    if not body_glyphs:
+        return list(chars)
+    # Require that most body glyphs sit below the vertical header band.
+    below_count = sum(1 for g in body_glyphs if (g[2] + g[4]) / 2.0 >= run_y_max - 0.5 * height)
+    if below_count < 0.7 * len(body_glyphs):
+        return list(chars)
+
+    # Require >=2 distinct x-columns among the vertical runs.
+    run_xs = [sum((chars[ci][1] + chars[ci][3]) / 2.0 for ci in run) / len(run) for run in runs]
+    if max(run_xs) - min(run_xs) < 1.5 * width:
+        return list(chars)
+
+    # Replace each vertical run with one horizontal token at the bottom of the header band.
+    band_y1 = run_y_max
+    band_y0 = band_y1 - height
+    run_start_map = {run[0]: run for run in runs}
+    out: list[Glyph] = []
+    for i, g in enumerate(chars):
+        if i in run_start_map:
+            run = run_start_map[i]
+            text = "".join(chars[ci][0] for ci in run)
+            x0 = min(chars[ci][1] for ci in run)
+            x1 = max(chars[ci][3] for ci in run)
+            out.append((text, x0, band_y0, x1, band_y1))
+        elif i in run_idx_set:
+            continue
+        else:
+            out.append(g)
+    return out
+
+
+def _full_h_rule_between_rows(
+    row_a: list[_Line],
+    row_b: list[_Line],
+    h_rules: Sequence[RulingLine],
+    full_ref_w: float,
+) -> bool:
+    """True when a full-width horizontal rule sits strictly between *row_a* and *row_b*."""
+    if not h_rules or not row_a or not row_b:
+        return False
+    a_y_mid = max(w.y1 for line in row_a for w in line) - 0.3 * _median(
+        [w.y1 - w.y0 for line in row_a for w in line]
+    )
+    b_y_mid = min(w.y0 for line in row_b for w in line) + 0.3 * _median(
+        [w.y1 - w.y0 for line in row_b for w in line]
+    )
+    if b_y_mid <= a_y_mid:
+        return False
+    return any(r.length >= 0.85 * full_ref_w and a_y_mid < r.y0 < b_y_mid for r in h_rules)
+
+
+def build_table_structure(
     chars: Sequence[Glyph],
     aspect: float | None = None,
     *,
     rules: Sequence[RulingLine] | None = None,
-) -> tuple[str, list[list[str]]] | None:
-    """Plain HTML and 2D cell grid for the table the chars form, or None when empty.
-
-    Returning both the serialized HTML (kept verbatim for ``table[].html``) and
-    the cell grid lets ``parse_media`` construct the ``DataFrame`` directly
-    without round-tripping through an HTML parser.
-
-    When *rules* (vector ruling lines in 0..1000 layout space from
-    :func:`extract_page_ruling_lines`) are supplied, interior vertical rules
-    refine column boundaries, horizontal rules enforce row breaks across
-    ``\\midrule``/borders, and partial ``\\cmidrule`` / grid-border gaps recover
-    ``<td colspan="N">`` merged header cells (repeating their text across each
-    covered column in *grid* to match ``html_table`` / ``jats_native``).
-    """
+) -> RebuiltTable | None:
+    """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
     visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
     if not visible:
         return None
@@ -1015,9 +1258,16 @@ def build_table_grid(
     # Layout space is 0..1000 on both axes, so on an upright page an x unit is
     # shorter than a y unit. Gaps along a line are measured against the glyph
     # height in x units; the gap constants were set on A4 pages.
-    width = height * (aspect or _A4_ASPECT) / _A4_ASPECT
+    # B1: after _turn(), height is in page x-units (W/1000) and line gaps are in
+    # page y-units (H/1000), so physical-point invariance requires dividing by
+    # (aspect * _A4_ASPECT), not multiplying by (_A4_ASPECT / aspect).
+    eff_aspect = aspect or _A4_ASPECT
+    width = height * eff_aspect / _A4_ASPECT
     if turn:
-        width = height * _A4_ASPECT / (aspect or _A4_ASPECT)
+        width = height / (eff_aspect * _A4_ASPECT)
+    else:
+        chars = _collapse_vertical_header_runs(chars, height, width)
+
     lines = _lines(_words(chars, height, width), height)
     if not lines:
         return None
@@ -1032,12 +1282,15 @@ def build_table_grid(
     table_x0 = min(w.x0 for w in all_words)
     table_x1 = max(w.x1 for w in all_words)
     table_w = max(1.0, table_x1 - table_x0)
+    full_ref_w = _full_rule_reference_width(h_rules, table_w)
     col_inks = (
         _column_ink_ranges(rows, bounds, table_x0, table_x1) if (h_rules or v_rule_backed) else []
     )
 
-    out = ["<table>"]
+    # First pass: resolve cell spans and cell text for every row.
+    row_specs: list[list[tuple[int, str]]] = []  # per row: list of (colspan, text)
     grid: list[list[str]] = []
+    row_has_span: list[bool] = []
     for row_idx, row_lines in enumerate(rows):
         spans = (
             _detect_row_colspans(
@@ -1056,7 +1309,6 @@ def build_table_grid(
             else []
         )
         if spans:
-            # Map every column c to its owning (c_start, c_end) slot.
             col_to_span: dict[int, tuple[int, int]] = {}
             for sp in spans:
                 for c in range(sp[0], sp[1] + 1):
@@ -1079,18 +1331,16 @@ def build_table_grid(
                     slot_lines[sp].append(" ".join(words))
 
             row_grid = [""] * ncols
-            out.append("<tr>")
+            spec: list[tuple[int, str]] = []
             for sp in slot_order:
                 text = _cell_text(slot_lines[sp]) if slot_lines[sp] else ""
                 span_len = sp[1] - sp[0] + 1
                 for col in range(sp[0], sp[1] + 1):
                     row_grid[col] = text
-                if span_len > 1:
-                    out.append(f'<td colspan="{span_len}">{html.escape(text)}</td>')
-                else:
-                    out.append(f"<td>{html.escape(text)}</td>")
-            out.append("</tr>")
+                spec.append((span_len, text))
+            row_specs.append(spec)
             grid.append(row_grid)
+            row_has_span.append(True)
             continue
 
         cells: list[list[str]] = [[] for _ in range(ncols)]
@@ -1106,11 +1356,59 @@ def build_table_grid(
                 cells[column].append(" ".join(words))
         row_texts = [_cell_text(cell) if cell else "" for cell in cells]
         grid.append(row_texts)
-        out.append("<tr>")
-        out.extend(f"<td>{html.escape(text)}</td>" for text in row_texts)
-        out.append("</tr>")
+        row_specs.append([(1, text) for text in row_texts])
+        row_has_span.append(False)
+
+    # Second pass: shared header-row detection (booktabs midrule -> colspan -> numeric jump).
+    h_rule_after_row = [
+        _full_h_rule_between_rows(rows[i], rows[i + 1], h_rules, full_ref_w)
+        if i + 1 < len(rows)
+        else False
+        for i in range(len(rows))
+    ]
+    header_rows = detect_header_rows(
+        grid,
+        row_has_span=row_has_span,
+        h_rule_after_row=h_rule_after_row if h_rules else None,
+    )
+
+    def _render_row(spec: list[tuple[int, str]], tag: str) -> str:
+        parts = ["<tr>"]
+        for span_len, text in spec:
+            if span_len > 1:
+                parts.append(f'<{tag} colspan="{span_len}">{html.escape(text)}</{tag}>')
+            else:
+                parts.append(f"<{tag}>{html.escape(text)}</{tag}>")
+        parts.append("</tr>")
+        return "".join(parts)
+
+    out = ["<table>"]
+    if header_rows > 0:
+        out.append("<thead>")
+        out.extend(_render_row(row_specs[i], "th") for i in range(header_rows))
+        out.append("</thead><tbody>")
+        out.extend(_render_row(row_specs[i], "td") for i in range(header_rows, len(row_specs)))
+        out.append("</tbody>")
+    else:
+        out.extend(_render_row(spec, "td") for spec in row_specs)
     out.append("</table>")
-    return "".join(out), grid
+    return RebuiltTable("".join(out), grid, header_rows)
+
+
+def build_table_grid(
+    chars: Sequence[Glyph],
+    aspect: float | None = None,
+    *,
+    rules: Sequence[RulingLine] | None = None,
+) -> tuple[str, list[list[str]]] | None:
+    """HTML and 2D cell grid for the table the chars form, or None when empty.
+
+    Returning both the serialized HTML (kept verbatim for ``table[].html``) and
+    the cell grid lets ``parse_media`` construct the ``DataFrame`` directly
+    without round-tripping through an HTML parser.
+    """
+    rebuilt = build_table_structure(chars, aspect=aspect, rules=rules)
+    return None if rebuilt is None else (rebuilt.html, rebuilt.grid)
 
 
 def build_table_html(

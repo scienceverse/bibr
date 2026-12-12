@@ -1558,6 +1558,7 @@ def _export_paper_payload(
                 contents=t.contents,
                 caption=t.caption,
                 page_number=t.page_number,
+                header_rows=t.header_rows,
             )
             for position, t in enumerate(ids.tables, start=1)
         ],

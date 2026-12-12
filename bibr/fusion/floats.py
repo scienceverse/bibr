@@ -35,7 +35,8 @@ from bibr.fusion.pdf_index import (
     PdfGraphicBox,
 )
 from bibr.ocr.image_utils import fitting_render_dpi, pil_to_bytes
-from bibr.ocr.text_layer_tables import build_table_grid, ruling_lines_in_box
+from bibr.ocr.table_headers import flatten_header_levels
+from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 from bibr.ocr.utils import pdfium_lock
 from bibr.paper_contents import PaperFigurePart, PaperTablePart
 from bibr.processing_warnings import ProcessingWarning, WarningCode
@@ -509,10 +510,10 @@ def _recover_empty_table(
     region_rules = (
         ruling_lines_in_box(page.ruling_lines, region_bbox, pad=10.0) if page.ruling_lines else None
     )
-    rebuilt = build_table_grid(region_glyphs, aspect=page.aspect, rules=region_rules or None)
+    rebuilt = build_table_structure(region_glyphs, aspect=page.aspect, rules=region_rules or None)
     if rebuilt is None:
         return False
-    _raw_html, grid = rebuilt
+    _raw_html, grid, hdr_n = rebuilt
     # Require a genuine multi-row, multi-column grid so stray prose never fills df.
     if len(grid) < 2:
         return False
@@ -524,12 +525,12 @@ def _recover_empty_table(
         return False
 
     # Normalize width across rows and construct DataFrame + HTML matching JatsParser.
-    # Preserve raw HTML when vector ruling lines emitted explicit colspan markup.
     norm_grid = [row + [""] * (max_cols - len(row)) for row in grid]
-    header = norm_grid[0]
-    data = norm_grid[1:]
+    eff_hdr = hdr_n if 1 <= hdr_n < len(norm_grid) else 1
+    header = flatten_header_levels(norm_grid[:eff_hdr])
+    data = norm_grid[eff_hdr:]
     df = pd.DataFrame(data, columns=header)
-    if "colspan=" in _raw_html:
+    if "colspan=" in _raw_html or "<thead>" in _raw_html:
         tbl_html = _raw_html
     else:
         try:
@@ -538,6 +539,7 @@ def _recover_empty_table(
             tbl_html = _raw_html
 
     tbl.df = df
+    tbl.header_rows = eff_hdr
     tbl.tbl_html = tbl_html
     return True
 

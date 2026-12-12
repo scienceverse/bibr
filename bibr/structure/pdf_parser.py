@@ -1440,6 +1440,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     page_number,
                     bbox,
                     preparsed_rows=region.text_layer_table_rows,
+                    preparsed_header_rows=region.text_layer_table_header_rows,
                 )
 
             elif treatment == "table_caption":

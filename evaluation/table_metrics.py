@@ -712,9 +712,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
     first = pieces[0]
     html_cols = first.n_cols
     first_hdr_n = first.header_rows if first.header_rows > 0 else 1
-    first_hdr_sig = (
-        tuple(c.text.casefold() for c in first.grid[0]) if first.n_rows > 0 else ()
-    )
+    first_hdr_sig = tuple(c.text.casefold() for c in first.grid[0]) if first.n_rows > 0 else ()
 
     html_body_rows_list: list[tuple[GridCell, ...]] = list(first.grid[first_hdr_n:])
     for piece in pieces[1:]:
@@ -733,10 +731,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
     body_rows_match = contents_body_rows == html_body_rows
 
     html_body_cells = [
-        cell.text.casefold()
-        for row in html_body_rows_list
-        for cell in row
-        if cell.text
+        cell.text.casefold() for row in html_body_rows_list for cell in row if cell.text
     ]
     contents_body_cells = [
         norm.casefold()
@@ -750,9 +745,13 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         _, _, body_cell_f1 = _multiset_prf(contents_body_cells, html_body_cells)
 
     explicit_hdr = table.get("header_rows")
-    header_rows_match = (
-        explicit_hdr == first.header_rows if isinstance(explicit_hdr, int) else True
-    )
+    if isinstance(explicit_hdr, int):
+        if first.header_rows > 0:
+            header_rows_match = explicit_hdr == first.header_rows
+        else:
+            header_rows_match = explicit_hdr in (0, 1)
+    else:
+        header_rows_match = True
     tuple_hdr = has_multiindex_tuple_header(contents_rows[0])
 
     consistent = bool(
@@ -790,8 +789,7 @@ def score_paper_tables(
     n_gold = len(gts)
 
     consistency_by_pred: list[dict[str, Any] | None] = [
-        check_html_contents_consistency(t) if isinstance(t, Mapping) else None
-        for t in pred_tables
+        check_html_contents_consistency(t) if isinstance(t, Mapping) else None for t in pred_tables
     ]
     checked_consistency = [c for c in consistency_by_pred if c is not None]
     n_checked = len(checked_consistency)

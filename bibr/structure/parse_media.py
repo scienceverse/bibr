@@ -285,8 +285,11 @@ class MediaHandlersMixin:
         bbox: list | None = None,
         *,
         preparsed_rows: list[list[str]] | None = None,
+        preparsed_header_rows: int | None = None,
     ) -> None:
         """Parse a table (HTML or markdown) into a PaperTable."""
+        from bibr.ocr.table_headers import count_html_header_rows, flatten_header_levels
+
         text = content.strip()
         if not text:
             self._rollback_pending_table_caption_fragment()
@@ -300,6 +303,7 @@ class MediaHandlersMixin:
         # ``Unnamed: 0_level_0`` / ``class="dataframe"`` noise. The DataFrame is
         # still used for the flattened ``contents`` grid.
         source_html: str | None = None
+        header_rows: int | None = None
         if preparsed_rows:
             # Build the header-promoted DataFrame directly in one shot (mirrors
             # ``_promote_unnamed_table_header(_table_frame([], preparsed_rows, []))``:
@@ -313,27 +317,39 @@ class MediaHandlersMixin:
                     row if len(row) == width else row + [""] * (width - len(row))
                     for row in preparsed_rows
                 ]
-                header_depth = 1
                 if (
-                    source_html is not None
-                    and len(padded) >= 3
-                    and "colspan" in source_html.lower()
+                    isinstance(preparsed_header_rows, int)
+                    and 1 <= preparsed_header_rows < len(padded)
                 ):
-                    settings = getattr(self, "_settings", None)
-                    html_parser = resolved_html_parser(settings)
-                    header_depth = _infer_spanner_header_depth(source_html, parser=html_parser)
-                if 1 < header_depth < len(padded):
-                    cols: list[str] = []
-                    for col_idx in range(width):
-                        parts: list[str] = []
-                        for row_idx in range(header_depth):
-                            val = str(padded[row_idx][col_idx]).strip()
-                            if val and (not parts or parts[-1] != val):
-                                parts.append(val)
-                        cols.append(" / ".join(parts))
-                    df = pd.DataFrame(padded[header_depth:], columns=cols, dtype=str)
+                    header_rows = preparsed_header_rows
+                    columns = flatten_header_levels(padded[:preparsed_header_rows])
+                    df = pd.DataFrame(padded[preparsed_header_rows:], columns=columns, dtype=str)
                 else:
-                    df = pd.DataFrame(padded[1:], columns=[str(v) for v in padded[0]], dtype=str)
+                    header_depth = 1
+                    if (
+                        source_html is not None
+                        and len(padded) >= 3
+                        and "colspan" in source_html.lower()
+                    ):
+                        settings = getattr(self, "_settings", None)
+                        html_parser = resolved_html_parser(settings)
+                        header_depth = _infer_spanner_header_depth(source_html, parser=html_parser)
+                    if 1 < header_depth < len(padded):
+                        header_rows = header_depth
+                        cols: list[str] = []
+                        for col_idx in range(width):
+                            parts: list[str] = []
+                            for row_idx in range(header_depth):
+                                val = str(padded[row_idx][col_idx]).strip()
+                                if val and (not parts or parts[-1] != val):
+                                    parts.append(val)
+                            cols.append(" / ".join(parts))
+                        df = pd.DataFrame(padded[header_depth:], columns=cols, dtype=str)
+                    else:
+                        header_rows = 1
+                        df = pd.DataFrame(
+                            padded[1:], columns=[str(v) for v in padded[0]], dtype=str
+                        )
         elif text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
             settings = getattr(self, "_settings", None)
             html_parser = resolved_html_parser(settings)
@@ -362,6 +378,8 @@ class MediaHandlersMixin:
 
         # Markdown input has no source HTML; render it from the DataFrame.
         html = source_html if source_html is not None else df.to_html(index=False)
+        if header_rows is None:
+            header_rows = count_html_header_rows(html, df)
 
         # Caption-fragment composition stays provisional until a parseable,
         # nearby table confirms ownership.
@@ -385,6 +403,7 @@ class MediaHandlersMixin:
             page_number=page_number,
             provenance=provenance,
             parts=[part],
+            header_rows=header_rows,
         )
         self.tables.append(table)
         self._table_source_indices[id(table)] = self._source_region_index

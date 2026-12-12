@@ -81,9 +81,10 @@ class OcrRegionResult:
     # read from the PDF text layer by bibr.ocr.char_styles; None when the region
     # has none or its text came from OCR.
     styled: str | None = None
-    # Pre-parsed 2D cell grid from text_layer_tables.build_table_grid so
+    # Pre-parsed 2D cell grid and header-row count from text_layer_tables so
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
     text_layer_table_rows: list[list[str]] | None = None
+    text_layer_table_header_rows: int | None = None
 
     @classmethod
     def from_layout_region(
@@ -127,6 +128,7 @@ class OcrRegionResult:
             text_layer_kind=layout.get("_text_layer_kind"),
             styled=layout.get("_styled") if layout.get("_native_text_used") else None,
             text_layer_table_rows=layout.get("_text_layer_table_rows"),
+            text_layer_table_header_rows=layout.get("_text_layer_table_header_rows"),
         )
 
     @classmethod
@@ -163,6 +165,7 @@ class OcrRegionResult:
             text_layer_kind=d.get("_text_layer_kind"),
             styled=d.get("_styled"),
             text_layer_table_rows=d.get("_text_layer_table_rows"),
+            text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -212,4 +215,6 @@ class OcrRegionResult:
             out["_styled"] = self.styled
         if self.text_layer_table_rows is not None:
             out["_text_layer_table_rows"] = self.text_layer_table_rows
+        if self.text_layer_table_header_rows is not None:
+            out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
         return out

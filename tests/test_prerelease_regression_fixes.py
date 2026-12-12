@@ -365,7 +365,7 @@ def test_appendix_nesting_does_not_false_fire_on_roman_i_or_article_a():
     from bibr.export.validation import validate_export
 
     payload = {
-        "schema_version": "12.6",
+        "schema_version": "12.7",
         "metadata": {"title": "A Study", "language": "en"},
         "section": [
             {

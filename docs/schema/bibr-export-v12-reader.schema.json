@@ -4356,6 +4356,16 @@
           "title": "Contents",
           "type": "array"
         },
+        "header_rows": {
+          "default": null,
+          "description": "Number of leading rows in html that form the table header (thead rows; multi-level headers are flattened into contents[0]). Omitted when absent.",
+          "minimum": 0,
+          "title": "Header Rows",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "html": {
           "default": null,
           "description": "HTML markup as printed; a table continued across pages has one <table> element per printed piece, joined by newlines.",

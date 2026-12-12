@@ -44,7 +44,7 @@ def test_check_otsl_completeness_rejects_incomplete_raw_output(raw, reason):
     [
         (
             "<fcel>A<fcel>B<nl><fcel>C<fcel>D<nl>",
-            "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>",
+            "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>C</td><td>D</td></tr></tbody></table>",
         ),
         (
             "<ecel><fcel>A<ecel><nl>",
@@ -56,7 +56,7 @@ def test_check_otsl_completeness_rejects_incomplete_raw_output(raw, reason):
         ),
         (
             "<fcel>A<nl><fcel>B<fcel>C<nl>",
-            "<table><tr><td>A</td><td></td></tr><tr><td>B</td><td>C</td></tr></table>",
+            "<table><thead><tr><th>A</th><th></th></tr></thead><tbody><tr><td>B</td><td>C</td></tr></tbody></table>",
         ),
         (
             "<fcel>A<lcel><fcel>B<nl>",
@@ -133,7 +133,7 @@ def test_decode_otsl_converts_literal_encoded_newline_before_non_command_text():
     assert result.html == "<table><tr><td>line one<br> line two<br>2</td></tr></table>"
 
 
-_SPANNED = '<table><tr><td colspan="2">A</td></tr><tr><td>B</td><td>C</td></tr></table>'
+_SPANNED = '<table><thead><tr><th colspan="2">A</th></tr></thead><tbody><tr><td>B</td><td>C</td></tr></tbody></table>'
 
 
 @pytest.mark.parametrize(

@@ -631,8 +631,14 @@ class TestFusionEndToEnd:
         assert report.succeeded is True
         assert report.floats.tables_recovered == 1
         tbl = contents.tables[0]
-        assert '<td colspan="2">Treatment A</td>' in tbl.tbl_html
-        assert '<td colspan="2">Treatment B</td>' in tbl.tbl_html
-        assert tbl.contents[0] == ["", "Treatment A", "Treatment A", "Treatment B", "Treatment B"]
-        assert tbl.contents[1] == ["Metric", "Mean", "SD", "Mean", "SD"]
-        assert tbl.contents[2] == ["Accuracy", "0.92", "0.04", "0.85", "0.06"]
+        assert '<th colspan="2">Treatment A</th>' in tbl.tbl_html
+        assert '<th colspan="2">Treatment B</th>' in tbl.tbl_html
+        assert tbl.header_rows == 2
+        assert tbl.contents[0] == [
+            "Metric",
+            "Treatment A | Mean",
+            "Treatment A | SD",
+            "Treatment B | Mean",
+            "Treatment B | SD",
+        ]
+        assert tbl.contents[1] == ["Accuracy", "0.92", "0.04", "0.85", "0.06"]

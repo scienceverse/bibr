@@ -194,7 +194,8 @@ class TestRuleGuidedTableGrid:
         html, grid = rebuilt
 
         assert html.startswith(
-            '<table><tr><td></td><td colspan="2">Treatment A</td><td colspan="2">Treatment B</td></tr>'
+            '<table><thead><tr><th></th><th colspan="2">Treatment A</th><th colspan="2">Treatment B</th></tr>'
+            "<tr><th>Metric</th><th>Mean</th><th>SD</th><th>Mean</th><th>SD</th></tr></thead><tbody>"
         )
         assert grid[0] == ["", "Treatment A", "Treatment A", "Treatment B", "Treatment B"]
         assert grid[1] == ["Metric", "Mean", "SD", "Mean", "SD"]
@@ -299,7 +300,7 @@ class TestRuleGuidedTableGrid:
         rebuilt = build_table_grid(chars, rules=rules)
         assert rebuilt is not None
         html, grid = rebuilt
-        assert '<tr><td>Group</td><td colspan="2">Outcomes</td></tr>' in html
+        assert '<thead><tr><th>Group</th><th colspan="2">Outcomes</th></tr></thead>' in html
         assert grid[0] == ["Group", "Outcomes", "Outcomes"]
 
         # Guard: an APA l|ccc table (vertical rule ONLY after col 0) must NOT merge cols 1..2.
@@ -315,6 +316,10 @@ class TestRuleGuidedTableGrid:
         assert l_ccc[1][0] == ["Group", "Mean", "SD"]
 
     def test_turned_booktabs_table_matches_upright_colspan_grid(self):
+        # B1: construct physically scaled A4 coordinates (aspect = sqrt(2)) so the
+        # turned glyph height (in page x-units) and line gaps (in page y-units) match
+        # upright physical points on an actual A4 page.
+        aspect = 2**0.5
         lines = [
             [("Arm A", 215), ("Arm B", 415)],
             [("Var", 80), ("M", 190), ("SD", 280), ("M", 390), ("SD", 480)],
@@ -326,15 +331,24 @@ class TestRuleGuidedTableGrid:
             RulingLine("h", 388, 117, 505, 117),
             RulingLine("h", 75, 140, 515, 140),
         ]
-        # Turn anticlockwise (text runs up the page): inverse of _turn(turn=+1)
+        # Scale physical points onto a turned A4 page: page-x = upright-y * aspect,
+        # page-y = 1000 - upright-x / aspect (inverse of physical 90° CCW rotation).
         turned_chars = [
-            (ch, y0, 1000.0 - x1, y1, 1000.0 - x0) for ch, x0, y0, x1, y1 in upright_chars
+            (ch, y0 * aspect, 1000.0 - x1 / aspect, y1 * aspect, 1000.0 - x0 / aspect)
+            for ch, x0, y0, x1, y1 in upright_chars
         ]
         turned_rules = [
-            RulingLine("v", r.y0, 1000.0 - r.x1, r.y1, 1000.0 - r.x0) for r in upright_rules
+            RulingLine(
+                "v",
+                r.y0 * aspect,
+                1000.0 - r.x1 / aspect,
+                r.y1 * aspect,
+                1000.0 - r.x0 / aspect,
+            )
+            for r in upright_rules
         ]
-        upright = build_table_grid(upright_chars, rules=upright_rules)
-        turned = build_table_grid(turned_chars, rules=turned_rules)
+        upright = build_table_grid(upright_chars, aspect=aspect, rules=upright_rules)
+        turned = build_table_grid(turned_chars, aspect=aspect, rules=turned_rules)
         assert upright is not None
         assert turned == upright
 
@@ -365,8 +379,9 @@ class TestEndToEndRulingLines:
         result = read_text_layer(pdf, layout)
         assert result.pages[0].ok is True
         tbl_region = result.layout_results[0][1]
-        assert '<td colspan="2">Treatment A</td>' in tbl_region["content"]
-        assert '<td colspan="2">Treatment B</td>' in tbl_region["content"]
+        assert '<th colspan="2">Treatment A</th>' in tbl_region["content"]
+        assert '<th colspan="2">Treatment B</th>' in tbl_region["content"]
+        assert tbl_region["_text_layer_table_header_rows"] == 2
         rows = tbl_region["_text_layer_table_rows"]
         assert rows[0] == ["", "Treatment A", "Treatment A", "Treatment B", "Treatment B"]
         assert rows[1] == ["Metric", "Mean", "SD", "Mean", "SD"]

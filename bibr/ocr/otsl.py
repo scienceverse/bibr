@@ -6,6 +6,7 @@ import html
 import re
 from dataclasses import dataclass
 
+from bibr.ocr.table_headers import detect_header_rows
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
 _MARKERS = ("<fcel>", "<ecel>", "<lcel>", "<ucel>", "<xcel>", "<nl>")
@@ -229,8 +230,38 @@ def _render_anchors(
     anchors: dict[tuple[int, int], str],
     owned: dict[tuple[int, int], set[tuple[int, int]]],
 ) -> str:
-    rendered_rows: list[str] = []
+    n_rows = len(rows)
+    grid: list[list[str]] = []
+    row_has_span: list[bool] = []
+    rowspan_crosses_after: list[bool] = []
+
     for row_index, row in enumerate(rows):
+        grid_row: list[str] = []
+        has_span = False
+        crosses_after = False
+        for column_index in range(len(row)):
+            owner = owners[row_index][column_index]
+            if owner is None:
+                grid_row.append("")
+                continue
+            grid_row.append(anchors[owner])
+            coordinates = owned[owner]
+            if len(coordinates) > 1:
+                has_span = True
+            if max(pt[0] for pt in coordinates) > row_index:
+                crosses_after = True
+        grid.append(grid_row)
+        row_has_span.append(has_span)
+        rowspan_crosses_after.append(crosses_after)
+
+    header_rows = detect_header_rows(
+        grid,
+        row_has_span=row_has_span,
+        rowspan_crosses_after=rowspan_crosses_after,
+    )
+
+    def _render_row(row_index: int, tag: str) -> str:
+        row = rows[row_index]
         cells: list[str] = []
         for column_index in range(len(row)):
             owner = owners[row_index][column_index]
@@ -244,8 +275,14 @@ def _render_anchors(
                 attributes += f' rowspan="{row_span}"'
             if column_span > 1:
                 attributes += f' colspan="{column_span}"'
-            cells.append(f"<td{attributes}>{_escape_cell(anchors[owner])}</td>")
-        rendered_rows.append(f"<tr>{''.join(cells)}</tr>")
+            cells.append(f"<{tag}{attributes}>{_escape_cell(anchors[owner])}</{tag}>")
+        return f"<tr>{''.join(cells)}</tr>"
+
+    if header_rows > 0:
+        head_html = "".join(_render_row(r, "th") for r in range(header_rows))
+        body_html = "".join(_render_row(r, "td") for r in range(header_rows, n_rows))
+        return f"<table><thead>{head_html}</thead><tbody>{body_html}</tbody></table>"
+    rendered_rows = [_render_row(r, "td") for r in range(n_rows)]
     return f"<table>{''.join(rendered_rows)}</table>"
 
 

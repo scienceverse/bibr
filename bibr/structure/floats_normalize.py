@@ -438,9 +438,12 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
         return None
     body = c_df.copy()
     body.columns = s_columns
-    if [_header_key(c) for c in c_df.columns] == [_header_key(c) for c in s_columns]:
-        # The page repeats the header, perhaps read with other spacing, case
-        # or punctuation; the first page's labels stand and the rows align by
+    s_keys = [_header_key(c) for c in s_columns]
+    c_keys = [_header_key(c) for c in c_df.columns]
+    if c_keys == s_keys or (any(s_keys) and "".join(c_keys) == "".join(s_keys)):
+        # The page repeats the header, perhaps read with other spacing, case,
+        # punctuation, or a token shifted across a column boundary on a shorter
+        # continuation page; the first page's labels stand and the rows align by
         # position.
         return [body]
     # Headerless continuation page: the HTML parser promoted its first data

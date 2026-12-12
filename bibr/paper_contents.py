@@ -893,10 +893,12 @@ class PaperTablePart:
 
     @property
     def contents(self) -> list[list[str]]:
+        from bibr.ocr.table_headers import flatten_dataframe_columns
+
         # A header-only frame (columns, no rows) still exports its header row.
         if len(self.df.columns) == 0:
             return []
-        return [[str(c) for c in self.df.columns.tolist()]] + [
+        return [flatten_dataframe_columns(self.df.columns)] + [
             [str(value) for value in row] for row in self.df.values.tolist()
         ]
 
@@ -917,6 +919,8 @@ class PaperTable:
     # True when the float was met inside a <p>: its caption used to merge into
     # the paragraph sentence, so the caption sentence keeps the URL regex pass.
     _in_paragraph: bool = field(default=False)
+    # Number of printed header rows (``<thead>`` rows) flattened into contents[0].
+    header_rows: int | None = field(default=None, kw_only=True)
     parts: list[PaperTablePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
@@ -926,12 +930,16 @@ class PaperTable:
     def contents(self) -> list[list[str]]:
         """Convert DataFrame to ``[headers_row, *data_rows]`` with all values stringified.
 
-        A header-only frame (columns, no rows) yields just ``[headers_row]``;
+        Multi-level (``MultiIndex``) column headers are flattened into
+        ``"Parent | Child"`` strings instead of Python tuple literals. A
+        header-only frame (columns, no rows) yields just ``[headers_row]``;
         only a column-less frame yields ``[]``.
         """
+        from bibr.ocr.table_headers import flatten_dataframe_columns
+
         if len(self.df.columns) == 0:
             return []
-        headers = [str(c) for c in self.df.columns.tolist()]
+        headers = flatten_dataframe_columns(self.df.columns)
         data = [[str(v) for v in row] for row in self.df.values.tolist()]
         return [headers] + data
 

@@ -81,7 +81,7 @@ def test_runtime_identity_and_served_model():
         "pdf-text-layer",
         None,
     )
-    assert identity.normalizer_version == "text-layer-v1"
+    assert identity.normalizer_version == "text-layer-v2"
     served = resolve_served_model(
         requested_backend="text-layer",
         concrete_backend="text-layer",

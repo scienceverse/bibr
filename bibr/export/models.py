@@ -24,11 +24,17 @@ from typing import Annotated, Any, ClassVar, Literal, Union, cast, get_args, get
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from pydantic.fields import FieldInfo
 
-_SCHEMA_VERSION = "12.6"
+_SCHEMA_VERSION = "12.7"
 
 
 # ---------------------------------------------------------------------------
-# Pydantic v12.6 export schema — single source of truth for validation
+# Pydantic v12.7 export schema — single source of truth for validation
+#
+# v12.7 (vs 12.6) — additive:
+#   - New ``table[].header_rows``: number of leading printed header rows in
+#     ``table[].html`` (``<thead>`` rows) flattened into ``table[].contents[0]``
+#     as ``"Parent | Child"``. Omitted when absent, so every 12.6 export stays
+#     a valid 12.7 reader input.
 #
 # v12.6 (vs 12.5) — additive:
 #   - ``text[].formatted`` now also holds a row's inline formatting: the row's
@@ -1097,6 +1103,23 @@ class TableExport(BaseModel):
         "('Figure 2. Mean ratings…').",
     )
     page_number: Id | None = Field(description="1-based page the table starts on.")
+    header_rows: int | None = Field(
+        default=None,
+        ge=0,
+        description="Number of leading rows in html that form the table header (thead rows; "
+        "multi-level headers are flattened into contents[0]). Omitted when absent.",
+    )
+
+    # New in 12.7: a reader of a 12.6 export finds no such key.
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("header_rows",)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler):
+        data = handler(self)
+        for key in self.OMITTED_WHEN_ABSENT:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class FootnoteExport(BaseModel):
@@ -2803,7 +2826,7 @@ class PaperExport(BaseModel):
         "(bibr batch writes its corpus-unique id, the name of the JSON file). A converter uses "
         "the name of source.file_name without its extension.",
     )
-    schema_version: Literal["12.6"] = Field(
+    schema_version: Literal["12.7"] = Field(
         description="Export schema version. Its presence at the root is how readers "
         "distinguish v11 and later from all earlier versions.",
     )

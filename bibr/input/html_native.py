@@ -1311,7 +1311,10 @@ class HtmlParser:
             if label is None:
                 return
             df = pd.DataFrame()
+        from bibr.ocr.table_headers import count_html_header_rows
+
         html = str(tag)
+        header_rows = count_html_header_rows(html, df) if len(df.columns) > 0 else None
         self.tables.append(
             PaperTable(
                 table_id=self._table_counter,
@@ -1329,6 +1332,7 @@ class HtmlParser:
                     )
                 ],
                 label=label,
+                header_rows=header_rows,
             )
         )
         self._table_counter += 1

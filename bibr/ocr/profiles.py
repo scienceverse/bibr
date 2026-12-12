@@ -116,7 +116,7 @@ class OcrRuntimeIdentity:
 #: Version of the text-layer reading rules (bibr.ocr.text_layer). It is the
 #: text-layer identity's normalizer version, so the OCR cache drops entries
 #: read under older rules.
-TEXT_LAYER_NORMALIZER_VERSION = "text-layer-v1"
+TEXT_LAYER_NORMALIZER_VERSION = "text-layer-v2"
 
 
 def text_layer_identity() -> OcrRuntimeIdentity:

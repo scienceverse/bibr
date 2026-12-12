@@ -96,11 +96,14 @@ def _extract_page_chars(
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     import pypdfium2 as pdfium
 
+    from bibr.ocr.math_font_repair import PageMathFontRepair
     from bibr.ocr.native_text import compose_spacing_accents
 
     n_chars = textpage.count_chars()
     if not n_chars:
         return []
+
+    math_repair = PageMathFontRepair(textpage)
 
     pdfium_c = pdfium.raw
     raw = textpage.raw
@@ -198,7 +201,7 @@ def _extract_page_chars(
             continue
         if bulk_buf is not None:
             if bulk_direct_1to1 and bulk_buf[i] == code and not (0xD800 <= code <= 0xDFFF):
-                out_append((chr(code), _box(i)))
+                out_append((chr(math_repair.repair_at(i, code)), _box(i)))
             else:
                 tidx = get_text_idx(raw, i)
                 if tidx >= 0:
@@ -206,10 +209,12 @@ def _extract_page_chars(
                     if 0 <= pos < bulk_len:
                         u = bulk_buf[pos]
                         if not (0xD800 <= u <= 0xDFFF):
-                            out_append((chr(u), _box(i)))
+                            out_append((chr(math_repair.repair_at(i, u)), _box(i)))
         else:
             ch = textpage.get_text_range(i, 1)
             if ch:
+                if len(ch) == 1:
+                    ch = chr(math_repair.repair_at(i, ord(ch)))
                 out_append((ch, _box(i)))
         i += 1
     return compose_spacing_accents(out)
