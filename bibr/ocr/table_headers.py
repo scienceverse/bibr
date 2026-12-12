@@ -155,15 +155,28 @@ def detect_header_rows(
             break
 
     # Safety: never split a rowspan across the <thead>/<tbody> boundary.
-    if rowspan_crosses_after and len(rowspan_crosses_after) >= n_rows:
-        while hdr > 0 and rowspan_crosses_after[hdr - 1]:
-            if (
-                hdr < cap
-                and not _is_numeric_data_row(grid[hdr])
-                and _is_concise_header_row(grid[hdr])
-            ):
-                hdr += 1
-            else:
+    if (
+        rowspan_crosses_after
+        and len(rowspan_crosses_after) >= n_rows
+        and hdr > 0
+        and rowspan_crosses_after[hdr - 1]
+    ):
+        # Try extending forward monotonically through concise non-numeric
+        # rows; only accept the extension if it clears the rowspan within
+        # cap, otherwise shrink backward monotonically so we never
+        # oscillate between rows.
+        ext = hdr
+        while (
+            ext < cap
+            and rowspan_crosses_after[ext - 1]
+            and not _is_numeric_data_row(grid[ext])
+            and _is_concise_header_row(grid[ext])
+        ):
+            ext += 1
+        if not rowspan_crosses_after[ext - 1]:
+            hdr = ext
+        else:
+            while hdr > 0 and rowspan_crosses_after[hdr - 1]:
                 hdr -= 1
 
     return max(0, min(hdr, n_rows - 1))
