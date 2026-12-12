@@ -44,6 +44,78 @@ logger = logging.getLogger(__name__)
 # A markdown cell separator is a pipe that is not backslash-escaped, which is
 # how GFM (and OCR following it) writes a literal "|" inside a cell.
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+# Leading numeric/statistic cell text used to stop multi-row spanner header
+# promotion before data rows (e.g. "57 (20/37)", "<.001", "-0.71", "1679 (54.65)").
+_TABLE_DATA_CELL_RE = re.compile(
+    r"^\s*[-+\u2212\u2013<>≤≥~≈]?\s*(?:\d[\d,]*\.?\d*|\.\d+)(?:\s*(?:%|±|\(|\[|/|–|-|to\b|\*|†|‡|$))"
+)
+_SPAN_INT_RE = re.compile(r"\s*\+?(\d+)")
+_MAX_SPANNER_HEADER_DEPTH = 4
+
+
+def _parse_span_attr(raw: object) -> int:
+    if raw is None:
+        return 1
+    m = _SPAN_INT_RE.match(str(raw))
+    return int(m.group(1)) if m else 1
+
+
+def _infer_spanner_header_depth(html: str, *, parser: HtmlParserName = "lxml") -> int:
+    """Count leading header rows in an HTML table that lacks ``<thead>``/``<th>``.
+
+    OCR engines (e.g. PaddleOCR-VL) emit ``<table><tr><td>...`` with
+    ``colspan``/``rowspan`` for multi-level spanner headers ("Pressure" over
+    "β", "OR", "p") without ``<thead>`` or ``<th>``. When row 0 carries at
+    least one column spanner (``colspan > 1``) alongside another cell, walk
+    down through the spanned sub-header rows while they remain non-numeric
+    labels. Returns ``1`` for ordinary single-header tables.
+    """
+    if "colspan" not in html.lower():
+        return 1
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, parser)
+    tbl = soup.find("table")
+    if tbl is None or tbl.find("thead") is not None or tbl.find("th") is not None:
+        return 1
+    trs = tbl.find_all("tr", recursive=False)
+    if not trs:
+        tbody = tbl.find("tbody")
+        trs = tbody.find_all("tr", recursive=False) if tbody is not None else tbl.find_all("tr")
+    if len(trs) < 3:
+        return 1
+    r0_cells = trs[0].find_all(["td", "th"], recursive=False)
+    if len(r0_cells) < 2:
+        return 1
+    has_colspan = False
+    max_rs = 1
+    for cell in r0_cells:
+        if _parse_span_attr(cell.get("colspan")) > 1:
+            has_colspan = True
+        rs = _parse_span_attr(cell.get("rowspan"))
+        if 1 < rs <= _MAX_SPANNER_HEADER_DEPTH:
+            max_rs = max(max_rs, rs)
+    if not has_colspan:
+        return 1
+    cand_depth = max(max_rs, 2)
+    depth = 1
+    row_idx = 1
+    limit = min(len(trs) - 1, _MAX_SPANNER_HEADER_DEPTH)
+    while row_idx < min(cand_depth, limit):
+        cells = trs[row_idx].find_all(["td", "th"], recursive=False)
+        non_empty = [txt for c in cells if (txt := c.get_text(" ", strip=True))]
+        if not non_empty:
+            break
+        data_like = sum(1 for txt in non_empty if _TABLE_DATA_CELL_RE.match(txt))
+        if data_like / len(non_empty) >= 0.25:
+            break
+        depth = row_idx + 1
+        for cell in cells:
+            rs = _parse_span_attr(cell.get("rowspan"))
+            if 1 < rs <= _MAX_SPANNER_HEADER_DEPTH:
+                cand_depth = max(cand_depth, row_idx + rs)
+        row_idx += 1
+    return depth
 
 
 class MediaHandlersMixin:
@@ -232,6 +304,7 @@ class MediaHandlersMixin:
             # Build the header-promoted DataFrame directly in one shot (mirrors
             # ``_promote_unnamed_table_header(_table_frame([], preparsed_rows, []))``:
             # a 1-row region without <th> drops rather than becoming header-only).
+            source_html = text if text.lstrip().startswith(("<table", "<TABLE")) else None
             width = max((len(row) for row in preparsed_rows), default=0)
             if len(preparsed_rows) < 2 or width == 0:
                 df = None
@@ -240,8 +313,27 @@ class MediaHandlersMixin:
                     row if len(row) == width else row + [""] * (width - len(row))
                     for row in preparsed_rows
                 ]
-                df = pd.DataFrame(padded[1:], columns=[str(v) for v in padded[0]], dtype=str)
-            source_html = text if text.lstrip().startswith(("<table", "<TABLE")) else None
+                header_depth = 1
+                if (
+                    source_html is not None
+                    and len(padded) >= 3
+                    and "colspan" in source_html.lower()
+                ):
+                    settings = getattr(self, "_settings", None)
+                    html_parser = resolved_html_parser(settings)
+                    header_depth = _infer_spanner_header_depth(source_html, parser=html_parser)
+                if 1 < header_depth < len(padded):
+                    cols: list[str] = []
+                    for col_idx in range(width):
+                        parts: list[str] = []
+                        for row_idx in range(header_depth):
+                            val = str(padded[row_idx][col_idx]).strip()
+                            if val and (not parts or parts[-1] != val):
+                                parts.append(val)
+                        cols.append(" / ".join(parts))
+                    df = pd.DataFrame(padded[header_depth:], columns=cols, dtype=str)
+                else:
+                    df = pd.DataFrame(padded[1:], columns=[str(v) for v in padded[0]], dtype=str)
         elif text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
             settings = getattr(self, "_settings", None)
             html_parser = resolved_html_parser(settings)
@@ -2376,19 +2468,34 @@ class MediaHandlersMixin:
         )
 
     @staticmethod
-    def _promote_unnamed_table_header(df: pd.DataFrame | None) -> pd.DataFrame | None:
+    def _promote_unnamed_table_header(
+        df: pd.DataFrame | None, *, header_depth: int = 1
+    ) -> pd.DataFrame | None:
         if df is None:
             return None
         # When OCR/rebuilt HTML lacks <th> tags, the columns are numbered
-        # (0, 1, 2, …). Promote the first data row to headers — even when it is
-        # the only row. A one-row region without <th> is usually a publisher
-        # label or masthead box ("Supplementary material"), not a data table,
-        # and downstream evidence (notably DOI source-identity) relies on it
-        # dropping rather than surviving as a one-row table — so a promotion
-        # that leaves zero rows is unparseable, not header-only.
+        # (0, 1, 2, …). Promote the leading header row(s) to column labels —
+        # even when there is only one row. A one-row region without <th> is
+        # usually a publisher label or masthead box ("Supplementary material"),
+        # not a data table, and downstream evidence (notably DOI
+        # source-identity) relies on it dropping rather than surviving as a
+        # one-row table — so a promotion that leaves zero rows is unparseable,
+        # not header-only.
         if len(df) > 0 and all(isinstance(c, (int, float)) for c in df.columns):
-            df.columns = [str(v) for v in df.iloc[0]]
-            df = df.iloc[1:].reset_index(drop=True)
+            depth = header_depth if 1 < header_depth < len(df) else 1
+            if depth == 1:
+                df.columns = [str(v) for v in df.iloc[0]]
+            else:
+                cols: list[str] = []
+                for col_idx in range(df.shape[1]):
+                    parts: list[str] = []
+                    for row_idx in range(depth):
+                        val = str(df.iloc[row_idx, col_idx]).strip()
+                        if val and (not parts or parts[-1] != val):
+                            parts.append(val)
+                    cols.append(" / ".join(parts))
+                df.columns = cols
+            df = df.iloc[depth:].reset_index(drop=True)
             if len(df) == 0:
                 return None
         return df
@@ -2404,7 +2511,15 @@ class MediaHandlersMixin:
         the text as printed.  Returns ``None`` on any parse failure.
         """
         try:
-            return cls._promote_unnamed_table_header(html_table_frame(html, parser=parser))
+            frame = html_table_frame(html, parser=parser)
+            header_depth = 1
+            if (
+                frame is not None
+                and len(frame) >= 3
+                and all(isinstance(c, (int, float)) for c in frame.columns)
+            ):
+                header_depth = _infer_spanner_header_depth(html, parser=parser)
+            return cls._promote_unnamed_table_header(frame, header_depth=header_depth)
         except Exception:
             logger.debug("HTML table parse failed, falling back to markdown parser")
         return None

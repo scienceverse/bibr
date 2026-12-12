@@ -46,6 +46,8 @@ REC_SETTLED_RAISED = 2
 REC_COMPOSED_ACCENT = 4
 # A non-BMP char read from a UTF-16 surrogate pair (two pdfium chars).
 REC_SURROGATE_PAIR = 8
+# A minus sign read from the shape of a glyph its font leaves unmapped.
+REC_UNMAPPED_MINUS = 16
 
 
 @dataclass(slots=True)
@@ -217,6 +219,45 @@ _INNER_WHITESPACE_OVERSHOOT = 0.25
 _INNER_WHITESPACE_MAX_GAP = 0.25
 # Latin ligature presentation forms (ff, fi, fl, ffi, ffl, long st, st).
 _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
+# pdfium returns a glyph its font leaves unmapped as the raw char code, so a
+# font that draws a symbol at a low code puts a C0 control char in the text.
+# Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
+# 3: "t(41) = −2.31" reads "t(41) = \x012.31", and the sign was lost with the
+# control char (stripped, or the region set aside for OCR). A control glyph
+# whose ink is a thin bar along its baseline is read as a minus. STX (a
+# soft-hyphen marker), NUL and the whitespace controls keep their meaning.
+_UNMAPPED_MINUS_CODES = frozenset({0x01, *range(0x03, 0x09), *range(0x0E, 0x20)})
+_MINUS_BAR_MIN_ASPECT = 6.0
+UNMAPPED_MINUS = "\u2212"
+
+
+def _is_unmapped_minus(
+    code_unit: int,
+    box: tuple[float, float, float, float] | None,
+    angle_at: Callable[[int], float],
+    index: int,
+) -> bool:
+    """Whether a glyph pdfium read as control char *code_unit* is a minus sign.
+
+    *box* is the glyph's tight box in page space, and ``angle_at(index)`` its
+    rotation in radians (pdfium's ``FPDFText_GetCharAngle``; negative when
+    unknown), so a bar on a page turned a quarter turn is measured along its
+    own baseline. The angle is read only for a box that is a thin bar one way
+    or the other. See ``_UNMAPPED_MINUS_CODES``.
+    """
+    if code_unit not in _UNMAPPED_MINUS_CODES or box is None:
+        return False
+    width, height = box[2] - box[0], box[3] - box[1]
+    if width < 0 or height < 0 or max(width, height) <= 0:
+        return False
+    if max(width, height) < _MINUS_BAR_MIN_ASPECT * min(width, height):
+        return False
+    angle = angle_at(index)
+    if angle >= 0 and abs(math.sin(angle)) > abs(math.cos(angle)):
+        width, height = height, width
+    return width >= _MINUS_BAR_MIN_ASPECT * height
+
+
 # A page whose generated spaces pdfium put out of place: at least this many of
 # them between two glyphs of one line ...
 _MISPLACED_SPACES_MIN = 20
@@ -450,10 +491,12 @@ def _repair_word_boundaries(
     # ``connected`` (only needed when ``insert`` is non-empty) can be computed
     # lazily on the rare pages that actually synthesize missing spaces.
     pair_has_gap: list[bool] = []
+    drop: set[int] = set()
     if n_glyphs > 1:
         printable = [_printable_glyph(c) for _, c, _ in glyphs]
         same_line_tol = _SAME_LINE_TOLERANCE
         gap_lo, gap_hi = _LINE_GAP_RANGE
+        word_gap_min_local = _WORD_GAP_MIN
         has_blank = bool(blank)
         pairs_append = pairs.append
         has_gap_append = pair_has_gap.append
@@ -464,6 +507,7 @@ def _repair_word_boundaries(
             rb, cb, lb = glyphs[idx]
             pb = printable[idx]
             gap: float | None = None
+            script_break = False
             if pa and pb and la is not None and lb is not None:
                 ha = la[3] - la[1]
                 hb = lb[3] - lb[1]
@@ -474,6 +518,20 @@ def _repair_word_boundaries(
                         g = (lb[0] - la[2]) / height
                         if gap_lo <= g <= gap_hi:
                             gap = g
+                    elif (
+                        # A rising superscript immediately following its base or
+                        # subscript (e.g. "ηp\r\n2", "η\r\n2", "χ\r\n2", "R\r\n2"):
+                        # pdfium emits a synthetic generated line break when the
+                        # baseline jumps up, which downstream line-joining turned
+                        # into a space ("ηp 2"). Drop strictly generated breaks
+                        # here without enabling synthetic space insertion.
+                        lb[1] > la[1] + tol
+                        and min(la[3], lb[3]) > max(la[1], lb[1])
+                        and 0.35 * ha <= hb <= 1.25 * ha
+                    ):
+                        g = (lb[0] - la[2]) / height
+                        if -0.25 <= g < word_gap_min_local:
+                            script_break = True
 
             has_gap_append(gap is not None)
             diff = rb - ra
@@ -487,6 +545,8 @@ def _repair_word_boundaries(
                 if gap is not None and (in_blank or in_gen_break):
                     pairs_append(("adjacent" if in_blank else "break", gap))
                 else:
+                    if script_break and in_gen_break:
+                        drop.add(mid)
                     pairs_append((None, gap or 0.0))
             else:
                 between = range(ra + 1, rb)
@@ -504,10 +564,11 @@ def _repair_word_boundaries(
                         if (has_blank and all(index in blank for index in between))
                         else "break"
                     )
+                elif script_break and all(index in generated_breaks for index in between):
+                    drop.update(between)
                 pairs_append((kind, gap or 0.0))
 
             ra, ca, la, pa = rb, cb, lb, pb
-    drop: set[int] = set()
     insert: dict[int, tuple[float, float]] = {}
     spaces: dict[int, int] = {}
     # Word gaps pdfium marked with a line break, or with a space after a merged
@@ -905,6 +966,15 @@ def _page_char_records(
     raw_handle = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
     is_generated_fn = pdfium_c.FPDFText_IsGenerated
+    get_angle = getattr(pdfium_c, "FPDFText_GetCharAngle", None)
+
+    def _angle(index: int) -> float:
+        if get_angle is None:
+            return -1.0
+        try:
+            return float(get_angle(raw_handle, index))
+        except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
+            return -1.0
 
     if isinstance(textpage, pdfium.PdfTextPage):
         _c_l = ctypes.c_double()
@@ -997,6 +1067,7 @@ def _page_char_records(
     while i < n_chars:
         code_unit = get_unicode(raw_handle, i)
         consumed = 1
+        unmapped_minus = False
         box0 = _charbox(i)
         box1: tuple[float, float, float, float] | None = None
         if record_raw:
@@ -1022,6 +1093,9 @@ def _page_char_records(
             ch = "\ufffd"
         else:
             ch = chr(code_unit)
+            if code_unit < 0x20 and _is_unmapped_minus(code_unit, box0, _angle, i):
+                ch = UNMAPPED_MINUS
+                unmapped_minus = True
 
         if ch in ("\n", "\r"):
             if raised:
@@ -1134,7 +1208,8 @@ def _page_char_records(
             generated_spaces.add(len(records))
         records.append((ch, (cl + cr) / 2.0, center_y, False))
         if meta is not None:
-            meta.append((i, REC_SURROGATE_PAIR if consumed == 2 else 0))
+            flags = REC_SURROGATE_PAIR if consumed == 2 else 0
+            meta.append((i, flags | (REC_UNMAPPED_MINUS if unmapped_minus else 0)))
         i += consumed
     if raised:
         _settle(None)
