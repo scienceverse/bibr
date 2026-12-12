@@ -398,7 +398,9 @@ class TestAspectMetrics:
 
     def test_equation_canonicalization_tags_and_matched_counts(self):
         assert canonicalize_formula(r"$$\displaystyle E = m \, c^2 \tag{1}$$") == "E=mc^2"
-        assert canonicalize_formula(r"x = \sum\limits_{i=1}^n a_i \tag*{2a}") == r"x=\sum_{i=1}^na_i"
+        assert (
+            canonicalize_formula(r"x = \sum\limits_{i=1}^n a_i \tag*{2a}") == r"x=\sum_{i=1}^na_i"
+        )
         res = score_equations(
             [{"latex": r"$$a + b = c \tag{1}$$"}],
             [{"latex": r"a + b = c"}, {"latex": r"x^2 + y^2 = z^2"}],

@@ -317,9 +317,8 @@ class MediaHandlersMixin:
                     row if len(row) == width else row + [""] * (width - len(row))
                     for row in preparsed_rows
                 ]
-                if (
-                    isinstance(preparsed_header_rows, int)
-                    and 1 <= preparsed_header_rows < len(padded)
+                if isinstance(preparsed_header_rows, int) and 1 <= preparsed_header_rows < len(
+                    padded
                 ):
                     header_rows = preparsed_header_rows
                     columns = flatten_header_levels(padded[:preparsed_header_rows])

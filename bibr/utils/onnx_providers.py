@@ -725,6 +725,8 @@ def run_cpu_dp_bounded(
     if cap == 1:
         return [fn(item) for item in items]
     return run_bounded_pool(get_cpu_inference_pool(), fn, items, cap)
+
+
 def _read_onnx_ml_settings() -> tuple[int, bool, bool, bool]:
     """Read all 4 ONNX CPU settings from one ``MlOptions`` construction (env-cached)."""
     global _ml_settings_cache_key, _ml_settings_cache_val

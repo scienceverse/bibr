@@ -376,7 +376,9 @@ def test_pipeline_export_carries_valid_fields(demo_paper):
     PaperExport.model_validate(payload)
 
 
-@pytest.mark.parametrize("version", ["12.0", "12.1", "12.2", "12.3", "12.4", "12.5", "12.6", "12.7"])
+@pytest.mark.parametrize(
+    "version", ["12.0", "12.1", "12.2", "12.3", "12.4", "12.5", "12.6", "12.7"]
+)
 def test_readers_accept_old_and_new_minor_exports(version):
     """A 12.0 export has no fields; the reader, the evaluator and
     payload_validation read it exactly as before."""
