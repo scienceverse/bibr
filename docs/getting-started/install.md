@@ -78,7 +78,7 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 | `ml` | `bibr[torch]` | Older name for `torch`; it means the same thing. |
 | `local` | `vllm-mlx` on Apple Silicon | Local OCR and LLM serving on Apple Silicon. On Linux with an NVIDIA GPU, local serving comes from the `vllm` extra instead. |
 | `local-mlx` | `vllm-mlx` (macOS, Apple Silicon only) | Pinning the vLLM-MLX local-LLM backend directly on Apple Silicon (`local` covers this automatically on macOS). |
-| `vllm` | `vllm==0.32.0`, `openai>=2.54.0,<3` (Linux x86_64, Python <3.14) | The *managed* local vLLM server bibr starts for `--llm local` on Linux/CUDA, and the `paddle-vllm` GPU OCR backend. |
+| `vllm` | `vllm==0.35.0`, `openai>=2.54.0,<3` (Linux x86_64, Python <3.14) | The *managed* local vLLM server bibr starts for `--llm local` on Linux/CUDA, and the `paddle-vllm` GPU OCR backend. |
 | `gpu` | `onnxruntime-gpu[cuda,cudnn]` (Linux/Windows) | Runs bibr's ONNX models (layout, sentence splitting, the classifiers, the reference parser) on an NVIDIA GPU. It needs one more command after installing; see [GPU ONNX Runtime](#gpu-onnx-runtime). |
 | `serve` | `fastapi`, `uvicorn[standard]`, `python-multipart` | The `bibr serve` HTTP API. Without it, `bibr serve` exits with an install hint. |
 | `cache` | `redis>=5.0.0` | Redis-backed response caching for `bibr serve`; set `REDIS_URL` to enable it. |
@@ -100,7 +100,7 @@ offers to install the extras your hardware needs. To choose by hand:
   **`gpu`** for ONNX Runtime's GPU build.
 
 Without the `vllm` extra, bibr's managed vLLM server launches vLLM through
-`uv tool run --from vllm==0.32.0 --with 'openai>=2.54.0,<3' vllm serve ...` in an isolated
+`uv tool run --from vllm==0.35.0 --with 'openai>=2.54.0,<3' vllm serve ...` in an isolated
 environment instead. That downloads several GB on first use and logs a warning naming
 the extra. On Python 3.14, where the `vllm` extra installs nothing, this is always the
 route, inside a managed Python 3.13, and `bibr doctor` says so. Which GPU runs what, and

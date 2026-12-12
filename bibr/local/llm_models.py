@@ -47,7 +47,7 @@ class SpeculativeConfig:
         return (
             "--speculative-config",
             json.dumps(config, separators=(",", ":")),
-            # vLLM 0.32 turns async scheduling on for these methods; every
+            # vLLM >= 0.32 turns async scheduling on for these methods; every
             # speculative run bibr measured scheduled synchronously.
             "--no-async-scheduling",
         )
@@ -271,8 +271,12 @@ QWEN35_2B_BUDGET_GB = 6.25  # vLLM 0.31: served at 6.13 GiB; 5.89 had 127 Mamba 
 #: MTP layers' own memory.
 QWEN35_4B_MTP_BUDGET_GB = 12.0  # served at 11.78 GiB; 11.54 had 1.29 of 1.42 GiB
 QWEN35_4B_W4A16_MTP_BUDGET_GB = 7.25  # served at 7.07 GiB; 6.83 had 1.29 of 1.42 GiB
-#: With DFlash k=7, which needs 1.72 GiB of KV cache and the drafter's weights.
-QWEN35_4B_DFLASH_BUDGET_GB = 13.5  # served at 13.43 GiB; 13.19 had 1.54 of 1.72 GiB
+#: With DFlash k=11 using bibr's domain-adapted drafter
+#: (``scienceverse/bibr-extract-qwen35-4b-dflash``, 1.27 GB), warm starts on
+#: vLLM 0.35.0 at 64 sequences (A100, 30,816-token prompt; pending cold-start
+#: verification on an RTX 3090).
+QWEN35_4B_DFLASH_BUDGET_GB = 14.25  # served at 14.25 GiB (35,902 KV tok); 14.00 failed
+QWEN35_4B_W4A16_DFLASH_BUDGET_GB = 9.5  # served at 9.50 GiB (36,472 KV tok); 9.25 failed
 
 #: MTP with 3 drafted tokens, from the checkpoint's own MTP layers (the base
 #: model's, kept by the merge). On the 252 dev papers (vLLM 0.32, one LLM
@@ -291,20 +295,30 @@ QWEN35_4B_DFLASH_BUDGET_GB = 13.5  # served at 13.43 GiB; 13.19 had 1.54 of 1.72
 #: the same papers, and the pinned W4A16 build 0.963.
 _QWEN35_4B_MTP = SpeculativeConfig("mtp", 3, QWEN35_4B_MTP_BUDGET_GB)
 _QWEN35_4B_W4A16_MTP = SpeculativeConfig("mtp", 3, QWEN35_4B_W4A16_MTP_BUDGET_GB)
-#: DFlash with 7 drafted tokens from z-lab's drafter for Qwen3.5-4B
-#: (1.27 GB), pinned to the revision measured. bf16 4B (the previous
-#: revision, 9199424d; not run with the pinned one) on the 252 papers:
-#: 220/252 against 219 without it (RTX 3090) and 217 against 218 (RTX 5090),
-#: with the LLM stage 0.72x and 0.64x as long, but about half the
-#: KV cache capacity of no speculation (159,251 against 310,108 tokens at 0.85
-#: of an RTX 3090). Opt-in only (``LLM_VLLM_SPEC_DECODE=dflash``); not listed
-#: for the W4A16 build, whose quality with it was not measured.
-QWEN35_4B_DFLASH_DRAFTER = "z-lab/Qwen3.5-4B-DFlash"
-QWEN35_4B_DFLASH_DRAFTER_REVISION = "9a1996ccf887b79ab3af4fcbf8c1d1f4b5658bcf"
+#: DFlash with 11 drafted tokens from bibr's domain-adapted Apache-2.0 drafter
+#: (1.27 GB, warm-started from ``z-lab/Qwen3.5-4B-DFlash`` on 9,306 on-policy
+#: bibr trajectories from the ``tranche3-v2`` 4B build), pinned to commit
+#: ``77e7c6aa``. On 200 held-out unseen bibr requests against ``tranche3-v2``
+#: (vLLM 0.35.0, A100, c=16, XGrammar JSON): 10.56 / 12.0 mean accepted tokens
+#: per step (86.9% accept across 11 slots), 2,025 tok/s on bf16 (+46.2% vs MTP
+#: k=3, 2.40x baseline; 97.0% JSON match) and 1,859 tok/s on W4A16 (+36.6% vs
+#: MTP k=3, 1.82x baseline; 96.5% JSON match). Architecturally compatible with
+#: the pinned ``front-rows-v1`` 4B builds (lossless target verification); opt-in
+#: (``LLM_VLLM_SPEC_DECODE=dflash``) pending paired ``front-rows-v1``
+#: bibr-jats-eval scoring and cold-start floor verification on a 24 GB card.
+QWEN35_4B_DFLASH_DRAFTER = "scienceverse/bibr-extract-qwen35-4b-dflash"
+QWEN35_4B_DFLASH_DRAFTER_REVISION = "77e7c6aa8c0c247ead80ead797c862a5e2aa2b00"
 _QWEN35_4B_DFLASH = SpeculativeConfig(
     "dflash",
-    7,
+    11,
     QWEN35_4B_DFLASH_BUDGET_GB,
+    drafter=QWEN35_4B_DFLASH_DRAFTER,
+    drafter_revision=QWEN35_4B_DFLASH_DRAFTER_REVISION,
+)
+_QWEN35_4B_W4A16_DFLASH = SpeculativeConfig(
+    "dflash",
+    11,
+    QWEN35_4B_W4A16_DFLASH_BUDGET_GB,
     drafter=QWEN35_4B_DFLASH_DRAFTER,
     drafter_revision=QWEN35_4B_DFLASH_DRAFTER_REVISION,
 )
@@ -343,7 +357,7 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
                     *QWEN35_4B_W4A16_SERVER_ARGS,
                 ),
                 runtime="vllm",
-                speculative=(_QWEN35_4B_W4A16_MTP,),
+                speculative=(_QWEN35_4B_W4A16_MTP, _QWEN35_4B_W4A16_DFLASH),
             ),
             # llama.cpp (Windows, cards below 10 GB, cards older than Ampere):
             # Q8_0 first, as the closest to the evaluated bf16 weights.

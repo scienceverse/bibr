@@ -189,9 +189,8 @@ def test_speculative_configs_and_their_floors():
         for h, v in by_id.items()
     }
     assert configs == {
-        "scienceverse/bibr-extract-qwen35-4b": {("mtp", 3, 12.0), ("dflash", 7, 13.5)},
-        # DFlash with the W4A16 build was floor-probed only, never scored.
-        "scienceverse/bibr-extract-qwen35-4b-W4A16": {("mtp", 3, 7.25)},
+        "scienceverse/bibr-extract-qwen35-4b": {("mtp", 3, 12.0), ("dflash", 11, 14.25)},
+        "scienceverse/bibr-extract-qwen35-4b-W4A16": {("mtp", 3, 7.25), ("dflash", 11, 9.5)},
         # The 2B was not measured with either.
         "scienceverse/bibr-extract-qwen35-2b": set(),
     }
@@ -210,20 +209,23 @@ def test_speculative_server_args():
         '{"method":"mtp","num_speculative_tokens":3}',
         "--no-async-scheduling",
     )
-    dflash = four_b.speculative_config("dflash")
-    assert dflash is not None
-    flag, config, sync = dflash.server_args()
-    assert (flag, sync) == ("--speculative-config", "--no-async-scheduling")
-    assert json.loads(config) == {
+    expected_dflash = {
         "method": "dflash",
-        "model": "z-lab/Qwen3.5-4B-DFlash",
-        # Pinned to the drafter revision that was measured, not a branch.
-        "revision": "9a1996ccf887b79ab3af4fcbf8c1d1f4b5658bcf",
-        "num_speculative_tokens": 7,
+        "model": "scienceverse/bibr-extract-qwen35-4b-dflash",
+        # Pinned to the published drafter revision, not a branch.
+        "revision": "77e7c6aa8c0c247ead80ead797c862a5e2aa2b00",
+        "num_speculative_tokens": 11,
     }
-    assert four_b.speculative_config("eagle") is None
     w4a16 = get_model("bibr-extract-4b").variants[1]
-    assert w4a16.speculative_config("dflash") is None
+    for variant in (four_b, w4a16):
+        dflash = variant.speculative_config("dflash")
+        assert dflash is not None
+        flag, config, sync = dflash.server_args()
+        assert (flag, sync) == ("--speculative-config", "--no-async-scheduling")
+        assert json.loads(config) == expected_dflash
+    assert four_b.speculative_config("eagle") is None
+    two_b = get_model("bibr-extract-2b").variants[0]
+    assert two_b.speculative_config("dflash") is None
 
 
 def test_vllm_registry_variant_finds_only_vllm_builds():

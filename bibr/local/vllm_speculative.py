@@ -14,8 +14,9 @@
   never refuses a start: below MTP's floor the server starts without it.
 - ``none``: never.
 - ``mtp`` or ``dflash``: that config at every start, the swap path included,
-  when the registry lists it for the model (DFlash only for the 4B student's
-  bf16 build, with z-lab's drafter pinned by revision). The start then needs
+  when the registry lists it for the model (DFlash for both 4B student vLLM
+  builds — bf16 and W4A16 — with bibr's domain-adapted drafter pinned by
+  revision). The start then needs
   that config's floor, and the check before a chunk's OCR asks for it too
   (``bibr.local.vllm_share.managed_llm_floor_gb``). A model without that
   config starts without speculation, with a warning.

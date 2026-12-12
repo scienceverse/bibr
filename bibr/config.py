@@ -775,8 +775,8 @@ class LlmOptions(_BibrSettings):
         "whole run, and its budget meets MTP's minimum; none when it restarts every chunk to "
         "take turns with a managed PaddleOCR-VL server, as by default on cards up to 24 GB), "
         "'none', or 'mtp' / 'dflash' at every start when the registry lists that config for "
-        "the model (DFlash: the 4B student's bf16 build only); the start then needs that "
-        "config's larger minimum. A --speculative-config in LLM_VLLM_EXTRA_ARGS wins.",
+        "the model (DFlash: both 4B student vLLM builds, bf16 and W4A16); the start then needs "
+        "that config's larger minimum. A --speculative-config in LLM_VLLM_EXTRA_ARGS wins.",
     )
     # Managed Rapid-MLX LLM server (Apple Silicon experimental fast path).
     rapid_mlx_model: str = Field(

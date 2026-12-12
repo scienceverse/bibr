@@ -257,7 +257,7 @@ which always replaces bibr's choice.
 | `auto` (default) | MTP (3 tokens drafted by the model's own multi-token-prediction layers) when the server stays up for the whole run and its budget is at least MTP's minimum: 12.0 GiB for the 4B student, 7.25 GiB for its W4A16 build. Otherwise none. Below the minimum the server starts without MTP; `auto` never refuses a start. |
 | `none` | no speculative decoding |
 | `mtp` | MTP at every start, including starts that take turns with PaddleOCR-VL. The start needs MTP's minimum: on the swap path 13.75 GiB free for the 4B student and 9 GiB for the W4A16 build; a server that stays up for the run needs 18.25 and 13.5 GiB while bibr's models hold 0.5 GiB. |
-| `dflash` | DFlash (7 tokens drafted by [`z-lab/Qwen3.5-4B-DFlash`](https://huggingface.co/z-lab/Qwen3.5-4B-DFlash), a separate 1.27 GB model pinned to revision `9a1996cc`), for the 4B student's bf16 build only, with a 13.5 GiB minimum. Other models start without it, with a warning. |
+| `dflash` | DFlash (11 tokens drafted by [`scienceverse/bibr-extract-qwen35-4b-dflash`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-dflash), bibr's 1.27 GB Apache-2.0 domain-adapted drafter pinned to revision `77e7c6aa`), for both 4B student vLLM builds, with warm vLLM 0.35.0 minimums of 14.25 GiB (bf16) and 9.5 GiB (W4A16). Other models start without it, with a warning. |
 
 The server stays up for the run when no managed PaddleOCR-VL server takes
 turns with it: with cloud OCR, an OCR server at `OCR_BASE_URL`, OCR on
@@ -301,8 +301,20 @@ What was measured, with vLLM 0.32.0 at 64 sequences:
   place of one account for most of the difference in chunks of 8. All four
   runs wrote 120 papers and 6,813 references. These runs measured speed, not
   accuracy. The card's memory in use peaked at 30.4 of 31.8 GiB in chunks of 8.
+- **Domain-adapted DFlash drafter**
+  (`scienceverse/bibr-extract-qwen35-4b-dflash`, `k=11`, vLLM 0.35.0 on an
+  A100-SXM4-40GB, 200 unseen held-out requests at concurrency 16 with XGrammar
+  JSON schema mode, measured against the `tranche3-v2` 4B builds `162de02a` /
+  `e4e1f835`): 10.56 of 12 tokens accepted per step (86.9% accept across all 11
+  draft slots), reaching 2,025 tok/s on the bf16 build (+46.2% over MTP `k=3`,
+  2.40x baseline; 97.0% exact JSON match) and 1,859 tok/s on the W4A16 build
+  (+36.6% over MTP `k=3`, 1.82x baseline; 96.5% exact JSON match). Warm vLLM
+  0.35.0 floors for a 30.8K-token prompt at 64 sequences were 14.25 GiB (bf16)
+  and 9.50 GiB (W4A16).
 - Speculative decoding has not been measured on 24 GB cards in the swap plan,
-  on the 2B student, or with DFlash on the W4A16 build.
+  on the 2B student, or with the domain-adapted DFlash drafter against the
+  pinned `front-rows-v1` 4B builds (`06651e93` / `9c4d7ba2`) on full
+  `bibr-jats-eval` scoring and RTX 3090 cold-start floor probes.
 
 ## bibr's ONNX models
 
