@@ -18,6 +18,8 @@ from bibr.ocr.image_utils import MIN_REDUCED_RENDER_DPI
 from bibr.ocr.image_utils import iter_pdf_pages_with_index as _iter_pdf_pages
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
+_DEFAULT_ITER_PDF_PAGES = _iter_pdf_pages
+
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -154,7 +156,24 @@ class LayoutStage:
                     )
                 )
 
-            page_tuples = await loop.run_in_executor(None, _render_all)
+            page_tuples: list[tuple[int, Image.Image]] | None = None
+            if _iter_pdf_pages is _DEFAULT_ITER_PDF_PAGES:
+                from bibr.ocr.pdfium_pool import pdfium_pool_active, render_pdf_pages_in_pool
+
+                if pdfium_pool_active():
+                    pooled = await render_pdf_pages_in_pool(
+                        pdf_bytes_local,
+                        dpi=render_dpi,
+                        start_page=start_page,
+                        end_page=end_page,
+                        max_render_pixels=settings.layout.max_render_pixels,
+                        max_render_dimension=settings.layout.max_render_dimension,
+                        min_dpi=MIN_REDUCED_RENDER_DPI,
+                    )
+                    if pooled is not None:
+                        page_tuples, reduced = pooled
+            if page_tuples is None:
+                page_tuples = await loop.run_in_executor(None, _render_all)
             if reduced:
                 fs.warnings.extend(
                     ProcessingWarning(

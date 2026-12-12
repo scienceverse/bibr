@@ -13,6 +13,7 @@ into the extract stage, where the geometry segmenter consumes them.
 
 from __future__ import annotations
 
+import array
 import ctypes
 import re
 from collections import defaultdict
@@ -96,14 +97,17 @@ def _extract_page_chars(
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     import pypdfium2 as pdfium
 
-    from bibr.ocr.math_font_repair import PageMathFontRepair
-    from bibr.ocr.native_text import compose_spacing_accents
+    from bibr.ocr.math_font_repair import REPAIRABLE_CODES, PageMathFontRepair
+    from bibr.ocr.native_text import _SPACING_ACCENTS, compose_spacing_accents
 
     n_chars = textpage.count_chars()
     if not n_chars:
         return []
 
     math_repair = PageMathFontRepair(textpage)
+    repair_at = math_repair.repair_at
+    repairable_codes = REPAIRABLE_CODES
+    spacing_accents = _SPACING_ACCENTS
 
     pdfium_c = pdfium.raw
     raw = textpage.raw
@@ -115,7 +119,7 @@ def _extract_page_chars(
     # Bulk-read the page's UCS-2 text buffer once instead of calling
     # textpage.get_text_range(i, 1) (which allocates a ctypes buffer and decodes
     # UTF-16LE) for every single character on the page.
-    bulk_buf = None
+    bulk_arr: array.array | tuple[int, ...] | None = None
     bulk_t_start = 0
     bulk_len = 0
     bulk_direct_1to1 = False
@@ -124,7 +128,7 @@ def _extract_page_chars(
         active = textpage._get_active_text_range(0, n_chars - 1)
         if active is None:
             # No active BMP text chars; still check non-BMP if any exist.
-            bulk_buf = ()
+            bulk_arr = ()
             bulk_len = 0
         else:
             t_start, t_end, l_passive, r_passive = active
@@ -134,9 +138,10 @@ def _extract_page_chars(
                 raw, l_passive, n_chars - l_passive - r_passive, buf
             )
             if out_count - 1 == t_end - t_start + 1:
-                bulk_buf = buf
-                bulk_t_start = t_start
                 bulk_len = out_count - 1
+                bulk_arr = array.array("H")
+                bulk_arr.frombytes(memoryview(buf).cast("B")[: bulk_len * 2])
+                bulk_t_start = t_start
                 bulk_direct_1to1 = (
                     t_start == 0 and l_passive == 0 and r_passive == 0 and bulk_len == n_chars
                 )
@@ -170,6 +175,7 @@ def _extract_page_chars(
 
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     out_append = out.append
+    has_spacing_accent = False
     i = 0
     while i < n_chars:
         # get_text_range is UCS-2: it drops a char beyond the BMP, whether
@@ -199,24 +205,49 @@ def _extract_page_chars(
                 out_append((chr(code), box))
             i += width
             continue
-        if bulk_buf is not None:
-            if bulk_direct_1to1 and bulk_buf[i] == code and not (0xD800 <= code <= 0xDFFF):
-                out_append((chr(math_repair.repair_at(i, code)), _box(i)))
+        if bulk_arr is not None:
+            if bulk_direct_1to1 and bulk_arr[i] == code and not (0xD800 <= code <= 0xDFFF):
+                u = repair_at(i, code) if code in repairable_codes else code
+                ch = chr(u)
+                if ch in spacing_accents:
+                    has_spacing_accent = True
+                if use_boxes:
+                    b = char_boxes[i]
+                    box = b if b is not None else textpage.get_charbox(i)
+                else:
+                    box = _box(i)
+                out_append((ch, box))
             else:
                 tidx = get_text_idx(raw, i)
                 if tidx >= 0:
                     pos = tidx - bulk_t_start
                     if 0 <= pos < bulk_len:
-                        u = bulk_buf[pos]
+                        u = bulk_arr[pos]
                         if not (0xD800 <= u <= 0xDFFF):
-                            out_append((chr(math_repair.repair_at(i, u)), _box(i)))
+                            if u in repairable_codes:
+                                u = repair_at(i, u)
+                            ch = chr(u)
+                            if ch in spacing_accents:
+                                has_spacing_accent = True
+                            if use_boxes:
+                                b = char_boxes[i]
+                                box = b if b is not None else textpage.get_charbox(i)
+                            else:
+                                box = _box(i)
+                            out_append((ch, box))
         else:
             ch = textpage.get_text_range(i, 1)
             if ch:
                 if len(ch) == 1:
-                    ch = chr(math_repair.repair_at(i, ord(ch)))
+                    o = ord(ch)
+                    if o in repairable_codes:
+                        ch = chr(repair_at(i, o))
+                if ch in spacing_accents:
+                    has_spacing_accent = True
                 out_append((ch, _box(i)))
         i += 1
+    if not has_spacing_accent:
+        return out
     return compose_spacing_accents(out)
 
 

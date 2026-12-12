@@ -148,7 +148,10 @@ class OnnxFrontTagger:
             "attention_mask": np.ones((1, len(ids)), dtype=np.int64),
             "token_features": feats[None, :, :].astype(np.float32),
         }
-        (emissions,) = self.session.run(["emissions"], feeds)
+        from bibr.utils.locks import inference_lock_for
+
+        with inference_lock_for(self.session):
+            (emissions,) = self.session.run(["emissions"], feeds)
         return np.asarray(emissions, dtype=np.float32)[0]
 
     def _token_inputs(self, inp: TaggerInput) -> tuple[np.ndarray, list[list[int]], np.ndarray]:

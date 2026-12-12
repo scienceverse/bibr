@@ -208,6 +208,20 @@ def join_styled(parts: list[tuple[str, str | None]], separator: str = " ") -> st
     return builder.markup()
 
 
+_COLLAPSE_SPECIAL_RE = re.compile(r"[^\x21-\x7e]+")
+_WS_OR_DROPPED_RE = re.compile(r"[\s\u00ad\u200b\u200c\u200d\u2060\ufeff]+")
+_FOLD_CHAR_CACHE: dict[str, str] = {}
+
+
+def _fold_non_ascii_char(ch: str) -> str:
+    folded = _FOLD_CHAR_CACHE.get(ch)
+    if folded is None:
+        folded = unicodedata.normalize("NFKC", ch).translate(_FOLD_TABLE) or ch
+        if len(_FOLD_CHAR_CACHE) < 4096:
+            _FOLD_CHAR_CACHE[ch] = folded
+    return folded
+
+
 def _collapse(text: str) -> tuple[str, list[int]]:
     """*text* folded for matching, and the offset in *text* each output
     character came from.
@@ -233,25 +247,41 @@ def _collapse(text: str) -> tuple[str, list[int]]:
         return text, list(range(len(text)))
     out: list[str] = []
     index: list[int] = []
+    out_append = out.append
+    idx_append = index.append
+    idx_extend = index.extend
+    dropped = _DROPPED
     in_space = False
-    for pos, ch in enumerate(text):
-        if ch.isspace():
-            if not in_space and out:
-                out.append(" ")
-                index.append(pos)
-            in_space = True
-            continue
-        if ch in _DROPPED:
-            continue
-        in_space = False
-        if ch.isascii():
-            out.append(ch)
-            index.append(pos)
-            continue
-        folded = unicodedata.normalize("NFKC", ch).translate(_FOLD_TABLE) or ch
-        for part in folded:
-            out.append(part)
-            index.append(pos)
+    last = 0
+    for match in _COLLAPSE_SPECIAL_RE.finditer(text):
+        start, end = match.span()
+        if start > last:
+            out_append(text[last:start])
+            idx_extend(range(last, start))
+            in_space = False
+        for pos in range(start, end):
+            ch = text[pos]
+            if ch.isspace():
+                if not in_space and out:
+                    out_append(" ")
+                    idx_append(pos)
+                in_space = True
+                continue
+            if ch in dropped:
+                continue
+            in_space = False
+            folded = _fold_non_ascii_char(ch)
+            if len(folded) == 1:
+                out_append(folded)
+                idx_append(pos)
+            else:
+                for part in folded:
+                    out_append(part)
+                    idx_append(pos)
+        last = end
+    if last < len(text):
+        out_append(text[last:])
+        idx_extend(range(last, len(text)))
     if out and out[-1] == " ":
         out.pop()
         index.pop()
@@ -283,7 +313,15 @@ class StyleAligner:
     identical sentences in a paragraph then each find their own copy).
     """
 
-    __slots__ = ("_cursor", "_has_styled", "_index", "_norm", "_plain", "_styles")
+    __slots__ = (
+        "_cursor",
+        "_has_styled",
+        "_index",
+        "_norm",
+        "_plain",
+        "_styled_prefix",
+        "_styles",
+    )
 
     def __init__(self, source_markup: str) -> None:
         plain, styles = parse(source_markup)
@@ -291,13 +329,132 @@ class StyleAligner:
         self._styles = _without_block_style(plain, styles)
         self._has_styled = any(self._styles)
         self._norm, self._index = _collapse(plain)
+        # Prefix count of styled characters in ``_norm`` so O(1) range checks
+        # can skip style materialization on unstyled slices.
+        if self._has_styled:
+            src_styles = self._styles
+            prefix = [0] * (len(self._index) + 1)
+            acc = 0
+            for k, src_pos in enumerate(self._index):
+                if src_styles[src_pos]:
+                    acc += 1
+                prefix[k + 1] = acc
+            self._styled_prefix: list[int] | None = prefix
+        else:
+            self._styled_prefix = None
         self._cursor = 0
 
     @property
     def styled(self) -> bool:
         return self._has_styled
 
-    def styles_for(self, text: str) -> list[int] | None:
+    def _align_window(
+        self, start: int, end: int, target_fold: str
+    ) -> tuple[list[int | None], int, int | None]:
+        """Align *target_fold* against ``self._norm[start:end]``.
+
+        Uses C-speed unique anchor matching first to lock onto verbatim
+        substrings (e.g. a sentence differing only by a single de-hyphenated
+        word) and runs ``SequenceMatcher`` only on the remaining short gaps,
+        falling back to full ``SequenceMatcher`` when no anchors lock.
+        """
+        sl = self._norm[start:end]
+        t_len = len(target_fold)
+        s_len = len(sl)
+        if s_len * t_len > _MAX_ALIGN_WORK:
+            return [None] * t_len, 0, None
+
+        src_index = self._index
+        m_out: list[int | None] = [None] * t_len
+
+        # Anchored fast path for strings long enough that O(N*M) difflib hurts.
+        if t_len >= 40 and s_len >= 40:
+            anchor_len = 16
+            anchors: list[tuple[int, int, int]] = []  # (a_pos, b_pos, length)
+            a_cur = 0
+            b_cur = 0
+            while b_cur + anchor_len <= t_len and a_cur < s_len:
+                needle = target_fold[b_cur : b_cur + anchor_len]
+                hit = sl.find(needle, a_cur)
+                if hit < 0:
+                    b_cur += anchor_len
+                    continue
+                # Only lock onto an anchor that is unique in the remaining slice
+                # (prevents locking onto a repeated boilerplate phrase).
+                if sl.find(needle, hit + 1) >= 0:
+                    b_cur += anchor_len
+                    continue
+                # Extend backward into the unmatched gap, then forward as far as equal.
+                a0, b0 = hit, b_cur
+                prev_a = anchors[-1][0] + anchors[-1][2] if anchors else 0
+                prev_b = anchors[-1][1] + anchors[-1][2] if anchors else 0
+                while a0 > prev_a and b0 > prev_b and sl[a0 - 1] == target_fold[b0 - 1]:
+                    a0 -= 1
+                    b0 -= 1
+                a1, b1 = hit + anchor_len, b_cur + anchor_len
+                while a1 < s_len and b1 < t_len and sl[a1] == target_fold[b1]:
+                    a1 += 1
+                    b1 += 1
+                anchors.append((a0, b0, a1 - a0))
+                a_cur = a1
+                b_cur = b1
+
+            if anchors:
+                covered = sum(ln for _, _, ln in anchors)
+                if covered >= 0.65 * t_len:
+                    last_pos: int | None = None
+                    prev_a = 0
+                    prev_b = 0
+                    for a0, b0, ln in anchors:
+                        # Align any small gap before this anchor via SequenceMatcher.
+                        if b0 > prev_b and a0 > prev_a:
+                            gap_sl = sl[prev_a:a0]
+                            gap_tg = target_fold[prev_b:b0]
+                            if len(gap_sl) * len(gap_tg) <= _MAX_ALIGN_WORK:
+                                for ga, gb, gsz in SequenceMatcher(
+                                    None, gap_sl, gap_tg, autojunk=False
+                                ).get_matching_blocks():
+                                    base = start + prev_a + ga
+                                    for k in range(gsz):
+                                        m_out[prev_b + gb + k] = src_index[base + k]
+                        base = start + a0
+                        for k in range(ln):
+                            m_out[b0 + k] = src_index[base + k]
+                        last_pos = base + ln
+                        prev_a = a0 + ln
+                        prev_b = b0 + ln
+                    # Align trailing gap after the final anchor.
+                    if prev_b < t_len and prev_a < s_len:
+                        gap_sl = sl[prev_a:]
+                        gap_tg = target_fold[prev_b:]
+                        if len(gap_sl) * len(gap_tg) <= _MAX_ALIGN_WORK:
+                            for ga, gb, gsz in SequenceMatcher(
+                                None, gap_sl, gap_tg, autojunk=False
+                            ).get_matching_blocks():
+                                base = start + prev_a + ga
+                                for k in range(gsz):
+                                    m_out[prev_b + gb + k] = src_index[base + k]
+                                if gsz:
+                                    last_pos = base + gsz
+                    al = sum(
+                        1
+                        for k, src in enumerate(m_out)
+                        if src is not None and target_fold[k] != " "
+                    )
+                    return m_out, al, last_pos
+
+        matcher = SequenceMatcher(None, sl, target_fold, autojunk=False)
+        last_pos = None
+        for a, b, size in matcher.get_matching_blocks():
+            base = start + a
+            for k in range(size):
+                m_out[b + k] = src_index[base + k]
+            if size:
+                last_pos = base + size
+        al = sum(1 for k, src in enumerate(m_out) if src is not None and target_fold[k] != " ")
+        return m_out, al, last_pos
+
+    def _styles_for_impl(self, text: str, *, skip_if_unstyled: bool = False) -> list[int] | None:
         """One style per character of *text*, or None when *text* does not
         align with the source well enough (see :data:`MIN_ALIGNED_SHARE`)."""
         if not text or not self.styled:
@@ -306,64 +463,43 @@ class StyleAligner:
         if not target_norm:
             return None
         target_fold = target_norm
-        matched: list[int | None] = [None] * len(target_norm)
+        prefix = self._styled_prefix
         found = self._norm.find(target_fold, self._cursor)
         if found < 0:
             found = self._norm.find(target_fold)
         if found >= 0:
-            self._cursor = found + len(target_norm)
+            end_found = found + len(target_norm)
+            self._cursor = end_found
+            if skip_if_unstyled and prefix is not None and prefix[end_found] == prefix[found]:
+                return None
             src_styles = self._styles
             src_index = self._index
             styles = [0] * len(text)
             for k, pos in enumerate(target_index):
                 styles[pos] = src_styles[src_index[found + k]]
             return _settle_whitespace(text, styles)
-        else:
-            # First align inside a local window around self._cursor so
-            # multi-sentence paragraphs with repeated phrasing match in reading
-            # order (and stay O(T^2) instead of O(S * T)).
-            letters = sum(1 for ch in target_norm if ch != " ")
-            if letters == 0:
-                return None
 
-            def _align_slice(start: int, end: int) -> tuple[list[int | None], int, int | None]:
-                sl = self._norm[start:end]
-                if len(sl) * len(target_norm) > _MAX_ALIGN_WORK:
-                    return [None] * len(target_norm), 0, None
-                m_out: list[int | None] = [None] * len(target_norm)
-                matcher = SequenceMatcher(None, sl, target_fold, autojunk=False)
-                last_pos: int | None = None
-                for a, b, size in matcher.get_matching_blocks():
-                    base = start + a
-                    for k in range(size):
-                        m_out[b + k] = self._index[base + k]
-                    if size:
-                        last_pos = base + size
-                al = sum(
-                    1 for k, src in enumerate(m_out) if src is not None and target_norm[k] != " "
-                )
-                return m_out, al, last_pos
-
-            win_start = max(0, self._cursor - 64)
-            win_end = min(len(self._norm), self._cursor + len(target_norm) * 2 + 128)
-            matched, aligned, last = _align_slice(win_start, win_end)
-            if aligned < MIN_ALIGNED_SHARE * letters and (
-                win_start > 0 or win_end < len(self._norm)
-            ):
-                full_matched, full_aligned, full_last = _align_slice(0, len(self._norm))
-                if full_aligned > aligned:
-                    matched, aligned, last = full_matched, full_aligned, full_last
-            if last is not None and aligned >= MIN_ALIGNED_SHARE * letters:
-                self._cursor = max(self._cursor, last)
-        aligned = sum(
-            1 for k, src in enumerate(matched) if src is not None and target_norm[k] != " "
-        )
-        letters = sum(1 for ch in target_norm if ch != " ")
-        if letters == 0 or aligned < MIN_ALIGNED_SHARE * letters:
+        letters = len(target_norm) - target_norm.count(" ")
+        if letters == 0:
             return None
-        norm_styles = _fill_gaps(
-            [self._styles[src] if src is not None else None for src in matched]
-        )
+        win_start = max(0, self._cursor - 64)
+        win_end = min(len(self._norm), self._cursor + len(target_norm) * 2 + 128)
+        matched, aligned, last = self._align_window(win_start, win_end, target_fold)
+        if aligned < MIN_ALIGNED_SHARE * letters and (win_start > 0 or win_end < len(self._norm)):
+            full_matched, full_aligned, full_last = self._align_window(
+                0, len(self._norm), target_fold
+            )
+            if full_aligned > aligned:
+                matched, aligned, last = full_matched, full_aligned, full_last
+        if last is not None and aligned >= MIN_ALIGNED_SHARE * letters:
+            self._cursor = max(self._cursor, last)
+        if aligned < MIN_ALIGNED_SHARE * letters:
+            return None
+        src_styles = self._styles
+        raw_styles = [src_styles[src] if src is not None else None for src in matched]
+        if skip_if_unstyled and not any(raw_styles):
+            return None
+        norm_styles = _fill_gaps(raw_styles)
         styles = [0] * len(text)
         for k, pos in enumerate(target_index):
             styles[pos] = norm_styles[k]
@@ -371,9 +507,14 @@ class StyleAligner:
         # between two characters: it takes what both sides share.
         return _settle_whitespace(text, styles)
 
+    def styles_for(self, text: str) -> list[int] | None:
+        """One style per character of *text*, or None when *text* does not
+        align with the source well enough (see :data:`MIN_ALIGNED_SHARE`)."""
+        return self._styles_for_impl(text, skip_if_unstyled=False)
+
     def transfer(self, text: str) -> str | None:
         """*text* marked up with the source's styles; None when none land on it."""
-        styles = self.styles_for(text)
+        styles = self._styles_for_impl(text, skip_if_unstyled=True)
         if styles is None or not any(styles):
             return None
         return render(text, styles)
@@ -423,28 +564,21 @@ def _settle_whitespace(text: str, styles: list[int]) -> list[int]:
     cover a space. Dropped invisible marks (soft hyphens, zero-width chars)
     between two identically styled glyphs inherit their shared style so a
     soft hyphen inside an italic word does not split the tag."""
+    if not any(styles):
+        return styles
     n = len(text)
-    prev_style = 0
-    k = 0
-    while k < n:
-        ch = text[k]
-        if not ch.isspace() and ch not in _DROPPED:
-            prev_style = styles[k]
-            k += 1
-            continue
-        is_ws = ch.isspace()
-        end = k
-        while end < n and (text[end].isspace() or text[end] in _DROPPED):
-            if text[end].isspace():
-                is_ws = True
-            end += 1
+    sub_sup_mask = ~(SUB | SUP)
+    for match in _WS_OR_DROPPED_RE.finditer(text):
+        start, end = match.span()
+        prev_style = styles[start - 1] if start > 0 else 0
         after = styles[end] if end < n else 0
-        shared = (prev_style & after) if k > 0 else 0
-        if is_ws:
-            shared &= ~(SUB | SUP)
-        for pos in range(k, end):
+        shared = prev_style & after
+        if shared:
+            span = text[start:end]
+            if any(ch.isspace() for ch in span):
+                shared &= sub_sup_mask
+        for pos in range(start, end):
             styles[pos] = shared
-        k = end
     return styles
 
 

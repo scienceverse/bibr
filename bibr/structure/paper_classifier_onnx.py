@@ -254,10 +254,13 @@ class OnnxPaperClassifierModel:
         batch = encode_batch(self.tokenizer, texts, max_length=self.max_length, need_offsets=False)
         feeds = {"input_ids": batch.input_ids, "attention_mask": batch.attention_mask}
         feeds = {k: v for k, v in feeds.items() if k in self._input_names}
+        from bibr.utils.locks import inference_lock_for
+
         active = session if session is not None else self.session
-        l1_logits, l2_logits, pt_logits = active.run(
-            ["l1_logits", "l2_logits", "paper_type_logits"], feeds
-        )
+        with inference_lock_for(active):
+            l1_logits, l2_logits, pt_logits = active.run(
+                ["l1_logits", "l2_logits", "paper_type_logits"], feeds
+            )
         return decode_paper_logits(
             l1_logits,
             l2_logits,

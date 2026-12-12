@@ -271,9 +271,11 @@ class OnnxSectionClassifierModel:
         batch = encode_batch(self.tokenizer, texts, max_length=max_length, need_offsets=False)
         feeds = {"input_ids": batch.input_ids, "attention_mask": batch.attention_mask}
         feeds = {k: v for k, v in feeds.items() if k in self._input_names}
-        type_logits, top_logits = (session or self.session).run(
-            ["type_logits", "top_level_logits"], feeds
-        )
+        from bibr.utils.locks import inference_lock_for
+
+        active = session or self.session
+        with inference_lock_for(active):
+            type_logits, top_logits = active.run(["type_logits", "top_level_logits"], feeds)
         type_probs = _softmax(np.asarray(type_logits, dtype=np.float32))
         top_probs = 1.0 / (1.0 + np.exp(-np.asarray(top_logits, dtype=np.float32).reshape(-1)))
         results: list[SectionPrediction] = []

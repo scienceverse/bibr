@@ -249,13 +249,15 @@ def inspect_pdf(
                     if needs_text:
                         if layer_builder is None:
                             textpage = (
-                                open_text_page(page, watermarks, furniture)
+                                open_text_page(page, watermarks, furniture, page_cache=page_cache)
                                 if collect_doi_page
-                                else open_text_page(page, watermarks)
+                                else open_text_page(page, watermarks, page_cache=page_cache)
                             )
                         else:
                             walk = []
-                            textpage = open_text_page(page, watermarks, furniture, walk)
+                            textpage = open_text_page(
+                                page, watermarks, furniture, walk, page_cache=page_cache
+                            )
                         try:
                             if layer_builder is not None:
                                 trace, records = layer_builder.records(textpage, page_index)

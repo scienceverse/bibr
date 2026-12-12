@@ -494,6 +494,22 @@ class BibrPipelineAPI:
             asyncio.run(classifier_start)
         _raise_for_required_classifier_failure(self._pipeline._resources.classifiers.status())
 
+        import os
+
+        if type(self._pipeline).__name__ == "ServePipeline":
+            from bibr.ocr.pdfium_pool import start_pdfium_pool
+
+            start_pdfium_pool()
+            if os.environ.get("BIBR_SERVE_PRELOAD_STANDARD", "1").strip().lower() not in {
+                "0",
+                "false",
+                "no",
+                "off",
+            }:
+                preload_fn = getattr(self._pipeline._resources, "preload_standard_models", None)
+                if callable(preload_fn):
+                    preload_fn(text_layer_route=(self._pipeline.ocr_route == "text-layer"))
+
         self._cache: ResponseCache | None = None
         self._cache_inited = False
         self._cache_flights = _KeyedAsyncLockPool()

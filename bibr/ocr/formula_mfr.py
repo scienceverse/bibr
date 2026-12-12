@@ -51,7 +51,7 @@ _DEFAULT_HEAD_DIM = 32
 _DEFAULT_ENC_DIM = 384
 _DEFAULT_MAX_TOKENS = 512
 _CPU_BATCH_SIZE = 4
-_CUDA_BATCH_SIZE = 8
+_CUDA_BATCH_SIZE = 16
 
 # Bit-identical 256-entry float32 LUT for ``(x / 255.0 - 0.5) / 0.5``.
 _MFR_NORM_LUT = ((np.arange(256, dtype=np.float32) / 255.0 - 0.5) / 0.5).astype(np.float32)
@@ -349,6 +349,12 @@ class Pix2TextMfrRecognizer:
         self._max_tokens = max(32, int(max_tokens))
         self._enc: Any = None
         self._dec: Any = None
+        self._dec_prefill: Any = None
+        self._dec_step: Any = None
+        self._split_mode = False
+        self._split_has_argmax = False
+        self._enc_out_name = "last_hidden_state"
+        self._gpu_device_id = 0
         self._tok: Any = None
         self._dec_in_names: list[str] = []
         self._dec_out_names: list[str] = []
@@ -391,6 +397,7 @@ class Pix2TextMfrRecognizer:
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
+        from bibr.utils.onnx_graph_opt import prepare_mfr_split_decoders
         from bibr.utils.onnx_providers import create_session
 
         enc_session, enc_dev = create_session(
@@ -402,42 +409,134 @@ class Pix2TextMfrRecognizer:
             allow_openvino=False,
             allow_mlx=False,
         )
-        dec_session, dec_dev = create_session(
-            dec_path,
-            device=device,
-            model_name="formula_mfr_decoder",
-            disable_cpu_arena=False,
-            allow_coreml=False,
-            allow_openvino=False,
-            allow_mlx=False,
+        split_paths = prepare_mfr_split_decoders(
+            dec_path, target_device=enc_dev, append_argmax=True
         )
+        pre_session = stp_session = None
+        dec_session = None
+        dec_dev = enc_dev
+        if split_paths is not None:
+            pre_path, stp_path = split_paths
+            try:
+                pre_session, pre_dev = create_session(
+                    pre_path,
+                    device=enc_dev,
+                    model_name="formula_mfr_decoder_prefill",
+                    disable_cpu_arena=False,
+                    allow_coreml=False,
+                    allow_openvino=False,
+                    allow_mlx=False,
+                    allow_graph_opt=False,
+                )
+                stp_session, stp_dev = create_session(
+                    stp_path,
+                    device=enc_dev,
+                    model_name="formula_mfr_decoder_step",
+                    disable_cpu_arena=False,
+                    allow_coreml=False,
+                    allow_openvino=False,
+                    allow_mlx=False,
+                    allow_graph_opt=False,
+                    cpu_intra_threads=1,
+                )
+                dec_session = pre_session
+                dec_dev = "cuda" if pre_dev == "cuda" and stp_dev == "cuda" else "cpu"
+            except Exception:  # noqa: BLE001 — fall back to merged decoder
+                logger.debug("Split MFR decoder load failed; falling back to merged", exc_info=True)
+                pre_session = stp_session = None
+                dec_session = None
+
+        if dec_session is None:
+            dec_session, dec_dev = create_session(
+                dec_path,
+                device=device,
+                model_name="formula_mfr_decoder",
+                disable_cpu_arena=False,
+                allow_coreml=False,
+                allow_openvino=False,
+                allow_mlx=False,
+                allow_graph_opt=False,
+            )
         sel_dev = "cuda" if enc_dev == "cuda" and dec_dev == "cuda" else "cpu"
         tokenizer = Tokenizer.from_file(str(tok_path))
 
-        dec_inputs = dec_session.get_inputs()
-        dec_in_names = [inp.name for inp in dec_inputs]
-        dec_out_names = [out.name for out in dec_session.get_outputs()]
-        n_layers = sum(1 for name in dec_in_names if name.endswith(".decoder.key"))
-        n_heads = _DEFAULT_HEADS
-        head_dim = _DEFAULT_HEAD_DIM
-        enc_dim = _DEFAULT_ENC_DIM
-        for inp in dec_inputs:
-            if inp.name == "past_key_values.0.decoder.key" and len(inp.shape) == 4:
-                if isinstance(inp.shape[1], int) and inp.shape[1] > 0:
-                    n_heads = inp.shape[1]
-                if isinstance(inp.shape[3], int) and inp.shape[3] > 0:
-                    head_dim = inp.shape[3]
-            elif inp.name == "encoder_hidden_states" and len(inp.shape) == 3:
-                if isinstance(inp.shape[2], int) and inp.shape[2] > 0:
-                    enc_dim = inp.shape[2]
+        enc_outs = enc_session.get_outputs()
+        enc_out_name = enc_outs[0].name if enc_outs else "last_hidden_state"
+        gpu_dev_id = 0
+        if sel_dev == "cuda":
+            try:
+                cuda_opts = enc_session.get_provider_options().get("CUDAExecutionProvider", {})
+                gpu_dev_id = int(cuda_opts.get("device_id", 0))
+            except Exception:  # noqa: BLE001
+                gpu_dev_id = 0
 
-        step0_out_names = dec_out_names
-        step0_past_names = [n.replace("present.", "past_key_values.") for n in step0_out_names[1:]]
-        stepn_out_names = [dec_out_names[0]] + [n for n in dec_out_names[1:] if ".decoder." in n]
-        stepn_past_names = [n.replace("present.", "past_key_values.") for n in stepn_out_names[1:]]
-        enc_past_names = [n for n in step0_past_names if ".encoder." in n]
+        if pre_session is not None and stp_session is not None:
+            pre_out_names = [out.name for out in pre_session.get_outputs()]
+            stp_out_names = [out.name for out in stp_session.get_outputs()]
+            stp_inputs = stp_session.get_inputs()
+            dec_in_names = [inp.name for inp in stp_inputs]
+            dec_out_names = pre_out_names
+            n_layers = sum(1 for name in dec_in_names if name.endswith(".decoder.key"))
+            n_heads = _DEFAULT_HEADS
+            head_dim = _DEFAULT_HEAD_DIM
+            enc_dim = _DEFAULT_ENC_DIM
+            for inp in stp_inputs:
+                if inp.name == "past_key_values.0.decoder.key" and len(inp.shape) == 4:
+                    if isinstance(inp.shape[1], int) and inp.shape[1] > 0:
+                        n_heads = inp.shape[1]
+                    if isinstance(inp.shape[3], int) and inp.shape[3] > 0:
+                        head_dim = inp.shape[3]
+            step0_out_names = pre_out_names
+            step0_past_names = [
+                n.replace("present.", "past_key_values.") for n in step0_out_names[1:]
+            ]
+            stepn_out_names = stp_out_names
+            stepn_past_names = [
+                n.replace("present.", "past_key_values.") for n in stepn_out_names[1:]
+            ]
+            enc_past_names = [n for n in step0_past_names if ".encoder." in n]
+            self._dec_prefill = pre_session
+            self._dec_step = stp_session
+            self._split_mode = True
+            self._split_has_argmax = bool(pre_out_names and pre_out_names[0] == "next_tokens")
+            self._has_branch = False
+        else:
+            dec_inputs = dec_session.get_inputs()
+            dec_in_names = [inp.name for inp in dec_inputs]
+            dec_out_names = [out.name for out in dec_session.get_outputs()]
+            n_layers = sum(1 for name in dec_in_names if name.endswith(".decoder.key"))
+            n_heads = _DEFAULT_HEADS
+            head_dim = _DEFAULT_HEAD_DIM
+            enc_dim = _DEFAULT_ENC_DIM
+            for inp in dec_inputs:
+                if inp.name == "past_key_values.0.decoder.key" and len(inp.shape) == 4:
+                    if isinstance(inp.shape[1], int) and inp.shape[1] > 0:
+                        n_heads = inp.shape[1]
+                    if isinstance(inp.shape[3], int) and inp.shape[3] > 0:
+                        head_dim = inp.shape[3]
+                elif inp.name == "encoder_hidden_states" and len(inp.shape) == 3:
+                    if isinstance(inp.shape[2], int) and inp.shape[2] > 0:
+                        enc_dim = inp.shape[2]
+            step0_out_names = dec_out_names
+            step0_past_names = [
+                n.replace("present.", "past_key_values.") for n in step0_out_names[1:]
+            ]
+            stepn_out_names = [dec_out_names[0]] + [
+                n for n in dec_out_names[1:] if ".decoder." in n
+            ]
+            stepn_past_names = [
+                n.replace("present.", "past_key_values.") for n in stepn_out_names[1:]
+            ]
+            enc_past_names = [n for n in step0_past_names if ".encoder." in n]
+            self._dec_prefill = None
+            self._dec_step = None
+            self._split_mode = False
+            self._split_has_argmax = False
+            self._has_branch = "use_cache_branch" in dec_in_names
 
         self._enc = enc_session
+        self._enc_out_name = enc_out_name
+        self._gpu_device_id = gpu_dev_id
         self._dec = dec_session
         self._tok = tokenizer
         self._ort = ort
@@ -448,7 +547,6 @@ class Pix2TextMfrRecognizer:
         self._stepn_out_names = stepn_out_names
         self._stepn_past_names = stepn_past_names
         self._enc_past_names = enc_past_names
-        self._has_branch = "use_cache_branch" in dec_in_names
         self._n_layers = n_layers
         self._n_heads = n_heads
         self._head_dim = head_dim
@@ -465,11 +563,12 @@ class Pix2TextMfrRecognizer:
         self._device = sel_dev
         self._loaded = True
         logger.info(
-            "Pix2TextMfrRecognizer ready (%s@%s, device=%s, layers=%d)",
+            "Pix2TextMfrRecognizer ready (%s@%s, device=%s, layers=%d, split=%s)",
             self._model_id,
             (self._revision or "main")[:8],
             self._device,
             self._n_layers,
+            self._split_mode,
         )
 
     def unload(self) -> None:
@@ -478,6 +577,9 @@ class Pix2TextMfrRecognizer:
             return
         self._enc = None
         self._dec = None
+        self._dec_prefill = None
+        self._dec_step = None
+        self._split_mode = False
         self._tok = None
         self._ov_false = None
         self._ov_true = None
@@ -504,6 +606,225 @@ class Pix2TextMfrRecognizer:
         out[0, 2] = _MFR_NORM_LUT[u8[:, :, 2]]
         return out
 
+    def _extract_next_tokens(self, out0_ov: Any) -> np.ndarray:
+        arr = out0_ov.numpy()
+        if self._split_has_argmax:
+            return arr[:, -1] if arr.ndim >= 2 else arr
+        return arr[:, -1].argmax(axis=-1)
+
+    def _finish_predictions(
+        self, seqs: list[list[int]], hit_eos: list[bool], aborted_repeat: list[bool]
+    ) -> list[MfrPrediction]:
+        preds: list[MfrPrediction] = []
+        for i in range(len(seqs)):
+            raw_latex = self._tok.decode(seqs[i], skip_special_tokens=True).strip()
+            preds.append(
+                MfrPrediction(
+                    latex=normalize_mfr_spacing(raw_latex),
+                    raw_latex=raw_latex,
+                    n_tokens=len(seqs[i]),
+                    hit_eos=hit_eos[i],
+                    aborted_repeat=aborted_repeat[i],
+                )
+            )
+        return preds
+
+    def _decode_chunk_split_cuda(
+        self,
+        pixel_values: np.ndarray,
+        bs: int,
+        cap: int,
+        *,
+        defer_enc_shrink: bool,
+    ) -> list[MfrPrediction]:
+        """Zero-KV-PCIe CUDA ``IOBinding`` autoregressive decode using split prefill + step graphs.
+
+        ``encoder_hidden_states`` and all 16 KV cache tensors stay resident in
+        GPU VRAM from step 0 through EOS; only ``(bs, 1)`` int64 token IDs cross
+        PCIe per step. Finished slots stay parked on EOS rather than bouncing KV
+        caches to host RAM for slicing (on GPUs small-batch step decode is
+        weight-bandwidth bound, so keeping the batch resident is faster and
+        bit-identical per sequence).
+        """
+        from contextlib import nullcontext
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
+        gpu_id = self._gpu_device_id
+        enc_ctx = defer_arena_shrink(self._enc) if defer_enc_shrink else nullcontext()
+        with enc_ctx:
+            enc_io = self._enc.io_binding()
+            enc_io.bind_cpu_input("pixel_values", np.ascontiguousarray(pixel_values))
+            enc_io.bind_output(self._enc_out_name, device_type="cuda", device_id=gpu_id)
+            self._enc.run_with_iobinding(enc_io)
+            enc_gpu = enc_io.get_outputs()[0]
+
+        bos_arr = np.full((bs, 1), self._bos_id, dtype=np.int64)
+        pre_ctx = defer_arena_shrink(self._dec_prefill) if defer_enc_shrink else nullcontext()
+        with pre_ctx:
+            pre_io = self._dec_prefill.io_binding()
+            pre_io.bind_cpu_input("input_ids", bos_arr)
+            pre_io.bind_ortvalue_input("encoder_hidden_states", enc_gpu)
+            pre_io.bind_output(self._step0_out_names[0], device_type="cpu")
+            for name in self._step0_out_names[1:]:
+                pre_io.bind_output(name, device_type="cuda", device_id=gpu_id)
+            self._dec_prefill.run_with_iobinding(pre_io)
+            outs = pre_io.get_outputs()
+
+        nxts0 = self._extract_next_tokens(outs[0])
+        seqs: list[list[int]] = [[] for _ in range(bs)]
+        hit_eos = [False] * bs
+        aborted_repeat = [False] * bs
+        active_mask = [False] * bs
+        n_active = 0
+        for i in range(bs):
+            tok_id = int(nxts0[i])
+            if tok_id == self._eos_id:
+                hit_eos[i] = True
+            else:
+                seqs[i].append(tok_id)
+                active_mask[i] = True
+                n_active += 1
+
+        if n_active and cap > 1:
+            past_gpu = dict(zip(self._step0_past_names, outs[1:], strict=True))
+            inp_arr = np.full((bs, 1), self._eos_id, dtype=np.int64)
+            step_out0 = self._stepn_out_names[0]
+            step_out_kv = self._stepn_out_names[1:]
+            step_past_names = self._stepn_past_names
+            with defer_arena_shrink(self._dec_step):
+                for _step in range(1, cap):
+                    for i in range(bs):
+                        inp_arr[i, 0] = seqs[i][-1] if active_mask[i] else self._eos_id
+                    stp_io = self._dec_step.io_binding()
+                    stp_io.bind_cpu_input("input_ids", inp_arr)
+                    for pn, ov in past_gpu.items():
+                        stp_io.bind_ortvalue_input(pn, ov)
+                    stp_io.bind_output(step_out0, device_type="cpu")
+                    for name in step_out_kv:
+                        stp_io.bind_output(name, device_type="cuda", device_id=gpu_id)
+                    self._dec_step.run_with_iobinding(stp_io)
+                    outs = stp_io.get_outputs()
+                    nxts = self._extract_next_tokens(outs[0])
+                    n_active = 0
+                    for i in range(bs):
+                        if not active_mask[i]:
+                            continue
+                        tok_id = int(nxts[i])
+                        if tok_id == self._eos_id:
+                            hit_eos[i] = True
+                            active_mask[i] = False
+                            continue
+                        seqs[i].append(tok_id)
+                        if _has_trailing_token_repeat(seqs[i]):
+                            aborted_repeat[i] = True
+                            active_mask[i] = False
+                            continue
+                        n_active += 1
+                    if not n_active:
+                        break
+                    for pn, val in zip(step_past_names, outs[1:], strict=True):
+                        past_gpu[pn] = val
+
+        return self._finish_predictions(seqs, hit_eos, aborted_repeat)
+
+    def _decode_chunk_split_cpu(
+        self,
+        pixel_values: np.ndarray,
+        bs: int,
+        cap: int,
+        *,
+        defer_enc_shrink: bool,
+    ) -> list[MfrPrediction]:
+        """CPU split prefill + 1-thread step decode with active-sequence compaction & in-graph ArgMax."""
+        from contextlib import nullcontext
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
+        ort = self._ort
+        enc_ctx = defer_arena_shrink(self._enc) if defer_enc_shrink else nullcontext()
+        with enc_ctx:
+            enc_ov = self._enc.run_with_ort_values(
+                None, {"pixel_values": ort.OrtValue.ortvalue_from_numpy(pixel_values)}
+            )[0]
+
+        bos_ov = (
+            self._ov_bos1
+            if bs == 1
+            else ort.OrtValue.ortvalue_from_numpy(np.full((bs, 1), self._bos_id, dtype=np.int64))
+        )
+        pre_ctx = defer_arena_shrink(self._dec_prefill) if defer_enc_shrink else nullcontext()
+        with pre_ctx:
+            outs = self._dec_prefill.run_with_ort_values(
+                self._step0_out_names, {"input_ids": bos_ov, "encoder_hidden_states": enc_ov}
+            )
+
+        nxts0 = self._extract_next_tokens(outs[0])
+        seqs: list[list[int]] = [[] for _ in range(bs)]
+        hit_eos = [False] * bs
+        aborted_repeat = [False] * bs
+        active: list[int] = []
+        for i in range(bs):
+            tok_id = int(nxts0[i])
+            if tok_id == self._eos_id:
+                hit_eos[i] = True
+            else:
+                seqs[i].append(tok_id)
+                active.append(i)
+
+        if active and cap > 1:
+            past_all = dict(zip(self._step0_past_names, outs[1:], strict=True))
+            if len(active) < bs:
+                idx_arr = np.array(active, dtype=np.int64)
+                past_all = {
+                    pn: ort.OrtValue.ortvalue_from_numpy(np.ascontiguousarray(v.numpy()[idx_arr]))
+                    for pn, v in past_all.items()
+                }
+            step_feed: dict[str, Any] = dict(past_all)
+            inp_arr = np.empty((len(active), 1), dtype=np.int64)
+            step_feed["input_ids"] = ort.OrtValue.ortvalue_from_numpy(inp_arr)
+
+            with defer_arena_shrink(self._dec_step):
+                for _step in range(1, cap):
+                    for pos, orig_i in enumerate(active):
+                        inp_arr[pos, 0] = seqs[orig_i][-1]
+                    outs = self._dec_step.run_with_ort_values(self._stepn_out_names, step_feed)
+                    nxts = self._extract_next_tokens(outs[0])
+                    still_pos: list[int] = []
+                    new_active: list[int] = []
+                    for pos, orig_i in enumerate(active):
+                        tok_id = int(nxts[pos])
+                        if tok_id == self._eos_id:
+                            hit_eos[orig_i] = True
+                            continue
+                        seqs[orig_i].append(tok_id)
+                        if _has_trailing_token_repeat(seqs[orig_i]):
+                            aborted_repeat[orig_i] = True
+                            continue
+                        still_pos.append(pos)
+                        new_active.append(orig_i)
+
+                    if not new_active:
+                        break
+                    if len(new_active) == len(active):
+                        for pn, val in zip(self._stepn_past_names, outs[1:], strict=True):
+                            step_feed[pn] = val
+                    else:
+                        idx_arr = np.array(still_pos, dtype=np.int64)
+                        for pn, val in zip(self._stepn_past_names, outs[1:], strict=True):
+                            step_feed[pn] = ort.OrtValue.ortvalue_from_numpy(
+                                np.ascontiguousarray(val.numpy()[idx_arr])
+                            )
+                        for en in self._enc_past_names:
+                            step_feed[en] = ort.OrtValue.ortvalue_from_numpy(
+                                np.ascontiguousarray(step_feed[en].numpy()[idx_arr])
+                            )
+                        active = new_active
+                        inp_arr = np.empty((len(active), 1), dtype=np.int64)
+                        step_feed["input_ids"] = ort.OrtValue.ortvalue_from_numpy(inp_arr)
+
+        return self._finish_predictions(seqs, hit_eos, aborted_repeat)
+
     def _decode_chunk(
         self,
         crops: Sequence[Image.Image],
@@ -511,7 +832,7 @@ class Pix2TextMfrRecognizer:
         *,
         defer_enc_shrink: bool = False,
     ) -> list[MfrPrediction]:
-        """Run batched encoder + zero-copy ``OrtValue`` active-sequence decoder on *crops*."""
+        """Run batched encoder + zero-copy ``OrtValue``/``IOBinding`` active-sequence decoder on *crops*."""
         from contextlib import nullcontext
 
         from bibr.utils.onnx_providers import defer_arena_shrink
@@ -522,6 +843,20 @@ class Pix2TextMfrRecognizer:
             pixel_values = self.preprocess(crops[0])
         else:
             pixel_values = np.concatenate([self.preprocess(c) for c in crops], axis=0)
+
+        if self._split_mode and self._dec_prefill is not None and self._dec_step is not None:
+            if (
+                self._device == "cuda"
+                and hasattr(self._enc, "io_binding")
+                and hasattr(self._dec_prefill, "io_binding")
+                and hasattr(self._dec_step, "io_binding")
+            ):
+                return self._decode_chunk_split_cuda(
+                    pixel_values, bs, cap, defer_enc_shrink=defer_enc_shrink
+                )
+            return self._decode_chunk_split_cpu(
+                pixel_values, bs, cap, defer_enc_shrink=defer_enc_shrink
+            )
 
         enc_ctx = defer_arena_shrink(self._enc) if defer_enc_shrink else nullcontext()
         with enc_ctx:

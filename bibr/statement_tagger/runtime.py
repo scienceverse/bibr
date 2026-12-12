@@ -248,6 +248,7 @@ class StatementTagger:
         | None = None,
         batch_size: int = DEFAULT_BATCH,
         map_chunks: Callable[[Callable[[Any], Any], list[Any]], list[Any]] | None = None,
+        inference_lock_fn: Callable[[Any], Any] | None = None,
         probe: bool = True,
     ) -> None:
         self.directory = bundle_dir(path)
@@ -263,6 +264,7 @@ class StatementTagger:
         self.version = str(manifest.get("model_version") or "")
         self.batch_size = max(1, int(batch_size))
         self._map_chunks = map_chunks
+        self._inference_lock_fn = inference_lock_fn
         model_path = _member(self.directory, manifest.get("model_file", "model.onnx"))
         tokenizer_path = _member(self.directory, manifest.get("tokenizer_file", "tokenizer.json"))
         missing = [p.name for p in (model_path, tokenizer_path) if not p.is_file()]
@@ -377,7 +379,12 @@ class StatementTagger:
         ids = np.asarray([e.ids for e in encoded], dtype=np.int64)
         mask = np.asarray([e.attention_mask for e in encoded], dtype=np.int64)
         active = self._session if session is None else session
-        probs = active.run([OUTPUT_NAME], {"input_ids": ids, "attention_mask": mask})[0]
+        lock_fn = getattr(self, "_inference_lock_fn", None)
+        if lock_fn is not None:
+            with lock_fn(active):
+                probs = active.run([OUTPUT_NAME], {"input_ids": ids, "attention_mask": mask})[0]
+        else:
+            probs = active.run([OUTPUT_NAME], {"input_ids": ids, "attention_mask": mask})[0]
         return np.asarray(probs, dtype=np.float32)
 
     def probabilities(self, texts: Sequence[str]) -> np.ndarray:

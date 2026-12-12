@@ -13,7 +13,7 @@ a shared :class:`bibr.serve.batching.GpuBatcher`.
 
 import logging
 
-from bibr.segmenter_base import BaseSentenceSegmenter
+from bibr.segmenter_base import BaseSentenceSegmenter, _is_trivial_single_sentence
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,20 @@ class SentenceSegmenter(BaseSentenceSegmenter):
             getattr(getattr(getattr(self, "model", None), "model", None), "ort_session", None)
             is not None
         )
+        out: list[list[str]] = [[] for _ in texts]
+        use_fast_path = has_real_ort and (self._threshold is None or self._threshold >= 0.15)
+        if use_fast_path:
+            pending_indices: list[int] = []
+            for idx, txt in enumerate(texts):
+                if _is_trivial_single_sentence(txt):
+                    out[idx] = [txt] if txt else []
+                else:
+                    pending_indices.append(idx)
+            if not pending_indices:
+                return out
+        else:
+            pending_indices = list(range(len(texts)))
+
         if (
             getattr(self, "_cpu_session", False)
             and getattr(self, "_batcher", None) is None
@@ -123,24 +137,24 @@ class SentenceSegmenter(BaseSentenceSegmenter):
                     sem = asyncio.Semaphore(workers)
                     self._cpu_dp_sem = sem
                     self._cpu_dp_loop = loop
-                order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+                order = sorted(pending_indices, key=lambda i: len(texts[i]))
 
                 async def _run_one(text: str) -> list[str]:
                     async with sem:
                         return (await loop.run_in_executor(pool, self._split_many, [text]))[0]
 
                 sorted_results = await asyncio.gather(*(_run_one(texts[i]) for i in order))
-                out: list[list[str]] = [[] for _ in texts]
                 for idx, res in zip(order, sorted_results, strict=True):
                     out[idx] = res
                 return out
 
         batcher = self._get_batcher()
-        if len(texts) <= 1:
-            return [await batcher.submit(texts[0])]
-        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        if len(pending_indices) == 1:
+            idx0 = pending_indices[0]
+            out[idx0] = await batcher.submit(texts[idx0])
+            return out
+        order = sorted(pending_indices, key=lambda i: len(texts[i]))
         sorted_results = await asyncio.gather(*(batcher.submit(texts[i]) for i in order))
-        out: list[list[str]] = [[] for _ in texts]
         for idx, res in zip(order, sorted_results, strict=True):
             out[idx] = res
         return out

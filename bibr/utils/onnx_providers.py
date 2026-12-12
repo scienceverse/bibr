@@ -16,6 +16,7 @@ import os
 import platform
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
@@ -321,10 +322,18 @@ def get_ort_providers(
 
     if enable_cuda and "CUDAExecutionProvider" in available:
         _preload_cuda_libraries(ort)
+        low_name = (model_name or "").lower()
+        default_algo = (
+            "EXHAUSTIVE"
+            if ("layout" in low_name or "formula_mfr_encoder" in low_name)
+            else "HEURISTIC"
+        )
+        algo = os.environ.get("BIBR_CUDNN_CONV_ALGO_SEARCH", "").strip().upper() or default_algo
         cuda_opts: dict[str, str | int | bool] = {
             "arena_extend_strategy": "kSameAsRequested",
             "do_copy_in_default_stream": True,
-            "cudnn_conv_algo_search": "HEURISTIC",
+            "cudnn_conv_algo_search": algo,
+            "use_tf32": 1,
         }
         if gpu_mem_limit is not None:
             cuda_opts["gpu_mem_limit"] = gpu_mem_limit
@@ -398,19 +407,62 @@ def session_device(
 _ARENA_SHRINKAGE = "memory.enable_memory_arena_shrinkage"
 
 
+_DEFAULT_CUDA_SHRINK_INTERVAL_S = 15.0
+
+
+def _cuda_arena_shrink_interval(gpu_mem_limit: int | None) -> float:
+    """Seconds between CUDA arena shrinkages (0 = every non-deferred run).
+
+    When an explicit ``gpu_mem_limit`` is configured, keep per-run shrinkage
+    (``0.0``) to stay strictly under tight VRAM caps. Otherwise throttle to
+    15 s (override with ``BIBR_CUDA_ARENA_SHRINK_INTERVAL``) so consecutive
+    batches skip redundant ``cudaFree``/``cudaMalloc`` stalls while long-run
+    VRAM stays bounded.
+    """
+    raw = os.environ.get("BIBR_CUDA_ARENA_SHRINK_INTERVAL", "").strip().lower()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    if gpu_mem_limit is not None:
+        return 0.0
+    return _DEFAULT_CUDA_SHRINK_INTERVAL_S
+
+
 class _ArenaShrinkingSession:
     """A CUDA or CPU session whose runs free arena memory they no longer use.
 
     Everything but ``run`` passes through to the wrapped ``InferenceSession``.
     Multi-chunk batch callers may wrap non-final chunks in
     :func:`defer_arena_shrink` so the arena is shrunk once at batch end rather
-    than torn down and re-allocated on every micro-batch.
+    than torn down and re-allocated on every micro-batch. When
+    ``shrink_interval_s > 0``, consecutive non-deferred calls within the
+    interval reuse warm arena blocks and shrink once the interval elapses.
     """
 
-    def __init__(self, session, run_options) -> None:
+    def __init__(self, session, run_options, *, shrink_interval_s: float = 0.0) -> None:
         self._session = session
         self._run_options = run_options
+        self._shrink_interval_s = max(0.0, float(shrink_interval_s))
+        self._last_shrink = 0.0
+        self._shrink_lock = threading.Lock()
         self._local = threading.local()
+
+    def _should_shrink(self) -> bool:
+        if getattr(self._local, "defer", 0) > 0:
+            return False
+        interval = self._shrink_interval_s
+        if interval <= 0.0:
+            return True
+        now = time.monotonic()
+        if self._last_shrink > 0.0 and (now - self._last_shrink) < interval:
+            return False
+        with self._shrink_lock:
+            if self._last_shrink > 0.0 and (now - self._last_shrink) < interval:
+                return False
+            self._last_shrink = now
+            return True
 
     @contextlib.contextmanager
     def defer_shrink(self):
@@ -424,7 +476,7 @@ class _ArenaShrinkingSession:
     def run(self, output_names, input_feed, run_options=None):
         if run_options is not None:
             return self._session.run(output_names, input_feed, run_options)
-        if getattr(self._local, "defer", 0) > 0:
+        if not self._should_shrink():
             return self._session.run(output_names, input_feed)
         return self._session.run(output_names, input_feed, self._run_options)
 
@@ -433,11 +485,18 @@ class _ArenaShrinkingSession:
             return self._session.run_with_ort_values(
                 output_names, input_dict_ort_values, run_options
             )
-        if getattr(self._local, "defer", 0) > 0:
+        if not self._should_shrink():
             return self._session.run_with_ort_values(output_names, input_dict_ort_values)
         return self._session.run_with_ort_values(
             output_names, input_dict_ort_values, self._run_options
         )
+
+    def run_with_iobinding(self, iobinding, run_options=None):
+        if run_options is not None:
+            return self._session.run_with_iobinding(iobinding, run_options)
+        if not self._should_shrink():
+            return self._session.run_with_iobinding(iobinding)
+        return self._session.run_with_iobinding(iobinding, self._run_options)
 
     def __getattr__(self, name: str):
         return getattr(self._session, name)
@@ -449,18 +508,19 @@ def defer_arena_shrink(session):
     return defer() if callable(defer) else contextlib.nullcontext()
 
 
-def shrink_arena_after_runs(session, *, shrink_cpu_arena: bool = False):
-    """Make each run of a CUDA or arena-enabled CPU ``session`` give unused memory back.
+def shrink_arena_after_runs(
+    session, *, shrink_cpu_arena: bool = False, gpu_mem_limit: int | None = None
+):
+    """Make runs of a CUDA or arena-enabled CPU ``session`` give unused memory back.
 
     ORT's CUDA arena keeps every block it allocates, and bibr grows it by
     exactly the size a run asks for (``kSameAsRequested``). Input shapes change
     from call to call (page batches, reference and header lengths), so new
     shapes keep asking for blocks that no free one fits, and over a batch of
-    papers the arenas grow until the GPU is full. A ``gpu_mem_limit`` only turns
-    that into an earlier allocation failure. With
-    ``memory.enable_memory_arena_shrinkage`` each run ends by freeing the
-    arena regions nothing uses any more, so the arena holds the weights and
-    what the runs in flight need.
+    papers the arenas grow until the GPU is full. With
+    ``memory.enable_memory_arena_shrinkage`` the arena periodically frees
+    regions nothing uses any more, so it holds the weights and active working
+    set without stalling every consecutive GPU batch on ``cudaFree``/``cudaMalloc``.
 
     For CPU sessions, pass ``shrink_cpu_arena=True`` only when the session was
     opened with ``enable_cpu_mem_arena=True`` (ORT rejects shrinkage on a
@@ -476,7 +536,8 @@ def shrink_arena_after_runs(session, *, shrink_cpu_arena: bool = False):
         run_options.add_run_config_entry(
             _ARENA_SHRINKAGE, f"gpu:{cuda_options.get('device_id', '0')}"
         )
-        return _ArenaShrinkingSession(session, run_options)
+        interval = _cuda_arena_shrink_interval(gpu_mem_limit)
+        return _ArenaShrinkingSession(session, run_options, shrink_interval_s=interval)
     if shrink_cpu_arena:
         import onnxruntime as ort
 
@@ -1038,6 +1099,7 @@ def create_session(
     allow_coreml: bool = True,
     allow_openvino: bool = True,
     allow_mlx: bool = True,
+    allow_graph_opt: bool = True,
     cpu_intra_threads: int | None = None,
 ):
     """Open an ``InferenceSession`` on ``model_path`` and report its device.
@@ -1153,9 +1215,34 @@ def create_session(
         cpu_arena_enabled = apply_cpu_memory(
             options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
         )
+
+    def _resolve_opt(target_dev: str) -> Path:
+        if not allow_graph_opt:
+            return Path(model_path)
+        from bibr.utils.onnx_graph_opt import get_optimized_model_path
+
+        return get_optimized_model_path(model_path, target_device=target_dev, model_name=model_name)
+
+    def _open_with_fallback(target_dev: str, sess_opts, sess_providers):
+        opt_p = _resolve_opt(target_dev)
+        if opt_p == Path(model_path):
+            return open_ort_session(ort, model_path, sess_opts, sess_providers)
+        try:
+            return open_ort_session(ort, opt_p, sess_opts, sess_providers)
+        except Exception as opt_exc:
+            if is_session_gpu_oom(opt_exc, sess_providers):
+                raise
+            logger.warning(
+                "Optimized ONNX graph failed to load for %s (%s); falling back to source graph",
+                model_name or Path(model_path).name,
+                opt_exc,
+            )
+            return open_ort_session(ort, model_path, sess_opts, sess_providers)
+
+    target_dev = selected_device(providers)
     session = None
     try:
-        session = open_ort_session(ort, model_path, options, providers)
+        session = _open_with_fallback(target_dev, options, providers)
     except Exception as exc:
         if not is_session_gpu_oom(exc, providers):
             raise
@@ -1175,12 +1262,12 @@ def create_session(
         cpu_arena_enabled = apply_cpu_memory(
             options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
         )
-        session = open_ort_session(ort, model_path, options, providers)
+        session = _open_with_fallback("cpu", options, providers)
     device = session_device(session, providers, model_name=model_name)
     if device == "cpu" and selected_device(providers) == "cuda":
         # ORT silently dropped the CUDA provider (e.g. missing cuDNN) and
         # opened on CPU with unbounded threads, spinning, and unshrunk arena.
-        # Drop that session and reopen cleanly with tuned CPU options.
+        # Drop that session and reopen cleanly with tuned CPU options and CPU graph.
         session = None
         cpu_providers = get_ort_providers(
             enable_cuda=False, enable_coreml=False, model_name=model_name
@@ -1194,12 +1281,15 @@ def create_session(
         cpu_arena_enabled = apply_cpu_memory(
             cpu_options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
         )
-        session = open_ort_session(ort, model_path, cpu_options, cpu_providers)
+        session = _open_with_fallback("cpu", cpu_options, cpu_providers)
     shrink_opt = (
         onnx_ml_settings[3] if onnx_ml_settings is not None else _onnx_cpu_arena_shrink_setting()
     )
     shrink_cpu = device == "cpu" and cpu_arena_enabled and shrink_opt
-    return shrink_arena_after_runs(session, shrink_cpu_arena=shrink_cpu), device
+    return (
+        shrink_arena_after_runs(session, shrink_cpu_arena=shrink_cpu, gpu_mem_limit=gpu_mem_limit),
+        device,
+    )
 
 
 def is_session_gpu_oom(exc: BaseException, providers: list[str | tuple[str, dict]]) -> bool:

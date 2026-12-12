@@ -295,9 +295,13 @@ class OnnxRefParser:
     def _emissions(
         self, input_ids: np.ndarray, attention_mask: np.ndarray, *, session=None
     ) -> np.ndarray:
+        from bibr.utils.locks import inference_lock_for
+
         feeds = {"input_ids": input_ids, "attention_mask": attention_mask}
         feeds = {k: v for k, v in feeds.items() if k in self._input_names}
-        (emissions,) = (session or self.session).run(["emissions"], feeds)
+        active = session or self.session
+        with inference_lock_for(active):
+            (emissions,) = active.run(["emissions"], feeds)
         return np.asarray(emissions, dtype=np.float32)
 
     def _decode(self, preds: list[int], offsets: list, text: str) -> dict[str, str | int]:

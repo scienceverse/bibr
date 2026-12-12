@@ -182,6 +182,10 @@ class TreeEnsemble:
         self._roots = offsets[:-1]
         self._tree_class = tree_class
         self._max_steps = int(sizes.max())
+        self._can_i32 = n_nodes < (1 << 30) and n_features < (1 << 30)
+        self._feature_i32 = self._feature.astype(np.int32) if self._can_i32 else None
+        self._children_i32 = self._children.astype(np.int32) if self._can_i32 else None
+        self._roots_i32 = self._roots.astype(np.int32) if self._can_i32 else None
 
     @property
     def n_trees(self) -> int:
@@ -190,33 +194,66 @@ class TreeEnsemble:
     def _leaf_values(self, x: np.ndarray) -> np.ndarray:
         """``(n_samples, n_trees)`` leaf value each sample reaches in each tree."""
         n, n_features = x.shape
-        flat_x = np.ascontiguousarray(x).ravel()
-        node = np.broadcast_to(self._roots, (n, self.n_trees)).copy().ravel()
-        # Offset of each walk's sample row in flat_x.
-        row_start = np.repeat(np.arange(n, dtype=np.int64) * n_features, self.n_trees)
-        active = np.flatnonzero(~self._is_leaf[node])
-        cur = node[active]
-        row_start = row_start[active]
-        feature = self._feature
-        children = self._children
-        for _ in range(self._max_steps):
-            if active.size == 0:
-                break
-            data = flat_x[row_start + feature[cur]]
-            go_left = data <= self._threshold[cur]
-            # NaN <= threshold is False, so the comparison alone would send every
-            # missing value right; the node's missing direction decides instead.
-            missing = np.isnan(data)
-            if missing.any():
-                go_left[missing] = self._missing_left[cur[missing]]
-            cur = children[2 * cur + go_left]
-            going = ~self._is_leaf[cur]
-            done = ~going
-            node[active[done]] = cur[done]
-            active, cur, row_start = active[going], cur[going], row_start[going]
-        if active.size:
-            raise GbmBundleError("a tree walk did not reach a leaf")
-        return self._value[node].reshape(n, self.n_trees)
+        n_trees = self.n_trees
+        if n == 0:
+            return np.empty((0, n_trees), dtype=np.float64)
+        x_contig = np.ascontiguousarray(x)
+        has_nan = bool(np.isnan(x_contig).any())
+        threshold = self._threshold
+        missing_left = self._missing_left
+        is_leaf = self._is_leaf
+        value = self._value
+        max_steps = self._max_steps
+
+        # Chunk rows so per-step arrays stay L2-cache resident (<= ~32k walks).
+        chunk_rows = max(1, min(n, 32768 // max(1, n_trees)))
+        use_i32 = self._can_i32 and (chunk_rows * n_features) < (1 << 30)
+        feature = self._feature_i32 if use_i32 else self._feature
+        children = self._children_i32 if use_i32 else self._children
+        roots = self._roots_i32 if use_i32 else self._roots
+        idx_dtype = np.int32 if use_i32 else np.int64
+
+        out = np.empty((n, n_trees), dtype=np.float64)
+        for lo in range(0, n, chunk_rows):
+            hi = min(lo + chunk_rows, n)
+            m = hi - lo
+            flat_x = x_contig[lo:hi].ravel()
+            node = np.broadcast_to(roots, (m, n_trees)).ravel().copy()
+            row_start = np.repeat(np.arange(m, dtype=idx_dtype) * n_features, n_trees)
+            root_active = ~is_leaf[node]
+            if root_active.all():
+                active = np.arange(m * n_trees, dtype=idx_dtype)
+                cur = node.copy()
+            else:
+                active = np.flatnonzero(root_active).astype(idx_dtype, copy=False)
+                cur = node[active]
+                row_start = row_start[active]
+            for _ in range(max_steps):
+                if active.size == 0:
+                    break
+                data = flat_x[row_start + feature[cur]]
+                go_left = data <= threshold[cur]
+                if has_nan:
+                    # NaN <= threshold is False; the node's missing direction decides.
+                    missing = np.isnan(data)
+                    if missing.any():
+                        go_left[missing] = missing_left[cur[missing]]
+                cur = children[(cur << 1) + go_left]
+                done = is_leaf[cur]
+                if done.any():
+                    if done.all():
+                        node[active] = cur
+                        active = active[:0]
+                        break
+                    node[active[done]] = cur[done]
+                    going = ~done
+                    active = active[going]
+                    cur = cur[going]
+                    row_start = row_start[going]
+            if active.size:
+                raise GbmBundleError("a tree walk did not reach a leaf")
+            out[lo:hi] = value[node].reshape(m, n_trees)
+        return out
 
     def raw_predict(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=np.float64)

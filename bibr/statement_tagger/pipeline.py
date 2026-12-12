@@ -513,6 +513,7 @@ def _load(
     )
     from bibr.utils.device import report_device
     from bibr.utils.gpu_oom import split_on_gpu_oom
+    from bibr.utils.locks import inference_lock_for
     from bibr.utils.onnx_providers import (
         cpu_data_parallel_workers,
         create_session,
@@ -589,6 +590,7 @@ def _load(
         tokenizer=shared_tokenizer,
         run_batch=run_batch,
         run_batches=run_batches,
+        inference_lock_fn=inference_lock_for,
         probe=probe,
     )
     report_device("StatementTagger (onnx)", resolved_device, gpu_capable=True)
@@ -634,14 +636,7 @@ def predict_statement_tags(
     if not blocks:
         return None
     try:
-        from bibr.utils.locks import inference_lock_for
-
-        session = getattr(tagger, "_session", None)
-        if session is None:
-            statements = tagger.tag([block.text for block in blocks])
-        else:
-            with inference_lock_for(session):
-                statements = tagger.tag([block.text for block in blocks])
+        statements = tagger.tag([block.text for block in blocks])
     except Exception as exc:
         return StatementTagRun(blocks=blocks, statements=None, error=exc)
     return StatementTagRun(blocks=blocks, statements=statements)

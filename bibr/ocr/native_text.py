@@ -25,6 +25,7 @@ import heapq
 import logging
 import math
 import re
+import threading
 import unicodedata
 import weakref
 from collections import Counter
@@ -982,7 +983,8 @@ def _page_char_records(
     repair_at = math_repair.repair_at
     repairable_codes = REPAIRABLE_CODES
 
-    if isinstance(textpage, pdfium.PdfTextPage):
+    is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
+    if is_real_tp:
         _c_l = ctypes.c_double()
         _c_r = ctypes.c_double()
         _c_b = ctypes.c_double()
@@ -995,16 +997,6 @@ def _page_char_records(
         _loose_rect = pdfium_c.FS_RECTF()
         _b_loose = ctypes.byref(_loose_rect)
         _get_loose_box = pdfium_c.FPDFText_GetLooseCharBox
-
-        def _charbox(index: int) -> tuple[float, float, float, float] | None:
-            if _get_box(raw_handle, index, _b_l, _b_r, _b_b, _b_t):
-                return (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
-            return None
-
-        def _loose(index: int) -> tuple[float, float, float, float] | None:
-            if _get_loose_box(raw_handle, index, _b_loose):
-                return (_loose_rect.left, _loose_rect.bottom, _loose_rect.right, _loose_rect.top)
-            return None
     else:
 
         def _charbox(index: int) -> tuple[float, float, float, float] | None:
@@ -1069,6 +1061,9 @@ def _page_char_records(
                 meta[index] = (meta[index][0], meta[index][1] | REC_SETTLED_RAISED)
         raised.clear()
 
+    spacing_accents = _SPACING_ACCENTS
+    ligature_chars = _LIGATURE_CHARS
+    has_spacing_accent = False
     i = 0
     while i < n_chars:
         code_unit = get_unicode(raw_handle, i)
@@ -1076,7 +1071,14 @@ def _page_char_records(
             code_unit = repair_at(i, code_unit)
         consumed = 1
         unmapped_minus = False
-        box0 = _charbox(i)
+        if is_real_tp:
+            box0 = (
+                (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
+                if _get_box(raw_handle, i, _b_l, _b_r, _b_b, _b_t)
+                else None
+            )
+        else:
+            box0 = _charbox(i)
         box1: tuple[float, float, float, float] | None = None
         if record_raw:
             codes[i] = code_unit
@@ -1091,7 +1093,14 @@ def _page_char_records(
                 scalar = 0x10000 + ((code_unit - 0xD800) << 10) + (low - 0xDC00)
                 ch = chr(scalar)
                 consumed = 2
-                box1 = _charbox(i + 1)
+                if is_real_tp:
+                    box1 = (
+                        (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
+                        if _get_box(raw_handle, i + 1, _b_l, _b_r, _b_b, _b_t)
+                        else None
+                    )
+                else:
+                    box1 = _charbox(i + 1)
                 if record_raw:
                     codes[i + 1] = low
                     char_boxes[i + 1] = box1
@@ -1105,7 +1114,7 @@ def _page_char_records(
                 ch = UNMAPPED_MINUS
                 unmapped_minus = True
 
-        if ch in ("\n", "\r"):
+        if ch == "\n" or ch == "\r":
             if raised:
                 _settle(None)
             if pending_underscores:
@@ -1150,7 +1159,10 @@ def _page_char_records(
                 cl = cr = line_glyph[1][2]
                 box = (cl, cb, cr, ct)
         center_y = (cb + ct) / 2.0
-        is_space = ch == " " or ch.isspace()
+        if code_unit < 128 and consumed == 1:
+            is_space = code_unit == 32 or code_unit in _ASCII_WHITESPACE_CODES
+        else:
+            is_space = ch == " " or ch.isspace()
         if not is_space:
             if spaces_waiting:
                 for space_box, before_box in spaces_waiting:
@@ -1193,11 +1205,21 @@ def _page_char_records(
                             u_ch, u_x, _u_y, u_nl = records[u_idx]
                             records[u_idx] = (u_ch, u_x, (cb + ct) / 2.0, u_nl)
                 pending_underscores.clear()
-            is_ligature = ch in _LIGATURE_CHARS or (line_glyph is not None and line_glyph[1] == box)
+            is_ligature = ch in ligature_chars or (line_glyph is not None and line_glyph[1] == box)
             if not flat_underscore:
                 line_glyph = (i, box, is_ligature)
-            glyphs.append((len(records), ch, _loose(i)))
+            if is_real_tp:
+                loose_box = (
+                    (_loose_rect.left, _loose_rect.bottom, _loose_rect.right, _loose_rect.top)
+                    if _get_loose_box(raw_handle, i, _b_loose)
+                    else None
+                )
+            else:
+                loose_box = _loose(i)
+            glyphs.append((len(records), ch, loose_box))
             glyph_boxes.append((ch, box))
+            if ch in spacing_accents:
+                has_spacing_accent = True
         elif line_glyph is not None:
             glyph_index, glyph_box, glyph_is_ligature = line_glyph
             if glyph_is_ligature and _is_inner_whitespace(
@@ -1222,7 +1244,7 @@ def _page_char_records(
     if raised:
         _settle(None)
     misplaced = _generated_spaces_misplaced(spaces_misplaced, spaces_placed)
-    accents = _spacing_accent_targets(glyph_boxes)
+    accents = _spacing_accent_targets(glyph_boxes) if has_spacing_accent else {}
     if not accents:
         repaired = _repair_word_boundaries(
             records,
@@ -2438,13 +2460,30 @@ _SCAN_PAGE_MAX_FORM_DEPTH = 8
 _UNCOUNTED_CHAR_CODES = frozenset({0x00, 0x02, 0xFFFE})
 
 
+_OBJ_TLS = threading.local()
+
+
 def _object_bounds(pdfium_c, obj) -> tuple[float, float, float, float] | None:
-    left, bottom, right, top = (ctypes.c_float() for _ in range(4))
-    if not pdfium_c.FPDFPageObj_GetBounds(
-        obj, ctypes.byref(left), ctypes.byref(bottom), ctypes.byref(right), ctypes.byref(top)
-    ):
+    bufs = getattr(_OBJ_TLS, "bounds_bufs", None)
+    if bufs is None:
+        left = ctypes.c_float()
+        bottom = ctypes.c_float()
+        right = ctypes.c_float()
+        top = ctypes.c_float()
+        bufs = (
+            left,
+            bottom,
+            right,
+            top,
+            ctypes.byref(left),
+            ctypes.byref(bottom),
+            ctypes.byref(right),
+            ctypes.byref(top),
+        )
+        _OBJ_TLS.bounds_bufs = bufs
+    if not pdfium_c.FPDFPageObj_GetBounds(obj, bufs[4], bufs[5], bufs[6], bufs[7]):
         return None
-    return (left.value, bottom.value, right.value, top.value)
+    return (bufs[0].value, bufs[1].value, bufs[2].value, bufs[3].value)
 
 
 def _compose(
@@ -2537,10 +2576,143 @@ _WATERMARK_MIN_SIZE_PT = 16.0
 
 
 def _object_matrix(pdfium_c, obj) -> tuple[float, float, float, float, float, float] | None:
-    matrix = pdfium_c.FS_MATRIX()
-    if not pdfium_c.FPDFPageObj_GetMatrix(obj, ctypes.byref(matrix)):
+    mat_pair = getattr(_OBJ_TLS, "matrix_buf", None)
+    mat_cls = pdfium_c.FS_MATRIX
+    if mat_pair is None or mat_pair[0] is not mat_cls:
+        mat = mat_cls()
+        mat_pair = (mat_cls, mat, ctypes.byref(mat))
+        _OBJ_TLS.matrix_buf = mat_pair
+    mat = mat_pair[1]
+    if not pdfium_c.FPDFPageObj_GetMatrix(obj, mat_pair[2]):
         return None
-    return (matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f)
+    return (mat.a, mat.b, mat.c, mat.d, mat.e, mat.f)
+
+
+@dataclass(slots=True)
+class _PageObjectScan:
+    """Single recursive walk of a PDFium page's object tree.
+
+    Captures text entries, paint order (with lazy bounds for non-image non-text
+    objects), image boxes, text clip boxes, and invisible-text presence in one
+    pass instead of walking every form/path/text object 5-6 times per page.
+    """
+
+    text_objects: list = field(default_factory=list)
+    paint_order: list = field(default_factory=list)
+    image_boxes: list = field(default_factory=list)
+    clips: dict = field(default_factory=dict)
+    invisible_text_addrs: list[int] = field(default_factory=list)
+    has_deep_form: bool = False
+    render_mode_checked: bool = False
+
+
+def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
+    """Walk *page*'s object tree once, collecting everything needed by furniture, hidden-text, and scan checks."""
+    scan = _PageObjectScan()
+    get_type = pdfium_c.FPDFPageObj_GetType
+    type_text = pdfium_c.FPDF_PAGEOBJ_TEXT
+    type_image = pdfium_c.FPDF_PAGEOBJ_IMAGE
+    type_form = pdfium_c.FPDF_PAGEOBJ_FORM
+    form_count = pdfium_c.FPDFFormObj_CountObjects
+    form_get = pdfium_c.FPDFFormObj_GetObject
+    get_render_mode = getattr(pdfium_c, "FPDFTextObj_GetTextRenderMode", None)
+    get_clip_path = getattr(pdfium_c, "FPDFPageObj_GetClipPath", None)
+    scan.render_mode_checked = get_render_mode is not None
+    invisible_modes = _INVISIBLE_TEXT_RENDER_MODES
+    max_depth = _SCAN_PAGE_MAX_FORM_DEPTH
+
+    text_objects = scan.text_objects
+    paint_order = scan.paint_order
+    image_boxes = scan.image_boxes
+    clips = scan.clips
+    inv_addrs = scan.invisible_text_addrs
+    clip_budget = [_HIDDEN_TEXT_MAX_CLIP_POINTS]
+
+    def _visit(objects, parent, matrix, inherited_clip, depth: int) -> None:
+        for obj in objects:
+            kind = get_type(obj)
+            if kind == type_text:
+                text_objects.append((parent, obj, matrix))
+                paint_order.append((obj, kind, None, None))
+                if get_clip_path is not None:
+                    own_c, shaped = _clip_box(pdfium_c, obj, clip_budget)
+                    if own_c is not None and matrix:
+                        own_c = _transform_box(matrix, own_c)
+                    cbox = _intersection(inherited_clip[0], own_c)
+                    if cbox is not None:
+                        clips[_object_address(obj)] = (cbox, inherited_clip[1] or shaped)
+                if get_render_mode is not None and get_render_mode(obj) in invisible_modes:
+                    addr = _object_address(obj)
+                    if addr is not None:
+                        inv_addrs.append(addr)
+            elif kind == type_image:
+                bounds = _object_bounds(pdfium_c, obj)
+                box = (
+                    None
+                    if bounds is None
+                    else (_transform_box(matrix, bounds) if matrix else bounds)
+                )
+                if box is not None:
+                    image_boxes.append(box)
+                paint_order.append((obj, kind, None, box))
+            elif kind == type_form:
+                if get_clip_path is not None:
+                    own_c, shaped = _clip_box(pdfium_c, obj, clip_budget)
+                    if own_c is not None and matrix:
+                        own_c = _transform_box(matrix, own_c)
+                    child_clip = (
+                        _intersection(inherited_clip[0], own_c),
+                        inherited_clip[1] or shaped,
+                    )
+                else:
+                    child_clip = inherited_clip
+                if depth >= max_depth:
+                    scan.has_deep_form = True
+                    continue
+                own_m = _object_matrix(pdfium_c, obj)
+                if own_m is None:
+                    scan.has_deep_form = True
+                    continue
+                child_m = _compose(own_m, matrix)
+                n_ch = form_count(obj)
+                if n_ch > 0:
+                    children = [form_get(obj, idx) for idx in range(n_ch)]
+                    _visit(children, obj, child_m, child_clip, depth + 1)
+            else:
+                # Defer _object_bounds for paths/shadings until _under_later_objects needs it.
+                paint_order.append((obj, kind, matrix, None))
+
+    n_top = pdfium_c.FPDFPage_CountObjects(page.raw)
+    if n_top > 0:
+        get_top = pdfium_c.FPDFPage_GetObject
+        top_level = [get_top(page.raw, idx) for idx in range(n_top)]
+        _visit(top_level, None, None, (None, False), 0)
+    return scan
+
+
+def _image_coverage_from_boxes(
+    boxes: list[tuple[float, float, float, float]], crop_box: tuple[float, float, float, float]
+) -> float:
+    cx0, cy0, cx1, cy1 = crop_box
+    area = (cx1 - cx0) * (cy1 - cy0)
+    if area <= 0 or not boxes:
+        return 0.0
+    clipped = []
+    for left, bottom, right, top in boxes:
+        if left < cx0:
+            left = cx0
+        if bottom < cy0:
+            bottom = cy0
+        if right > cx1:
+            right = cx1
+        if top > cy1:
+            top = cy1
+        if right > left and top > bottom:
+            clipped.append((left, bottom, right, top))
+    if not clipped:
+        return 0.0
+    clipped.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
+    return min(1.0, _union_area(clipped[:_SCAN_PAGE_MAX_IMAGE_BOXES]) / area)
 
 
 def _is_watermark_text(pdfium_c, obj, matrix: tuple[float, ...]) -> bool:
@@ -3147,7 +3319,13 @@ def _kept_invisible_share(pdfium_c, page, dropped: list) -> float | None:
 
 
 def _find_hidden_text(
-    pdfium_c, page, objects: list, removed: list | None = None
+    pdfium_c,
+    page,
+    objects: list,
+    removed: list | None = None,
+    *,
+    scan: _PageObjectScan | None = None,
+    text_boxes: dict[int, _Box | None] | None = None,
 ) -> list[tuple[tuple, str, _Box | None]]:
     """``(entry, reason, page-space box)`` for every hidden text object in *objects*.
 
@@ -3166,9 +3344,13 @@ def _find_hidden_text(
     box_by_entry: dict[int, _Box | None] = {}
     for entry in objects:
         _parent, obj, matrix = entry
-        bounds = _object_bounds(pdfium_c, obj)
-        box = None if bounds is None else _transform_box(matrix, bounds) if matrix else bounds
-        box_by_entry[id(entry)] = box
+        eid = id(entry)
+        if text_boxes is not None and eid in text_boxes:
+            box = text_boxes[eid]
+        else:
+            bounds = _object_bounds(pdfium_c, obj)
+            box = None if bounds is None else _transform_box(matrix, bounds) if matrix else bounds
+        box_by_entry[eid] = box
         if box is not None:
             boxes.append((entry, box))
         mode = pdfium_c.FPDFTextObj_GetTextRenderMode(obj)
@@ -3201,7 +3383,12 @@ def _find_hidden_text(
 
     def covered_as_a_scan() -> bool:
         if not scan_like:
-            scan_like.append(_coverage_qualifies(_page_image_coverage(page, crop_box)))
+            cov = (
+                _image_coverage_from_boxes(scan.image_boxes, crop_box)
+                if scan is not None
+                else _page_image_coverage(page, crop_box)
+            )
+            scan_like.append(_coverage_qualifies(cov))
         return scan_like[0]
 
     if light and not covered_as_a_scan():
@@ -3235,14 +3422,20 @@ def _find_hidden_text(
     invisible = [item for item in invisible if id(item[0]) not in taken]
     taken.update(id(item[0]) for item in invisible)
     outside = _outside_their_clips(
-        pdfium_c, page, [item for item in boxes if id(item[0]) not in taken]
+        pdfium_c,
+        page,
+        [item for item in boxes if id(item[0]) not in taken],
+        clips=scan.clips if scan is not None else None,
     )
     if outside and not covered_as_a_scan():
         clipped = _clipped_away(pdfium_c, page, outside, crop_box)
         hidden.extend(clipped)
         taken.update(id(entry) for entry, _reason, _box in clipped)
     covered = _under_later_objects(
-        pdfium_c, page, [item for item in boxes if id(item[0]) not in taken]
+        pdfium_c,
+        page,
+        [item for item in boxes if id(item[0]) not in taken],
+        paint_order=scan.paint_order if scan is not None else None,
     )
     if covered and not covered_as_a_scan():
         hidden.extend(_painted_over(pdfium_c, page, covered, crop_box))
@@ -3545,7 +3738,12 @@ def _paint_order(pdfium_c, page) -> list:
     return painted
 
 
-def _under_later_objects(pdfium_c, page, items: list) -> list[tuple[tuple, _Box, bool]]:
+_COVER_BAND_PT = 25.0
+
+
+def _under_later_objects(
+    pdfium_c, page, items: list, *, paint_order: list | None = None
+) -> list[tuple[tuple, _Box, bool]]:
     """``(entry, box, by vector ink alone)`` for ``(entry, box)`` *items* under later objects.
 
     Overlaps are added up, so strips that overlap each other can count twice and
@@ -3553,36 +3751,124 @@ def _under_later_objects(pdfium_c, page, items: list) -> list[tuple[tuple, _Box,
     ink over most of the box, images count, and so does every object once the
     page is past :data:`_HIDDEN_TEXT_MAX_COVER_PAIRS`: its pixels must then be blank.
     """
+    if not items:
+        return []
     entries = {_object_address(entry[1]): (entry, box) for entry, box in items}
-    later: list[tuple[_Box, bool]] = []
+    type_text = pdfium_c.FPDF_PAGEOBJ_TEXT
+    type_image = pdfium_c.FPDF_PAGEOBJ_IMAGE
+    min_share = _HIDDEN_TEXT_MIN_COVER_SHARE
+    max_pairs = _HIDDEN_TEXT_MAX_COVER_PAIRS
+    band_inv = 1.0 / _COVER_BAND_PT
+
+    if paint_order is None:
+        raw_order = [(obj, kind, None, box) for obj, kind, box in _paint_order(pdfium_c, page)]
+    else:
+        raw_order = paint_order
+
+    # Non-text objects drawn before the earliest candidate text object never cover
+    # any candidate text object, so stop reversed iteration right at that index.
+    first_cand = len(raw_order)
+    for idx, (obj, kind, _mat, _box) in enumerate(raw_order):
+        if kind == type_text and _object_address(obj) in entries:
+            first_cand = idx
+            break
+    if first_cand == len(raw_order):
+        return []
+
+    band_buckets: dict[int, list[tuple[int, float, float, float, float, bool]]] = {}
+    tall_later: list[tuple[float, float, float, float, bool]] = []
+    n_later = 0
     found: list[tuple[tuple, _Box, bool]] = []
     pairs = 0
-    for obj, kind, other_box in reversed(_paint_order(pdfium_c, page)):
-        if kind != pdfium_c.FPDF_PAGEOBJ_TEXT:
-            if other_box is not None:
-                later.append((other_box, kind == pdfium_c.FPDF_PAGEOBJ_IMAGE))
+    exceeded = False
+
+    for idx in range(len(raw_order) - 1, first_cand - 1, -1):
+        obj, kind, matrix, other_box = raw_order[idx]
+        if kind != type_text:
+            if exceeded:
+                continue
+            if other_box is None and paint_order is not None:
+                bounds = _object_bounds(pdfium_c, obj)
+                if bounds is None:
+                    continue
+                other_box = _transform_box(matrix, bounds) if matrix else bounds
+            elif other_box is None:
+                continue
+            ox0, oy0, ox1, oy1 = other_box
+            is_image = kind == type_image
+            oid = n_later
+            n_later += 1
+            b0 = int(math.floor(oy0 * band_inv))
+            b1 = int(math.floor(oy1 * band_inv))
+            if b1 - b0 <= 8:
+                rec = (oid, ox0, oy0, ox1, oy1, is_image)
+                for b in range(b0, b1 + 1):
+                    bucket = band_buckets.get(b)
+                    if bucket is None:
+                        band_buckets[b] = [rec]
+                    else:
+                        bucket.append(rec)
+            else:
+                tall_later.append((ox0, oy0, ox1, oy1, is_image))
             continue
-        if not later:
+        if n_later == 0:
             continue
         item = entries.get(_object_address(obj))
         if item is None:
             continue
         entry, box = item
-        pairs += len(later)
-        if pairs > _HIDDEN_TEXT_MAX_COVER_PAIRS:
+        pairs += n_later
+        if pairs > max_pairs:
+            exceeded = True
             found.append((entry, box, False))
             continue
-        needed = _HIDDEN_TEXT_MIN_COVER_SHARE * (box[2] - box[0]) * (box[3] - box[1])
-        vector = image = 0.0
-        for other, is_image in later:
-            width = min(box[2], other[2]) - max(box[0], other[0])
-            height = min(box[3], other[3]) - max(box[1], other[1])
-            if width > 0 and height > 0:
+        bx0, by0, bx1, by1 = box
+        needed = min_share * (bx1 - bx0) * (by1 - by0)
+        if needed <= 0.0:
+            continue
+        vector = 0.0
+        image = 0.0
+        tb0 = int(math.floor(by0 * band_inv))
+        tb1 = int(math.floor(by1 * band_inv))
+        if tb0 == tb1:
+            bucket = band_buckets.get(tb0)
+            if bucket is not None:
+                for _oid, ox0, oy0, ox1, oy1, is_image in bucket:
+                    if ox1 <= bx0 or ox0 >= bx1 or oy1 <= by0 or oy0 >= by1:
+                        continue
+                    w = (bx1 if bx1 < ox1 else ox1) - (bx0 if bx0 > ox0 else ox0)
+                    h = (by1 if by1 < oy1 else oy1) - (by0 if by0 > oy0 else oy0)
+                    if is_image:
+                        image += w * h
+                    else:
+                        vector += w * h
+        else:
+            seen_oids: set[int] = set()
+            for b in range(tb0, tb1 + 1):
+                bucket = band_buckets.get(b)
+                if bucket is None:
+                    continue
+                for oid, ox0, oy0, ox1, oy1, is_image in bucket:
+                    if ox1 <= bx0 or ox0 >= bx1 or oy1 <= by0 or oy0 >= by1 or oid in seen_oids:
+                        continue
+                    seen_oids.add(oid)
+                    w = (bx1 if bx1 < ox1 else ox1) - (bx0 if bx0 > ox0 else ox0)
+                    h = (by1 if by1 < oy1 else oy1) - (by0 if by0 > oy0 else oy0)
+                    if is_image:
+                        image += w * h
+                    else:
+                        vector += w * h
+        if tall_later:
+            for ox0, oy0, ox1, oy1, is_image in tall_later:
+                if ox1 <= bx0 or ox0 >= bx1 or oy1 <= by0 or oy0 >= by1:
+                    continue
+                w = (bx1 if bx1 < ox1 else ox1) - (bx0 if bx0 > ox0 else ox0)
+                h = (by1 if by1 < oy1 else oy1) - (by0 if by0 > oy0 else oy0)
                 if is_image:
-                    image += width * height
+                    image += w * h
                 else:
-                    vector += width * height
-        if needed > 0 and vector + image >= needed:
+                    vector += w * h
+        if vector + image >= needed:
             found.append((entry, box, vector >= needed))
     return found
 
@@ -3677,14 +3963,21 @@ def _collect_clips(
             found[_object_address(obj)] = clip
 
 
-def _outside_their_clips(pdfium_c, page, items: list) -> list[tuple[tuple, _Box]]:
+def _outside_their_clips(
+    pdfium_c, page, items: list, *, clips: dict | None = None
+) -> list[tuple[tuple, _Box]]:
     """The ``(entry, box)`` *items* a clip may hide: box next to nothing inside, or shaped."""
-    clips: dict = {}
-    top = [
-        pdfium_c.FPDFPage_GetObject(page.raw, index)
-        for index in range(pdfium_c.FPDFPage_CountObjects(page.raw))
-    ]
-    _collect_clips(pdfium_c, top, None, (None, False), 0, clips, [_HIDDEN_TEXT_MAX_CLIP_POINTS])
+    if not items:
+        return []
+    if clips is None:
+        clips = {}
+        top = [
+            pdfium_c.FPDFPage_GetObject(page.raw, index)
+            for index in range(pdfium_c.FPDFPage_CountObjects(page.raw))
+        ]
+        _collect_clips(pdfium_c, top, None, (None, False), 0, clips, [_HIDDEN_TEXT_MAX_CLIP_POINTS])
+    if not clips:
+        return []
     outside = []
     for entry, box in items:
         clip, shaped = clips.get(_object_address(entry[1]), (None, False))
@@ -3947,7 +4240,13 @@ def _remove_objects(pdfium_c, page, found: list, outcomes: list[bool] | None = N
 # A change to what the strip removes moves the document layer's glyph
 # indexes: bump WATERMARK_RULE or LINE_NUMBER_RULE in bibr.document.model.
 def _find_furniture(
-    page, *, watermark_text: bool = True, details: list | None = None, walk: list | None = None
+    page,
+    *,
+    watermark_text: bool = True,
+    details: list | None = None,
+    walk: list | None = None,
+    scan: _PageObjectScan | None = None,
+    text_boxes_out: dict[int, _Box | None] | None = None,
 ) -> tuple[list, list[str], list, int]:
     """The watermark entries, their strings, the line-number entries and the text-object count.
 
@@ -3961,12 +4260,15 @@ def _find_furniture(
     """
     import pypdfium2.raw as pdfium_c
 
-    objects: list = []
-    top_level = [
-        pdfium_c.FPDFPage_GetObject(page.raw, index)
-        for index in range(pdfium_c.FPDFPage_CountObjects(page.raw))
-    ]
-    _collect_text_objects(pdfium_c, top_level, None, None, 0, objects)
+    if scan is not None:
+        objects = list(scan.text_objects)
+    else:
+        objects = []
+        top_level = [
+            pdfium_c.FPDFPage_GetObject(page.raw, index)
+            for index in range(pdfium_c.FPDFPage_CountObjects(page.raw))
+        ]
+        _collect_text_objects(pdfium_c, top_level, None, None, 0, objects)
     if walk is not None:
         walk.extend(objects)
     watermarks = []
@@ -3984,6 +4286,8 @@ def _find_furniture(
         bounds = _object_bounds(pdfium_c, obj)
         box = None if bounds is None else _transform_box(matrix, bounds) if matrix else bounds
         boxes.append(box)
+        if text_boxes_out is not None:
+            text_boxes_out[id(entry)] = box
         if numbered and box is not None and _line_number_candidate(box, page_left, page_right):
             candidates.append(len(boxes) - 1)
     read_watermarks = watermark_text and bool(watermarks)
@@ -4125,7 +4429,11 @@ def _document_is_line_numbered(pdf) -> bool:
 
 
 def strip_furniture_objects(
-    page, furniture: list | None = None, walk: list | None = None
+    page,
+    furniture: list | None = None,
+    walk: list | None = None,
+    *,
+    page_cache: dict[str, object] | None = None,
 ) -> tuple[list[str], int]:
     """Remove watermark text, manuscript line numbers and hidden text from *page* in memory.
 
@@ -4154,9 +4462,13 @@ def strip_furniture_objects(
     """
     import pypdfium2.raw as pdfium_c
 
+    scan = _walk_page_tree(pdfium_c, page)
     details: list | None = [] if furniture is not None else None
     found: list = []
-    watermarks, texts, line_numbers, _n_text = _find_furniture(page, details=details, walk=found)
+    text_boxes: dict[int, _Box | None] = {}
+    watermarks, texts, line_numbers, _n_text = _find_furniture(
+        page, details=details, walk=found, scan=scan, text_boxes_out=text_boxes
+    )
     pdf = getattr(page, "pdf", None)
     if line_numbers and (pdf is None or not _document_is_line_numbered(pdf)):
         line_numbers = []
@@ -4164,7 +4476,12 @@ def strip_furniture_objects(
     taken = {id(entry) for entry in entries}
     try:
         hidden = _find_hidden_text(
-            pdfium_c, page, [e for e in found if id(e) not in taken], removed=entries
+            pdfium_c,
+            page,
+            [e for e in found if id(e) not in taken],
+            removed=entries,
+            scan=scan,
+            text_boxes=text_boxes,
         )
     except Exception:  # noqa: BLE001 - the hidden-text pass never costs the furniture strip
         logger.debug("Hidden-text scan failed; the page keeps its hidden text", exc_info=True)
@@ -4172,7 +4489,12 @@ def strip_furniture_objects(
     if hidden:
         entries = entries + [entry for entry, _reason, _box in hidden]
         _extend_details(details, lambda: _hidden_text_details(pdfium_c, page, hidden))
-    outcomes: list[bool] | None = [] if furniture is not None or walk is not None else None
+    entry_addrs = (
+        [_object_address(entry[1]) for entry in entries] if page_cache is not None else None
+    )
+    outcomes: list[bool] | None = (
+        [] if furniture is not None or walk is not None or page_cache is not None else None
+    )
     _remove_objects(pdfium_c, page, [(parent, obj) for parent, obj, _ in entries], outcomes)
     if furniture is not None and details is not None and outcomes is not None:
         furniture.extend(_removed_furniture(entries, outcomes, details))
@@ -4180,7 +4502,30 @@ def strip_furniture_objects(
         # A removed object is destroyed; its entry must not outlive it.
         removed = {id(entry) for entry, done in zip(entries, outcomes, strict=True) if done}
         walk.extend(entry for entry in found if id(entry) not in removed)
+    if page_cache is not None:
+        page_cache.setdefault("image_boxes", scan.image_boxes)
+        if "image_coverage" not in page_cache:
+            page_cache["image_coverage"] = _image_coverage_from_boxes(
+                scan.image_boxes, _page_crop_box(page)
+            )
+        if scan.render_mode_checked and "has_invisible_text" not in page_cache:
+            if scan.has_deep_form:
+                page_cache["has_invisible_text"] = True
+            elif not scan.invisible_text_addrs:
+                page_cache["has_invisible_text"] = False
+            else:
+                removed_addrs = {
+                    addr
+                    for addr, done in zip(entry_addrs or (), outcomes or (), strict=True)
+                    if done and addr is not None
+                }
+                page_cache["has_invisible_text"] = any(
+                    addr not in removed_addrs for addr in scan.invisible_text_addrs
+                )
     return texts, len(line_numbers)
+
+
+_DEFAULT_STRIP_FURNITURE_OBJECTS = strip_furniture_objects
 
 
 def open_text_page(
@@ -4188,6 +4533,8 @@ def open_text_page(
     watermarks: list[str] | None = None,
     furniture: list | None = None,
     walk: list | None = None,
+    *,
+    page_cache: dict[str, object] | None = None,
 ):
     """Build *page*'s pdfium text page without its watermark text, line numbers and hidden text.
 
@@ -4200,7 +4547,11 @@ def open_text_page(
     and stays empty when the pass fails.
     """
     try:
-        if furniture is None and walk is None:
+        if page_cache is not None and strip_furniture_objects is _DEFAULT_STRIP_FURNITURE_OBJECTS:
+            removed, _line_numbers = strip_furniture_objects(
+                page, furniture, walk, page_cache=page_cache
+            )
+        elif furniture is None and walk is None:
             removed, _line_numbers = strip_furniture_objects(page)
         else:
             removed, _line_numbers = strip_furniture_objects(page, furniture, walk)

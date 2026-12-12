@@ -1047,6 +1047,48 @@ class ResourceManager:
     def table_tsr(self):
         return self._table_tsr
 
+    def preload_standard_models(self, *, text_layer_route: bool = False) -> None:
+        """Best-effort eager load of standard-mode ONNX models during ``bibr serve`` setup.
+
+        Moves cold model loading, ONNX graph optimization/caching, and CUDA
+        context/arena warmup out of the first HTTP request. Never raises: any
+        unavailable optional model degrades identically to lazy first-use load.
+        """
+        if self.memory_mode == "aggressive":
+            return
+        loaders: list[tuple[str, Callable[[], object]]] = [
+            ("front_tagger", self.ensure_front_tagger),
+        ]
+        try:
+            from bibr.statement_tagger.pipeline import get_statement_tagger
+
+            loaders.append(("statement_tagger", lambda: get_statement_tagger(self._settings)))
+        except Exception:  # noqa: BLE001
+            logger.debug("Serve preload: statement_tagger unavailable", exc_info=True)
+        if getattr(self._settings.pipeline, "ref_parse_strategy", "ner") != "off":
+            try:
+                from bibr.extract.ref_extractor import _get_ner_parser
+
+                loaders.append(
+                    (
+                        "ner_ref_parser",
+                        lambda: _get_ner_parser(
+                            settings=self._settings, memory_mode=self.memory_mode
+                        ),
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("Serve preload: ner_ref_parser unavailable", exc_info=True)
+        if text_layer_route:
+            loaders.append(("formula_mfr", self.ensure_formula_mfr))
+            loaders.append(("table_tsr", self.ensure_table_tsr))
+
+        for label, fn in loaders:
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 — preload is strictly best-effort
+                logger.debug("Serve preload skipped %s", label, exc_info=True)
+
     # -- LLM server (vllm-mlx on Apple Silicon, vllm on Linux/CUDA) --
 
     def _vllm_shares_overcommit(self) -> bool:

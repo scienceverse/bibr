@@ -318,39 +318,121 @@ def resize_bicubic_float(chw: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
 def _resize_u8_hwc(
     hwc: np.ndarray, out_h: int, out_w: int, *, parallel: bool = False
 ) -> np.ndarray:
-    """Cache-blocked bicubic resize directly in ``(H, W, C)`` uint8 (bit-identical to planar V3)."""
+    """Cache-blocked bicubic resize directly in ``(H, W, C)`` uint8 (bit-identical to planar V3).
+
+    Exploits two bit-exact properties of rendered PDF pages:
+    - Grayscale row blocks (``R == G == B``) compute one channel and broadcast across 3;
+    - Solid-white rows (every pixel 255) skip the 4-tap gather/multiply because the
+      bicubic weights sum to 1 and ``rint(255 * sum(w)) == 255``.
+    """
     in_h, in_w, c = hwc.shape
     if (in_h, in_w) == (out_h, out_w):
         return hwc.copy()
     src = np.ascontiguousarray(hwc)
     ix, wx = _resize_plan(in_w, out_w)
     iy, wy = _resize_plan(in_h, out_h)
+    ix0, ix1, ix2, ix3 = ix[:, 0], ix[:, 1], ix[:, 2], ix[:, 3]
+    wx_taps = (wx[:, 0], wx[:, 1], wx[:, 2], wx[:, 3])
+    wx_taps_3 = (wx[:, 0, None], wx[:, 1, None], wx[:, 2, None], wx[:, 3, None])
+    ix_taps = (ix0, ix1, ix2, ix3)
 
     mid = np.empty((in_h, out_w, c), dtype=np.uint8)
+    white_rows = np.zeros(in_h, dtype=bool)
+    gray_rows = np.zeros(in_h, dtype=bool)
 
     def _x_range(row_lo: int, row_hi: int) -> None:
         buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
         if buf_h <= 0:
             return
-        acc_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
-        term_buf = np.empty_like(acc_buf)
+        acc3_buf: np.ndarray | None = None
+        term3_buf: np.ndarray | None = None
+        taps3_buf: np.ndarray | None = None
+        acc1_buf: np.ndarray | None = None
+        term1_buf: np.ndarray | None = None
+        taps1_buf: np.ndarray | None = None
+
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
             bh = hi - lo
             block = src[lo:hi]
-            acc = acc_buf[:bh]
-            term = term_buf[:bh]
-            for k in range(4):
-                taps = np.take(block, ix[:, k], axis=1)
-                weight = wx[:, k, None]
-                if k == 0:
-                    np.multiply(taps, weight, out=acc)
+            if (
+                c == 3
+                and np.array_equal(block[:, :, 0], block[:, :, 1])
+                and np.array_equal(block[:, :, 0], block[:, :, 2])
+            ):
+                gray_rows[lo:hi] = True
+                b1 = np.ascontiguousarray(block[:, :, 0])
+                row_white = b1.min(axis=1) == 255
+                white_rows[lo:hi] = row_white
+                if row_white.all():
+                    mid[lo:hi] = 255
+                    continue
+                if acc1_buf is None:
+                    acc1_buf = np.empty((buf_h, out_w), dtype=np.float32)
+                    term1_buf = np.empty_like(acc1_buf)
+                    taps1_buf = np.empty((buf_h, out_w), dtype=np.uint8)
+                if row_white.any():
+                    mid[lo:hi] = 255
+                    nw = np.flatnonzero(~row_white)
+                    sub = b1[nw]
+                    nb = int(nw.size)
                 else:
-                    np.multiply(taps, weight, out=term)
+                    nw = None
+                    sub = b1
+                    nb = bh
+                acc1 = acc1_buf[:nb]
+                term1 = term1_buf[:nb]
+                taps1 = taps1_buf[:nb]
+                for k in range(4):
+                    np.take(sub, ix_taps[k], axis=1, out=taps1)
+                    if k == 0:
+                        np.multiply(taps1, wx_taps[k], out=acc1)
+                    else:
+                        np.multiply(taps1, wx_taps[k], out=term1)
+                        acc1 += term1
+                np.rint(acc1, out=acc1)
+                np.clip(acc1, 0, 255, out=acc1)
+                taps1[:] = acc1
+                if nw is None:
+                    mid[lo:hi] = taps1[:, :, None]
+                else:
+                    mid[lo + nw] = taps1[:, :, None]
+                continue
+
+            row_white = block.min(axis=(1, 2)) == 255
+            white_rows[lo:hi] = row_white
+            if row_white.all():
+                mid[lo:hi] = 255
+                continue
+            if acc3_buf is None:
+                acc3_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
+                term3_buf = np.empty_like(acc3_buf)
+                taps3_buf = np.empty((buf_h, out_w, c), dtype=np.uint8)
+            if row_white.any():
+                mid[lo:hi] = 255
+                nw = np.flatnonzero(~row_white)
+                sub3 = block[nw]
+                nb = int(nw.size)
+            else:
+                nw = None
+                sub3 = block
+                nb = bh
+            acc = acc3_buf[:nb]
+            term = term3_buf[:nb]
+            taps = taps3_buf[:nb]
+            for k in range(4):
+                np.take(sub3, ix_taps[k], axis=1, out=taps)
+                if k == 0:
+                    np.multiply(taps, wx_taps_3[k], out=acc)
+                else:
+                    np.multiply(taps, wx_taps_3[k], out=term)
                     acc += term
             np.rint(acc, out=acc)
             np.clip(acc, 0, 255, out=acc)
-            mid[lo:hi] = acc
+            if nw is None:
+                mid[lo:hi] = acc
+            else:
+                mid[lo + nw] = acc
 
     workers = min(_RESIZE_THREADS, max(1, in_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
     if workers == 1:
@@ -363,29 +445,96 @@ def _resize_u8_hwc(
             fut.result()
 
     out = np.empty((out_h, out_w, c), dtype=np.uint8)
+    all_gray = c == 3 and bool(gray_rows.all())
+    mid1 = np.ascontiguousarray(mid[:, :, 0]) if all_gray else None
 
     def _y_range(row_lo: int, row_hi: int) -> None:
         buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
         if buf_h <= 0:
             return
-        y_acc_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
-        y_term_buf = np.empty_like(y_acc_buf)
+        y_acc3_buf: np.ndarray | None = None
+        y_term3_buf: np.ndarray | None = None
+        y_taps3_buf: np.ndarray | None = None
+        y_acc1_buf: np.ndarray | None = None
+        y_term1_buf: np.ndarray | None = None
+        y_taps1_buf: np.ndarray | None = None
+
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
             bh = hi - lo
-            acc = y_acc_buf[:bh]
-            term = y_term_buf[:bh]
-            for k in range(4):
-                taps = np.take(mid, iy[lo:hi, k], axis=0)
-                weight = wy[lo:hi, k, None, None]
-                if k == 0:
-                    np.multiply(taps, weight, out=acc)
+            iy_blk = iy[lo:hi]
+            y_white = white_rows[iy_blk].all(axis=1)
+            if y_white.all():
+                out[lo:hi] = 255
+                continue
+            use_gray = all_gray or (c == 3 and bool(gray_rows[iy_blk].all()))
+            if use_gray:
+                if y_acc1_buf is None:
+                    y_acc1_buf = np.empty((buf_h, out_w), dtype=np.float32)
+                    y_term1_buf = np.empty_like(y_acc1_buf)
+                    y_taps1_buf = np.empty((buf_h, out_w), dtype=np.uint8)
+                src_y1 = mid1 if mid1 is not None else mid[:, :, 0]
+                if y_white.any():
+                    out[lo:hi] = 255
+                    nw = np.flatnonzero(~y_white)
+                    iy_use = iy_blk[nw]
+                    wy_use = wy[lo + nw]
+                    nb = int(nw.size)
                 else:
-                    np.multiply(taps, weight, out=term)
+                    nw = None
+                    iy_use = iy_blk
+                    wy_use = wy[lo:hi]
+                    nb = bh
+                acc1 = y_acc1_buf[:nb]
+                term1 = y_term1_buf[:nb]
+                taps1 = y_taps1_buf[:nb]
+                for k in range(4):
+                    np.take(src_y1, iy_use[:, k], axis=0, out=taps1)
+                    if k == 0:
+                        np.multiply(taps1, wy_use[:, k, None], out=acc1)
+                    else:
+                        np.multiply(taps1, wy_use[:, k, None], out=term1)
+                        acc1 += term1
+                np.rint(acc1, out=acc1)
+                np.clip(acc1, 0, 255, out=acc1)
+                taps1[:] = acc1
+                if nw is None:
+                    out[lo:hi] = taps1[:, :, None]
+                else:
+                    out[lo + nw] = taps1[:, :, None]
+                continue
+
+            if y_acc3_buf is None:
+                y_acc3_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
+                y_term3_buf = np.empty_like(y_acc3_buf)
+                y_taps3_buf = np.empty((buf_h, out_w, c), dtype=np.uint8)
+            if y_white.any():
+                out[lo:hi] = 255
+                nw = np.flatnonzero(~y_white)
+                iy_use = iy_blk[nw]
+                wy_use = wy[lo + nw]
+                nb = int(nw.size)
+            else:
+                nw = None
+                iy_use = iy_blk
+                wy_use = wy[lo:hi]
+                nb = bh
+            acc = y_acc3_buf[:nb]
+            term = y_term3_buf[:nb]
+            taps = y_taps3_buf[:nb]
+            for k in range(4):
+                np.take(mid, iy_use[:, k], axis=0, out=taps)
+                if k == 0:
+                    np.multiply(taps, wy_use[:, k, None, None], out=acc)
+                else:
+                    np.multiply(taps, wy_use[:, k, None, None], out=term)
                     acc += term
             np.rint(acc, out=acc)
             np.clip(acc, 0, 255, out=acc)
-            out[lo:hi] = acc
+            if nw is None:
+                out[lo:hi] = acc
+            else:
+                out[lo + nw] = acc
 
     y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
     if y_workers == 1:
@@ -412,6 +561,9 @@ def _resize_float_from_u8_hwc(
     converts uint8 to float32, runs ATen's float bicubic kernel without
     rounding between the x and y passes, then rounds and saturates once back
     to uint8 before rescaling (reproducing ``cv2.resize`` on uint8).
+
+    Includes bit-exact fast paths for solid-white rows (``255``) and grayscale
+    blocks/pages (``R == G == B``), which dominate academic PDF pages.
     """
     in_h, in_w, c = hwc.shape
     src = np.ascontiguousarray(hwc)
@@ -420,8 +572,35 @@ def _resize_float_from_u8_hwc(
     u8_to_f32 = np.arange(256, dtype=np.float32)
     ix, wx = _resize_plan(in_w, out_w, float_kernel=True)
     iy, wy = _resize_plan(in_h, out_h, float_kernel=True)
+    wx0, wx1, wx2, wx3 = wx[:, 0], wx[:, 1], wx[:, 2], wx[:, 3]
+    ix0, ix1, ix2, ix3 = ix[:, 0], ix[:, 1], ix[:, 2], ix[:, 3]
+
+    # Whole-page monochrome shortcut: if all 3 channels are identical (most
+    # born-digital PDF pages without color figures), resize 1 channel and
+    # broadcast back to 3 channels — 3x less memory traffic and compute.
+    if (
+        c == 3
+        and np.array_equal(src[:, :, 0], src[:, :, 1])
+        and np.array_equal(src[:, :, 0], src[:, :, 2])
+    ):
+        gray = _resize_float_from_u8_hwc(src[:, :, :1], out_h, out_w, parallel=parallel)
+        out = np.empty((out_h, out_w, 3), dtype=np.uint8)
+        out[:, :, 0] = gray[:, :, 0]
+        out[:, :, 1] = gray[:, :, 0]
+        out[:, :, 2] = gray[:, :, 0]
+        return out
+
+    # Bit-exact constant-255 fill value for the x-pass: sum(wx_k) in float32 can
+    # differ from 1.0 by <= 1 ULP, so use the exact same f32 sum per output x.
+    white_row_f32 = (
+        np.float32(255.0) * wx0
+        + np.float32(255.0) * wx1
+        + np.float32(255.0) * wx2
+        + np.float32(255.0) * wx3
+    ).astype(np.float32)
 
     mid = np.empty((in_h, out_w, c), dtype=np.float32)
+    row_is_white = np.zeros(in_h, dtype=np.bool_)
 
     def _x_range(row_lo: int, row_hi: int) -> None:
         buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
@@ -429,18 +608,75 @@ def _resize_float_from_u8_hwc(
             return
         acc_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
         term_buf = np.empty_like(acc_buf)
+        taps_buf = np.empty_like(acc_buf)
+        gray_acc_buf = np.empty((buf_h, out_w), dtype=np.float32) if c == 3 else None
+        gray_term_buf = np.empty_like(gray_acc_buf) if gray_acc_buf is not None else None
+        gray_taps_buf = np.empty_like(gray_acc_buf) if gray_acc_buf is not None else None
+
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
-            bh = hi - lo
-            src_block = u8_to_f32[src[lo:hi]]
+            block_u8 = src[lo:hi]
+            # Per-row solid-white detection (all pixels == 255)
+            non_white = (block_u8 != 255).any(axis=(1, 2))
+            if not non_white.any():
+                mid[lo:hi] = white_row_f32[None, :, None]
+                row_is_white[lo:hi] = True
+                continue
+
+            if not non_white.all():
+                w_idx = np.flatnonzero(~non_white)
+                mid[lo + w_idx] = white_row_f32[None, :, None]
+                row_is_white[lo + w_idx] = True
+                active_rel = np.flatnonzero(non_white)
+                active_u8 = block_u8[active_rel]
+                dst_rows = lo + active_rel
+            else:
+                active_u8 = block_u8
+                dst_rows = None
+
+            bh = active_u8.shape[0]
+            if (
+                c == 3
+                and gray_acc_buf is not None
+                and gray_term_buf is not None
+                and gray_taps_buf is not None
+                and np.array_equal(active_u8[:, :, 0], active_u8[:, :, 1])
+                and np.array_equal(active_u8[:, :, 0], active_u8[:, :, 2])
+            ):
+                src_g = u8_to_f32[active_u8[:, :, 0]]
+                g_acc = gray_acc_buf[:bh]
+                g_term = gray_term_buf[:bh]
+                g_taps = gray_taps_buf[:bh]
+                np.take(src_g, ix0, axis=1, out=g_taps)
+                np.multiply(g_taps, wx0, out=g_acc)
+                for idx_k, w_k in ((ix1, wx1), (ix2, wx2), (ix3, wx3)):
+                    np.take(src_g, idx_k, axis=1, out=g_taps)
+                    np.multiply(g_taps, w_k, out=g_term)
+                    g_acc += g_term
+                if dst_rows is None:
+                    mid[lo:hi, :, 0] = g_acc
+                    mid[lo:hi, :, 1] = g_acc
+                    mid[lo:hi, :, 2] = g_acc
+                else:
+                    mid[dst_rows, :, 0] = g_acc
+                    mid[dst_rows, :, 1] = g_acc
+                    mid[dst_rows, :, 2] = g_acc
+                continue
+
+            src_block = u8_to_f32[active_u8]
             acc = acc_buf[:bh]
             term = term_buf[:bh]
-            acc.fill(np.float32(0.0))
-            for k in range(4):
-                taps = np.take(src_block, ix[:, k], axis=1)
-                np.multiply(taps, wx[:, k, None], out=term)
+            taps = taps_buf[:bh]
+            np.take(src_block, ix0, axis=1, out=taps)
+            np.multiply(taps, wx0[:, None], out=acc)
+            for idx_k, w_k in ((ix1, wx1), (ix2, wx2), (ix3, wx3)):
+                np.take(src_block, idx_k, axis=1, out=taps)
+                np.multiply(taps, w_k[:, None], out=term)
                 acc += term
-            mid[lo:hi] = acc
+            if dst_rows is None:
+                mid[lo:hi] = acc
+            else:
+                mid[dst_rows] = acc
 
     workers = min(_RESIZE_THREADS, max(1, in_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
     if workers == 1:
@@ -453,6 +689,12 @@ def _resize_float_from_u8_hwc(
             fut.result()
 
     out = np.empty((out_h, out_w, c), dtype=np.uint8)
+    out_row_all_white = (
+        row_is_white[iy[:, 0]]
+        & row_is_white[iy[:, 1]]
+        & row_is_white[iy[:, 2]]
+        & row_is_white[iy[:, 3]]
+    )
 
     def _y_range(row_lo: int, row_hi: int) -> None:
         buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
@@ -460,19 +702,39 @@ def _resize_float_from_u8_hwc(
             return
         y_acc_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
         y_term_buf = np.empty_like(y_acc_buf)
+        y_taps_buf = np.empty_like(y_acc_buf)
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
-            bh = hi - lo
+            w_mask = out_row_all_white[lo:hi]
+            if w_mask.all():
+                out[lo:hi] = 255
+                continue
+            if w_mask.any():
+                w_idx = np.flatnonzero(w_mask)
+                out[lo + w_idx] = 255
+                active = lo + np.flatnonzero(~w_mask)
+            else:
+                active = None
+
+            bh = (hi - lo) if active is None else active.shape[0]
             acc = y_acc_buf[:bh]
             term = y_term_buf[:bh]
-            acc.fill(np.float32(0.0))
-            for k in range(4):
-                taps = np.take(mid, iy[lo:hi, k], axis=0)
-                np.multiply(taps, wy[lo:hi, k, None, None], out=term)
+            taps = y_taps_buf[:bh]
+            iy_slice = iy[lo:hi] if active is None else iy[active]
+            wy_slice = wy[lo:hi] if active is None else wy[active]
+
+            np.take(mid, iy_slice[:, 0], axis=0, out=taps)
+            np.multiply(taps, wy_slice[:, 0, None, None], out=acc)
+            for k in (1, 2, 3):
+                np.take(mid, iy_slice[:, k], axis=0, out=taps)
+                np.multiply(taps, wy_slice[:, k, None, None], out=term)
                 acc += term
             np.rint(acc, out=acc)
             np.clip(acc, np.float32(0.0), np.float32(255.0), out=acc)
-            out[lo:hi] = acc
+            if active is None:
+                out[lo:hi] = acc
+            else:
+                out[active] = acc
 
     y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
     if y_workers == 1:

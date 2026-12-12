@@ -173,17 +173,65 @@ def _lang_candidates(fragment: str, context_langs: tuple[str, ...] = ()) -> tupl
     return () if _NON_ASCII_RE.search(fragment) else ("en",)
 
 
+_LOADED_WORDFREQ_LANGS: set[str] = set()
+
+
+@lru_cache(maxsize=8192)
+def _zipf_single(word: str, lang: str) -> float:
+    """Zipf frequency for one ``(word, lang)`` pair (0.0 if unknown or unsupported)."""
+    from wordfreq import zipf_frequency
+
+    try:
+        score = zipf_frequency(word, lang)
+    except (LookupError, ValueError):  # unsupported language code
+        return 0.0
+    _LOADED_WORDFREQ_LANGS.add(lang)
+    return score
+
+
 @lru_cache(maxsize=8192)
 def _max_zipf(word: str, langs: tuple[str, ...]) -> float:
     """Strongest zipf opinion any of *langs* holds about *word* (0.0 = unknown)."""
-    from wordfreq import zipf_frequency
-
     best = 0.0
     for lang in langs:
-        try:
-            best = max(best, zipf_frequency(word, lang))
-        except (LookupError, ValueError):  # unsupported language code
-            continue
+        score = _zipf_single(word, lang)
+        if score > best:
+            best = score
+    return best
+
+
+def _joined_zipf_or_valid(word: str, langs: tuple[str, ...], threshold: float) -> float:
+    """Return a score >= *threshold* as soon as any lexicon validates *word*, else exact max.
+
+    Checks already-loaded lexicons (and English when present) before unpacking
+    additional ``wordfreq`` msgpack dictionaries: an English page with one
+    accented author name lists 6-10 Latin-script candidate languages, and
+    unpacking all of them on cold start costs ~5 s even though English alone
+    validates every wrapped English word.
+    """
+    if len(langs) <= 1:
+        return _max_zipf(word, langs)
+    loaded = _LOADED_WORDFREQ_LANGS
+    fast: list[str] = []
+    rest: list[str] = []
+    for lang in langs:
+        if lang in loaded or lang == "en":
+            fast.append(lang)
+        else:
+            rest.append(lang)
+    best = 0.0
+    for lang in fast:
+        score = _zipf_single(word, lang)
+        if score >= threshold:
+            return score
+        if score > best:
+            best = score
+    for lang in rest:
+        score = _zipf_single(word, lang)
+        if score >= threshold:
+            return score
+        if score > best:
+            best = score
     return best
 
 
@@ -224,7 +272,7 @@ def _stx_alpha_keep_hyphen(before: str, after: str, langs: tuple[str, ...] | Non
     if langs is None:
         langs = _lang_candidates(before + after)
     joined_word = (before + after).lower()
-    joined = _max_zipf(joined_word, langs)
+    joined = _joined_zipf_or_valid(joined_word, langs, _ZIPF_VALID_WORD)
     if joined >= _ZIPF_VALID_WORD:
         return False
     if joined:

@@ -459,7 +459,12 @@ def _page_text(
             # cropped to their text block have smaller ones (dev scans:
             # 0.55 and 0.67 of the page), and no OCR reads them here.
             codes = page_cache.get("codes") if page_cache is not None else None
-            share = _invisible_text_share(textpage, codes=codes)  # type: ignore[arg-type]
+            share = _invisible_text_share(
+                textpage,
+                codes=codes,  # type: ignore[arg-type]
+                page=page,
+                page_cache=page_cache,
+            )
             if page_cache is not None:
                 page_cache["invisible_share"] = share
             invisible = _share_qualifies(share)

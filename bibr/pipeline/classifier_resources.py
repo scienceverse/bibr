@@ -296,7 +296,12 @@ def _locked_load(loader, model_id: str, revision: str, device: str):
 
 
 def _locked_forward(model, items):
-    with inference_lock_for(getattr(model, "session", None)):
+    session = getattr(model, "session", None)
+    # ONNX classifier models acquire inference_lock_for(session) tightly around
+    # session.run() so CPU tokenization/softmax overlap across requests on CUDA.
+    if session is not None:
+        return model.classify_batch(items)
+    with inference_lock_for(None):
         return model.classify_batch(items)
 
 
