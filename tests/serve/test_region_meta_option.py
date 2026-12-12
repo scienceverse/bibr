@@ -154,6 +154,7 @@ def _key(api: BibrPipelineAPI, inputs: dict, **options: bool) -> str:
         None,
         refs=refs,
         ref_seg=ref_seg,
+        mode=api._effective_mode(None),
         input_format=".pdf",
         **options,
     )

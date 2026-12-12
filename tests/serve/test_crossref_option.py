@@ -162,7 +162,7 @@ async def test_absent_request_value_keeps_deployment_level_switch(tmp_path):
 # --- cache key separation -----------------------------------------------------
 
 
-def _key(api: BibrPipelineAPI, inputs: dict, *, crossref: bool) -> str:
+def _key(api: BibrPipelineAPI, inputs: dict, *, crossref: bool, mode: str | None = None) -> str:
     import hashlib
 
     digest = hashlib.sha256(inputs["content"]).hexdigest()
@@ -177,6 +177,7 @@ def _key(api: BibrPipelineAPI, inputs: dict, *, crossref: bool) -> str:
         refs=refs,
         ref_seg=ref_seg,
         crossref=crossref,
+        mode=api._effective_mode(mode),
         input_format=".pdf",
     )
 
@@ -186,7 +187,8 @@ def test_cache_key_separates_enriched_from_unenriched(tmp_path):
     inputs = _inputs()
 
     assert _key(api, inputs, crossref=True) != _key(api, inputs, crossref=False)
-    assert _key(api, inputs, crossref=True).endswith(":enrich:fmt:pdf")
+    assert _key(api, inputs, crossref=True, mode="standard").endswith(":enrich:fmt:pdf")
+    assert _key(api, inputs, crossref=True, mode="xl").endswith(":enrich:xl:fmt:pdf")
 
 
 async def test_crossref_true_never_reads_a_cached_unenriched_result(tmp_path):
