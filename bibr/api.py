@@ -63,9 +63,8 @@ __all__ = [
     "chew_many",
 ]
 
-# Table-shaped top-level keys of the v12.x export schema (including the
-# omittable schema 12.6 publisher-XML tables; missing tables resolve as empty
-# Records so consumers do not need to special-case their absence).
+# Table-shaped top-level keys of the v13.x export schema (always emitted as
+# lists in v13; empty lists resolve as empty Records).
 _TABLE_KEYS = (
     "author",
     "affiliation",
@@ -74,6 +73,7 @@ _TABLE_KEYS = (
     "section",
     "url",
     "bib",
+    "bib_author",
     "xref",
     "figure",
     "table",
@@ -83,7 +83,8 @@ _TABLE_KEYS = (
     "contributor",
     "review",
     "review_text",
-    "eq",
+    "equation",
+    "stat",
     "metadata_match",
     "affiliation_match",
     "funding_match",
@@ -93,13 +94,13 @@ _TABLE_KEYS = (
 # Column names a Records repr lists before it counts the rest.
 _REPR_COLUMNS = 8
 
-# Optional metadata keys omitted when absent in schema 12.6 (resolve to None
-# instead of raising AttributeError when omitted from ``data["metadata"]``).
-_OPTIONAL_METADATA_KEYS = frozenset(("title_formatted", "abstract_formatted", "article_type"))
+# Optional metadata keys that may be absent in older exports (none are omitted in v13.0).
+_OPTIONAL_METADATA_KEYS: frozenset[str] = frozenset()
 
 # Friendly attribute → schema key.
 _ALIASES = {
     "references": "bib",
+    "bib_authors": "bib_author",
     "authors": "author",
     "affiliations": "affiliation",
     "sections": "section",
@@ -108,10 +109,12 @@ _ALIASES = {
     "subjects": "subject",
     "contributors": "contributor",
     "reviews": "review",
+    "review_texts": "review_text",
     "figures": "figure",
     "tables": "table",
     "urls": "url",
-    "equations": "eq",
+    "equations": "equation",
+    "stats": "stat",
 }
 
 # chew()/achew() option → LocalPipeline constructor argument. Identity
@@ -134,6 +137,7 @@ _OPTION_TO_PIPELINE_ARG = {
     "figure_images": "figure_images",
     "include_regions": "include_regions",
     "include_region_meta": "include_region_meta",
+    "include_diagnostics": "include_diagnostics",
     "start_page": "start_page",
     "end_page": "end_page",
 }
@@ -159,6 +163,7 @@ class ChewOptions(TypedDict, total=False):
     figure_images: bool | None
     include_regions: bool
     include_region_meta: bool
+    include_diagnostics: bool
     start_page: int | None
     end_page: int | None
     pages: str
@@ -241,7 +246,7 @@ class ChewFailure:
 
 
 class Result:
-    """Read-only view over a bibr v12 export dict.
+    """Read-only view over a bibr v13 export dict.
 
     Table keys (``bib``, ``author``, ``text``, ...) and their friendly
     aliases (``references``, ``authors``, ``sections``) come back as
@@ -252,12 +257,12 @@ class Result:
 
     A dict is validated with the lenient
     :data:`~bibr.export.PaperExportReader`, so an export written by
-    any 12.x bibr loads, including one from a newer 12.x release that adds
+    any 13.x bibr loads, including one from a newer 13.x release that adds
     fields or bumps the minor ``schema_version``. Unknown keys are kept:
     :attr:`data` is the dict exactly as given, unknown top-level, ``metadata``
     and ``source`` keys resolve as attributes like known ones, and
     :attr:`model` carries them as pydantic extras (``model_extra``). A
-    different major ``schema_version`` (``11.x``, ``13.x``) raises
+    different major ``schema_version`` (``12.x``, ``14.x``) raises
     :class:`pydantic.ValidationError`, as does a known field of the wrong type.
     """
 
@@ -273,7 +278,7 @@ class Result:
 
     @property
     def model(self) -> PaperExport:
-        """Validated v12 export model for statically typed consumers.
+        """Validated v13 export model for statically typed consumers.
 
         Built from a dict, it is a :data:`~bibr.export.PaperExportReader`
         instance: a :class:`~bibr.export.PaperExport` subclass whose nested
@@ -283,7 +288,7 @@ class Result:
 
     @property
     def data(self) -> dict[str, Any]:
-        """The raw v12.0 export dict."""
+        """The raw v13.0 export dict."""
         return self._data
 
     @property
@@ -339,11 +344,22 @@ class Result:
             f"{n_refs} refs, {n_sections} sections>"
         )
 
+    @classmethod
+    def from_tables(cls, tables_dir: str | Path, paper_id: str) -> Result:
+        """Load one paper losslessly from a flat or partitioned Parquet tables directory."""
+        from bibr.export.tables import read_paper_from_tables
+
+        return cls(read_paper_from_tables(tables_dir, paper_id))
+
     def save(self, path: str | Path, *, compact: bool = False) -> Path:
         """Write the raw export dict as JSON; returns the path written."""
         path = Path(path)
-        kwargs: dict[str, Any] = {"separators": (",", ":")} if compact else {"indent": 2}
-        path.write_text(json.dumps(self._data, ensure_ascii=False, **kwargs), encoding="utf-8")
+        if compact:
+            from bibr.utils.json_fast import dumps_bytes
+
+            path.write_bytes(dumps_bytes(self._data))
+        else:
+            path.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
         return path
 
     def consolidate(self, mode: Literal["fill", "replace"] = "fill") -> Result:

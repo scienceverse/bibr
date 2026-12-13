@@ -44,7 +44,7 @@ def test_captions_and_footnotes_are_not_sections(demo_paper):
     assert payload["footnote"] == [{"footnote_id": 1, "label": "*", "text_id": 5}]
 
     targets = {x["xref_type"]: x["target_id"] for x in payload["xref"]}
-    assert targets == {"bib": 1, "table": 1, "figure": 1, "foot": 1}
+    assert targets == {"bib": 1, "table": 1, "figure": 1, "footnote": 1}
     classified = payload["extraction"]["diagnostics"]["section_classification"]
     assert [row["section_id"] for row in classified] == [1, 2]
     codes = {issue["code"] for issue in payload["extraction"]["validation"]["issues"]}
@@ -249,7 +249,9 @@ def test_doi_candidates_name_export_sections(demo_paper):
             }
         }
     )
-    receipt = _export_paper_payload(demo_paper)["extraction"]["identity"]["receipt"]
+    receipt = _export_paper_payload(demo_paper, include_diagnostics=True)["extraction"][
+        "identity"
+    ]["receipt"]
     assert receipt["selected"]["section_id"] == 3
     assert [(c["section_id"], c["section_type"]) for c in receipt["candidates"]] == [
         (3, "acknowledgment"),
@@ -280,7 +282,9 @@ def test_caption_receipt_names_export_floats(demo_paper):
             CaptionAssignment(caption_id="c4", object_id=None, score=0.0, reasons=()),
         ),
     )
-    receipt = _export_paper_payload(demo_paper)["extraction"]["diagnostics"]["caption_assignment"]
+    receipt = _export_paper_payload(demo_paper, include_diagnostics=True)["extraction"][
+        "diagnostics"
+    ]["caption_assignment"]
     assert [a["object_id"] for a in receipt["assignments"]] == [
         "figure:1",
         "table:1",

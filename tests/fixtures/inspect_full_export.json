@@ -1,6 +1,6 @@
 {
   "paper_id": "10.1234/example.5678",
-  "schema_version": "12.7",
+  "schema_version": "13.0",
   "source": {
     "file_name": "example.pdf",
     "sha256": "6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090",
@@ -8,13 +8,20 @@
   },
   "metadata": {
     "title": "Deep Learning for Something Great",
+    "title_formatted": null,
     "abstract": "This is an abstract.",
+    "abstract_formatted": null,
     "keywords": [
       "deep learning",
       "nlp"
     ],
     "doi": "10.1234/example.5678",
+    "pmid": null,
+    "pmcid": null,
+    "arxiv": null,
+    "language": null,
     "paper_type": "empirical",
+    "article_type": null,
     "oecd_l1": null,
     "oecd_l2": null,
     "journal": "Journal of Examples",
@@ -25,7 +32,10 @@
     "issn": "1234-5678",
     "publisher": "Example Press",
     "published": "2026",
+    "published_date": null,
     "license": "CC-BY",
+    "license_url": null,
+    "license_spdx": null,
     "funding_statement": null,
     "coi_statement": null,
     "ethics_statement": null,
@@ -85,7 +95,8 @@
       "country": null,
       "author_ids": [
         1
-      ]
+      ],
+      "ror": null
     },
     {
       "affiliation_id": 2,
@@ -96,7 +107,8 @@
       "country": null,
       "author_ids": [
         2
-      ]
+      ],
+      "ror": null
     },
     {
       "affiliation_id": 3,
@@ -107,7 +119,8 @@
       "country": null,
       "author_ids": [
         3
-      ]
+      ],
+      "ror": null
     },
     {
       "affiliation_id": 4,
@@ -118,52 +131,11 @@
       "country": null,
       "author_ids": [
         4
-      ]
+      ],
+      "ror": null
     }
   ],
   "funding": [],
-  "text": [
-    {
-      "text": "This is sentence one.",
-      "text_id": 1,
-      "paragraph_id": 1,
-      "section_id": 1,
-      "page_number": 1,
-      "formatted": null
-    },
-    {
-      "text": "This is sentence two.",
-      "text_id": 2,
-      "paragraph_id": 1,
-      "section_id": 1,
-      "page_number": 1,
-      "formatted": null
-    },
-    {
-      "text": "This is sentence three.",
-      "text_id": 3,
-      "paragraph_id": 2,
-      "section_id": 2,
-      "page_number": 1,
-      "formatted": null
-    },
-    {
-      "text": "This is sentence four.",
-      "text_id": 4,
-      "paragraph_id": 3,
-      "section_id": 3,
-      "page_number": 2,
-      "formatted": null
-    },
-    {
-      "text": "This is sentence five.",
-      "text_id": 5,
-      "paragraph_id": 3,
-      "section_id": 3,
-      "page_number": 2,
-      "formatted": null
-    }
-  ],
   "section": [
     {
       "section_id": 1,
@@ -187,7 +159,53 @@
       "section_type": "discussion"
     }
   ],
-  "url": [],
+  "text": [
+    {
+      "text_id": 1,
+      "paragraph_id": 1,
+      "section_id": 1,
+      "page_number": 1,
+      "kind": "body",
+      "text": "This is sentence one.",
+      "formatted": null
+    },
+    {
+      "text_id": 2,
+      "paragraph_id": 1,
+      "section_id": 1,
+      "page_number": 1,
+      "kind": "body",
+      "text": "This is sentence two.",
+      "formatted": null
+    },
+    {
+      "text_id": 3,
+      "paragraph_id": 2,
+      "section_id": 2,
+      "page_number": 1,
+      "kind": "body",
+      "text": "This is sentence three.",
+      "formatted": null
+    },
+    {
+      "text_id": 4,
+      "paragraph_id": 3,
+      "section_id": 3,
+      "page_number": 2,
+      "kind": "body",
+      "text": "This is sentence four.",
+      "formatted": null
+    },
+    {
+      "text_id": 5,
+      "paragraph_id": 3,
+      "section_id": 3,
+      "page_number": 2,
+      "kind": "body",
+      "text": "This is sentence five.",
+      "formatted": null
+    }
+  ],
   "bib": [
     {
       "bib_id": 1,
@@ -210,7 +228,12 @@
       "edition": null,
       "version": null,
       "url": null,
-      "is_in_press": false
+      "is_in_press": false,
+      "arxiv": null,
+      "pmid": null,
+      "series": null,
+      "access_date": null,
+      "note": null
     },
     {
       "bib_id": 2,
@@ -233,7 +256,32 @@
       "edition": null,
       "version": null,
       "url": null,
-      "is_in_press": false
+      "is_in_press": false,
+      "arxiv": null,
+      "pmid": null,
+      "series": null,
+      "access_date": null,
+      "note": null
+    }
+  ],
+  "bib_author": [
+    {
+      "bib_author_id": 1,
+      "bib_id": 1,
+      "position": 1,
+      "given": "J.",
+      "family": "Smith",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 2,
+      "bib_id": 2,
+      "position": 1,
+      "given": "B.",
+      "family": "Lee",
+      "suffix": null,
+      "literal": null
     }
   ],
   "xref": [
@@ -259,6 +307,7 @@
       "text_id": 5
     }
   ],
+  "url": [],
   "figure": [
     {
       "figure_id": 1,
@@ -279,13 +328,25 @@
       "html": "<table></table>",
       "contents": [],
       "caption": "Table 1 caption",
-      "page_number": 1
+      "page_number": 1,
+      "header_rows": null
     }
   ],
   "footnote": [],
-  "eq": [
+  "equation": [
     {
-      "eq_id": 1,
+      "equation_id": 1,
+      "label": "1",
+      "latex": "E = mc^2",
+      "section_id": 2,
+      "paragraph_id": null,
+      "text_id": null,
+      "page_number": 1
+    }
+  ],
+  "stat": [
+    {
+      "stat_id": 1,
       "text_id": 4,
       "grp_id": 1,
       "verbatim": null,
@@ -295,7 +356,14 @@
       "rhs": "2.3"
     }
   ],
+  "supplement": [],
+  "subject": [],
+  "contributor": [],
+  "review": [],
+  "review_text": [],
   "metadata_match": [],
+  "affiliation_match": [],
+  "funding_match": [],
   "bib_match": [
     {
       "bib_id": 1,

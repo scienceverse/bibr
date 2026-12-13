@@ -198,9 +198,9 @@ def summarize_export(data: Mapping[str, Any] | None) -> dict[str, Any]:
     )
     total_seconds = extraction.get("total_seconds") if isinstance(extraction, Mapping) else None
 
-    # v11 and v12 share the ``extraction.usage``/``timings`` shape; earlier
+    # v11–v13 share the ``extraction.usage``/``timings`` shape; earlier
     # exports carry root ``llm_usage`` and no ``schema_version``.
-    if str(data.get("schema_version") or "").split(".")[0] in ("11", "12"):
+    if str(data.get("schema_version") or "").split(".")[0] in ("11", "12", "13"):
         extraction = extraction if isinstance(extraction, Mapping) else {}
         total_seconds = timings.get("total_seconds") if isinstance(timings, Mapping) else None
         usage = extraction.get("usage") or {}

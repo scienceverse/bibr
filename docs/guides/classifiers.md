@@ -86,12 +86,9 @@ leave out the sections whose row has it.
 | Endnote | `endnote` | Supplementary Material(s), Supplementary Information, Supporting Information, Extended Data, Publisher's Note |
 | Appendix | `appendix` | Appendix, Appendices, Appendix A |
 | Data Availability | `data_availability` | Data Availability, Code Availability, Reproducibility Statement |
-| Footnote | `footnote` | Footnotes, Notes; also author-metadata labels such as Correspondence to, Corresponding author, Author details, Affiliations, About the authors, ORCID iDs |
-| Table | `table` | Tables (a heading; captions are not sections) |
-| Figure | `figure` | Figures (a heading; captions are not sections) |
-| Unknown | `unknown` | (fallback for unrecognized headers; also headings that name no section type: cover-sheet labels and grouping headings such as Declarations) |
+| Unknown | `unknown` | (fallback for unrecognized headers; also headings that name no section type: cover-sheet labels, grouping headings such as Declarations, and printed Notes/Tables/Figures headings whose items live in their own tables) |
 
-The three back-matter types that are neither a statement nor the reference list have one definition each. `endnote` is end matter around the article: the heading over a pointer to the supplementary material, under any wording, and publisher's notes. `appendix` is an appendix, content printed after the article's last part. `footnote` is a notes section wherever it is printed (Notes, Endnotes, Author note) and a block of author metadata. A printed heading "Endnotes" is therefore typed `footnote`, and "Supplementary material" is typed `endnote`, not `appendix`.
+The two back-matter types that are neither a statement nor the reference list have one definition each. `endnote` is end matter around the article: the heading over a pointer to the supplementary material, under any wording, and publisher's notes. `appendix` is an appendix, content printed after the article's last part. Footnotes, figures, and tables live in their own top-level tables (`footnote`, `figure`, `table`), so their synthetic sections are not emitted in `section[]`.
 
 ### IMRaD enforcement
 

@@ -27,7 +27,7 @@ def _paper_in_cwd(tmp_path, monkeypatch):
 def _export_fixture() -> dict:
     return {
         "paper_id": "10.1234/example",
-        "schema_version": "12.7",
+        "schema_version": "13.0",
         "source": {
             "file_name": "paper.pdf",
             "sha256": "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
@@ -46,7 +46,8 @@ def _export_fixture() -> dict:
                 "corresponding": False,
             }
         ],
-        "text": [],
+        "affiliation": [],
+        "funding": [],
         "section": [
             {
                 "section_id": 1,
@@ -56,16 +57,28 @@ def _export_fixture() -> dict:
                 "section_type": "intro",
             }
         ],
-        "url": [],
+        "text": [],
         "bib": [
             {"bib_id": 1, "title": "Ref One", "doi": "10.1234/ref1"},
             {"bib_id": 2, "title": "Ref Two", "doi": "10.1234/ref2"},
         ],
-        "bib_match": [],
+        "bib_author": [],
         "xref": [],
+        "url": [],
         "figure": [],
         "table": [],
-        "eq": [],
+        "footnote": [],
+        "equation": [],
+        "stat": [],
+        "supplement": [],
+        "subject": [],
+        "contributor": [],
+        "review": [],
+        "review_text": [],
+        "metadata_match": [],
+        "affiliation_match": [],
+        "funding_match": [],
+        "bib_match": [],
         "extraction": {
             "producer": {"name": "bibr", "version": "0.3.0", "build_sha": None},
             "completed_at": "2026-07-24T10:00:00Z",
@@ -523,14 +536,14 @@ def test_result_save(tmp_path):
     assert "\n" not in compact.read_text()
 
 
-# --- forward compatibility within 12.x -----------------------------------------
+# --- forward compatibility within 13.x -----------------------------------------
 
 
 def _next_minor_export_fixture() -> dict:
-    """A valid export as a later 12.x writer might emit it: the next minor
+    """A valid export as a later 13.x writer might emit it: the next minor
     ``schema_version`` plus fields this bibr does not know, at several depths."""
     data = _export_fixture()
-    data["schema_version"] = "12.7"
+    data["schema_version"] = "13.1"
     data["future_block"] = {"enabled": True, "items": [1, 2]}
     data["metadata"]["subtitle"] = "A sequel"
     data["section"][0]["numbering"] = "1."
@@ -544,11 +557,12 @@ def _next_minor_export_fixture() -> dict:
     ]
     data["text"] = [
         {
-            "text": "Some sentence.",
             "text_id": 1,
             "paragraph_id": 1,
             "section_id": 1,
             "page_number": 1,
+            "kind": "body",
+            "text": "Some sentence.",
             "language": "en",
         }
     ]
@@ -588,7 +602,7 @@ def test_result_loads_a_newer_minor_export_with_unknown_fields():
 
     model = result.model
     assert isinstance(model, PaperExport)
-    assert model.schema_version == "12.7"
+    assert model.schema_version == "13.1"
     assert model.metadata.title == "A Paper"
     assert model.section[0].section_type == "intro"
     assert model.bib[0].title == "Ref One"
@@ -634,8 +648,8 @@ def test_result_keeps_unknown_fields_from_a_newer_minor_export():
     assert rewrapped.data["extraction"]["float_parts"][0]["rotation"] == 90
 
 
-@pytest.mark.parametrize("version", ["13.0", "13.1", "11.0", "12", "12.1.0", "v12.1"])
-def test_result_rejects_a_schema_version_outside_12x(version):
+@pytest.mark.parametrize("version", ["14.0", "14.1", "12.0", "13", "13.1.0", "v13.1"])
+def test_result_rejects_a_schema_version_outside_13x(version):
     from pydantic import ValidationError
 
     payload = _next_minor_export_fixture()
@@ -670,7 +684,7 @@ def test_result_still_rejects_a_known_field_of_the_wrong_type():
         ("section", lambda d: d["section"][0].update(numbering="1.")),
         ("bib", lambda d: d["bib"][0].update(raw="Doe J.")),
         ("extraction", lambda d: d["extraction"]["settings"].update(future_knob="on")),
-        ("schema_version", lambda d: d.update(schema_version="12.8")),
+        ("schema_version", lambda d: d.update(schema_version="13.1")),
     ],
 )
 def test_producer_models_still_reject_fields_they_do_not_define(location, mutate):

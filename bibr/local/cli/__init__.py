@@ -540,6 +540,10 @@ def _main():
             from bibr.local.cli.tables import run_tables
 
             sys.exit(run_tables(args))
+        elif args.command == "export-json":
+            from bibr.local.cli.export_json import run_export_json
+
+            sys.exit(run_export_json(args))
         elif args.command == "references":
             from bibr.local.cli.references import run_references
 

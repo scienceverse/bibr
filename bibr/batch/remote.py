@@ -276,16 +276,31 @@ class RemoteExecutor:
     # -- HTTP plumbing ---------------------------------------------------
 
     def client(self) -> httpx.AsyncClient:
-        headers = {}
+        headers = {"Accept-Encoding": "zstd, gzip"}
         if self.options.token:
             headers["Authorization"] = f"Bearer {self.options.token}"
         return httpx.AsyncClient(
             base_url=self.options.serve_url,
             headers=headers,
             transport=self._transport,
+            http2=True,
             timeout=httpx.Timeout(60.0, read=600.0),
             follow_redirects=True,
         )
+
+    @staticmethod
+    def _decode_json(response: httpx.Response) -> Any:
+        """Decode JSON response, transparently decompressing ``Content-Encoding: zstd``."""
+        from bibr.utils.compression import is_zstd, zstd_decompress
+        from bibr.utils.json_fast import loads_bytes
+
+        raw = response.content
+        enc = response.headers.get("content-encoding", "").lower()
+        if ("zstd" in enc or is_zstd(raw)) and is_zstd(raw):
+            raw = zstd_decompress(raw)
+        if not raw:
+            raise ValueError("empty response body")
+        return loads_bytes(raw)
 
     async def wait_ready(self, client: httpx.AsyncClient) -> dict[str, Any]:
         """Block until ``GET /ready`` says ``ready`` (or ``ready_timeout`` passes)."""
@@ -651,8 +666,8 @@ class RemoteExecutor:
                     job_id=job_id,
                 )
             try:
-                export = response.json()
-            except ValueError:
+                export = self._decode_json(response)
+            except (ValueError, OSError):
                 raise PermanentError(
                     "bad_result_json", "result is not JSON", job_id=job_id
                 ) from None
@@ -661,6 +676,39 @@ class RemoteExecutor:
                     "bad_result_json", "result is not a JSON object", job_id=job_id
                 )
             return export
+
+    async def poll_many(
+        self, client: httpx.AsyncClient, job_ids: Sequence[str]
+    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """Query status of many jobs in one ``POST /papers/jobs/status`` call.
+
+        Falls back to individual ``GET /papers/jobs/{id}`` calls if the server
+        predates the bulk endpoint (HTTP 404/405).
+        """
+        ids = list(dict.fromkeys(job_ids))
+        if not ids:
+            return {}, []
+        response = await client.post(
+            "/papers/jobs/status",
+            json={"job_ids": ids},
+            timeout=60.0,
+        )
+        if response.status_code == 200:
+            body = self._decode_json(response)
+            if isinstance(body, dict) and isinstance(body.get("jobs"), dict):
+                return body["jobs"], list(body.get("missing") or [])
+        if response.status_code in (404, 405):
+            jobs: dict[str, dict[str, Any]] = {}
+            missing: list[str] = []
+            for jid in ids:
+                r = await client.get(f"/papers/jobs/{jid}", timeout=60.0)
+                if r.status_code == 200:
+                    jobs[jid] = self._decode_json(r)
+                elif r.status_code == 404:
+                    missing.append(jid)
+            return jobs, missing
+        response.raise_for_status()
+        return {}, []
 
     async def _cancel(self, client: httpx.AsyncClient, job_id: str) -> None:
         """Best-effort ``DELETE`` of an abandoned job; logs, never raises.

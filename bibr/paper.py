@@ -383,7 +383,11 @@ class Paper:
         return Path(self.input_file.file_name or "").stem or None
 
     def export_to_json(
-        self, *, include_regions: bool = False, include_region_meta: bool = False
+        self,
+        *,
+        include_regions: bool = False,
+        include_region_meta: bool = False,
+        include_diagnostics: bool = False,
     ) -> dict:
         """Export to JSON. Delegates to ``bibr.export.json_export``."""
         from bibr.export.json_export import export_paper_to_json
@@ -392,4 +396,5 @@ class Paper:
             self,
             include_regions=include_regions,
             include_region_meta=include_region_meta,
+            include_diagnostics=include_diagnostics,
         )

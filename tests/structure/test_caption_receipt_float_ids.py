@@ -143,7 +143,7 @@ class TestReceiptSurvivesFloatMerging:
         from tests.export.conftest import extraction_block
 
         paper.extraction = extraction_block()
-        output = export_paper_to_json(paper, validate=False)
+        output = export_paper_to_json(paper, validate=False, include_diagnostics=True)
 
         live = {f"figure:{item['figure_id']}" for item in output["figure"]} | {
             f"table:{item['table_id']}" for item in output["table"]

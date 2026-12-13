@@ -272,11 +272,21 @@ def _print_report(console, data: dict, source: str) -> None:
 
     console.print(f"Sections: {_count_or_dash(data, 'section')}")
     console.print(f"Sentences: {_count_or_dash(data, 'text')}")
+    eq_count = (
+        _count_or_dash(data, "equation")
+        if "equation" in data
+        else _count_or_dash(data, "eq")
+    )
+    stat_part = (
+        f"   Stats: {_count_or_dash(data, 'stat')}"
+        if "stat" in data
+        else ""
+    )
     console.print(
         f"Tables: {_count_or_dash(data, 'table')}   "
         f"Figures: {_count_or_dash(data, 'figure')}   "
         f"Footnotes: {_count_or_dash(data, 'footnote')}   "
-        f"Equations: {_count_or_dash(data, 'eq')}"
+        f"Equations: {eq_count}{stat_part}"
     )
     pub_counts = [
         f"{label}: {len(rows)}"

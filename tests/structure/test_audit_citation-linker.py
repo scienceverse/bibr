@@ -714,7 +714,7 @@ async def test_exported_receipt_offsets_index_the_exported_text():
     )
     paper.extraction = extraction_block()
 
-    out = export_paper_to_json(paper, validate=False)
+    out = export_paper_to_json(paper, validate=False, include_diagnostics=True)
 
     text = next(row["text"] for row in out["text"] if row["text_id"] == 1)
     assert text == "Prior work showed α effects [6] and [6] again."

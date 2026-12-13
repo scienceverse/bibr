@@ -105,7 +105,7 @@ def test_citation_linking_receipt_exports_losslessly_and_round_trips_schema():
     from bibr.export import PaperExport
 
     candidate = CitationCandidate(
-        text_id=7,
+        text_id=1,
         start=12,
         end=17,
         raw="[1-3]",
@@ -122,16 +122,28 @@ def test_citation_linking_receipt_exports_losslessly_and_round_trips_schema():
         resolved_candidate_fraction=1.0,
         unique_linked_bib_fraction=0.3,
     )
-    paper = _minimal_paper(contents=_minimal_contents(citation_receipt=receipt))
+    paper = _minimal_paper(
+        contents=_minimal_contents(
+            sentences=[
+                PaperSentence(
+                    text_id=1,
+                    text="Prior study [1-3] showed effects.",
+                    section_id=1,
+                    paragraph_id=1,
+                )
+            ],
+            citation_receipt=receipt,
+        )
+    )
     paper.extraction = _extraction_block()
 
-    out = export_paper_to_json(paper, validate=False)
+    out = export_paper_to_json(paper, validate=False, include_diagnostics=True)
 
     assert out["extraction"]["diagnostics"]["citation_linking"] == {
         "style_scores": {"numeric": 1.0, "author-year": 0.0},
         "candidates": [
             {
-                "text_id": 7,
+                "text_id": 1,
                 "start": 12,
                 "end": 17,
                 "raw": "[1-3]",
@@ -339,6 +351,7 @@ class TestAffiliationsExport:
                 "city": "London",
                 "country": "UK",
                 "author_ids": [1, 2],
+                "ror": None,
             },
             {
                 "affiliation_id": 2,
@@ -348,6 +361,7 @@ class TestAffiliationsExport:
                 "city": None,
                 "country": None,
                 "author_ids": [],
+                "ror": None,
             },
         ]
 
@@ -1195,9 +1209,10 @@ class TestExportXrefSerialization:
             ("bib", 1),
             ("table", 1),
             ("figure", 1),
-            ("foot", 1),
+            ("footnote", 1),
         ]
-        assert result["footnote"] == [{"footnote_id": 1, "label": "*", "text_id": 4}]
+        assert result["footnote"] == [{"footnote_id": 1, "label": "*", "text_id": 2}]
+        assert result["text"][1]["kind"] == "footnote"
 
     def test_unresolved_targets_are_null(self):
         """A reference to a table, figure or footnote the export does not have
@@ -1229,8 +1244,9 @@ class TestExportDisplayMath:
         paper = _minimal_paper(contents=contents)
         result = export_paper_to_json(paper)
 
-        assert result["text"][0]["text"] == "[equation]"
-        assert result["text"][0]["formatted"] == "E = mc^2"
+        assert result["text"] == []
+        assert len(result["equation"]) == 1
+        assert result["equation"][0]["latex"] == "E = mc^2"
 
     def test_normal_text_no_formatted(self):
         paper = _minimal_paper()
@@ -1501,7 +1517,7 @@ class TestExportEmptyEqGate:
 
     def test_blank_lhs_trips_val_empty_eq(self):
         result = export_paper_to_json(self._paper_with_eq("", ".04"))
-        assert result["eq"][0]["lhs"] == ""
+        assert result["stat"][0]["lhs"] == ""
         codes = [i["code"] for i in result["extraction"]["validation"]["issues"]]
         assert "VAL_EMPTY_EQ" in codes
 
@@ -1524,7 +1540,7 @@ class TestExportTopLevel:
     def test_metadata_and_source_blocks(self):
         paper = _minimal_paper()
         result = export_paper_to_json(paper)
-        assert result["schema_version"] == "12.7"
+        assert result["schema_version"] == "13.0"
         assert result["metadata"]["title"] == "Test Paper"
         assert result["metadata"]["doi"] == "10.1234/test"
         # v11 split the input artifact's identity out of the paper's metadata;
@@ -2539,7 +2555,7 @@ class TestExtractionProvenance:
         paper = _minimal_paper()
         paper.extraction = _extraction_block(producer={"name": "bibr", "version": "9.9.9-test"})
         result = export_paper_to_json(paper)
-        assert result["schema_version"] == "12.7"
+        assert result["schema_version"] == "13.0"
         assert result["extraction"]["producer"]["version"] == "9.9.9-test"
         assert "schema_version" not in result["metadata"]
         assert "bibr_version" not in result["metadata"]

@@ -58,6 +58,7 @@ def chew_options_from_config(config: Any) -> dict[str, Any]:
         "figure_images": config.figure_images,
         "include_regions": config.include_regions,
         "include_region_meta": config.include_region_meta,
+        "include_diagnostics": config.include_diagnostics,
         "start_page": config.start_page,
         "end_page": config.end_page,
     }
@@ -146,6 +147,8 @@ def _form_fields(args: Any, console: Any) -> dict[str, str] | None:
         form["include_regions"] = "true"
     if args.region_meta:
         form["include_region_meta"] = "true"
+    if getattr(args, "diagnostics", False):
+        form["include_diagnostics"] = "true"
     for raw in args.form:
         key, sep, value = raw.partition("=")
         if not sep or not key:
@@ -327,6 +330,23 @@ def _run_batch(args: Any) -> int:
             ui.error(console, str(exc))
             return 2
 
+    raw_format = getattr(args, "format", None)
+    if raw_format == "parquet" and args.no_tables:
+        ui.error(
+            console,
+            "--no-tables cannot be combined with --format parquet.",
+            hint="Use --format json --no-tables or --format jsonl-zst instead.",
+        )
+        return 2
+    if raw_format is None:
+        output_format = "json" if args.no_tables else "parquet"
+    else:
+        output_format = raw_format
+    shard_size = int(getattr(args, "shard_size", 1000) or 1000)
+    if shard_size < 1:
+        ui.error(console, f"--shard-size must be >= 1, got {shard_size}")
+        return 2
+
     options = BatchOptions(
         inputs=inputs,
         out=Path(args.out),
@@ -339,6 +359,8 @@ def _run_batch(args: Any) -> int:
         dry_run=args.dry_run,
         cli_options=_cli_options(args),
         report_json=args.json,
+        output_format=output_format,
+        shard_size=shard_size,
         tables=not args.no_tables,
         pair_pdf=not getattr(args, "no_pair_pdf", False),
     )

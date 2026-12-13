@@ -813,6 +813,7 @@ async def _run_process(args) -> None:
         figure_images=config.figure_images,
         include_regions=config.include_regions,
         include_region_meta=config.include_region_meta,
+        include_diagnostics=config.include_diagnostics,
         consolidate=config.consolidate,
         ref_seg_strategy=config.ref_seg,
         ref_parse_strategy=config.refs,

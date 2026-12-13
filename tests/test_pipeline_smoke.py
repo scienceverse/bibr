@@ -319,10 +319,12 @@ async def test_local_pipeline_end_to_end_smoke(tmp_path, monkeypatch):
         "section",
         "url",
         "bib",
+        "bib_author",
         "xref",
         "figure",
         "table",
-        "eq",
+        "equation",
+        "stat",
         "bib_match",
         "extraction",
     }

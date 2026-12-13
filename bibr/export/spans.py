@@ -218,15 +218,18 @@ class SpanLocator:
         return matches[index]
 
 
-def xref_span(locator: SpanLocator, texts: dict[int, str], xref) -> Span | None:
+def xref_span(
+    locator: SpanLocator, texts: dict[int, str], xref, *, text_id: int | None = None
+) -> Span | None:
     """Span of one ``PaperXref``: its recorded span if it checks out, else located.
 
     A footnote reference is never located: its mark is not in the sentence
     text (a DOCX note mark is a field, and bibr does not find PDF marks), so a
     search for "1" would land on any 1 in the sentence.
     """
+    tid = xref.text_id if text_id is None else text_id
     contents = xref.contents or ""
-    text = texts.get(xref.text_id)
+    text = texts.get(tid)
     rec_start = getattr(xref, "start", None)
     rec_end = getattr(xref, "end", None)
     if rec_start is not None and rec_end is not None and rec_start == rec_end:
@@ -237,7 +240,7 @@ def xref_span(locator: SpanLocator, texts: dict[int, str], xref) -> Span | None:
         recorded = verified_span(text, rec_start, rec_end, contents)
         if recorded is not None:
             return recorded
-    if getattr(xref, "xref_type", None) == "foot":
+    if getattr(xref, "xref_type", None) in ("foot", "footnote"):
         return None
     stripped = contents.strip()
     if getattr(xref, "tier", None) == "flattened-superscript":
@@ -252,32 +255,37 @@ def xref_span(locator: SpanLocator, texts: dict[int, str], xref) -> Span | None:
                 return m.span(2)
         return None
     return locator.locate(
-        xref.text_id,
+        tid,
         contents,
         lambda: _whitespace_flexible(contents),
         literal=stripped if stripped and "  " not in stripped and "\n" not in stripped else None,
     )
 
 
-def url_span(locator: SpanLocator, link, href: str) -> Span | None:
+def url_span(
+    locator: SpanLocator, link, href: str, *, text_id: int | None = None
+) -> Span | None:
     """Span of one link: its visible text when that differs from the URL, else the URL."""
+    tid = link.text_id if text_id is None else text_id
+    if tid is None:
+        return None
     shown = (link.link_text or "").strip()
     if shown and shown != href:
         return locator.locate(
-            link.text_id,
+            tid,
             "text:" + shown,
             lambda: _whitespace_flexible(shown),
             literal=shown if "  " not in shown and "\n" not in shown else None,
         )
     return locator.locate(
-        link.text_id,
+        tid,
         "url:" + href,
         lambda: _gap_flexible(href),
         literal=href if href and not any(c.isspace() for c in href) else None,
     )
 
 
-def equation_span(locator: SpanLocator, eq) -> Span | None:
+def equation_span(locator: SpanLocator, eq, *, text_id: int | None = None) -> Span | None:
     """Span of one parsed expression located by its printed components.
 
     A name with spaces that is not printed with them is looked for printed
@@ -289,6 +297,9 @@ def equation_span(locator: SpanLocator, eq) -> Span | None:
     span of the printed one. A row that was not read that way, an LLM's among
     them, is looked for as printed only.
     """
+    tid = eq.text_id if text_id is None else text_id
+    if tid is None:
+        return None
     key = "\x1f".join((eq.lhs, eq.df or "", eq.comp, eq.rhs))
 
     def as_parsed():
@@ -298,11 +309,11 @@ def equation_span(locator: SpanLocator, eq) -> Span | None:
         return equation_pattern(eq.lhs, eq.df, eq.comp, eq.rhs, fused_lhs=True)
 
     spaced = len(eq.lhs.split()) > 1
-    span = locator.locate(eq.text_id, key, as_parsed)
+    span = locator.locate(tid, key, as_parsed)
     if span is None and spaced:
-        span = locator.locate(eq.text_id, key + "\x1ffused", fused)
+        span = locator.locate(tid, key + "\x1ffused", fused)
     if span is None and getattr(eq, "repaired", False):
-        span = locator.locate_repaired(eq.text_id, key, as_parsed)
+        span = locator.locate_repaired(tid, key, as_parsed)
         if span is None and spaced:
-            span = locator.locate_repaired(eq.text_id, key + "\x1ffused", fused)
+            span = locator.locate_repaired(tid, key + "\x1ffused", fused)
     return span

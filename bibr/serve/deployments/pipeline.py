@@ -623,6 +623,9 @@ class BibrPipelineAPI:
         include_region_meta = _opt_bool(
             "include_region_meta", request.get("include_region_meta", "false")
         )
+        include_diagnostics = _opt_bool(
+            "include_diagnostics", request.get("include_diagnostics", "false")
+        )
         # Tri-state: absent/empty → None (defer to CROSSREF_ENRICH at run time).
         crossref_raw = request.get("crossref")
         crossref = None if crossref_raw in (None, "") else _opt_bool("crossref", crossref_raw)
@@ -670,6 +673,7 @@ class BibrPipelineAPI:
             "include_figures": include_figures,
             "include_regions": include_regions,
             "include_region_meta": include_region_meta,
+            "include_diagnostics": include_diagnostics,
             "crossref": crossref,
             "consolidate": consolidate,
             "refs": refs,
@@ -702,8 +706,9 @@ class BibrPipelineAPI:
         end_page = inputs["end_page"]
         include_figures = inputs["include_figures"]
         include_regions = inputs["include_regions"]
-        # Optional key: direct embedders' inputs predate the field.
+        # Optional keys: direct embedders' inputs may predate these fields.
         include_region_meta = bool(inputs.get("include_region_meta", False))
+        include_diagnostics = bool(inputs.get("include_diagnostics", False))
         # Effective mode (request field wins, else server-side setting) is used
         # for the cache key so cached entries can't leak across deployments that
         # differ only in CROSSREF_CONSOLIDATE. The RunConfig keeps the raw
@@ -752,6 +757,7 @@ class BibrPipelineAPI:
             crossref=effective_crossref,
             input_format=Path(filename).suffix,
             include_region_meta=include_region_meta,
+            include_diagnostics=include_diagnostics,
             mode=effective_mode,
             ocr_route=getattr(getattr(self, "_pipeline", None), "ocr_route", None),
         )
@@ -762,6 +768,7 @@ class BibrPipelineAPI:
             )
 
         cache_start = time.perf_counter()
+        allow_raw_hit = bool(inputs.get("_release_content"))
         cached_response = await self._read_cached_response(
             cache_key,
             file_hash=file_hash,
@@ -769,6 +776,7 @@ class BibrPipelineAPI:
             started_at=cache_start,
             request_id=inputs.get("request_id"),
             job_id=inputs.get("job_id"),
+            allow_raw_hit=allow_raw_hit,
         )
         if cached_response is not None:
             return cached_response
@@ -790,6 +798,7 @@ class BibrPipelineAPI:
                     started_at=cache_start,
                     request_id=inputs.get("request_id"),
                     job_id=inputs.get("job_id"),
+                    allow_raw_hit=allow_raw_hit,
                 )
                 if cached_response is not None:
                     return cached_response
@@ -919,6 +928,7 @@ class BibrPipelineAPI:
                         started_at=started_at,
                         request_id=inputs.get("request_id"),
                         job_id=inputs.get("job_id"),
+                        allow_raw_hit=bool(inputs.get("_release_content")),
                     )
                     if cached_response is not None:
                         _emit_singleflight_metric(
@@ -1115,37 +1125,100 @@ class BibrPipelineAPI:
         started_at: float,
         request_id: str | None = None,
         job_id: str | None = None,
+        allow_raw_hit: bool = False,
     ) -> dict | None:
         import gzip
 
-        from bibr.utils.json_fast import loads_bytes
+        from bibr.utils.compression import is_zstd, zstd_compress, zstd_decompress
+        from bibr.utils.json_fast import dumps_bytes, loads_bytes
 
-        def _parse(raw: bytes | str) -> tuple[object, bytes | None]:
+        # Fast zero-decompress cache envelope ``BZ1\n[filename, raw_size]\n<zstd_bytes>``.
+        # When called from the serve worker (``allow_raw_hit=True``) and the filename
+        # matches, forward the stored Zstd bytes directly over IPC with zero decompression,
+        # zero JSON parsing, and zero recompression.
+        if isinstance(cached, (bytes, bytearray)) and cached.startswith(b"BZ1\n"):
+            header_end = cached.find(b"\n", 4)
+            if header_end > 4:
+                try:
+                    cached_name, cached_raw_size = json.loads(bytes(cached[4:header_end]))
+                    zstd_body = bytes(cached[header_end + 1 :])
+                    if (
+                        allow_raw_hit
+                        and isinstance(cached_name, str)
+                        and cached_name == filename
+                        and is_zstd(zstd_body)
+                    ):
+                        _emit_extract_metric(
+                            file_hash=file_hash,
+                            filename=filename,
+                            duration_ms=int((time.perf_counter() - started_at) * 1000),
+                            cache_hit=True,
+                            success=True,
+                            error_kind=None,
+                            result_json=None,
+                            settings=self._settings,
+                            request_id=request_id,
+                            job_id=job_id,
+                        )
+                        return {
+                            "success": True,
+                            "paper_json": None,
+                            "error": None,
+                            "error_kind": None,
+                            "_encoded_zstd": zstd_body,
+                            "_encoded_size": (
+                                int(cached_raw_size) if isinstance(cached_raw_size, int) else None
+                            ),
+                        }
+                    # Different filename or direct Python caller expecting paper_json:
+                    # strip envelope and decode below.
+                    cached = zstd_body
+                except (ValueError, TypeError):
+                    logger.warning(
+                        "Corrupt BZ1 response cache entry %s; deleting", cache_key, exc_info=True
+                    )
+                    await self._bounded_cache_call(self._cache.delete(cache_key), what="delete")
+                    return None
+
+        def _parse(raw: bytes | str) -> tuple[object, bytes | None, bytes | None]:
             raw_bytes: bytes | None = None
+            zstd_reuse: bytes | None = None
             if isinstance(raw, bytes | bytearray):
-                if len(raw) >= 2 and raw[0] == 0x1F and raw[1] == 0x8B:
-                    raw_bytes = gzip.decompress(raw)
+                raw_b = bytes(raw)
+                if is_zstd(raw_b):
+                    raw_bytes = zstd_decompress(raw_b)
+                    zstd_reuse = raw_b
+                elif len(raw_b) >= 2 and raw_b[0] == 0x1F and raw_b[1] == 0x8B:
+                    raw_bytes = gzip.decompress(raw_b)
                 else:
-                    raw_bytes = bytes(raw)
-                return loads_bytes(raw_bytes), raw_bytes
-            return loads_bytes(raw), None
+                    raw_bytes = raw_b
+                return loads_bytes(raw_bytes), raw_bytes, zstd_reuse
+            return loads_bytes(raw), None, None
 
         # Decompress + deserialize off-loop: a multi-MB payload shouldn't stall
         # other in-flight requests on the worker's event loop.
         try:
-            paper_json, raw_json_bytes = await asyncio.to_thread(_parse, cached)
+            paper_json, raw_json_bytes, zstd_bytes = await asyncio.to_thread(_parse, cached)
         except (ValueError, UnicodeDecodeError, TypeError, OSError):
             logger.warning("Corrupt response cache entry %s; deleting", cache_key, exc_info=True)
             await self._bounded_cache_call(self._cache.delete(cache_key), what="delete")
             return None
-        # v11: the input artifact's identity lives at the root ``source`` block.
-        # When the cached filename already matches, preserve raw_json_bytes so
+        # v11+: the input artifact's identity lives at the root ``source`` block.
+        # When the cached filename already matches, preserve raw/zstd bytes so
         # worker.py skips re-serialization completely.
         source = paper_json.get("source") if isinstance(paper_json, dict) else None
         encoded_reuse: bytes | None = raw_json_bytes
+        zstd_reuse: bytes | None = zstd_bytes
         if isinstance(source, dict) and source.get("file_name") != filename:
             source["file_name"] = filename
             encoded_reuse = None
+            zstd_reuse = None
+            if allow_raw_hit:
+                def _repack() -> tuple[bytes, bytes]:
+                    raw_out = dumps_bytes(paper_json, allow_nan=False)
+                    return raw_out, zstd_compress(raw_out, level=3)
+
+                encoded_reuse, zstd_reuse = await asyncio.to_thread(_repack)
         _emit_extract_metric(
             file_hash=file_hash,
             filename=filename,
@@ -1164,6 +1237,9 @@ class BibrPipelineAPI:
             "error": None,
             "error_kind": None,
         }
+        if zstd_reuse is not None:
+            out["_encoded_zstd"] = zstd_reuse
+            out["_encoded_size"] = len(encoded_reuse) if encoded_reuse is not None else None
         if encoded_reuse is not None:
             out["_encoded_json"] = encoded_reuse
         return out
@@ -1177,6 +1253,7 @@ class BibrPipelineAPI:
         started_at: float,
         request_id: str | None = None,
         job_id: str | None = None,
+        allow_raw_hit: bool = False,
     ) -> dict | None:
         cached = await self._bounded_cache_call(self._cache.get(cache_key), what="get")
         if not cached:
@@ -1189,6 +1266,7 @@ class BibrPipelineAPI:
             started_at=started_at,
             request_id=request_id,
             job_id=job_id,
+            allow_raw_hit=allow_raw_hit,
         )
 
     def _timed_out(self, inputs: dict, *, file_hash: str, started_at: float) -> HTTPException:
@@ -1217,6 +1295,7 @@ class BibrPipelineAPI:
         include_figures = inputs["include_figures"]
         include_regions = inputs["include_regions"]
         include_region_meta = bool(inputs.get("include_region_meta", False))
+        include_diagnostics = bool(inputs.get("include_diagnostics", False))
         consolidate = inputs["consolidate"]
         refs = inputs.get("refs")
         ref_seg = inputs.get("ref_seg")
@@ -1230,6 +1309,7 @@ class BibrPipelineAPI:
             "include_figures": include_figures,
             "include_regions": include_regions,
             "include_region_meta": include_region_meta,
+            "include_diagnostics": include_diagnostics,
             "consolidate": consolidate,
             "ref_seg_strategy": ref_seg,
             "ref_parse_strategy": refs,
@@ -1303,19 +1383,22 @@ class BibrPipelineAPI:
 
         run_duration_ms = int((time.perf_counter() - run_start) * 1000)
         encoded_json: bytes | None = None
+        encoded_zstd: bytes | None = None
         if self._cache and _is_final_result(result_json):
-            import gzip
-
+            from bibr.utils.compression import zstd_compress
             from bibr.utils.json_fast import dumps_bytes
 
-            def _encode_and_compress() -> tuple[bytes, bytes]:
+            def _encode_and_compress() -> tuple[bytes, bytes, bytes]:
                 raw = dumps_bytes(result_json, allow_nan=False)
-                return raw, gzip.compress(raw, compresslevel=3)
+                zbytes = zstd_compress(raw, level=3)
+                header = json.dumps([filename, len(raw)], separators=(",", ":")).encode("utf-8")
+                envelope = b"".join((b"BZ1\n", header, b"\n", zbytes))
+                return raw, zbytes, envelope
 
-            # Serialize + compress once off-loop and reuse raw UTF-8 bytes for
-            # worker IPC so large exports are never JSON-encoded twice.
-            encoded_json, compressed = await asyncio.to_thread(_encode_and_compress)
-            await self._bounded_cache_call(self._cache.set(cache_key, compressed), what="set")
+            # Serialize + Zstd-3 compress ONCE off-loop: store BZ1 envelope in
+            # cache AND reuse exact zstd bytes over worker IPC + HTTP response.
+            encoded_json, encoded_zstd, envelope = await asyncio.to_thread(_encode_and_compress)
+            await self._bounded_cache_call(self._cache.set(cache_key, envelope), what="set")
         elif self._cache:
             logger.info("[%s] not caching a result shaped by a failure", filename)
 
@@ -1337,6 +1420,9 @@ class BibrPipelineAPI:
             "error": None,
             "error_kind": None,
         }
+        if encoded_zstd is not None:
+            out["_encoded_zstd"] = encoded_zstd
+            out["_encoded_size"] = len(encoded_json) if encoded_json is not None else None
         if encoded_json is not None:
             out["_encoded_json"] = encoded_json
         return out
@@ -1353,6 +1439,14 @@ class BibrPipelineAPI:
             raise HTTPException(
                 status_code=status,
                 detail=detail,
+            )
+        if output.get("paper_json") is None and isinstance(output.get("_encoded_zstd"), bytes):
+            from bibr.serve.worker import PreEncodedJson
+
+            raw_size = output.get("_encoded_size")
+            return PreEncodedJson(
+                zstd=output["_encoded_zstd"],
+                raw_size=raw_size if isinstance(raw_size, int) else None,
             )
         # The producing bibr version is carried in the export schema at
         # ``extraction.producer.version`` (set at export time, so it reflects
@@ -1397,6 +1491,7 @@ class BibrPipelineAPI:
         crossref: bool = False,
         input_format: str | None = None,
         include_region_meta: bool = False,
+        include_diagnostics: bool = False,
         mode: str | None = None,
         ocr_route: str | None = None,
     ) -> str:
@@ -1419,6 +1514,8 @@ class BibrPipelineAPI:
             key += ":reg"
         if include_region_meta:
             key += ":rmeta"
+        if include_diagnostics:
+            key += ":diag"
         if consolidate and consolidate != "off":
             key += f":con:{consolidate}"
         if refs:

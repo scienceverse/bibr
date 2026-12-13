@@ -175,7 +175,9 @@ def test_a_broken_lazy_override_stops_the_run_and_a_repaired_one_runs_it(
     (bundle / "model.onnx").write_bytes(good)
     reset_loaded_model_overrides()
     exports = _assert_all_done(
-        out, _run(corpus, out, ref_seg_strategy="crf"), "REF_TEXT_SEG_MODEL_ID"
+        out,
+        _run(corpus, out, ref_seg_strategy="crf", include_diagnostics=True),
+        "REF_TEXT_SEG_MODEL_ID",
     )
     for export in exports:
         assert "text_tagger" in json.dumps(export["extraction"]["diagnostics"])

@@ -267,6 +267,49 @@ def _name(person: Any) -> _Name | None:
     return None
 
 
+def _bib_authors(people: Iterable[Any], bib_id: int, start_id: int) -> list[dict[str, Any]]:
+    """Structured ``bib_author`` rows for one reference's TEI ``<author>`` nodes."""
+    rows: list[dict[str, Any]] = []
+    groups: list[str] = []
+    pos = 0
+    for person in people:
+        if (name := _name(person)) is not None:
+            pos += 1
+            rows.append(
+                {
+                    "bib_author_id": start_id + len(rows),
+                    "bib_id": bib_id,
+                    "position": pos,
+                    "given": name.given,
+                    "family": name.family,
+                    "suffix": name.suffix,
+                    "literal": name.literal,
+                }
+            )
+        for org in _findall(person, "tei:affiliation/tei:orgName[@type='collaboration']"):
+            if (group := _text(org)) and group not in groups:
+                groups.append(group)
+    for group in groups:
+        pos += 1
+        rows.append(
+            {
+                "bib_author_id": start_id + len(rows),
+                "bib_id": bib_id,
+                "position": pos,
+                "given": None,
+                "family": None,
+                "suffix": None,
+                "literal": group,
+            }
+        )
+    return rows
+
+
+def _clean_pmid(value: str | None) -> str | None:
+    if not value:
+        return None
+    stripped = re.sub(r"^PMID:\s*", "", value.strip(), flags=re.IGNORECASE)
+    return stripped if re.fullmatch(r"[0-9]+", stripped) else None
 def _render_names(people: Iterable[Any]) -> str | None:
     """Reference authors or editors as one ``"Family, Given, Family, Given"`` string.
 
@@ -475,7 +518,7 @@ def _reference(bibl: Any, warnings: list[dict[str, str]], bib_id: int) -> dict[s
         "last_page": last_page,
         "url": ptr,
         "arxiv": _text(_find(bibl, ".//tei:idno[@type='arXiv']")),
-        "pmid": _text(_find(bibl, ".//tei:idno[@type='PMID']")),
+        "pmid": _clean_pmid(_text(_find(bibl, ".//tei:idno[@type='PMID']"))),
         "series": _title(monogr, "s"),
         "note": "; ".join(notes) or None,
     }
@@ -543,6 +586,7 @@ class _Document:
     figure: list[dict[str, Any]] = field(default_factory=list)
     table: list[dict[str, Any]] = field(default_factory=list)
     footnote: list[dict[str, Any]] = field(default_factory=list)
+    equation: list[dict[str, Any]] = field(default_factory=list)
     _paragraphs: int = 0
     # Sections before this index belong to an earlier part (abstract, body,
     # back matter) and cannot be a parent.
@@ -569,6 +613,7 @@ class _Document:
         section_id: int | None,
         formatted: str | None = None,
         paragraph_id: int | None = None,
+        kind: str = "body",
     ) -> int:
         """Append a text row; without *paragraph_id* it starts a paragraph of its own."""
         if paragraph_id is None:
@@ -577,11 +622,12 @@ class _Document:
         text_id = len(self.text) + 1
         self.text.append(
             {
-                "text": text,
                 "text_id": text_id,
                 "paragraph_id": paragraph_id,
                 "section_id": section_id,
                 "page_number": None,
+                "kind": kind,
+                "text": text,
                 "formatted": formatted,
             }
         )
@@ -605,8 +651,18 @@ class _Document:
             if kind == "div":
                 self.add_division(node, section_type, level)
             elif kind == "formula":
-                # bibr writes a display equation as a placeholder row, the same way.
-                self.add_text("[equation]", section_id, formatted=text)
+                label = _text(_find(node, "tei:label")) if node is not None else None
+                self.equation.append(
+                    {
+                        "equation_id": len(self.equation) + 1,
+                        "label": label,
+                        "latex": text,
+                        "section_id": section_id,
+                        "paragraph_id": None,
+                        "text_id": None,
+                        "page_number": None,
+                    }
+                )
             else:
                 self._paragraphs += 1
                 sentences = _texts(_findall(node, "tei:s")) if kind == "p" else []
@@ -627,7 +683,7 @@ class _Document:
                 caption = f"{head}: {fig_desc}"
         else:
             caption = fig_desc or head
-        text_id = self.add_text(caption, None) if caption else None
+        text_id = self.add_text(caption, None, kind="caption") if caption else None
         row = {
             "label": re.sub(r"\s+", "", label) if label else None,
             "section_id": None,
@@ -652,7 +708,7 @@ def _document(root: Any, abstract: Any, references: list[Any]) -> tuple[_Documen
         # The same blocks as metadata.abstract; GROBID prints no "Abstract" heading.
         section_id = doc.add_section(None, 1, "abstract")
         for text in texts:
-            doc.add_text(text, section_id)
+            doc.add_text(text, section_id, kind="abstract")
     text_el = _find(root, "tei:text")
     doc.part_start = len(doc.section)
     for div in _findall(text_el, "tei:body/tei:div"):
@@ -679,13 +735,13 @@ def _document(root: Any, abstract: Any, references: list[Any]) -> tuple[_Documen
     raw = [_text(_find(bibl, "tei:note[@type='raw_reference']")) for bibl in references]
     section_id = doc.add_section(None, 1, "references") if any(raw) else None
     for printed in raw:
-        reference_rows.append(doc.add_text(printed, section_id) if printed else 0)
+        reference_rows.append(doc.add_text(printed, section_id, kind="reference") if printed else 0)
 
     for figure in text_el.iterfind(".//tei:figure", _NS) if text_el is not None else []:
         doc.add_float(figure)
     for note in _findall(text_el, "tei:body/tei:note[@place='foot']"):
         if printed := " ".join(_texts(_findall(note, "tei:p"))) or _text(note):
-            text_id = doc.add_text(printed, None)
+            text_id = doc.add_text(printed, None, kind="footnote")
             doc.footnote.append(
                 {
                     "footnote_id": len(doc.footnote) + 1,
@@ -773,6 +829,12 @@ def tei_to_export(
     metadata, authors, affiliations, abstract = _header(_find(root, "tei:teiHeader"), notes)
     references = root.findall(".//tei:text//tei:listBibl/tei:biblStruct", _NS)
     bib = [_reference(bibl, notes, position) for position, bibl in enumerate(references, 1)]
+    bib_authors: list[dict[str, Any]] = []
+    for position, bibl in enumerate(references, 1):
+        analytic = _find(bibl, "tei:analytic")
+        monogr = _find(bibl, "tei:monogr")
+        people = _findall(analytic, "tei:author") or _findall(monogr, "tei:author")
+        bib_authors.extend(_bib_authors(people, position, start_id=len(bib_authors) + 1))
     doc, reference_rows = _document(root, abstract, references)
     for row, text_id in zip(bib, reference_rows, strict=True):
         row["text_id"] = text_id or None
@@ -787,15 +849,26 @@ def tei_to_export(
         "author": authors,
         "affiliation": affiliations,
         "funding": [],
-        "text": doc.text,
         "section": doc.section,
-        "url": [],
+        "text": doc.text,
         "bib": bib,
+        "bib_author": bib_authors,
         "xref": [],
+        "url": [],
         "figure": doc.figure,
         "table": doc.table,
         "footnote": doc.footnote,
-        "eq": [],
+        "equation": doc.equation,
+        "stat": [],
+        "supplement": [],
+        "subject": [],
+        "contributor": [],
+        "review": [],
+        "review_text": [],
+        "metadata_match": [],
+        "affiliation_match": [],
+        "funding_match": [],
+        "bib_match": [],
         "extraction": {
             "producer": {"name": "grobid", "version": producer.version, "build_sha": revision},
             "converter": {

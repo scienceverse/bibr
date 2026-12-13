@@ -70,8 +70,8 @@ import struct
 import time
 import uuid
 import zlib
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
 import redis.asyncio as aioredis
 
@@ -346,6 +346,7 @@ class RedisJobStore:
         transition_retry_seconds: float = TRANSITION_RETRY_SECONDS,
         client_factory: Callable[[str], Any] | None = None,
         compress_level: int = 3,
+        compression: Literal["zstd", "zlib"] = "zstd",
     ) -> None:
         self._prefix = key_prefix.rstrip(":") or DEFAULT_KEY_PREFIX
         self._replica_id = replica_id or default_replica_id()
@@ -354,6 +355,7 @@ class RedisJobStore:
         self._lease_ttl = max(1, int(lease_ttl_seconds))
         self._retry_seconds = max(0.0, float(transition_retry_seconds))
         self._compress_level = compress_level
+        self._compression = compression
         self._connect_timeout = (
             DEFAULT_CONNECT_TIMEOUT if connect_timeout is None else float(connect_timeout)
         )
@@ -607,6 +609,14 @@ class RedisJobStore:
                 job.result_size_hint = 0
         return job
 
+    @staticmethod
+    def _decompress_result(raw: bytes) -> bytes:
+        from bibr.utils.compression import is_zstd, zstd_decompress
+
+        if is_zstd(raw):
+            return zstd_decompress(raw)
+        return zlib.decompress(raw)
+
     async def get(self, job_id: str, *, include_result: bool = True) -> Job | None:
         raw: bytes | None = None
         pipe = self._redis.pipeline(transaction=False)
@@ -625,20 +635,60 @@ class RedisJobStore:
             return None
         if raw is not None:
             try:
-                job.result_json = await asyncio.to_thread(zlib.decompress, raw)
-            except zlib.error:
-                logger.error("job %s: stored result is not valid zlib data; dropping it", job_id)
+                job.result_json = await asyncio.to_thread(self._decompress_result, raw)
+            except (zlib.error, OSError, ValueError):
+                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
         return job
 
-    async def get_with_gzip(self, job_id: str, *, min_bytes: int = 0) -> Job | None:
-        """Fetch job status + result, serving a zero-recompress gzip stream when eligible.
+    async def get_many(
+        self, job_ids: Sequence[str], *, include_result: bool = False
+    ) -> dict[str, Job]:
+        """Fetch many jobs in one Redis pipeline round-trip."""
+        if not job_ids:
+            return {}
+        pipe = self._redis.pipeline(transaction=False)
+        for job_id in job_ids:
+            pipe.hgetall(self.job_key(job_id))
+            pipe.exists(self.lease_key(job_id))
+            if include_result:
+                pipe.get(self.result_key(job_id))
+        replies = await self._bounded("get_many", pipe.execute())
+        stride = 3 if include_result else 2
+        found: dict[str, Job] = {}
+        raw_blobs: dict[str, bytes] = {}
+        for idx, job_id in enumerate(job_ids):
+            base = idx * stride
+            fields = replies[base]
+            if not fields:
+                continue
+            lease_exists = int(replies[base + 1])
+            job = self._job_from_fields(job_id, fields)
+            job = await self._reap_if_lease_lost(job_id, job, fields, lease_exists)
+            if self._expired(job):
+                continue
+            found[job_id] = job
+            if include_result and replies[base + 2] is not None:
+                raw_blobs[job_id] = replies[base + 2]
+        if raw_blobs:
+            def _decode_all() -> dict[str, bytes | None]:
+                out: dict[str, bytes | None] = {}
+                for jid, blob in raw_blobs.items():
+                    try:
+                        out[jid] = self._decompress_result(blob)
+                    except (zlib.error, OSError, ValueError):
+                        out[jid] = None
+                return out
 
-        When the stored result is at least *min_bytes* uncompressed and carries its
-        ``result_crc32`` in the job hash, ``job.result_gzip`` is populated directly by
-        rewrapping the stored RFC-1950 DEFLATE bitstream as RFC-1952 gzip without
-        decompressing or recompressing. Legacy records without ``result_crc32`` (or
-        results smaller than *min_bytes*) fall back to ``job.result_json``.
-        """
+            decoded = await asyncio.to_thread(_decode_all)
+            for jid, body in decoded.items():
+                if body is not None:
+                    found[jid].result_json = body
+        return found
+
+    async def get_with_zstd(self, job_id: str, *, min_bytes: int = 0) -> Job | None:
+        """Fetch job status + result, serving stored Zstd bytes with zero decompression."""
+        from bibr.utils.compression import is_zstd
+
         pipe = self._redis.pipeline(transaction=False)
         pipe.hgetall(self.job_key(job_id))
         pipe.exists(self.lease_key(job_id))
@@ -651,21 +701,56 @@ class RedisJobStore:
         if self._expired(job):
             return None
         if raw is not None:
-            crc_raw = _text(fields.get(b"result_crc32") or fields.get("result_crc32"))
             if (
-                crc_raw
-                and crc_raw.isdigit()
-                and job.result_size_hint is not None
-                and job.result_size_hint >= min_bytes
+                is_zstd(raw)
+                and (job.result_size_hint is None or job.result_size_hint >= min_bytes)
             ):
-                gz = _zlib_to_gzip(raw, int(crc_raw), job.result_size_hint)
-                if gz is not None:
-                    job.result_gzip = gz
-                    return job
+                job.result_zstd = raw
+                return job
             try:
-                job.result_json = await asyncio.to_thread(zlib.decompress, raw)
-            except zlib.error:
-                logger.error("job %s: stored result is not valid zlib data; dropping it", job_id)
+                job.result_json = await asyncio.to_thread(self._decompress_result, raw)
+            except (zlib.error, OSError, ValueError):
+                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+        return job
+
+    async def get_with_gzip(self, job_id: str, *, min_bytes: int = 0) -> Job | None:
+        """Fetch job status + result, serving a zero-recompress gzip stream when stored as zlib.
+
+        When the stored result is legacy RFC-1950 zlib with ``result_crc32`` and at least
+        *min_bytes* uncompressed, ``job.result_gzip`` is populated directly without
+        recompression. Zstd-stored records (or legacy records without ``result_crc32``)
+        populate ``job.result_json`` for off-loop gzip compression by the route.
+        """
+        from bibr.utils.compression import is_zstd
+
+        pipe = self._redis.pipeline(transaction=False)
+        pipe.hgetall(self.job_key(job_id))
+        pipe.exists(self.lease_key(job_id))
+        pipe.get(self.result_key(job_id))
+        fields, lease_exists, raw = await self._bounded("get", pipe.execute())
+        if not fields:
+            return None
+        job = self._job_from_fields(job_id, fields)
+        job = await self._reap_if_lease_lost(job_id, job, fields, int(lease_exists))
+        if self._expired(job):
+            return None
+        if raw is not None:
+            if not is_zstd(raw):
+                crc_raw = _text(fields.get(b"result_crc32") or fields.get("result_crc32"))
+                if (
+                    crc_raw
+                    and crc_raw.isdigit()
+                    and job.result_size_hint is not None
+                    and job.result_size_hint >= min_bytes
+                ):
+                    gz = _zlib_to_gzip(raw, int(crc_raw), job.result_size_hint)
+                    if gz is not None:
+                        job.result_gzip = gz
+                        return job
+            try:
+                job.result_json = await asyncio.to_thread(self._decompress_result, raw)
+            except (zlib.error, OSError, ValueError):
+                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
         return job
 
     async def get_result_gzip(self, job_id: str) -> bytes | None:
@@ -720,25 +805,35 @@ class RedisJobStore:
             self._owned.discard(job_id)
         return await self.get(job_id, include_result=False)
 
-    def _render(self, result: dict) -> tuple[bytes, bytes, int]:
+    def _render(self, result: object) -> tuple[int, bytes, int | None]:
+        from bibr.serve.worker import PreEncodedJson
+        from bibr.utils.compression import zstd_compress
+
+        if self._compression == "zstd":
+            if isinstance(result, PreEncodedJson) and result.zstd is not None:
+                raw_size = (
+                    result.raw_size if result.raw_size is not None else len(result.data)
+                )
+                return raw_size, result.zstd, None
+            encoded = encode_result(result)
+            return len(encoded), zstd_compress(encoded, level=self._compress_level), None
         encoded = encode_result(result)
         return (
-            encoded,
+            len(encoded),
             zlib.compress(encoded, self._compress_level),
             zlib.crc32(encoded) & 0xFFFFFFFF,
         )
 
-    async def set_succeeded(self, job_id: str, result: dict) -> None:
-        # Encode first so an unrenderable result raises exactly like the memory
-        # store's; both steps run off the loop, a large export takes real CPU time.
-        encoded, compressed, crc32 = await asyncio.to_thread(self._render, result)
+    async def set_succeeded(self, job_id: str, result: object) -> None:
+        # Encode/compress off the loop: a large export takes real CPU time.
+        raw_size, compressed, crc32 = await asyncio.to_thread(self._render, result)
         await self._finish(
             job_id,
             status="succeeded",
             http_status=None,
             error=None,
             result=compressed,
-            result_size=len(encoded),
+            result_size=raw_size,
             result_crc32=crc32,
         )
 

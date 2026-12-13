@@ -241,11 +241,13 @@ async def build_result_payload(ctx: PipelineContext, fs) -> dict:
             dict.fromkeys([*fs.paper.processing_warnings, *fs.warnings])
         )
     fs.paper.extraction = _build_extraction(ctx, fs.paper, fs)
-    return await asyncio.to_thread(
-        fs.paper.export_to_json,
-        include_regions=ctx.config.include_regions,
-        include_region_meta=ctx.config.include_region_meta,
-    )
+    export_kwargs: dict[str, bool] = {
+        "include_regions": ctx.config.include_regions,
+        "include_region_meta": ctx.config.include_region_meta,
+    }
+    if ctx.config.include_diagnostics:
+        export_kwargs["include_diagnostics"] = True
+    return await asyncio.to_thread(fs.paper.export_to_json, **export_kwargs)
 
 
 async def _consolidate_payload(ctx: PipelineContext, payload: dict) -> bool:

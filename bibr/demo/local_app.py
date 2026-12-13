@@ -617,7 +617,7 @@ def _parse_json_response(paper_json: dict) -> dict:
     figs = paper_json.get("figure", [])
     tbls = paper_json.get("table", [])
     footnotes = paper_json.get("footnote", [])
-    equations = paper_json.get("eq", [])
+    equations = paper_json.get("stat") if "stat" in paper_json else paper_json.get("eq", [])
 
     # v12 keeps processing facts under ``extraction.diagnostics`` and the
     # affiliations in their own table; fold them back into the display rows.
@@ -1079,7 +1079,9 @@ _XREF_KINDS = {
     "bib": "reference",
     "table": "table",
     "figure": "figure",
+    "footnote": "footnote",
     "foot": "footnote",
+    "supplement": "supplement",
     "supplementary": "supplement",
     "equation": "equation",
     "section": "section",

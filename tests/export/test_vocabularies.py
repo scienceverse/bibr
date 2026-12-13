@@ -15,7 +15,9 @@ from bibr.export import json_export, models
 def test_section_types_match_canonical_section():
     from bibr.paper_contents import CanonicalSection
 
-    exported = [json_export._EXPORT_SECTION_TYPES.get(m.value, m.value) for m in CanonicalSection]
+    exported = list(
+        dict.fromkeys(json_export._EXPORT_SECTION_TYPES.get(m.value, m.value) for m in CanonicalSection)
+    )
     assert list(get_args(models.SectionTypeLiteral)) == exported
 
 

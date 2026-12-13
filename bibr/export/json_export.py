@@ -1,4 +1,4 @@
-"""JSON export for Paper objects — v12.0 schema."""
+"""JSON export for Paper objects — v13.0 schema."""
 
 from __future__ import annotations
 
@@ -21,11 +21,15 @@ from bibr.export.models import (
     COUNTRY_CODE_PATTERN,
     DOI_PATTERN,
     ISO_DATE_PATTERN,
+    ISSN_PATTERN,
     ORCID_PATTERN,
+    PMCID_PATTERN,
+    PMID_PATTERN,
     ROR_PATTERN,
     AffiliationExport,
     AffiliationMatchExport,
     AuthorExport,
+    BibAuthorExport,
     BibExport,
     BibMatchExport,
     BibTypeLiteral,
@@ -36,8 +40,6 @@ from bibr.export.models import (
     CitationLinkingExport,
     ContributorExport,
     EnrichmentExport,
-    EqCompLiteral,
-    EqExport,
     FieldStatesExport,
     FigureExport,
     FloatPartExport,
@@ -66,10 +68,13 @@ from bibr.export.models import (
     SelfCitationExport,
     SeverityLiteral,
     SourceExport,
+    StatCompLiteral,
+    StatExport,
     SubjectExport,
     SupplementExport,
     TableExport,
     TextExport,
+    TextKindLiteral,
     TextRegionExport,
     UrlExport,
     ValidationExport,
@@ -77,6 +82,13 @@ from bibr.export.models import (
     XrefExport,
     XrefTierExport,
     XrefTierLiteral,
+    XrefTypeLiteral,
+)
+from bibr.export.names import (
+    PrintedName,
+    after_repeated_author_rule,
+    is_repeated_author_rule,
+    split_printed_names,
 )
 from bibr.export.normalize import arxiv_id, credit_roles, iso_date, license_ids
 from bibr.export.spans import SpanLocator, equation_span, url_span, xref_span
@@ -103,15 +115,22 @@ _PAPER_TYPES = frozenset(get_args(PaperTypeLiteral))
 _OECD_L1 = frozenset(get_args(OecdL1Literal))
 _OECD_L2 = frozenset(get_args(OecdL2Literal))
 _INPUT_FORMATS = frozenset(get_args(InputFormatLiteral))
-_EQ_COMPS = frozenset(get_args(EqCompLiteral))
+_EQ_COMPS = frozenset(get_args(StatCompLiteral))
 _XREF_TIERS = frozenset(get_args(XrefTierLiteral))
+_XREF_TYPES = frozenset(get_args(XrefTypeLiteral))
 _REVIEW_TYPES = frozenset(get_args(ReviewTypeLiteral))
 
 # Runtime labels spelled differently in the published vocabularies. The
 # vocabulary names the format, not the file extension; bibr reads XML only as
 # JATS (``SupportedFileType.XML``).
 _EXPORT_INPUT_FORMATS = {"xml": "jats", "htm": "html"}
-_EXPORT_SECTION_TYPES = {"open_data": "data_availability"}
+_EXPORT_SECTION_TYPES = {
+    "open_data": "data_availability",
+    "footnote": "endnote",
+    "figure": "unknown",
+    "table": "unknown",
+}
+_EXPORT_XREF_TYPES = {"foot": "footnote", "supplementary": "supplement"}
 
 # Spellings the equation extractor's LLM path may return for a comparator.
 _COMP_SPELLINGS = {
@@ -135,6 +154,79 @@ _ORCID_RE = re.compile(ORCID_PATTERN)
 _ROR_RE = re.compile(ROR_PATTERN)
 _COUNTRY_CODE_RE = re.compile(COUNTRY_CODE_PATTERN)
 _ISO_DATE_RE = re.compile(ISO_DATE_PATTERN)
+_PMID_RE = re.compile(PMID_PATTERN)
+_PMCID_RE = re.compile(PMCID_PATTERN)
+_ISSN_RE = re.compile(ISSN_PATTERN)
+
+
+def _export_pmid(value: str | None, field: str) -> str | None:
+    if not value or not value.strip():
+        return None
+    cleaned = re.sub(r"(?i)^pmid\s*[:#]?\s*", "", value.strip()).strip()
+    return _conformed(cleaned, _PMID_RE, field)
+
+
+def _export_pmcid(value: str | None, field: str) -> str | None:
+    if not value or not value.strip():
+        return None
+    cleaned = value.strip().upper()
+    if cleaned.isdigit():
+        cleaned = f"PMC{cleaned}"
+    return _conformed(cleaned, _PMCID_RE, field)
+
+
+def _export_issn(value: str | None, field: str) -> str | None:
+    if not value or not value.strip():
+        return None
+    cleaned = re.sub(r"[\s\u2010-\u2015]+", "-", value.strip()).upper()
+    if len(cleaned) == 8 and cleaned[:7].isdigit() and (cleaned[7].isdigit() or cleaned[7] == "X"):
+        cleaned = f"{cleaned[:4]}-{cleaned[4:]}"
+    return _conformed(cleaned, _ISSN_RE, field)
+
+
+def _export_xref_type(value: str | None) -> XrefTypeLiteral:
+    mapped = _EXPORT_XREF_TYPES.get(value or "", value or "")
+    return cast(XrefTypeLiteral, mapped)
+
+
+def _export_bib_authors(bib_rows: list[BibExport]) -> list[BibAuthorExport]:
+    """Parse each reference's verbatim ``authors`` into flat ``bib_author[]`` rows."""
+    out: list[BibAuthorExport] = []
+    prev_names: list[PrintedName] = []
+    bib_author_id = 1
+    for row in bib_rows:
+        raw = (row.authors or "").strip()
+        if not raw:
+            prev_names = []
+            continue
+        if is_repeated_author_rule(raw):
+            rest = after_repeated_author_rule(raw)
+            if not rest:
+                names = list(prev_names)
+            else:
+                more, _et_al = split_printed_names(rest)
+                names = [*prev_names[:1], *more]
+        else:
+            names, _et_al = split_printed_names(raw)
+        prev_names = names
+        pos = 1
+        for person in names:
+            if person.family is None and person.given is None and person.literal is None:
+                continue
+            out.append(
+                BibAuthorExport(
+                    bib_author_id=bib_author_id,
+                    bib_id=row.bib_id,
+                    position=pos,
+                    given=person.given,
+                    family=person.family,
+                    suffix=person.suffix,
+                    literal=person.literal,
+                )
+            )
+            bib_author_id += 1
+            pos += 1
+    return out
 
 
 def _styled_or_none(value: object) -> str | None:
@@ -233,10 +325,10 @@ def _match_score(value: float | None) -> float | None:
     return round(min(max(float(value) / 100.0, 0.0), 1.0), 4)
 
 
-def _export_comp(value: str) -> EqCompLiteral | None:
+def _export_comp(value: str) -> StatCompLiteral | None:
     """The comparator in the published spelling, or ``None`` when it is none of them."""
     comp = _COMP_SPELLINGS.get(value.strip(), value.strip())
-    return cast(EqCompLiteral, comp) if comp in _EQ_COMPS else None
+    return cast(StatCompLiteral, comp) if comp in _EQ_COMPS else None
 
 
 def _data_uri(image_b64: str | None) -> str | None:
@@ -552,7 +644,7 @@ def _sane_export_links(links: list) -> tuple[list, list]:
 
 
 def validate_export(data: dict) -> list[str]:
-    """Validate export dict against the current v12.0 Pydantic schema.
+    """Validate export dict against the current v13.0 Pydantic schema.
 
     Returns a list of validation error messages (empty if valid).
     """
@@ -777,27 +869,42 @@ def _export_float_ref(object_id: str | None, ids: ExportIds) -> str | None:
     return f"{kind}:{position}" if position is not None else None
 
 
-def _export_identity_sections(identity: Any, ids: ExportIds) -> Any:
-    """The identity block with its DOI candidates' ``section_id`` in export ids.
+def _export_identity_sections(identity: Any, ids: ExportIds, *, include_receipt: bool) -> Any:
+    """The identity block with its DOI candidates' ids remapped to export ids.
 
-    A DOI read from a caption or footnote keeps its ``section_type``
-    (``figure``, ``table``, ``footnote``) but has no section to point at.
+    When *include_receipt* is False, ``receipt`` is dropped (opt-in diagnostic),
+    returning None if no ``expected`` block remains.
     """
-    receipt = identity.get("receipt") if isinstance(identity, dict) else None
-    if not isinstance(receipt, dict):
+    if not isinstance(identity, dict):
         return identity
+    out: dict[str, Any] = {}
+    if identity.get("expected") is not None:
+        out["expected"] = identity["expected"]
+    receipt = identity.get("receipt") if include_receipt else None
+    if isinstance(receipt, dict):
 
-    def candidate(row: Any) -> Any:
-        if not isinstance(row, dict):
-            return row
-        return {**row, "section_id": ids.section_id(row.get("section_id"))}
+        def candidate(row: Any) -> Any:
+            if not isinstance(row, dict):
+                return row
+            page = row.get("page")
+            region_index = row.get("region_index")
+            return {
+                **row,
+                "page": page if isinstance(page, int) and page >= 1 else None,
+                "region_index": (
+                    region_index if isinstance(region_index, int) and region_index >= 0 else None
+                ),
+                "section_id": ids.section_id(row.get("section_id")),
+                "text_id": ids.text_id(row.get("text_id")),
+            }
 
-    remapped = dict(receipt)
-    if "selected" in remapped:
-        remapped["selected"] = candidate(remapped["selected"])
-    if "candidates" in remapped:
-        remapped["candidates"] = [candidate(row) for row in remapped["candidates"] or []]
-    return {**identity, "receipt": remapped}
+        remapped = dict(receipt)
+        if "selected" in remapped:
+            remapped["selected"] = candidate(remapped["selected"])
+        if "candidates" in remapped:
+            remapped["candidates"] = [candidate(row) for row in remapped["candidates"] or []]
+        out["receipt"] = remapped
+    return out or None
 
 
 def _export_paper_payload(
@@ -805,9 +912,10 @@ def _export_paper_payload(
     *,
     include_regions: bool = False,
     include_region_meta: bool = False,
+    include_diagnostics: bool = False,
     validate: bool = True,
 ) -> dict:
-    """Export Paper as a JSON-serializable dict matching the bibr v12.0 schema.
+    """Export Paper as a JSON-serializable dict matching the bibr v13.0 schema.
 
     Returns a dictionary conforming to the scienceverse paper.json schema,
     suitable for serialization with json.dumps().
@@ -828,6 +936,11 @@ def _export_paper_payload(
     features. Off by default — they are ≈19% of typical output and, like
     ``extraction.regions``, processing payload rather than paper content.
 
+    ``include_diagnostics`` controls verbose per-candidate stage receipts
+    (``extraction.diagnostics.citation_linking``, ``caption_assignment``,
+    and ``reference_yield``). Off by default in v13.0 to keep standard
+    exports compact and fast.
+
     ``validate`` (default on) runs the output validation gate
     (:mod:`bibr.export.validation`) and adds ``extraction.validation``.
     Gate findings live there only — they are never mirrored into
@@ -840,13 +953,14 @@ def _export_paper_payload(
     # Every exported bounding box is converted from the 0..1000 layout space to
     # points on the displayed page; ``extraction.pages`` lists the page sizes.
     geometry = PageGeometry(paper.contents.page_sizes)
-    # Captions and footnotes leave their synthetic sections, and every
-    # structural id becomes a position in document order.
+    # Captions and footnotes leave their synthetic sections, display equations
+    # leave text[] for equation[], and every structural id becomes a 1-based
+    # position in document order.
     ids = export_ids(paper.contents)
 
-    # text (built from sentences; captions and footnotes have no section,
-    # display math → formatted)
-    text_data = []
+    # text (built from non-formula sentences; captions and footnotes carry
+    # section_id=None and explicit kind="caption" / "footnote")
+    text_data: list[TextExport] = []
     # v4 training layout features, opt-in: processing payload, so they ride
     # ``extraction.text_regions`` rather than the text rows. A sentence without
     # them (DOCX input, scanned PDF without a native text layer) has no row.
@@ -861,38 +975,63 @@ def _export_paper_payload(
         for section in paper.contents.sections
         if section.section_type == CanonicalSection.ABSTRACT
     }
+    reference_sections = {
+        section.section_id
+        for section in paper.contents.sections
+        if section.section_type == CanonicalSection.REFERENCES
+    }
     abstract_rows: list[tuple[str, str | None]] = []
-    for sent in paper.contents.sentences:
-        if sent.is_display_formula:
-            text = "[equation]"
-            formatted = sent.text
+    for sent in ids.sentences:
+        exported_tid = ids.text_id(sent.text_id)
+        if exported_tid is None:
+            continue
+        text = sent.text
+        formatted: str | None = None
+        if isinstance(sent.styled_source, str) and sent.styled_source:
+            key = (sent.paragraph_id, id(sent.styled_source))
+            aligner = aligners.get(key)
+            if aligner is None:
+                aligner = aligners[key] = StyleAligner(sent.styled_source)
+            formatted = aligner.transfer(text)
+        if sent.section_id in abstract_sections:
+            abstract_rows.append((text, formatted))
+        if ids.is_footnote_text(sent.text_id):
+            kind: TextKindLiteral = "footnote"
+        elif ids.is_caption_text(sent.text_id):
+            kind = "caption"
+        elif sent.section_id in reference_sections:
+            kind = "reference"
+        elif sent.section_id in abstract_sections:
+            kind = "abstract"
         else:
-            text = sent.text
-            formatted = None
-            if isinstance(sent.styled_source, str) and sent.styled_source:
-                key = (sent.paragraph_id, id(sent.styled_source))
-                aligner = aligners.get(key)
-                if aligner is None:
-                    aligner = aligners[key] = StyleAligner(sent.styled_source)
-                formatted = aligner.transfer(text)
-            if sent.section_id in abstract_sections:
-                abstract_rows.append((text, formatted))
+            kind = "body"
+        page_num = (
+            sent.page_number
+            if isinstance(sent.page_number, int) and sent.page_number >= 1
+            else None
+        )
         text_data.append(
             TextExport(
-                text=text,
-                text_id=sent.text_id,
-                paragraph_id=sent.paragraph_id,
+                text_id=exported_tid,
+                paragraph_id=max(1, sent.paragraph_id),
                 section_id=ids.section_id(sent.section_id),
-                page_number=sent.page_number,
+                page_number=page_num,
+                kind=kind,
+                text=text,
                 formatted=formatted,
             )
         )
         rm = sent.region_meta if include_region_meta else None
         if rm:
-            region_page = rm.get("region_page")
+            raw_region_page = rm.get("region_page")
+            region_page = (
+                raw_region_page
+                if isinstance(raw_region_page, int) and raw_region_page >= 1
+                else None
+            )
             text_regions.append(
                 TextRegionExport(
-                    text_id=sent.text_id,
+                    text_id=exported_tid,
                     font_size=rm.get("font_size"),
                     font_bold=rm.get("font_bold"),
                     is_italic=rm.get("is_italic"),
@@ -939,9 +1078,9 @@ def _export_paper_payload(
             else None,
         }
 
-    # bib (flat, no nested match) and bib_match (top-level)
-    bib_data = []
-    bib_match_data = []
+    # bib (flat, no nested match), bib_author (structured cited authors), and bib_match
+    bib_data: list[BibExport] = []
+    bib_match_data: list[BibMatchExport] = []
     for r in paper.metadata.references if paper.metadata else []:
         # ``is_in_press`` is a flag, not a year-replacement: a paper can be
         # accepted-but-not-yet-issued AND have a known copyright year. Only
@@ -955,7 +1094,7 @@ def _export_paper_payload(
         bib_data.append(
             BibExport(
                 bib_id=r.bib_id,
-                text_id=r.text_id,
+                text_id=ids.text_id(r.text_id),
                 bib_type=_export_bib_type(r.bib_type),
                 doi=_export_doi(r.doi, "bib.doi"),
                 title=r.title or None,
@@ -980,7 +1119,7 @@ def _export_paper_payload(
                 url=_without_active_scheme(_normalize_export_url(r.url)) if r.url else r.url,
                 is_in_press=is_in_press,
                 arxiv=r.arxiv,
-                pmid=r.pmid,
+                pmid=_export_pmid(r.pmid, "bib.pmid"),
                 series=r.series,
                 access_date=r.access_date,
                 note=r.note,
@@ -1016,6 +1155,8 @@ def _export_paper_payload(
                 )
             except Exception:
                 logger.debug("Failed to serialize match for bib_id=%s src=%s", r.bib_id, src)
+
+    bib_author_data = _export_bib_authors(bib_data)
 
     # metadata_match: the paper's OWN identity enrichment, flattened the same
     # way bib_match flattens reference matches (minus bib_id).
@@ -1087,8 +1228,8 @@ def _export_paper_payload(
                     line_height = round(region.estimated_line_height * sy, 2)
             regions_data.append(
                 RegionExport(
-                    page=region.page,
-                    index=region.index,
+                    page=max(1, region.page),
+                    index=max(0, region.index),
                     label=region.label,
                     bbox=geometry.box(region.page, region.bbox),
                     font_size=region.font_size,
@@ -1112,33 +1253,44 @@ def _export_paper_payload(
     texts = {row.text_id: row.text for row in text_data}
 
     citation_linking: CitationLinkingExport | None = None
-    if paper.contents.citation_receipt is not None:
+    if include_diagnostics and paper.contents.citation_receipt is not None:
         # Checked against the exported text, as xref spans are: text cleaning
-        # after linking moves or removes the printed citations.
-        receipt = reanchor_citation_receipt(paper.contents.citation_receipt, texts)
+        # after linking moves or removes the printed citations. Reanchor using
+        # internal text_ids first, then remap onto exported contiguous text_ids.
+        internal_texts = {
+            sent.text_id: row.text for sent, row in zip(ids.sentences, text_data, strict=False)
+        }
+        receipt = reanchor_citation_receipt(paper.contents.citation_receipt, internal_texts)
         citation_linking = CitationLinkingExport(
             style_scores=dict(receipt.style_scores),
             candidates=[
                 CitationCandidateExport(
-                    text_id=candidate.text_id,
-                    start=candidate.start,
-                    end=candidate.end,
+                    text_id=remapped_tid,
+                    start=max(0, candidate.start),
+                    end=max(0, candidate.end),
                     raw=candidate.raw,
                     style=candidate.style,
-                    bib_ids=list(candidate.bib_ids),
+                    bib_ids=[bid for bid in candidate.bib_ids if bid >= 1],
                     evidence=list(candidate.evidence),
-                    confidence=candidate.confidence,
+                    confidence=_unit_interval(candidate.confidence, "citation_confidence") or 0.0,
                     accepted=candidate.accepted,
                     rejection_reasons=list(candidate.rejection_reasons),
                 )
                 for candidate in receipt.candidates
+                if (remapped_tid := ids.text_id(candidate.text_id)) is not None
             ],
-            resolved_candidate_fraction=receipt.resolved_candidate_fraction,
-            unique_linked_bib_fraction=receipt.unique_linked_bib_fraction,
+            resolved_candidate_fraction=_unit_interval(
+                receipt.resolved_candidate_fraction, "resolved_candidate_fraction"
+            )
+            or 0.0,
+            unique_linked_bib_fraction=_unit_interval(
+                receipt.unique_linked_bib_fraction, "unique_linked_bib_fraction"
+            )
+            or 0.0,
         )
 
     caption_assignment: CaptionAssignmentReceiptExport | None = None
-    if paper.contents.caption_assignment_receipt is not None:
+    if include_diagnostics and paper.contents.caption_assignment_receipt is not None:
         receipt = paper.contents.caption_assignment_receipt
         # Every non-null object_id must name a float that survived to the
         # export. The receipt is frozen before floats_normalize renumbers, so
@@ -1168,9 +1320,17 @@ def _export_paper_payload(
                     caption_id=candidate.caption_id,
                     text=candidate.text,
                     object_type=candidate.object_type,
-                    page_number=candidate.page_number,
+                    page_number=(
+                        candidate.page_number
+                        if isinstance(candidate.page_number, int) and candidate.page_number >= 1
+                        else None
+                    ),
                     bbox=geometry.box(candidate.page_number, candidate.bbox),
-                    source_index=candidate.source_index,
+                    source_index=(
+                        candidate.source_index
+                        if isinstance(candidate.source_index, int) and candidate.source_index >= 0
+                        else None
+                    ),
                 )
                 for candidate in receipt.candidates
             ],
@@ -1187,25 +1347,35 @@ def _export_paper_payload(
         )
 
     reference_yield: ReferenceYieldExport | None = None
-    if paper.contents.reference_yield_receipt is not None:
+    if include_diagnostics and paper.contents.reference_yield_receipt is not None:
         receipt = paper.contents.reference_yield_receipt
         reference_yield = ReferenceYieldExport(
-            credible_source_starts=receipt.credible_source_starts,
+            credible_source_starts=(
+                max(0, receipt.credible_source_starts)
+                if receipt.credible_source_starts is not None
+                else None
+            ),
             attempts=[
                 ReferenceSegmentationAttemptExport(
                     strategy=attempt.strategy,
                     spans=[list(span) for span in attempt.spans],
-                    credible_starts=attempt.credible_starts,
+                    credible_starts=(
+                        max(0, attempt.credible_starts)
+                        if attempt.credible_starts is not None
+                        else None
+                    ),
                     selected=attempt.selected,
                     reason_flags=list(attempt.reason_flags),
                 )
                 for attempt in receipt.attempts
             ],
             selected_spans=[list(span) for span in receipt.selected_spans],
-            source_character_coverage=receipt.source_character_coverage,
-            parsed_count=receipt.parsed_count,
-            valid_count=receipt.valid_count,
-            duplicate_rate=receipt.duplicate_rate,
+            source_character_coverage=_unit_interval(
+                receipt.source_character_coverage, "source_character_coverage"
+            ),
+            parsed_count=max(0, receipt.parsed_count),
+            valid_count=max(0, receipt.valid_count),
+            duplicate_rate=_unit_interval(receipt.duplicate_rate, "duplicate_rate") or 0.0,
             reason_flags=list(receipt.reason_flags),
         )
 
@@ -1226,7 +1396,13 @@ def _export_paper_payload(
         )
         for link in dropped_links
     ]
-    exported_xrefs = list(enumerate(paper.contents.xrefs, start=1))
+    exported_xrefs: list[tuple[int, Any, XrefTypeLiteral, int]] = []
+    for x in paper.contents.xrefs:
+        remapped_tid = ids.text_id(x.text_id)
+        xtype = _export_xref_type(x.xref_type)
+        if remapped_tid is None or xtype is None:
+            continue
+        exported_xrefs.append((len(exported_xrefs) + 1, x, xtype, remapped_tid))
 
     # Processing facts about content rows, keyed by the rows' primary keys.
     section_classification = [
@@ -1250,7 +1426,7 @@ def _export_paper_payload(
     ]
     xref_tier = [
         XrefTierExport(xref_id=xref_id, tier=cast(XrefTierLiteral, tier))
-        for xref_id, x in exported_xrefs
+        for xref_id, x, _xtype, _tid in exported_xrefs
         if (tier := _in_vocabulary(_snake(x.tier), _XREF_TIERS, "xref tier"))
     ]
     license_url, license_spdx = license_ids(meta.license if meta else None)
@@ -1286,7 +1462,11 @@ def _export_paper_payload(
             object_type=object_type,
             object_id=object_id,
             part_index=index,
-            page_number=part.page_number,
+            page_number=(
+                part.page_number
+                if isinstance(part.page_number, int) and part.page_number >= 1
+                else None
+            ),
             bbox=geometry.box(part.page_number, part.bbox),
         )
         for object_type, object_id, parts in (
@@ -1330,10 +1510,17 @@ def _export_paper_payload(
             diagnostics["reference_review"] = ReferenceReviewExport.model_validate(review)
         self_citation = getattr(paper.contents, "printed_citation_receipt", None)
         if isinstance(self_citation, dict):
-            diagnostics["self_citation"] = SelfCitationExport.model_validate(self_citation)
+            sc = dict(self_citation)
+            if isinstance(sc.get("text_ids"), list):
+                sc["text_ids"] = [
+                    tid for raw_tid in sc["text_ids"] if (tid := ids.text_id(raw_tid)) is not None
+                ]
+            diagnostics["self_citation"] = SelfCitationExport.model_validate(sc)
         extraction_data["diagnostics"] = diagnostics
         if identity := extraction_data.get("identity"):
-            extraction_data["identity"] = _export_identity_sections(identity, ids)
+            extraction_data["identity"] = _export_identity_sections(
+                identity, ids, include_receipt=True
+            )
         if enrichment_export is not None:
             extraction_data["enrichment"] = enrichment_export
         if paper.qualification_provenance:
@@ -1416,13 +1603,16 @@ def _export_paper_payload(
         and (org := meta.funder_match.get(f.funder)) is not None
         and _conformed(org.service_id, _ROR_RE, "funding_match.service_id")
     ]
-    equations: list[tuple[Any, EqCompLiteral]] = []
+    stats: list[tuple[Any, StatCompLiteral, int]] = []
     for eq in paper.contents.equations:
         comp = _export_comp(eq.comp)
         if comp is None:
             logger.warning("Dropping expression with unknown comparator %r from export", eq.comp)
             continue
-        equations.append((eq, comp))
+        remapped_tid = ids.text_id(eq.text_id)
+        if remapped_tid is None:
+            continue
+        stats.append((eq, comp, remapped_tid))
 
     sha256 = paper.input_file.sha256
     title_plain = (meta.title or None) if meta else None
@@ -1432,7 +1622,7 @@ def _export_paper_payload(
         # mislabelled text block, subtitle fold, or unstyled DOCX paragraph).
         front_styled: list[tuple[str, str | None]] = []
         seen_src: set[int] = set()
-        for sent in paper.contents.sentences[:20]:
+        for sent in ids.sentences[:20]:
             src = sent.styled_source
             if isinstance(src, str) and src and id(src) not in seen_src:
                 seen_src.add(id(src))
@@ -1450,7 +1640,7 @@ def _export_paper_payload(
         # explicit ABSTRACT section: try styled front sentences.
         front_abs = [
             (sent.text, sent.styled_source)
-            for sent in paper.contents.sentences[:40]
+            for sent in ids.sentences[:40]
             if isinstance(sent.styled_source, str) and sent.styled_source
         ]
         if front_abs:
@@ -1488,8 +1678,8 @@ def _export_paper_payload(
             abstract_formatted=abstract_formatted,
             keywords=exported_keywords,
             doi=exported_doi,
-            pmid=(meta.pmid or None) if meta else None,
-            pmcid=(meta.pmcid or None) if meta else None,
+            pmid=_export_pmid(meta.pmid if meta else None, "metadata.pmid"),
+            pmcid=_export_pmcid(meta.pmcid if meta else None, "metadata.pmcid"),
             arxiv=(
                 (meta.arxiv if meta else None)
                 or arxiv_id(meta.doi if meta else None, first_page_texts)
@@ -1504,7 +1694,7 @@ def _export_paper_payload(
             issue=(meta.issue or None) if meta else None,
             first_page=(meta.first_page or None) if meta else None,
             last_page=(meta.last_page or None) if meta else None,
-            issn=(meta.issn or None) if meta else None,
+            issn=_export_issn(meta.issn if meta else None, "metadata.issn"),
             publisher=(meta.publisher or None) if meta else None,
             published=(meta.published or None) if meta else None,
             published_date=iso_date(meta.published if meta else None),
@@ -1524,7 +1714,7 @@ def _export_paper_payload(
             SectionExport(
                 section_id=position,
                 header=_or_none(s.header),
-                level=s.level,
+                level=max(1, s.level),
                 parent_section_id=ids.section_id(s.parent_section_id),
                 section_type=(
                     cast(SectionTypeLiteral, export_section_type(s.section_type.value))
@@ -1539,7 +1729,7 @@ def _export_paper_payload(
                 url_id=position,
                 href=href,
                 link_text=link.link_text,
-                text_id=link.text_id,
+                text_id=remapped_tid,
                 start=span[0] if span else None,
                 end=span[1] if span else None,
                 # Written only on a link printed in a table cell.
@@ -1547,21 +1737,27 @@ def _export_paper_payload(
             )
             for position, link in enumerate(exported_links, start=1)
             for href in (_normalize_export_url(link.url),)
-            for span in (url_span(url_locator, link, href) if link.text_id is not None else None,)
+            for remapped_tid in (ids.text_id(link.text_id) if link.text_id is not None else None,)
+            for span in (
+                url_span(url_locator, link, href, text_id=remapped_tid)
+                if remapped_tid is not None
+                else None,
+            )
         ],
         bib=bib_data,
+        bib_author=bib_author_data,
         xref=[
             XrefExport(
                 xref_id=xref_id,
                 target_id=ids.target_id(x),
-                xref_type=x.xref_type,
+                xref_type=xtype,
                 contents=x.contents,
-                text_id=x.text_id,
+                text_id=remapped_tid,
                 start=span[0] if span else None,
                 end=span[1] if span else None,
             )
-            for xref_id, x in exported_xrefs
-            for span in (xref_span(xref_locator, texts, x),)
+            for xref_id, x, xtype, remapped_tid in exported_xrefs
+            for span in (xref_span(xref_locator, texts, x, text_id=remapped_tid),)
         ],
         figure=[
             FigureExport(
@@ -1571,7 +1767,11 @@ def _export_paper_payload(
                 text_id=ids.caption_text_id(f),
                 image=_data_uri(f.image_b64),
                 caption=f.caption,
-                page_number=f.page_number,
+                page_number=(
+                    f.page_number
+                    if isinstance(f.page_number, int) and f.page_number >= 1
+                    else None
+                ),
             )
             for position, f in enumerate(ids.figures, start=1)
         ],
@@ -1584,115 +1784,107 @@ def _export_paper_payload(
                 html=t.tbl_html or None,
                 contents=t.contents,
                 caption=t.caption,
-                page_number=t.page_number,
-                header_rows=t.header_rows,
+                page_number=(
+                    t.page_number
+                    if isinstance(t.page_number, int) and t.page_number >= 1
+                    else None
+                ),
+                header_rows=(
+                    t.header_rows
+                    if isinstance(t.header_rows, int) and t.header_rows >= 0
+                    else None
+                ),
             )
             for position, t in enumerate(ids.tables, start=1)
         ],
         footnote=ids.footnotes,
-        supplement=(
-            [
-                SupplementExport(
-                    supplement_id=position,
-                    label=_or_none(s.label),
-                    text_id=s.text_id if s.text_id in texts else None,
-                    caption=_or_none(s.caption),
-                    doi=_export_doi(s.doi, "supplement.doi"),
-                    url=_or_none(s.url),
-                    file_name=_or_none(s.file_name),
-                    media_type=_or_none(s.media_type),
-                )
-                for position, s in enumerate(paper.contents.supplements, start=1)
-            ]
-            or None
-        ),
-        subject=(
-            [
-                SubjectExport(
-                    subject_id=position,
-                    scheme=subj.scheme.strip().lower(),
-                    term=subj.term.strip(),
-                    code=_or_none(subj.code),
-                )
-                for position, subj in enumerate(
-                    (
-                        s
-                        for s in paper.contents.subjects
-                        if s.scheme and s.scheme.strip() and s.term and s.term.strip()
-                    ),
-                    start=1,
-                )
-            ]
-            or None
-        ),
-        contributor=(
-            [
-                ContributorExport(
-                    contributor_id=c.contributor_id,
-                    given=_or_none(c.given),
-                    family=_or_none(c.family),
-                    literal=_or_none(c.literal),
-                    orcid=_conformed(canonicalize_orcid(c.orcid), _ORCID_RE, "contributor.orcid"),
-                    role=[r for r in c.role if r and r.strip()],
-                    affiliation=_or_none(c.affiliation),
-                )
-                for c in paper.contents.contributors
-                if c.contributor_id >= 1
-            ]
-            or None
-        ),
-        review=(
-            [
-                ReviewExport(
-                    review_id=r.review_id,
-                    review_type=cast(
-                        ReviewTypeLiteral,
-                        r.review_type if r.review_type in _REVIEW_TYPES else "other",
-                    ),
-                    title=_or_none(r.title),
-                    round=r.round if (r.round is not None and r.round >= 1) else None,
-                    date=_conformed(r.date, _ISO_DATE_RE, "review.date"),
-                    doi=_export_doi(r.doi, "review.doi"),
-                    url=_or_none(r.url),
-                    contributor_ids=[
-                        cid for cid in r.contributor_ids if cid in valid_contributor_ids
-                    ],
-                )
-                for r in paper.contents.reviews
-                if r.review_id >= 1
-            ]
-            or None
-        ),
-        review_text=(
-            [
-                ReviewTextExport(
-                    review_text_id=position,
-                    review_id=rt.review_id,
-                    paragraph_id=max(1, rt.paragraph_id),
-                    text=rt.text,
-                )
-                for position, rt in enumerate(
-                    (t for t in paper.contents.review_texts if t.review_id in valid_review_ids),
-                    start=1,
-                )
-            ]
-            or None
-        ),
-        eq=[
-            EqExport(
-                eq_id=position,
-                text_id=eq.text_id,
+        supplement=[
+            SupplementExport(
+                supplement_id=position,
+                label=_or_none(s.label),
+                text_id=ids.text_id(s.text_id),
+                caption=_or_none(s.caption),
+                doi=_export_doi(s.doi, "supplement.doi"),
+                url=_or_none(s.url),
+                file_name=_or_none(s.file_name),
+                media_type=_or_none(s.media_type),
+            )
+            for position, s in enumerate(paper.contents.supplements, start=1)
+        ],
+        subject=[
+            SubjectExport(
+                subject_id=position,
+                scheme=subj.scheme.strip().lower(),
+                term=subj.term.strip(),
+                code=_or_none(subj.code),
+            )
+            for position, subj in enumerate(
+                (
+                    s
+                    for s in paper.contents.subjects
+                    if s.scheme and s.scheme.strip() and s.term and s.term.strip()
+                ),
+                start=1,
+            )
+        ],
+        contributor=[
+            ContributorExport(
+                contributor_id=c.contributor_id,
+                given=_or_none(c.given),
+                family=_or_none(c.family),
+                literal=_or_none(c.literal),
+                orcid=_conformed(canonicalize_orcid(c.orcid), _ORCID_RE, "contributor.orcid"),
+                role=[r for r in c.role if r and r.strip()],
+                affiliation=_or_none(c.affiliation),
+            )
+            for c in paper.contents.contributors
+            if c.contributor_id >= 1
+        ],
+        review=[
+            ReviewExport(
+                review_id=r.review_id,
+                review_type=cast(
+                    ReviewTypeLiteral,
+                    r.review_type if r.review_type in _REVIEW_TYPES else "other",
+                ),
+                title=_or_none(r.title),
+                round=r.round if (r.round is not None and r.round >= 1) else None,
+                date=_conformed(r.date, _ISO_DATE_RE, "review.date"),
+                doi=_export_doi(r.doi, "review.doi"),
+                url=_or_none(r.url),
+                contributor_ids=[cid for cid in r.contributor_ids if cid in valid_contributor_ids],
+            )
+            for r in paper.contents.reviews
+            if r.review_id >= 1
+        ],
+        review_text=[
+            ReviewTextExport(
+                review_text_id=position,
+                review_id=rt.review_id,
+                paragraph_id=max(1, rt.paragraph_id),
+                text=rt.text,
+            )
+            for position, rt in enumerate(
+                (t for t in paper.contents.review_texts if t.review_id in valid_review_ids),
+                start=1,
+            )
+        ],
+        equation=ids.equations,
+        stat=[
+            StatExport(
+                stat_id=position,
+                text_id=remapped_tid,
                 start=span[0] if span else None,
                 end=span[1] if span else None,
-                grp_id=eq.grp_id,
-                verbatim=texts[eq.text_id][span[0] : span[1]] if span else None,
+                grp_id=max(1, eq.grp_id),
+                verbatim=texts[remapped_tid][span[0] : span[1]] if span else None,
                 lhs=eq.lhs,
                 df=_or_none(eq.df),
                 comp=comp,
                 rhs=eq.rhs,
             )
-            for position, (eq, comp) in enumerate(equations, start=1)
-            for span in (equation_span(eq_locator, eq),)
+            for position, (eq, comp, remapped_tid) in enumerate(stats, start=1)
+            for span in (equation_span(eq_locator, eq, text_id=remapped_tid),)
         ],
         metadata_match=metadata_match_data,
         affiliation_match=affiliation_match_data,
@@ -1712,13 +1904,15 @@ def build_paper_export(
     *,
     include_regions: bool = False,
     include_region_meta: bool = False,
+    include_diagnostics: bool = False,
     validate: bool = True,
 ) -> PaperExport:
-    """Build and validate the typed v12.0 export model for *paper*."""
+    """Build and validate the typed v13.0 export model for *paper*."""
     payload = _export_paper_payload(
         paper,
         include_regions=include_regions,
         include_region_meta=include_region_meta,
+        include_diagnostics=include_diagnostics,
         validate=validate,
     )
     return cast(PaperExport, PaperExport.model_validate(payload))
@@ -1729,9 +1923,10 @@ def export_paper_to_json(
     *,
     include_regions: bool = False,
     include_region_meta: bool = False,
+    include_diagnostics: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:
-    """Export *paper* as the v12.0 dictionary payload.
+    """Export *paper* as the v13.0 dictionary payload.
 
     ``_export_paper_payload`` already constructs and validates the full
     :class:`PaperExport` tree (plus :class:`ValidationExport` when *validate*
@@ -1743,5 +1938,6 @@ def export_paper_to_json(
         paper,
         include_regions=include_regions,
         include_region_meta=include_region_meta,
+        include_diagnostics=include_diagnostics,
         validate=validate,
     )

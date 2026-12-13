@@ -1,6 +1,6 @@
 {
   "paper_id": "demo",
-  "schema_version": "12.3",
+  "schema_version": "13.0",
   "source": {
     "file_name": "demo.pdf",
     "sha256": "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7",
@@ -8,7 +8,9 @@
   },
   "metadata": {
     "title": "A Demonstration Paper",
+    "title_formatted": null,
     "abstract": "We demonstrate the export schema.",
+    "abstract_formatted": null,
     "keywords": [
       "schema",
       "export"
@@ -19,6 +21,7 @@
     "arxiv": null,
     "language": null,
     "paper_type": "empirical",
+    "article_type": null,
     "oecd_l1": "Social Sciences",
     "oecd_l2": "Psychology and Cognitive Sciences",
     "journal": "Journal of Demonstrations",
@@ -66,7 +69,8 @@
       "country": "Netherlands",
       "author_ids": [
         1
-      ]
+      ],
+      "ror": null
     }
   ],
   "funding": [
@@ -75,25 +79,8 @@
       "funder": "NSF",
       "award_ids": [
         "12345"
-      ]
-    }
-  ],
-  "text": [
-    {
-      "text": "We measured the thing.",
-      "text_id": 1,
-      "paragraph_id": 1,
-      "section_id": 1,
-      "page_number": null,
-      "formatted": null
-    },
-    {
-      "text": "It replicated prior work [1].",
-      "text_id": 2,
-      "paragraph_id": 2,
-      "section_id": 2,
-      "page_number": 2,
-      "formatted": null
+      ],
+      "funder_doi": null
     }
   ],
   "section": [
@@ -112,14 +99,24 @@
       "section_type": "results"
     }
   ],
-  "url": [
+  "text": [
     {
-      "url_id": 1,
-      "href": "https://example.org/data",
-      "link_text": "data",
+      "text_id": 1,
+      "paragraph_id": 1,
+      "section_id": 1,
+      "page_number": null,
+      "kind": "body",
+      "text": "We measured the thing.",
+      "formatted": null
+    },
+    {
       "text_id": 2,
-      "start": null,
-      "end": null
+      "paragraph_id": 2,
+      "section_id": 2,
+      "page_number": 2,
+      "kind": "body",
+      "text": "It replicated prior work [1].",
+      "formatted": null
     }
   ],
   "bib": [
@@ -236,6 +233,53 @@
       "note": null
     }
   ],
+  "bib_author": [
+    {
+      "bib_author_id": 1,
+      "bib_id": 1,
+      "position": 1,
+      "given": "J.",
+      "family": "Smith",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 2,
+      "bib_id": 1,
+      "position": 2,
+      "given": "A.",
+      "family": "Doe",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 3,
+      "bib_id": 2,
+      "position": 1,
+      "given": "R.",
+      "family": "Roe",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 4,
+      "bib_id": 3,
+      "position": 1,
+      "given": "J.",
+      "family": "Cohen",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 5,
+      "bib_id": 4,
+      "position": 1,
+      "given": "E.",
+      "family": "Poe",
+      "suffix": null,
+      "literal": null
+    }
+  ],
   "xref": [
     {
       "xref_id": 1,
@@ -254,6 +298,17 @@
       "text_id": 2,
       "start": null,
       "end": null
+    }
+  ],
+  "url": [
+    {
+      "url_id": 1,
+      "href": "https://example.org/data",
+      "link_text": "data",
+      "text_id": 2,
+      "start": null,
+      "end": null,
+      "table_id": null
     }
   ],
   "figure": [
@@ -283,13 +338,15 @@
         ]
       ],
       "caption": "Table 1. Values",
-      "page_number": 2
+      "page_number": 2,
+      "header_rows": null
     }
   ],
   "footnote": [],
-  "eq": [
+  "equation": [],
+  "stat": [
     {
-      "eq_id": 1,
+      "stat_id": 1,
       "text_id": 2,
       "start": null,
       "end": null,
@@ -301,6 +358,11 @@
       "rhs": "3.42"
     }
   ],
+  "supplement": [],
+  "subject": [],
+  "contributor": [],
+  "review": [],
+  "review_text": [],
   "metadata_match": [
     {
       "service": "crossref",
@@ -422,63 +484,6 @@
       ]
     }
   ],
-  "bib_check": [
-    {
-      "bib_id": 1,
-      "status": "matched",
-      "service": "crossref",
-      "notes": [
-        {
-          "field": "volume",
-          "printed": "7",
-          "record": "8",
-          "severity": "minor"
-        }
-      ],
-      "retraction": {
-        "type": "retraction",
-        "doi": "10.1234/prior.retraction",
-        "date": "2021-03-01",
-        "source": "retraction-watch",
-        "label": "Retraction"
-      }
-    },
-    {
-      "bib_id": 2,
-      "status": "doi_unregistered",
-      "service": null,
-      "notes": [
-        {
-          "field": "doi",
-          "printed": "10.1234/missing",
-          "record": null,
-          "severity": "major"
-        }
-      ],
-      "retraction": null
-    },
-    {
-      "bib_id": 3,
-      "status": "fields_disagree",
-      "service": null,
-      "notes": [
-        {
-          "field": "year",
-          "printed": "1988",
-          "record": "2013",
-          "severity": "minor"
-        }
-      ],
-      "retraction": null
-    },
-    {
-      "bib_id": 4,
-      "status": "not_found",
-      "service": null,
-      "notes": [],
-      "retraction": null
-    }
-  ],
   "extraction": {
     "producer": {
       "name": "bibr",
@@ -578,5 +583,62 @@
         }
       ]
     }
-  }
+  },
+  "bib_check": [
+    {
+      "bib_id": 1,
+      "status": "matched",
+      "service": "crossref",
+      "notes": [
+        {
+          "field": "volume",
+          "printed": "7",
+          "record": "8",
+          "severity": "minor"
+        }
+      ],
+      "retraction": {
+        "type": "retraction",
+        "doi": "10.1234/prior.retraction",
+        "date": "2021-03-01",
+        "source": "retraction-watch",
+        "label": "Retraction"
+      }
+    },
+    {
+      "bib_id": 2,
+      "status": "doi_unregistered",
+      "service": null,
+      "notes": [
+        {
+          "field": "doi",
+          "printed": "10.1234/missing",
+          "record": null,
+          "severity": "major"
+        }
+      ],
+      "retraction": null
+    },
+    {
+      "bib_id": 3,
+      "status": "fields_disagree",
+      "service": null,
+      "notes": [
+        {
+          "field": "year",
+          "printed": "1988",
+          "record": "2013",
+          "severity": "minor"
+        }
+      ],
+      "retraction": null
+    },
+    {
+      "bib_id": 4,
+      "status": "not_found",
+      "service": null,
+      "notes": [],
+      "retraction": null
+    }
+  ]
 }

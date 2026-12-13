@@ -118,7 +118,7 @@ def test_paper_export_to_json(mock_contents, mock_metadata):
     assert result["paper_id"] == "test"
 
     # Check metadata / source / root version
-    assert result["schema_version"] == "12.7"
+    assert result["schema_version"] == "13.0"
     metadata = result["metadata"]
     assert metadata["title"] == "Test Paper"
     assert metadata["doi"] == "10.1234/test"
@@ -157,7 +157,7 @@ def test_paper_export_to_json(mock_contents, mock_metadata):
     # Check xref — footnote xref
     xref_list = result["xref"]
     assert len(xref_list) == 1
-    assert xref_list[0]["xref_type"] == "foot"
+    assert xref_list[0]["xref_type"] == "footnote"
     assert xref_list[0]["target_id"] == 1  # footnote_id
     assert xref_list[0]["text_id"] == 1
 
@@ -181,7 +181,8 @@ def test_paper_export_to_json(mock_contents, mock_metadata):
     assert table_list[0]["caption"] == "Table 1. Summary of results."
 
     # Check eq (empty)
-    assert len(result["eq"]) == 0
+    assert len(result["equation"]) == 0
+    assert len(result["stat"]) == 0
 
 
 def test_paper_export_figure_table_caption_absent(mock_metadata):
@@ -405,7 +406,7 @@ def test_paper_export_bib_with_populated_references(mock_contents):
     assert cr["bib_type"] == "journal_article"
 
     # Verify version
-    assert result["schema_version"] == "12.7"
+    assert result["schema_version"] == "13.0"
 
 
 def test_paper_export_bib_without_matches(mock_contents):
@@ -494,10 +495,11 @@ def test_paper_export_display_math_formatted():
     result = paper.export_to_json()
     text_list = result["text"]
 
+    assert len(text_list) == 1
     assert text_list[0]["text"] == "Normal sentence."
     assert text_list[0]["formatted"] is None
-    assert text_list[1]["text"] == "[equation]"
-    assert text_list[1]["formatted"] == "\\alpha = 2"
+    assert len(result["equation"]) == 1
+    assert result["equation"][0]["latex"] == "\\alpha = 2"
 
 
 def test_paper_export_xref_split_fks():

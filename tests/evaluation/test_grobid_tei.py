@@ -482,7 +482,9 @@ class TestBody:
         assert (
             texts["Intro text with a (Quill, 2019) citation."]["section_id"] == intro["section_id"]
         )
-        assert texts["[equation]"]["formatted"] == "y = a + b"
+        assert "[equation]" not in texts
+        assert len(out["equation"]) == 1
+        assert out["equation"][0]["latex"] == "y = a + b"
         figure, table = out["figure"][0], out["table"][0]
         assert figure["label"] == "1" and figure["caption"] == "Fig. 1. An invented figure."
         assert texts[figure["caption"]]["section_id"] is None
