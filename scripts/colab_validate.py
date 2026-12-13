@@ -434,8 +434,9 @@ def ensure_colab_session(
                 ["exec", "-s", session_name, "--timeout", "60"],
                 config_path=config_path,
                 stdin_text="print('COLAB_WARM_OK', flush=True)\n",
-                retries=retries,
+                retries=min(retries, 2),
                 label=session_name,
+                cmd_timeout=90,
             )
             if probe.returncode == 0 and "COLAB_WARM_OK" in probe.stdout:
                 return str(state[session_name].get("accelerator") or "REUSED")
@@ -620,11 +621,26 @@ def build_remote_extract_script(
             **json.loads({extra_env_json!r}),
         }}
 
+        def _reap_gpu_workers():
+            subprocess.run(["pkill", "-9", "-f", "bibr serve"], check=False)
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
+                    text=True,
+                )
+                for ln in out.splitlines():
+                    ps = ln.strip()
+                    if ps.isdigit() and int(ps) != os.getpid():
+                        try:
+                            os.kill(int(ps), signal.SIGKILL)
+                        except OSError:
+                            pass
+            except Exception:
+                pass
+            time.sleep(1.0)
+
         ports = [8200 + i for i in range(WORKERS)]
-        # Reap any lingering bibr serve workers from an earlier warm-session run
-        # so CUDA memory is completely free before booting the new worker pool.
-        subprocess.run(["pkill", "-9", "-f", "bibr serve"], check=False)
-        time.sleep(0.5)
+        _reap_gpu_workers()
         procs = []
         t_boot = time.time()
         try:
@@ -723,6 +739,7 @@ def build_remote_extract_script(
                     except Exception:
                         pass
                 fh.close()
+            _reap_gpu_workers()
         """
     )
 
