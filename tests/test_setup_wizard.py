@@ -1873,7 +1873,7 @@ def test_smoke_test_declines_by_default():
 def _smoke_export(*, n_authors: int, n_refs: int) -> dict:
     return {
         "paper_id": "sample",
-        "schema_version": "12.0",
+        "schema_version": "13.0",
         "source": {
             "file_name": "sample_paper.pdf",
             "sha256": "5a" * 32,
@@ -1893,14 +1893,28 @@ def _smoke_export(*, n_authors: int, n_refs: int) -> dict:
             }
             for index in range(n_authors)
         ],
-        "text": [],
+        "affiliation": [],
+        "funding": [],
         "section": [],
-        "url": [],
+        "text": [],
         "bib": [{"bib_id": index + 1} for index in range(n_refs)],
+        "bib_author": [],
         "xref": [],
+        "url": [],
         "figure": [],
         "table": [],
-        "eq": [],
+        "footnote": [],
+        "equation": [],
+        "stat": [],
+        "supplement": [],
+        "subject": [],
+        "contributor": [],
+        "review": [],
+        "review_text": [],
+        "metadata_match": [],
+        "affiliation_match": [],
+        "funding_match": [],
+        "bib_match": [],
         "extraction": {
             "producer": {"name": "bibr", "version": "0.0.0-test"},
             "completed_at": "2026-09-22T10:00:00Z",

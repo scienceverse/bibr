@@ -50,7 +50,7 @@ For full control, drive :class:`LocalPipeline` directly:
 
     data = asyncio.run(main())
 
-The returned dict matches the bibr v12.0 JSON schema (:func:`chew` wraps it in
+The returned dict matches the bibr v13.0 JSON schema (:func:`chew` wraps it in
 a :class:`Result` view). Imports are lazy so the pipeline stages and ML deps
 don't load at ``import bibr`` time.
 """
@@ -91,7 +91,13 @@ if TYPE_CHECKING:
     )
     from bibr.export import PaperExport
     from bibr.export.citations import write_references
-    from bibr.export.tables import write_tables
+    from bibr.export.corpus import ShardedJsonlZstWriter, iter_jsonl_zst
+    from bibr.export.tables import (
+        StreamingTablesWriter,
+        iter_papers_from_tables,
+        read_paper_from_tables,
+        write_tables,
+    )
     from bibr.local.pipeline import LocalPipeline
     from bibr.pipeline.pipeline import Pipeline
 
@@ -111,6 +117,8 @@ __all__ = [
     "Records",
     "Result",
     "Settings",
+    "ShardedJsonlZstWriter",
+    "StreamingTablesWriter",
     "UpstreamServiceError",
     "__version__",
     "achew",
@@ -119,6 +127,9 @@ __all__ = [
     "chew",
     "chew_file",
     "chew_many",
+    "iter_jsonl_zst",
+    "iter_papers_from_tables",
+    "read_paper_from_tables",
     "write_references",
     "write_tables",
 ]
@@ -138,6 +149,11 @@ _LAZY = {
     "ChewFailure": "bibr.api",
     "Chewer": "bibr.api",
     "write_tables": "bibr.export.tables",
+    "read_paper_from_tables": "bibr.export.tables",
+    "iter_papers_from_tables": "bibr.export.tables",
+    "StreamingTablesWriter": "bibr.export.tables",
+    "ShardedJsonlZstWriter": "bibr.export.corpus",
+    "iter_jsonl_zst": "bibr.export.corpus",
     "write_references": "bibr.export.citations",
     "LocalPipeline": "bibr.local.pipeline",
     "Pipeline": "bibr.pipeline.pipeline",

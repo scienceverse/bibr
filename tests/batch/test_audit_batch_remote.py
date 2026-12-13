@@ -8,7 +8,6 @@ Runs on the scripted serve and virtual clock of ``test_remote``.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 
 import httpx
@@ -247,8 +246,8 @@ async def test_a_result_that_keeps_vanishing_is_left_for_resume(tmp_path):
     ("patch", "where"),
     [
         ({"text": "not a list"}, "text"),
-        ({"schema_version": "12"}, "schema_version"),
-        ({"schema_version": 12}, "schema_version"),
+        ({"schema_version": "13"}, "schema_version"),
+        ({"schema_version": 13}, "schema_version"),
     ],
 )
 async def test_a_malformed_export_of_this_major_fails_the_paper(tmp_path, patch, where):
@@ -272,8 +271,8 @@ async def test_valid_and_other_major_exports_are_kept(tmp_path, kind):
     export = {
         # The batch id replaces the export's own paper_id, as the runner writes it.
         "current": {k: v for k, v in _valid_export("x").items() if k != "paper_id"},
-        "older-major": {"paper_id": "old", "schema_version": "11.0", "bib": "a v11 export"},
-        "newer-major": {"paper_id": "new", "schema_version": "13.0", "bib": "a v13 export"},
+        "older-major": {"paper_id": "old", "schema_version": "12.0", "bib": "a v12 export"},
+        "newer-major": {"paper_id": "new", "schema_version": "14.0", "bib": "a v14 export"},
         "pre-11": {"info": {"title": "pre-11"}, "text": "no schema_version"},
     }[kind]
     serve = FakeServe()
@@ -308,9 +307,8 @@ def test_a_malformed_export_never_blocks_the_tables(tmp_path, monkeypatch):
 
     assert code == 1
     assert not (out / "bad.json").exists()
-    assert json.loads((out / "good.json").read_text())["paper_id"] == "good"
     latest = Ledger(out / LEDGER_FILENAME).latest()
     assert latest["bad"]["error_code"] == "invalid_remote_export"
     assert latest["good"]["status"] == "ok"
-    table = pq.read_table(out / "tables" / "paper.parquet")
+    table = pq.read_table(out / "tables" / "paper")
     assert table.column("paper_id").to_pylist() == ["good"]

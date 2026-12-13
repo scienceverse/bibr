@@ -254,7 +254,7 @@ def test_export_emits_spans_and_fills_eq_verbatim(demo_paper):
     assert text[by_type["table"]["start"] : by_type["table"]["end"]] == "Table 1"
     url = payload["url"][0]
     assert text[url["start"] : url["end"]] == "data"
-    eq = payload["eq"][0]
+    eq = payload["stat"][0]
     assert eq["verbatim"] == "t(28) = 3.42" == text[eq["start"] : eq["end"]]
 
 
@@ -267,6 +267,6 @@ def test_export_gives_the_printed_span_of_an_expression_read_through_a_glitch(de
     payload = _export_paper_payload(demo_paper)
     text = payload["text"][1]["text"]
 
-    eq = payload["eq"][0]
+    eq = payload["stat"][0]
     assert (eq["lhs"], eq["df"], eq["comp"], eq["rhs"]) == ("t", "28", "=", "3.42")
     assert eq["verbatim"] == "t(28) 5 3.42" == text[eq["start"] : eq["end"]]

@@ -150,7 +150,7 @@ async def test_a_standard_run_reads_the_page_with_the_rules(tmp_path, monkeypatc
     assert reached == []
     assert validate_export(result) == []
     # The statistic read through the text layer's glitches.
-    assert [(e["lhs"], e["comp"], e["rhs"]) for e in result["eq"]] == [
+    assert [(e["lhs"], e["comp"], e["rhs"]) for e in result["stat"]] == [
         ("t", "=", "3.42"),
         ("p", "<", ".001"),
     ]
@@ -177,7 +177,7 @@ async def test_an_xl_run_without_an_llm_reads_the_page_without_them(tmp_path, mo
     assert validate_export(result) == []
     assert result["extraction"]["settings"]["mode"] == "xl"
     # Each reading stays where it was before the rules existed.
-    assert result["eq"] == []
+    assert result["stat"] == []
     assert result["xref"] == []
     assert result["metadata"]["language"] is None
     assert result["affiliation"] == []

@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from bibr.export.models import (
     _SCHEMA_VERSION,
     OMITTABLE_ROOT_KEYS,
+    CorePaperExport,
     PaperExport,
     PaperExportReader,
 )
@@ -56,36 +57,46 @@ SCHEMA_LICENSE_COMMENT = (
 SCHEMA_MAJOR = _SCHEMA_VERSION.split(".")[0]
 
 
-def schema_file_name(*, reader: bool = False) -> str:
-    """File name of the current major's strict or reader schema artifact."""
-    return f"bibr-export-v{SCHEMA_MAJOR}{'-reader' if reader else ''}.schema.json"
+def schema_file_name(*, reader: bool = False, core: bool = False) -> str:
+    """File name of the current major's strict, reader or core schema artifact."""
+    if reader and core:
+        raise ValueError("pass at most one of reader=True and core=True")
+    suffix = "-reader" if reader else "-core" if core else ""
+    return f"bibr-export-v{SCHEMA_MAJOR}{suffix}.schema.json"
 
 
-def build_export_schema(*, reader: bool = False) -> dict:
+def build_export_schema(*, reader: bool = False, core: bool = False) -> dict:
     """Return the full JSON Schema document for :class:`PaperExport`.
 
     With ``reader=True``, return the document for the lenient
-    :data:`~bibr.export.models.PaperExportReader` instead.
+    :data:`~bibr.export.models.PaperExportReader` instead. With ``core=True``,
+    return the portable CC0 Core Paper Schema
+    (:class:`~bibr.export.models.CorePaperExport`) without bibr's internal
+    pipeline receipts.
 
     In the strict document every key the exporter always writes is
     ``required``, nullable or not: ``required`` means *present*, so a payload
     that drops a column (another producer, a hand-edited file) fails
     validation instead of reaching an R data frame without it. The reader keeps
     pydantic's defaults-derived ``required``, because a key added by a later
-    12.x minor must stay optional for it. Both documents spell a nullable
-    scalar or array ``"type": [T, "null"]`` rather than pydantic's ``anyOf``,
-    the form R and codegen consumers read (metacheck's ``.paper_coerce()``
-    takes a column's type from ``type[[1]]``).
+    minor must stay optional for it. All documents spell a nullable scalar or
+    array ``"type": [T, "null"]`` rather than pydantic's ``anyOf``, the form R
+    and codegen consumers read (metacheck's ``.paper_coerce()`` takes a
+    column's type from ``type[[1]]``).
     """
-    model = PaperExportReader if reader else PaperExport
+    if reader and core:
+        raise ValueError("pass at most one of reader=True and core=True")
+    model: type[BaseModel] = (
+        PaperExportReader if reader else CorePaperExport if core else PaperExport
+    )
     schema = model.model_json_schema(by_alias=True)
     schema["required"] = _required_root_keys(schema)
     if not reader:
-        _require_emitted_keys(schema)
+        _require_emitted_keys(schema, root_model=model)
     schema = _collapse_nullable(schema)
     return {
         "$schema": JSON_SCHEMA_DIALECT,
-        "$id": SCHEMA_BASE_URL + schema_file_name(reader=reader),
+        "$id": SCHEMA_BASE_URL + schema_file_name(reader=reader, core=core),
         "$comment": SCHEMA_LICENSE_COMMENT,
         **schema,
     }
@@ -110,14 +121,14 @@ def _export_models(model: type[BaseModel], found: dict[str, type[BaseModel]]) ->
         visit(field.annotation)
 
 
-def _require_emitted_keys(schema: dict) -> None:
+def _require_emitted_keys(schema: dict, *, root_model: type[BaseModel] = PaperExport) -> None:
     """Mark every property ``required`` that the exporter always writes.
 
     Only the keys a model lists in ``OMITTED_WHEN_ABSENT`` (dropped by its
     serializer when absent) stay optional.
     """
     models: dict[str, type[BaseModel]] = {}
-    _export_models(PaperExport, models)
+    _export_models(root_model, models)
     for name, definition in schema.get("$defs", {}).items():
         model = models.get(name)
         properties = definition.get("properties")

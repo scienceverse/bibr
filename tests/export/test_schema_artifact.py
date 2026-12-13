@@ -11,6 +11,7 @@ from bibr.export.schema_artifact import SCHEMA_BASE_URL, build_export_schema, sc
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "docs" / "schema"
 ARTIFACT = SCHEMA_DIR / schema_file_name()
 READER_ARTIFACT = SCHEMA_DIR / schema_file_name(reader=True)
+CORE_ARTIFACT = SCHEMA_DIR / schema_file_name(core=True)
 
 
 def test_artifact_matches_the_models():
@@ -81,6 +82,13 @@ def test_reader_artifact_matches_the_models():
     )
 
 
+def test_core_artifact_matches_the_models():
+    """Regenerate with: uv run python scripts/generate_schema.py"""
+    assert CORE_ARTIFACT.exists(), f"missing {CORE_ARTIFACT}; run scripts/generate_schema.py"
+    on_disk = json.loads(CORE_ARTIFACT.read_text())
+    assert on_disk == build_export_schema(core=True)
+
+
 def test_reader_artifact_relaxes_only_unknown_keys_enum_values_and_the_minor_version():
     strict = json.loads(ARTIFACT.read_text())
     reader = json.loads(READER_ARTIFACT.read_text())
@@ -103,13 +111,13 @@ def test_reader_artifact_relaxes_only_unknown_keys_enum_values_and_the_minor_ver
     }
     assert reader["properties"].keys() == strict["properties"].keys()
     assert reader["required"] == strict["required"]
-    assert strict["properties"]["schema_version"]["const"] == "12.7"
-    assert reader["properties"]["schema_version"]["pattern"] == r"^12\.[0-9]+$"
+    assert strict["properties"]["schema_version"]["const"] == "13.0"
+    assert reader["properties"]["schema_version"]["pattern"] == r"^13\.[0-9]+$"
 
 
 def _with_next_minor_fields(payload: dict) -> dict:
-    """Mimic a later 12.x writer: next minor version, unknown keys at several depths."""
-    payload["schema_version"] = "12.7"
+    """Mimic a later 13.x writer: next minor version, unknown keys at several depths."""
+    payload["schema_version"] = "13.1"
     payload["future_block"] = {"enabled": True}
     payload["metadata"]["subtitle"] = "A sequel"
     payload["section"][0]["numbering"] = "1."
@@ -129,7 +137,7 @@ def test_reader_artifact_and_model_accept_a_newer_minor_export(demo_paper):
     payload = _with_next_minor_fields(json.loads(json.dumps(export_paper_to_json(demo_paper))))
 
     assert not list(_validator(READER_ARTIFACT).iter_errors(payload))
-    assert PaperExportReader.model_validate(payload).schema_version == "12.7"
+    assert PaperExportReader.model_validate(payload).schema_version == "13.1"
 
     # The strict artifact and the producer model keep rejecting it.
     assert list(_validator(ARTIFACT).iter_errors(payload))
@@ -138,10 +146,10 @@ def test_reader_artifact_and_model_accept_a_newer_minor_export(demo_paper):
 
 
 def test_reader_accepts_enum_values_a_later_minor_adds(demo_paper):
-    """A 12.7 writer may add a value to a closed vocabulary; the strict model
+    """A 13.1 writer may add a value to a closed vocabulary; the strict model
     and artifact reject it, the reader model and artifact keep it."""
     payload = json.loads(json.dumps(export_paper_to_json(demo_paper)))
-    payload["schema_version"] = "12.7"
+    payload["schema_version"] = "13.1"
     payload["section"][0]["section_type"] = "preregistration"
     payload["bib"][0]["bib_type"] = "patent"
     payload["bib_match"][0]["service"] = "semantic-scholar"
@@ -157,7 +165,7 @@ def test_reader_accepts_enum_values_a_later_minor_adds(demo_paper):
         PaperExport.model_validate(payload)
 
 
-@pytest.mark.parametrize("version", ["13.0", "11.0"])
+@pytest.mark.parametrize("version", ["14.0", "12.0"])
 def test_reader_artifact_and_model_reject_another_major_version(demo_paper, version):
     payload = _with_next_minor_fields(json.loads(json.dumps(export_paper_to_json(demo_paper))))
     payload["schema_version"] = version
@@ -170,7 +178,7 @@ def test_reader_artifact_and_model_reject_another_major_version(demo_paper, vers
 def test_artifacts_have_a_stable_id_on_the_docs_site():
     """``$id`` names where the file is published, so readers can reference the
     contract instead of vendoring a copy."""
-    for artifact in (ARTIFACT, READER_ARTIFACT):
+    for artifact in (ARTIFACT, READER_ARTIFACT, CORE_ARTIFACT):
         assert json.loads(artifact.read_text())["$id"] == SCHEMA_BASE_URL + artifact.name
 
 
@@ -197,5 +205,10 @@ def test_every_property_and_definition_is_described():
 
 def test_superseded_major_artifacts_stay_published():
     """Readers of older exports still resolve the schema they were written to."""
-    for name in ("bibr-export-v10.schema.json", "bibr-export-v11.schema.json"):
+    for name in (
+        "bibr-export-v10.schema.json",
+        "bibr-export-v11.schema.json",
+        "bibr-export-v12.schema.json",
+        "bibr-export-v12-reader.schema.json",
+    ):
         assert (SCHEMA_DIR / name).exists(), name

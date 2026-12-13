@@ -88,6 +88,10 @@ class RunConfig:
     ``_font_size``, ``_region_type``, …; v4 training features). Off by
     default — ≈19% of output bytes and, like ``extraction.regions``, not
     part of the Metacheck-facing API."""
+    include_diagnostics: bool = False
+    """Emit verbose per-candidate stage receipts (``citation_linking``,
+    ``caption_assignment``, ``reference_yield``, ``identity.receipt``).
+    Off by default in v13.0 to keep standard exports compact and fast."""
     no_llm: bool = False
     """When True, skip all LLM-driven steps (section classification fallback,
     implicit section detection, metadata extraction, equation extraction,

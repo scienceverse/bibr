@@ -92,7 +92,7 @@ def test_gate_findings_are_not_mirrored_into_warnings():
 
 
 def test_schema_version_is_at_the_root(export_payload):
-    assert export_payload["schema_version"] == "12.7"
+    assert export_payload["schema_version"] == "13.0"
     assert "schema_version" not in export_payload.get("metadata", {})
 
 
@@ -153,16 +153,16 @@ def test_xref_foreign_key_is_named_target_id(export_payload):
 
 
 def test_every_record_table_has_a_positional_primary_key(export_payload):
-    """v12: xref and url were the last tables without a ``<table>_id``."""
-    for table, key in (("xref", "xref_id"), ("url", "url_id"), ("eq", "eq_id")):
+    """Every record table carries a 1-based positional primary key."""
+    for table, key in (("xref", "xref_id"), ("url", "url_id"), ("stat", "stat_id")):
         rows = export_payload[table]
         assert rows, f"fixture exercised no {table} row"
         assert [row[key] for row in rows] == list(range(1, len(rows) + 1)), table
 
 
 def test_eq_has_a_primary_key_and_verbatim(export_payload):
-    for row in export_payload["eq"]:
-        assert isinstance(row["eq_id"], int)
+    for row in export_payload["stat"]:
+        assert isinstance(row["stat_id"], int)
         assert "verbatim" in row
 
 
@@ -198,7 +198,7 @@ def test_root_record_arrays_are_always_present(export_payload_refs_off):
 
 def test_root_keys_are_emitted_in_reading_order(export_payload):
     """The paper and its file, what it says, what registries returned, how it
-    was produced — and every key is always present."""
+    was produced — and every key is always present in v13."""
     assert list(export_payload) == [
         "paper_id",
         "schema_version",
@@ -207,15 +207,22 @@ def test_root_keys_are_emitted_in_reading_order(export_payload):
         "author",
         "affiliation",
         "funding",
-        "text",
         "section",
-        "url",
+        "text",
         "bib",
+        "bib_author",
         "xref",
+        "url",
         "figure",
         "table",
         "footnote",
-        "eq",
+        "equation",
+        "stat",
+        "supplement",
+        "subject",
+        "contributor",
+        "review",
+        "review_text",
         "metadata_match",
         "affiliation_match",
         "funding_match",
@@ -461,11 +468,12 @@ def test_text_region_features_ride_extraction_when_opted_in(demo_paper):
         }
     ]
     assert set(payload["text"][0]) == {
-        "text",
         "text_id",
         "paragraph_id",
         "section_id",
         "page_number",
+        "kind",
+        "text",
         "formatted",
     }
 
@@ -539,6 +547,7 @@ def test_affiliation_table_links_authors_and_keeps_the_llm_parse(export_payload)
             "city": "Exampleville",
             "country": "Netherlands",
             "author_ids": [1],
+            "ror": None,
         }
     ]
 
@@ -580,7 +589,7 @@ def test_empty_strings_export_as_null(demo_paper):
     payload = _export_paper_payload(demo_paper)
     assert payload["author"][0]["given"] is None
     assert payload["section"][0]["header"] is None
-    assert payload["eq"][0]["df"] is None
+    assert payload["stat"][0]["df"] is None
 
 
 # ── v12: closed vocabularies ───────────────────────────────────────────
@@ -710,8 +719,8 @@ def test_xref_targets_name_a_row_or_nothing(demo_paper):
     assert rows["table"]["target_id"] == 1
     assert rows["equation"]["target_id"] is None
     assert rows["section"]["target_id"] is None
-    assert rows["supplementary"]["target_id"] is None
-    assert rows["foot"]["target_id"] == 1
+    assert rows["supplement"]["target_id"] is None
+    assert rows["footnote"]["target_id"] == 1
 
 
 def test_group_authors_are_literal(demo_paper):
@@ -811,8 +820,8 @@ def test_comparators_are_normalized_and_unknown_ones_dropped(demo_paper, caplog)
         PaperEquation(text_id=2, grp_id=1, lhs="d", comp="≅", rhs="0.4"),
         PaperEquation(text_id=2, grp_id=1, lhs="r", comp="??", rhs="0.1"),
     ]
-    eq = _export_paper_payload(demo_paper)["eq"]
-    assert [(row["eq_id"], row["comp"]) for row in eq] == [(1, "≤"), (2, "≈")]
+    stat = _export_paper_payload(demo_paper)["stat"]
+    assert [(row["stat_id"], row["comp"]) for row in stat] == [(1, "≤"), (2, "≈")]
     assert "unknown comparator" in caplog.text
 
 
@@ -1011,18 +1020,18 @@ def test_the_run_mode_is_left_out_when_absent_and_is_one_of_two_values():
         ExtractionSettingsExport(**base, mode="auto")
 
 
-@pytest.mark.parametrize("legacy_mode", ["fast", "lite", "full"])
-def test_reader_still_accepts_legacy_modes_from_older_12_x_exports(demo_paper, legacy_mode):
-    """Schema 12.4–12.5 exports wrote mode='fast'/'lite'/'full'; PaperExportReader keeps reading them."""
+@pytest.mark.parametrize("future_mode", ["fast", "lite", "full"])
+def test_reader_still_accepts_open_modes_from_other_13_x_exports(demo_paper, future_mode):
+    """PaperExportReader opens closed vocabularies so other 13.x mode tokens still validate."""
     import json
 
     from bibr.export import PaperExportReader, export_paper_to_json
 
     payload = json.loads(json.dumps(export_paper_to_json(demo_paper)))
-    payload["schema_version"] = "12.5"
-    payload["extraction"]["settings"]["mode"] = legacy_mode
+    payload["schema_version"] = "13.1"
+    payload["extraction"]["settings"]["mode"] = future_mode
     parsed = PaperExportReader.model_validate(payload)
-    assert parsed.extraction.settings.mode == legacy_mode
+    assert parsed.extraction.settings.mode == future_mode
 
 
 def test_a_region_names_how_the_text_layer_read_it_only_when_it_did():
@@ -1068,19 +1077,18 @@ def test_both_12_4_keys_are_optional_in_the_strict_schema():
     ]
 
 
-def test_a_12_3_export_without_the_new_keys_still_reads(demo_paper):
-    """The reader takes an export written before 12.4, and the strict schema keeps naming the
-    current version only."""
+def test_a_13_x_export_without_optional_settings_keys_still_reads(demo_paper):
+    """The reader accepts a later 13.x export, while the strict schema names 13.0 only."""
     from bibr.export import PaperExport, PaperExportReader, export_paper_to_json
 
-    older = {**export_paper_to_json(demo_paper), "schema_version": "12.3"}
-    assert "mode" not in older["extraction"].get("settings", {})
-    assert PaperExportReader.model_validate(older).schema_version == "12.3"
+    later = {**export_paper_to_json(demo_paper), "schema_version": "13.1"}
+    assert "mode" not in later["extraction"].get("settings", {})
+    assert PaperExportReader.model_validate(later).schema_version == "13.1"
     with pytest.raises(ValueError, match="schema_version"):
-        PaperExport.model_validate(older)
+        PaperExport.model_validate(later)
 
 
-# ── 12.5: url[].table_id, a link printed in a table cell ─────────────────
+# ── url[].table_id: a link printed in a table cell ──────────────────────
 
 
 def test_table_cell_link_points_at_its_table_and_at_no_text_row(demo_paper):
@@ -1101,7 +1109,7 @@ def test_table_cell_link_points_at_its_table_and_at_no_text_row(demo_paper):
     payload = export_paper_to_json(demo_paper)
 
     in_sentence, in_table = payload["url"]
-    assert "table_id" not in in_sentence
+    assert in_sentence["table_id"] is None
     assert in_table == {
         "url_id": 2,
         "href": "https://doi.org/10.35802/227093",
@@ -1114,9 +1122,12 @@ def test_table_cell_link_points_at_its_table_and_at_no_text_row(demo_paper):
     PaperExport.model_validate(payload)
 
 
-def test_a_12_4_export_without_table_links_still_reads(demo_paper):
+def test_reader_accepts_url_rows_without_table_id(demo_paper):
     from bibr.export import PaperExportReader, export_paper_to_json
 
-    older = {**export_paper_to_json(demo_paper), "schema_version": "12.4"}
-    assert all("table_id" not in row for row in older["url"])
-    assert PaperExportReader.model_validate(older).schema_version == "12.4"
+    payload = export_paper_to_json(demo_paper)
+    for row in payload["url"]:
+        row.pop("table_id", None)
+    payload["schema_version"] = "13.1"
+    assert all("table_id" not in row for row in payload["url"])
+    assert PaperExportReader.model_validate(payload).schema_version == "13.1"

@@ -58,8 +58,9 @@ examples:
 ledger: <out>/outcomes.jsonl — one JSON verdict line per attempt (status,
 error_code, timings, stage times, LLM tokens, reference counts, warnings, build
 sha); a local run also writes a 'started' line before each paper.
-tables: <out>/tables/*.parquet — every successful paper as one Parquet file per
-table, keyed by paper_id (rewritten after each run; --no-tables to skip).
+tables: <out>/tables/<table>/part-*.parquet — default streaming Zstd Parquet
+tables keyed by paper_id (use --format jsonl-zst for compressed NDJSON shards,
+--format json for one file per paper, or 'bibr export-json <out>' to reconstruct JSON).
 """
 
 
@@ -349,6 +350,16 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
             "(bbox, font size, region type) for training and debugging"
         ),
     )
+    payload.add_argument(
+        "--diagnostics",
+        "--include-diagnostics",
+        dest="diagnostics",
+        action="store_true",
+        help=(
+            "Include verbose per-candidate stage receipts "
+            "(citation_linking, caption_assignment, reference_yield, identity.receipt)"
+        ),
+    )
 
     ocr = parser.add_argument_group(
         "OCR (PDF pages)",
@@ -629,11 +640,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print the report as JSON instead of a table",
     )
     batch.add_argument(
+        "--format",
+        choices=["parquet", "jsonl-zst", "json"],
+        default=None,
+        help=(
+            "Output storage format (default: parquet). "
+            "'parquet' streams chunk-sharded Zstd Parquet tables to <out>/tables/<table>/part-*.parquet; "
+            "'jsonl-zst' streams compact Zstd NDJSON shards to <out>/shards/part-*.jsonl.zst; "
+            "'json' writes one compact <paper_id>.json per paper (plus derived <out>/tables/ unless --no-tables)."
+        ),
+    )
+    batch.add_argument(
+        "--shard-size",
+        type=int,
+        default=1000,
+        help="Papers per Parquet or JSONL+Zstd shard (default: 1000)",
+    )
+    batch.add_argument(
         "--no-tables",
         action="store_true",
         help=(
-            "Do not write <out>/tables/: the corpus as one Parquet file per table, "
-            "rebuilt from every successful paper at the end of each run"
+            "With --format json (or when --format is omitted, selects json): "
+            "do not write <out>/tables/ Parquet tables"
         ),
     )
     batch.add_argument(
@@ -1034,6 +1062,41 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-check-note",
         action="store_true",
         help="Leave out the note saying what the reference check found",
+    )
+
+    # --- export-json subcommand ---
+    export_json_parser = sub.add_parser(
+        "export-json",
+        help="reconstruct JSON export(s) from Parquet tables or JSONL+Zstd shards",
+        description=(
+            "Reconstruct lossless v13.0 JSON export files from a batch output "
+            "directory, a Parquet tables/ directory (flat or partitioned), or "
+            "JSONL+Zstd shards. Pass --paper-id to extract specific paper(s), "
+            "or omit -o to stream JSON/NDJSON to standard output."
+        ),
+    )
+    export_json_parser.add_argument(
+        "source",
+        help="Batch output directory, Parquet tables/ directory, or .jsonl.zst shard/directory",
+    )
+    export_json_parser.add_argument(
+        "--paper-id",
+        action="append",
+        default=None,
+        help="Reconstruct only the named paper_id (repeatable)",
+    )
+    export_json_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        default=None,
+        help="Output .json file (for one paper) or directory (for multiple papers); omit for stdout",
+    )
+    export_json_parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="Pretty-print JSON with 2-space indentation (default: compact)",
     )
 
     # --- inspect subcommand ---

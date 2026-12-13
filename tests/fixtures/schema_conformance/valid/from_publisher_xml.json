@@ -1,6 +1,6 @@
 {
   "paper_id": "publisher-xml",
-  "schema_version": "12.7",
+  "schema_version": "13.0",
   "source": {
     "file_name": "publisher-xml.xml",
     "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
@@ -8,7 +8,9 @@
   },
   "metadata": {
     "title": "Reading publisher XML",
+    "title_formatted": null,
     "abstract": null,
+    "abstract_formatted": null,
     "keywords": [],
     "doi": null,
     "pmid": null,
@@ -74,25 +76,30 @@
       "funder_doi": "10.13039/501100001659"
     }
   ],
+  "section": [],
   "text": [
     {
-      "text": "All data are on OSF.",
       "text_id": 1,
       "paragraph_id": 1,
       "section_id": null,
       "page_number": null,
+      "kind": "body",
+      "text": "All data are on OSF.",
       "formatted": null
     },
     {
-      "text": "Data S1. Raw data, also at https://osf.io/abcde.",
       "text_id": 2,
       "paragraph_id": 2,
       "section_id": null,
       "page_number": null,
+      "kind": "caption",
+      "text": "Data S1. Raw data, also at https://osf.io/abcde.",
       "formatted": null
     }
   ],
-  "section": [],
+  "bib": [],
+  "bib_author": [],
+  "xref": [],
   "url": [
     {
       "url_id": 1,
@@ -100,15 +107,15 @@
       "link_text": "https://osf.io/abcde",
       "text_id": 2,
       "start": 27,
-      "end": 47
+      "end": 47,
+      "table_id": null
     }
   ],
-  "bib": [],
-  "xref": [],
   "figure": [],
   "table": [],
   "footnote": [],
-  "eq": [],
+  "equation": [],
+  "stat": [],
   "supplement": [
     {
       "supplement_id": 1,

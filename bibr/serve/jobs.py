@@ -60,8 +60,8 @@ import re
 import socket
 import time
 import uuid
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -104,6 +104,8 @@ CANCELLED_HTTP_STATUS = 410
 # Matches GZIP_MIN_BYTES (1000) so RedisJobStore serves stored gzip directly for
 # [1 KiB, 64 KiB) instead of decompressing and re-compressing on the event loop.
 _RESULT_GZIP_MIN_BYTES = 1000
+# Maximum job_ids accepted per bulk status/results request.
+BULK_JOBS_MAX_IDS = 500
 # A job id fit for a download's file name (ids are uuid hex).
 _SAFE_FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -167,21 +169,40 @@ class Job:
     # Optional pre-wrapped RFC-1952 gzip bytes produced without recompression by
     # shared stores when serving gzip-capable ``/result`` requests.
     result_gzip: bytes | None = field(default=None, repr=False)
+    # Optional Zstandard-compressed JSON bytes stored directly by memory/Redis
+    # stores for zero-recompress ``Accept-Encoding: zstd`` responses and ~8-10×
+    # lower in-memory/Redis retention footprint.
+    result_zstd: bytes | None = field(default=None, repr=False)
     task: object | None = field(default=None, repr=False)  # asyncio.Task ref
+
+    def raw_json_bytes(self) -> bytes | None:
+        """Return uncompressed UTF-8 JSON bytes, decompressing ``result_zstd`` if needed."""
+        if self.result_json is not None:
+            return self.result_json
+        if self.result_zstd is not None:
+            from bibr.utils.compression import zstd_decompress
+
+            return zstd_decompress(self.result_zstd)
+        return None
 
     @property
     def result(self) -> dict | None:
         """The paper JSON, decoded on demand (tests and introspection only)."""
-        if self.result_json is None:
+        raw = self.raw_json_bytes()
+        if raw is None:
             return None
-        return json.loads(self.result_json)
+        return json.loads(raw)
 
     @property
     def result_size(self) -> int:
         """Bytes this job's result holds in the store (0 for failed/unfinished jobs)."""
         if self.result_json is not None:
             return len(self.result_json)
-        return self.result_size_hint or 0
+        if self.result_size_hint is not None:
+            return self.result_size_hint
+        if self.result_zstd is not None:
+            return len(self.result_zstd)
+        return 0
 
     @property
     def duration_ms(self) -> int | None:
@@ -380,14 +401,26 @@ class MemoryJobStore:
             self._jobs[job.job_id] = job
             return job
 
-    async def get(self, job_id: str, *, include_result: bool = True) -> Job | None:  # noqa: ARG002
-        # The body is already in memory, so a status-only read costs nothing extra.
-        # Mutating transitions (create/cancel/set_succeeded/set_failed) already enforce
-        # the count and byte retention budgets, so a steady-state poll is an O(1)
-        # lookup. It sweeps only when something is due: the oldest finished job has
-        # passed the TTL (which expires every job past it, not just the one polled,
-        # on a replica that gets nothing but polls), or the retention settings
-        # changed at runtime.
+    async def get(self, job_id: str, *, include_result: bool = True) -> Job | None:
+        async with self._lock:
+            limits = (Settings.jobs.max_retained, Settings.jobs.max_retained_bytes)
+            oldest = self._oldest_finished
+            if (self._last_limits is not None and self._last_limits != limits) or (
+                oldest is not None and (self._clock() - oldest) > Settings.jobs.ttl_seconds
+            ):
+                self._purge_locked()
+            job = self._jobs.get(job_id)
+        if job is None or not include_result:
+            return job
+        if job.result_json is None and job.result_zstd is not None:
+            from bibr.utils.compression import zstd_decompress
+
+            raw = await asyncio.to_thread(zstd_decompress, job.result_zstd)
+            return replace(job, result_json=raw)
+        return job
+
+    async def get_with_zstd(self, job_id: str, *, min_bytes: int = 0) -> Job | None:  # noqa: ARG002
+        """Return the stored job without decompressing ``result_zstd``."""
         async with self._lock:
             limits = (Settings.jobs.max_retained, Settings.jobs.max_retained_bytes)
             oldest = self._oldest_finished
@@ -396,6 +429,35 @@ class MemoryJobStore:
             ):
                 self._purge_locked()
             return self._jobs.get(job_id)
+
+    async def get_many(
+        self, job_ids: Sequence[str], *, include_result: bool = False
+    ) -> dict[str, Job]:
+        """Fetch many jobs in one lock acquisition."""
+        async with self._lock:
+            limits = (Settings.jobs.max_retained, Settings.jobs.max_retained_bytes)
+            oldest = self._oldest_finished
+            if (self._last_limits is not None and self._last_limits != limits) or (
+                oldest is not None and (self._clock() - oldest) > Settings.jobs.ttl_seconds
+            ):
+                self._purge_locked()
+            found = {jid: self._jobs[jid] for jid in job_ids if jid in self._jobs}
+        if not include_result:
+            return found
+        from bibr.utils.compression import zstd_decompress
+
+        def _inflate(items: dict[str, Job]) -> dict[str, Job]:
+            out: dict[str, Job] = {}
+            for jid, job in items.items():
+                if job.result_json is None and job.result_zstd is not None:
+                    out[jid] = replace(job, result_json=zstd_decompress(job.result_zstd))
+                else:
+                    out[jid] = job
+            return out
+
+        if any(j.result_json is None and j.result_zstd is not None for j in found.values()):
+            return await asyncio.to_thread(_inflate, found)
+        return found
 
     async def discard(self, job_id: str) -> None:
         """Remove a job that failed before it could be admitted to dispatch."""
@@ -428,18 +490,44 @@ class MemoryJobStore:
 
     async def set_succeeded(self, job_id: str, result: object) -> None:
         from bibr.serve.worker import PreEncodedJson
+        from bibr.utils.compression import zstd_compress
+
+        result_json: bytes | None = None
+        result_zstd: bytes | None = None
+        raw_size: int = 0
 
         if isinstance(result, PreEncodedJson):
-            encoded = result.data
+            if result.zstd is not None and (
+                result.raw_size is None or result.raw_size >= _RESULT_GZIP_MIN_BYTES
+            ):
+                result_zstd = result.zstd
+                raw_size = result.raw_size if result.raw_size is not None else len(result.zstd)
+            else:
+                raw = result.data
+                raw_size = len(raw)
+                if raw_size >= _RESULT_GZIP_MIN_BYTES:
+                    result_zstd = await asyncio.to_thread(zstd_compress, raw, level=3)
+                else:
+                    result_json = raw
         else:
-            # Encode outside the lock and off the loop: a large export takes real CPU time.
-            encoded = await asyncio.to_thread(encode_result, result)
+            # Encode (+ compress when >= 1 KiB) once off the event loop.
+            def _encode_store() -> tuple[bytes | None, bytes | None, int]:
+                encoded = encode_result(result)
+                size = len(encoded)
+                if size >= _RESULT_GZIP_MIN_BYTES:
+                    return None, zstd_compress(encoded, level=3), size
+                return encoded, None, size
+
+            result_json, result_zstd, raw_size = await asyncio.to_thread(_encode_store)
+
         async with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return
             job.status = "succeeded"
-            job.result_json = encoded
+            job.result_json = result_json
+            job.result_zstd = result_zstd
+            job.result_size_hint = raw_size
             job.finished_mono = self._clock()
             job.finished_wall = self._wall_clock()
             self._purge_locked()
@@ -513,7 +601,13 @@ def _sanitize_request_id(raw: str | None) -> str | None:
 
 
 _BOOLEAN_OPTIONS = frozenset(
-    {"include_figures", "include_regions", "include_region_meta", "crossref"}
+    {
+        "include_figures",
+        "include_regions",
+        "include_region_meta",
+        "include_diagnostics",
+        "crossref",
+    }
 )
 _INTEGER_OPTIONS = frozenset({"start_page", "end_page"})
 
@@ -971,6 +1065,157 @@ def register_job_routes(
             status_code=202,
         )
 
+    async def _fetch_many(
+        job_ids: list[str], *, include_result: bool
+    ) -> dict[str, Job]:
+        get_many = getattr(store, "get_many", None)
+        if callable(get_many):
+            return await get_many(job_ids, include_result=include_result)
+        found: dict[str, Job] = {}
+        for jid in job_ids:
+            job = await store.get(jid, include_result=include_result)
+            if job is not None:
+                found[jid] = job
+        return found
+
+    @app.post("/papers/jobs/status")
+    async def bulk_job_status(request: Request):  # pyright: ignore[reportUnusedFunction]
+        """Fetch status for up to 500 jobs in a single request (one Redis pipeline)."""
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"detail": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict) or not isinstance(body.get("job_ids"), list):
+            return JSONResponse({"detail": "Body must be {'job_ids': [...]}"}, status_code=400)
+        raw_ids = body["job_ids"]
+        if len(raw_ids) > BULK_JOBS_MAX_IDS:
+            return JSONResponse(
+                {"detail": f"At most {BULK_JOBS_MAX_IDS} job_ids per request"},
+                status_code=400,
+            )
+        if not all(isinstance(jid, str) and jid for jid in raw_ids):
+            return JSONResponse({"detail": "job_ids must be non-empty strings"}, status_code=400)
+        unique_ids = list(dict.fromkeys(raw_ids))
+        if not unique_ids:
+            return JSONResponse({"jobs": {}, "missing": []})
+        try:
+            found = await _fetch_many(unique_ids, include_result=False)
+        except JobStoreUnavailableError as exc:
+            return _store_unavailable(None, exc)
+        jobs_out = {jid: found[jid].status_dict() for jid in unique_ids if jid in found}
+        missing = [jid for jid in unique_ids if jid not in found]
+        return JSONResponse({"jobs": jobs_out, "missing": missing})
+
+    @app.post("/papers/jobs/results")
+    async def bulk_job_results(request: Request):  # pyright: ignore[reportUnusedFunction]
+        """Fetch completed results for up to 500 jobs as Zstd NDJSON or nested Parquet."""
+        import io
+
+        from bibr.serve.ingress import (
+            PARQUET_MEDIA_TYPE,
+            parse_tables_param,
+            project_tables,
+        )
+        from bibr.utils.compression import zstd_compress
+        from bibr.utils.json_fast import dumps_bytes, loads_bytes
+
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"detail": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict) or not isinstance(body.get("job_ids"), list):
+            return JSONResponse({"detail": "Body must be {'job_ids': [...]}"}, status_code=400)
+        raw_ids = body["job_ids"]
+        if len(raw_ids) > BULK_JOBS_MAX_IDS:
+            return JSONResponse(
+                {"detail": f"At most {BULK_JOBS_MAX_IDS} job_ids per request"},
+                status_code=400,
+            )
+        if not all(isinstance(jid, str) and jid for jid in raw_ids):
+            return JSONResponse({"detail": "job_ids must be non-empty strings"}, status_code=400)
+        fmt = str(body.get("format") or "jsonl-zst").strip().lower()
+        if fmt not in ("jsonl-zst", "jsonl", "parquet"):
+            return JSONResponse(
+                {"detail": "format must be 'jsonl-zst', 'jsonl', or 'parquet'"},
+                status_code=400,
+            )
+        tables_raw = body.get("tables")
+        tables: list[str] | None = None
+        if tables_raw is not None:
+            if isinstance(tables_raw, list) and all(isinstance(t, str) for t in tables_raw):
+                tables_str = ",".join(tables_raw)
+            elif isinstance(tables_raw, str):
+                tables_str = tables_raw
+            else:
+                return JSONResponse(
+                    {"detail": "tables must be a list of strings or comma-separated string"},
+                    status_code=400,
+                )
+            try:
+                tables = parse_tables_param(tables_str)
+            except InvalidUploadOptionError as exc:
+                return JSONResponse({"detail": str(exc)}, status_code=400)
+
+        unique_ids = list(dict.fromkeys(raw_ids))
+        try:
+            found = await _fetch_many(unique_ids, include_result=True)
+        except JobStoreUnavailableError as exc:
+            return _store_unavailable(None, exc)
+
+        succeeded_raw: list[bytes] = []
+        for jid in unique_ids:
+            job = found.get(jid)
+            if job is not None and job.status == "succeeded":
+                raw_bytes = job.raw_json_bytes()
+                if raw_bytes is not None:
+                    succeeded_raw.append(raw_bytes)
+        missing_count = len(unique_ids) - len(succeeded_raw)
+        common_headers = {
+            "X-Bibr-Succeeded-Count": str(len(succeeded_raw)),
+            "X-Bibr-Missing-Count": str(missing_count),
+        }
+
+        if fmt == "parquet":
+            from bibr.export.corpus import write_nested_parquet
+
+            def _build_parquet() -> bytes:
+                docs = [loads_bytes(b) for b in succeeded_raw]
+                buf = io.BytesIO()
+                write_nested_parquet(docs, buf)
+                return buf.getvalue()
+
+            pq_bytes = await asyncio.to_thread(_build_parquet)
+            return Response(
+                content=pq_bytes,
+                media_type=PARQUET_MEDIA_TYPE,
+                headers=common_headers,
+            )
+
+        def _build_ndjson() -> bytes:
+            lines: list[bytes] = []
+            for raw_b in succeeded_raw:
+                if tables:
+                    doc = loads_bytes(raw_b)
+                    if isinstance(doc, Mapping):
+                        lines.append(dumps_bytes(project_tables(doc, tables)) + b"\n")
+                        continue
+                lines.append(raw_b + b"\n")
+            joined = b"".join(lines)
+            return zstd_compress(joined, level=3) if fmt == "jsonl-zst" else joined
+
+        payload_bytes = await asyncio.to_thread(_build_ndjson)
+        if fmt == "jsonl-zst":
+            return Response(
+                content=payload_bytes,
+                media_type="application/x-ndjson",
+                headers={**common_headers, "Content-Encoding": "zstd"},
+            )
+        return Response(
+            content=payload_bytes,
+            media_type="application/x-ndjson",
+            headers=common_headers,
+        )
+
     @app.get("/papers/jobs/{job_id}")
     async def job_status(job_id: str):  # pyright: ignore[reportUnusedFunction]
         try:
@@ -1008,16 +1253,66 @@ def register_job_routes(
         if err is not None:
             return err
         assert job is not None
-        if job.result_json is None:
+        raw = job.raw_json_bytes()
+        if raw is None:
             # A shared store keeps the body under its own key: it can expire (or be
             # pruned) a moment before the status record does.
             return JSONResponse({"detail": "job result no longer available"}, status_code=404)
-        return job, job.result_json
+        return job, raw
 
     @app.get("/papers/jobs/{job_id}/result")
     async def job_result(job_id: str, request: Request):  # pyright: ignore[reportUnusedFunction]
-        wants_gzip = "gzip" in request.headers.get("accept-encoding", "")
-        if wants_gzip and hasattr(store, "get_with_gzip"):
+        from bibr.serve.ingress import (
+            GZIP_COMPRESSLEVEL,
+            parse_tables_param,
+            render_json_response,
+            resolve_response_format,
+        )
+        from bibr.serve.worker import PreEncodedJson
+        from bibr.utils.compression import negotiate_encoding, zstd_compress
+
+        try:
+            tables = parse_tables_param(request.query_params.get("tables"))
+            fmt = resolve_response_format(
+                request.query_params.get("format"),
+                request.headers.get("accept", ""),
+            )
+        except InvalidUploadOptionError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+        accept_encoding = request.headers.get("accept-encoding", "")
+        encoding = negotiate_encoding(accept_encoding)
+
+        # Fast zero-recompress Zstd path when serving whole JSON to a zstd client.
+        if fmt == "json" and not tables and encoding == "zstd" and hasattr(store, "get_with_zstd"):
+            try:
+                job = await store.get_with_zstd(job_id, min_bytes=_RESULT_GZIP_MIN_BYTES)
+            except JobStoreUnavailableError as exc:
+                return _store_unavailable(job_id, exc)
+            err = _non_succeeded_response(job)
+            if err is not None:
+                return err
+            assert job is not None
+            if job.result_zstd is not None:
+                return Response(
+                    content=job.result_zstd,
+                    media_type="application/json",
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                )
+            if job.result_json is None:
+                return JSONResponse({"detail": "job result no longer available"}, status_code=404)
+            body = job.result_json
+            if len(body) >= _RESULT_GZIP_MIN_BYTES:
+                zbody = await asyncio.to_thread(zstd_compress, body, level=3)
+                return Response(
+                    content=zbody,
+                    media_type="application/json",
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                )
+            return Response(content=body, media_type="application/json")
+
+        # Fast zero-recompress gzip path for legacy zlib records in Redis.
+        if fmt == "json" and not tables and encoding == "gzip" and hasattr(store, "get_with_gzip"):
             try:
                 job = await store.get_with_gzip(job_id, min_bytes=_RESULT_GZIP_MIN_BYTES)
             except JobStoreUnavailableError as exc:
@@ -1039,17 +1334,28 @@ def register_job_routes(
             found = await _succeeded_job(job_id)
             if isinstance(found, JSONResponse):
                 return found
-            # succeeded — the body was rendered once at completion.
             _, body = found
-        if wants_gzip and len(body) >= _RESULT_GZIP_MIN_BYTES:
-            # Compress a large body here, off the loop. The app's GZipMiddleware (same
-            # Accept-Encoding test) would do it on the loop, and passes an already
-            # encoded response through untouched.
-            from bibr.serve.ingress import GZIP_COMPRESSLEVEL
 
-            body = await asyncio.to_thread(gzip.compress, body, GZIP_COMPRESSLEVEL)
+        if fmt != "json" or tables:
+            return await asyncio.to_thread(
+                render_json_response,
+                PreEncodedJson(body),
+                accept_encoding,
+                tables=tables,
+                fmt=fmt,
+            )
+
+        if encoding == "zstd" and len(body) >= _RESULT_GZIP_MIN_BYTES:
+            zbody = await asyncio.to_thread(zstd_compress, body, level=3)
             return Response(
-                content=body,
+                content=zbody,
+                media_type="application/json",
+                headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+            )
+        if encoding == "gzip" and len(body) >= _RESULT_GZIP_MIN_BYTES:
+            gbody = await asyncio.to_thread(gzip.compress, body, GZIP_COMPRESSLEVEL)
+            return Response(
+                content=gbody,
                 media_type="application/json",
                 headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
             )

@@ -580,6 +580,7 @@ def test_run_batch_remote_end_to_end(tmp_path, monkeypatch):
     options = BatchOptions(
         inputs=[str(papers)],
         out=out,
+        output_format="json",
         remote=RemoteOptions(
             serve_url="http://serve",
             token="tok",  # noqa: S106

@@ -318,6 +318,8 @@ def test_cli_local_run_end_to_end_with_stubbed_pipeline(tmp_path, monkeypatch, c
             "--no-llm",
             "--refs",
             "off",
+            "--format",
+            "json",
         ]
     )
 
@@ -346,7 +348,16 @@ def test_local_pdfs_need_no_opencv_on_a_core_install(tmp_path, monkeypatch, caps
     _pdf(papers, "b")
     out = tmp_path / "out"
     args = _build_parser().parse_args(
-        ["batch", str(papers), "--out", str(out), "--ocr-url", "http://ocr.invalid:8080"]
+        [
+            "batch",
+            str(papers),
+            "--out",
+            str(out),
+            "--ocr-url",
+            "http://ocr.invalid:8080",
+            "--format",
+            "json",
+        ]
     )
 
     assert _run_batch(args) == 0

@@ -2395,7 +2395,7 @@ class TestNativeXrefs:
         paper = await post_parse(
             c, "PMC4383902.xml", "pmc-hash", llm_client=SkippedLlmClient(), settings=settings
         )
-        payload = export_paper_to_json(paper)
+        payload = export_paper_to_json(paper, include_diagnostics=True)
 
         assert payload["extraction"]["validation"]["errors"] == 0
         assert not any(

@@ -1,6 +1,6 @@
 {
   "paper_id": "demo",
-  "schema_version": "12.7",
+  "schema_version": "13.0",
   "source": {
     "file_name": "demo.pdf",
     "sha256": "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7",
@@ -8,7 +8,9 @@
   },
   "metadata": {
     "title": "A Demonstration Paper",
+    "title_formatted": null,
     "abstract": "We demonstrate the export schema.",
+    "abstract_formatted": null,
     "keywords": [
       "schema",
       "export"
@@ -19,6 +21,7 @@
     "arxiv": null,
     "language": null,
     "paper_type": "empirical",
+    "article_type": null,
     "oecd_l1": "Social Sciences",
     "oecd_l2": "Psychology and Cognitive Sciences",
     "journal": "Journal of Demonstrations",
@@ -66,7 +69,8 @@
       "country": "Netherlands",
       "author_ids": [
         1
-      ]
+      ],
+      "ror": null
     }
   ],
   "funding": [
@@ -75,49 +79,8 @@
       "funder": "NSF",
       "award_ids": [
         "12345"
-      ]
-    }
-  ],
-  "text": [
-    {
-      "text": "We measured the thing.",
-      "text_id": 1,
-      "paragraph_id": 1,
-      "section_id": 1,
-      "page_number": null,
-      "formatted": null
-    },
-    {
-      "text": "It replicated prior work [1], t(28) = 3.42, see Table 1 and data.",
-      "text_id": 2,
-      "paragraph_id": 2,
-      "section_id": 2,
-      "page_number": 2,
-      "formatted": null
-    },
-    {
-      "text": "Figure 1. Plot",
-      "text_id": 3,
-      "paragraph_id": 3,
-      "section_id": null,
-      "page_number": 2,
-      "formatted": null
-    },
-    {
-      "text": "Table 1. Values",
-      "text_id": 4,
-      "paragraph_id": 4,
-      "section_id": null,
-      "page_number": 2,
-      "formatted": null
-    },
-    {
-      "text": "* Collected in 2020.",
-      "text_id": 5,
-      "paragraph_id": 5,
-      "section_id": null,
-      "page_number": 2,
-      "formatted": null
+      ],
+      "funder_doi": null
     }
   ],
   "section": [
@@ -136,14 +99,51 @@
       "section_type": "results"
     }
   ],
-  "url": [
+  "text": [
     {
-      "url_id": 1,
-      "href": "https://example.org/data",
-      "link_text": "data",
+      "text_id": 1,
+      "paragraph_id": 1,
+      "section_id": 1,
+      "page_number": null,
+      "kind": "body",
+      "text": "We measured the thing.",
+      "formatted": null
+    },
+    {
       "text_id": 2,
-      "start": 60,
-      "end": 64
+      "paragraph_id": 2,
+      "section_id": 2,
+      "page_number": 2,
+      "kind": "body",
+      "text": "It replicated prior work [1], t(28) = 3.42, see Table 1 and data.",
+      "formatted": null
+    },
+    {
+      "text_id": 3,
+      "paragraph_id": 3,
+      "section_id": null,
+      "page_number": 2,
+      "kind": "caption",
+      "text": "Figure 1. Plot",
+      "formatted": null
+    },
+    {
+      "text_id": 4,
+      "paragraph_id": 4,
+      "section_id": null,
+      "page_number": 2,
+      "kind": "caption",
+      "text": "Table 1. Values",
+      "formatted": null
+    },
+    {
+      "text_id": 5,
+      "paragraph_id": 5,
+      "section_id": null,
+      "page_number": 2,
+      "kind": "footnote",
+      "text": "* Collected in 2020.",
+      "formatted": null
     }
   ],
   "bib": [
@@ -174,6 +174,26 @@
       "series": null,
       "access_date": null,
       "note": null
+    }
+  ],
+  "bib_author": [
+    {
+      "bib_author_id": 1,
+      "bib_id": 1,
+      "position": 1,
+      "given": "J.",
+      "family": "Smith",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 2,
+      "bib_id": 1,
+      "position": 2,
+      "given": "A.",
+      "family": "Doe",
+      "suffix": null,
+      "literal": null
     }
   ],
   "xref": [
@@ -207,11 +227,22 @@
     {
       "xref_id": 4,
       "target_id": 1,
-      "xref_type": "foot",
+      "xref_type": "footnote",
       "contents": "*",
       "text_id": 2,
       "start": null,
       "end": null
+    }
+  ],
+  "url": [
+    {
+      "url_id": 1,
+      "href": "https://example.org/data",
+      "link_text": "data",
+      "text_id": 2,
+      "start": 60,
+      "end": 64,
+      "table_id": null
     }
   ],
   "figure": [
@@ -241,7 +272,8 @@
         ]
       ],
       "caption": "Table 1. Values",
-      "page_number": 2
+      "page_number": 2,
+      "header_rows": null
     }
   ],
   "footnote": [
@@ -251,9 +283,10 @@
       "text_id": 5
     }
   ],
-  "eq": [
+  "equation": [],
+  "stat": [
     {
-      "eq_id": 1,
+      "stat_id": 1,
       "text_id": 2,
       "start": 30,
       "end": 42,
@@ -265,6 +298,11 @@
       "rhs": "3.42"
     }
   ],
+  "supplement": [],
+  "subject": [],
+  "contributor": [],
+  "review": [],
+  "review_text": [],
   "metadata_match": [
     {
       "service": "crossref",

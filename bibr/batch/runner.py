@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from stat import S_ISREG
-from typing import IO, Any
+from typing import IO, Any, Literal
 
 from bibr.batch.ledger import (
     CHUNK_ERROR,
@@ -86,6 +86,11 @@ class LocalOptions:
     preflight: Callable[[Sequence[Path]], str | None] | None = None
 
 
+OutputFormat = Literal["parquet", "jsonl-zst", "json"]
+SHARDS_DIRNAME = "shards"
+DEFAULT_SHARD_SIZE = 1000
+
+
 @dataclass
 class BatchOptions:
     inputs: list[str]
@@ -101,8 +106,16 @@ class BatchOptions:
     remote: RemoteOptions | None = None
     cli_options: dict[str, Any] = field(default_factory=dict)
     report_json: bool = False
-    tables: bool = True  # write <out>/tables/*.parquet after the run
+    output_format: OutputFormat | None = None
+    shard_size: int = DEFAULT_SHARD_SIZE
+    tables: bool = True  # when output_format == "json", also write <out>/tables/*.parquet
     pair_pdf: bool = True  # auto-pair sibling JATS .xml + .pdf for local fusion
+
+    def __post_init__(self) -> None:
+        if self.output_format is None:
+            self.output_format = "parquet" if self.tables else "json"
+        elif self.output_format == "parquet" and not self.tables:
+            raise ValueError("output_format='parquet' cannot be combined with tables=False")
 
     @property
     def executor(self) -> str:
@@ -956,13 +969,20 @@ def _print_plan(options: BatchOptions, plan: BatchPlan, ledger: Ledger) -> None:
             console.print(f"  {line}", soft_wrap=True)
 
     ui.section(console, "Output")
-    console.print(f"  {options.out}/<paper_id>.json", soft_wrap=True)
+    console.print(kv("format", f"{options.output_format} (shard size {options.shard_size})"))
+    if options.output_format == "parquet":
+        console.print(f"  {options.out}/{TABLES_DIRNAME}/<table>/part-*.parquet", soft_wrap=True)
+    elif options.output_format == "jsonl-zst":
+        console.print(f"  {options.out}/{SHARDS_DIRNAME}/part-*.jsonl.zst", soft_wrap=True)
+    else:
+        console.print(f"  {options.out}/<paper_id>.json", soft_wrap=True)
     console.print(f"  {options.out}/{LEDGER_FILENAME}", soft_wrap=True)
     console.print(f"  {options.out}/{RUN_INFO_FILENAME}", soft_wrap=True)
-    for item in plan.to_run[:3]:
-        console.print(
-            f"  {item.path.name} {ui.ARROW} {export_path(options.out, item)}", soft_wrap=True
-        )
+    if options.output_format == "json":
+        for item in plan.to_run[:3]:
+            console.print(
+                f"  {item.path.name} {ui.ARROW} {export_path(options.out, item)}", soft_wrap=True
+            )
     console.print("\n[dim]Dry run — nothing was processed.[/dim]")
 
 
@@ -1117,6 +1137,8 @@ def _execute(
         "bibr_version": context_holder["context"].bibr_version,
         "build_sha": context_holder["context"].build_sha,
         "executor": options.executor,
+        "output_format": options.output_format,
+        "shard_size": options.shard_size,
         "options": dict(options.cli_options),
         "inputs": list(options.inputs),
         "out": str(options.out),
@@ -1164,6 +1186,28 @@ def _execute(
     # Papers of this run whose export fell back from an overridden model.
     fell_back: list[str] = []
 
+    # Open streaming corpus writer when writing sharded Parquet or JSONL+Zstd.
+    # Closed in ``finally`` below so Ctrl-C / deadline / partial runs always
+    # commit buffered papers cleanly into atomic shards.
+    tables_writer: Any = None
+    jsonl_writer: Any = None
+    if options.output_format == "parquet":
+        from bibr.export.tables import StreamingTablesWriter
+
+        tables_writer = StreamingTablesWriter(
+            options.out / TABLES_DIRNAME,
+            papers_per_shard=options.shard_size,
+            validate=False,
+            allow_duplicate_ids=options.force,
+        )
+    elif options.output_format == "jsonl-zst":
+        from bibr.export.corpus import ShardedJsonlZstWriter
+
+        jsonl_writer = ShardedJsonlZstWriter(
+            options.out / SHARDS_DIRNAME,
+            shard_size=options.shard_size,
+        )
+
     def record(item: BatchItem, outcome: Outcome) -> None:
         nonlocal n_ok, n_failed, n_not_finished, n_interrupted, done
         if outcome.ok and outcome.export is not None:
@@ -1172,7 +1216,12 @@ def _execute(
             # file's stem) can collide across a corpus.
             export = {**outcome.export, "paper_id": item.paper_id}
             try:
-                atomic_write_json(export_path(options.out, item), export, indent=2)
+                if tables_writer is not None:
+                    tables_writer.add(export, label=str(item.path))
+                elif jsonl_writer is not None:
+                    jsonl_writer.add(export)
+                else:
+                    atomic_write_json(export_path(options.out, item), export)
             except Exception as exc:  # noqa: BLE001 — one paper's failure, not the run's
                 # A full disk, a permission, a NaN that JSON rejects: raised
                 # from here it would end the run and drop the chunk's other
@@ -1243,95 +1292,117 @@ def _execute(
     reason = "completed"
     interrupted = False
     fatal: str | None = None
-    if total == 0:
-        console.print(f"  {_nothing_to_do(plan)}", soft_wrap=True)
-    elif options.remote is not None:
-        executor = RemoteExecutor(options.remote, transport=transport)
+    tables_report: Any = None
+    jsonl_report: Any = None
+    try:
+        if total == 0:
+            console.print(f"  {_nothing_to_do(plan)}", soft_wrap=True)
+        elif options.remote is not None:
+            executor = RemoteExecutor(options.remote, transport=transport)
 
-        def on_ready(body: dict[str, Any]) -> None:
-            build_sha = body.get("build_sha")
-            context_holder["context"] = LedgerContext(
-                run_id=run_id,
-                executor="remote",
-                bibr_version=context_holder["context"].bibr_version,
-                build_sha=str(build_sha) if build_sha else None,
-            )
-            info["build_sha"] = context_holder["context"].build_sha
-            info["serve"]["ready"] = body
-            write_run_info(options.out, info, append_history=False)
-            console.print(
-                f"  [dim]serve ready {ui.SEP} build {build_sha or '?'} {ui.SEP} "
-                f"in-flight {executor.gate.size}[/dim]"
-            )
+            def on_ready(body: dict[str, Any]) -> None:
+                build_sha = body.get("build_sha")
+                context_holder["context"] = LedgerContext(
+                    run_id=run_id,
+                    executor="remote",
+                    bibr_version=context_holder["context"].bibr_version,
+                    build_sha=str(build_sha) if build_sha else None,
+                )
+                info["build_sha"] = context_holder["context"].build_sha
+                info["serve"]["ready"] = body
+                write_run_info(options.out, info, append_history=False)
+                console.print(
+                    f"  [dim]serve ready {ui.SEP} build {build_sha or '?'} {ui.SEP} "
+                    f"in-flight {executor.gate.size}[/dim]"
+                )
 
-        try:
-            reason = _run_remote(
-                executor,
-                plan.to_run,
-                on_outcome=record,
-                on_ready=on_ready,
-                deadline=options.deadline,
-                stop=stop,
-            )
-        except KeyboardInterrupt:
-            interrupted = True
-            reason = "interrupted"
-        except (RemoteAuthError, TimeoutError) as exc:
-            fatal = str(exc)
-        if executor.fatal:
-            fatal = executor.fatal
-        if executor.stats["submit_429"] or executor.stats["transient_retries"]:
-            console.print(
-                f"  [dim]429s {executor.stats['submit_429']} {ui.SEP} "
-                f"transient retries {executor.stats['transient_retries']} {ui.SEP} "
-                f"final in-flight {executor.gate.size}[/dim]"
-            )
-    else:
-        local = options.local or LocalOptions()
-        chew_many = open_chew_many(local)
-        companion_pdfs = {
-            item.path: item.companion_pdf for item in plan.to_run if item.companion_pdf is not None
-        }
-        set_companions = getattr(chew_many, "set_companion_pdfs", None)
-        if companion_pdfs and callable(set_companions):
-            set_companions(companion_pdfs)
-        batch_size = local.batch_size
-        if batch_size <= 0:
-            from bibr.local.pipeline import _auto_batch_size
+            try:
+                reason = _run_remote(
+                    executor,
+                    plan.to_run,
+                    on_outcome=record,
+                    on_ready=on_ready,
+                    deadline=options.deadline,
+                    stop=stop,
+                )
+            except KeyboardInterrupt:
+                interrupted = True
+                reason = "interrupted"
+            except (RemoteAuthError, TimeoutError) as exc:
+                fatal = str(exc)
+            if executor.fatal:
+                fatal = executor.fatal
+            if executor.stats["submit_429"] or executor.stats["transient_retries"]:
+                console.print(
+                    f"  [dim]429s {executor.stats['submit_429']} {ui.SEP} "
+                    f"transient retries {executor.stats['transient_retries']} {ui.SEP} "
+                    f"final in-flight {executor.gate.size}[/dim]"
+                )
+        else:
+            local = options.local or LocalOptions()
+            chew_many = open_chew_many(local)
+            companion_pdfs = {
+                item.path: item.companion_pdf
+                for item in plan.to_run
+                if item.companion_pdf is not None
+            }
+            set_companions = getattr(chew_many, "set_companion_pdfs", None)
+            if companion_pdfs and callable(set_companions):
+                set_companions(companion_pdfs)
+            batch_size = local.batch_size
+            if batch_size <= 0:
+                from bibr.local.pipeline import _auto_batch_size
 
-            memory_mode = local.chew_options.get("memory_mode") or "balanced"
-            batch_size = _auto_batch_size(memory_mode)
+                memory_mode = local.chew_options.get("memory_mode") or "balanced"
+                batch_size = _auto_batch_size(memory_mode)
 
-        def on_chunk(index: int, total_chunks: int, chunk: Sequence[BatchItem]) -> None:
-            from rich.markup import escape
+            def on_chunk(index: int, total_chunks: int, chunk: Sequence[BatchItem]) -> None:
+                from rich.markup import escape
 
-            if total_chunks > 1:
-                console.print(f"\n[bold]Chunk {index}/{total_chunks}[/bold]")
-            for item in chunk:
-                console.print(f"  [dim]{escape(item.path.name)}[/dim]", soft_wrap=True)
-                # On the ledger before the chunk runs: a run killed outright
-                # (out of memory, a native crash) leaves no verdict to resume by.
-                ledger.start(item, context=context_holder["context"])
+                if total_chunks > 1:
+                    console.print(f"\n[bold]Chunk {index}/{total_chunks}[/bold]")
+                for item in chunk:
+                    console.print(f"  [dim]{escape(item.path.name)}[/dim]", soft_wrap=True)
+                    # On the ledger before the chunk runs: a run killed outright
+                    # (out of memory, a native crash) leaves no verdict to resume by.
+                    ledger.start(item, context=context_holder["context"])
 
-        local_executor = LocalExecutor(chew_many, batch_size=batch_size)
-        try:
-            reason = local_executor.run(
-                plan.to_run,
-                on_outcome=record,
-                deadline=options.deadline,
-                stop=stop,
-                on_chunk=on_chunk,
-                alone=plan.resume.unfinished,
-            )
-        finally:
-            close = getattr(chew_many, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:  # noqa: BLE001 — teardown must not mask the run's result
-                    logger.warning("pipeline teardown failed", exc_info=True)
-        interrupted = reason == "interrupted"
-        fatal = local_executor.fatal
+            local_executor = LocalExecutor(chew_many, batch_size=batch_size)
+            try:
+                reason = local_executor.run(
+                    plan.to_run,
+                    on_outcome=record,
+                    deadline=options.deadline,
+                    stop=stop,
+                    on_chunk=on_chunk,
+                    alone=plan.resume.unfinished,
+                )
+            finally:
+                close = getattr(chew_many, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001 — teardown must not mask the run's result
+                        logger.warning("pipeline teardown failed", exc_info=True)
+            interrupted = reason == "interrupted"
+            fatal = local_executor.fatal
+    finally:
+        if tables_writer is not None:
+            try:
+                tables_report = tables_writer.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("closing Parquet tables writer failed", exc_info=True)
+                from rich.markup import escape
+
+                ui.warn(console, f"Finalizing Parquet tables failed: {escape(str(exc))}")
+        if jsonl_writer is not None:
+            try:
+                jsonl_report = jsonl_writer.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("closing JSONL+Zstd shard writer failed", exc_info=True)
+                from rich.markup import escape
+
+                ui.warn(console, f"Finalizing JSONL+Zstd shards failed: {escape(str(exc))}")
 
     finished_at = utc_now_iso()
     info.update(
@@ -1361,7 +1432,23 @@ def _execute(
     write_run_info(options.out, info, append_history=False)
 
     entries = ledger.read()
-    if options.tables:
+    if options.output_format == "parquet":
+        if tables_report is not None and tables_report.papers:
+            from bibr.local.cli.tables import report_tables
+
+            report_tables(console, tables_report)
+    elif options.output_format == "jsonl-zst":
+        if jsonl_report is not None and jsonl_report.papers:
+            from rich.markup import escape
+
+            n_shards = len(jsonl_report.shards)
+            ui.ok(
+                console,
+                f"{jsonl_report.papers} {_papers(jsonl_report.papers)} {ui.ARROW} "
+                f"{escape(str(jsonl_report.out_dir))}/ "
+                f"({n_shards} {'shard' if n_shards == 1 else 'shards'})",
+            )
+    elif options.tables:
         write_batch_tables(options.out, ledger, entries, console=console)
     report = compute_report(entries, run_id=run_id)
     if options.report_json:

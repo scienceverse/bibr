@@ -233,13 +233,26 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
         c.get("contributor_id") for c in _as_list(payload, "contributor") if isinstance(c, dict)
     }
     review_ids = {r.get("review_id") for r in _as_list(payload, "review") if isinstance(r, dict)}
+    footnote_ids = {
+        f.get("footnote_id") for f in _as_list(payload, "footnote") if isinstance(f, dict)
+    }
+    supplement_ids = {
+        s.get("supplement_id") for s in _as_list(payload, "supplement") if isinstance(s, dict)
+    }
+    equation_ids = {
+        e.get("equation_id") for e in _as_list(payload, "equation") if isinstance(e, dict)
+    }
+    bib_ids = {b.get("bib_id") for b in _as_list(payload, "bib") if isinstance(b, dict)}
     targets = {
-        "bib": {b.get("bib_id") for b in _as_list(payload, "bib") if isinstance(b, dict)},
+        "bib": bib_ids,
         "figure": figure_ids,
         "table": table_ids,
-        "foot": {
-            f.get("footnote_id") for f in _as_list(payload, "footnote") if isinstance(f, dict)
-        },
+        "footnote": footnote_ids,
+        "foot": footnote_ids,  # pre-v13 payloads
+        "supplement": supplement_ids,
+        "supplementary": supplement_ids,  # pre-v13 payloads
+        "equation": equation_ids,
+        "section": section_ids,
     }
     dangling = 0
     for x in xrefs:
@@ -261,14 +274,20 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
         if sid is not None and sid not in section_ids:
             dangling += 1
     # Rows that point at their printed text: reference entries, captions,
-    # footnotes, supplementary-file captions, links and expressions.
-    for key in ("bib", "figure", "table", "footnote", "supplement", "url", "eq"):
+    # footnotes, supplementary-file captions, links, equations and statistics.
+    for key in ("bib", "figure", "table", "footnote", "supplement", "url", "equation", "stat", "eq"):
         for row in _as_list(payload, key):
             if not isinstance(row, dict):
                 continue
             tid = row.get("text_id")
             if tid is not None and tid not in text_ids:
                 dangling += 1
+    for row in _as_list(payload, "bib_author"):
+        if not isinstance(row, dict):
+            continue
+        bid = row.get("bib_id")
+        if bid is not None and bid not in bib_ids:
+            dangling += 1
     for row in _as_list(payload, "review"):
         if not isinstance(row, dict):
             continue
@@ -287,7 +306,7 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
             table_id = row.get("table_id")
             if table_id is not None and table_id not in table_ids:
                 dangling += 1
-    for key in ("figure", "table"):
+    for key in ("figure", "table", "equation"):
         for row in _as_list(payload, key):
             if not isinstance(row, dict):
                 continue
@@ -369,6 +388,7 @@ def _check_duplicate_pk(payload: dict) -> list[ValidationIssue]:
         ("text", "text_id"),
         ("section", "section_id"),
         ("bib", "bib_id"),
+        ("bib_author", "bib_author_id"),
         ("figure", "figure_id"),
         ("table", "table_id"),
         ("footnote", "footnote_id"),
@@ -379,6 +399,8 @@ def _check_duplicate_pk(payload: dict) -> list[ValidationIssue]:
         ("review_text", "review_text_id"),
         ("url", "url_id"),
         ("xref", "xref_id"),
+        ("equation", "equation_id"),
+        ("stat", "stat_id"),
         ("eq", "eq_id"),
     ):
         seen: set[object] = set()
@@ -411,11 +433,12 @@ def _check_empty_eq(payload: dict) -> list[ValidationIssue]:
     # Every exported row carries a non-empty comparator (unknown comparators
     # are dropped at export), so an all-blank test never fires on real
     # exports — while a null lhs coerced to '' by the LLM schema ships
-    # silently. Flag a blank side instead: an equation with no left- or
+    # silently. Flag a blank side instead: a statistic with no left- or
     # right-hand side has no usable content.
+    rows = _as_list(payload, "stat") or _as_list(payload, "eq")
     empty = sum(
         1
-        for e in _as_list(payload, "eq")
+        for e in rows
         if isinstance(e, dict) and (not _text(e.get("lhs")) or not _text(e.get("rhs")))
     )
     if empty:
@@ -423,7 +446,7 @@ def _check_empty_eq(payload: dict) -> list[ValidationIssue]:
             ValidationIssue(
                 "VAL_EMPTY_EQ",
                 IssueSeverity.ERROR,
-                f"{empty} equation record(s) with empty lhs or rhs",
+                f"{empty} statistic record(s) with empty lhs or rhs",
                 count=empty,
             )
         ]
@@ -864,9 +887,6 @@ def _check_inline_formatting(payload: dict) -> list[ValidationIssue]:
         plain = row.get("text")
         if not isinstance(fmt, str):
             continue
-        # Display formulas store raw LaTeX in formatted while text is "[equation]".
-        if plain == "[equation]":
-            continue
         if not isinstance(plain, str) or not _inline_formatting_valid(plain, fmt):
             bad += 1
     if bad:
@@ -874,7 +894,7 @@ def _check_inline_formatting(payload: dict) -> list[ValidationIssue]:
             ValidationIssue(
                 "VAL_INLINE_FORMATTING",
                 IssueSeverity.WARNING,
-                f"{bad} formatted field(s) violate the 12.6 inline HTML subset or do not match plain text",
+                f"{bad} formatted field(s) violate the inline HTML subset or do not match plain text",
                 count=bad,
             )
         ]

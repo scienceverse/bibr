@@ -266,19 +266,37 @@ async def test_redis_job_store_zero_recompress_gzip_and_legacy_fallback():
 
     from bibr.serve.jobs import _RESULT_GZIP_MIN_BYTES, encode_result, register_job_routes
     from bibr.serve.jobs_redis import RedisJobStore
+    from bibr.utils.compression import zstd_decompress
 
     fake_r = fakeredis.FakeRedis(decode_responses=False)
-    store = RedisJobStore("redis://fake", client_factory=lambda _: fake_r)
+    # Default storage uses Zstd; verify zero-recompress Zstd path first.
+    zstd_store = RedisJobStore("redis://fake", client_factory=lambda _: fake_r)
     try:
         payload = {"rows": [{"i": i, "t": f"text {i} " * 5} for i in range(2000)]}
         encoded = encode_result(payload)
         assert len(encoded) >= _RESULT_GZIP_MIN_BYTES
 
+        zjob = await zstd_store.create(filename="zbig.pdf")
+        await zstd_store.set_succeeded(zjob.job_id, payload)
+        zraw = await fake_r.get(zstd_store.result_key(zjob.job_id))
+        assert zstd_decompress(zraw) == encoded
+        got_z = await zstd_store.get_with_zstd(zjob.job_id, min_bytes=_RESULT_GZIP_MIN_BYTES)
+        assert got_z is not None
+        assert got_z.result_zstd is not None
+        assert got_z.result_json is None
+        assert zstd_decompress(got_z.result_zstd) == encoded
+    finally:
+        await zstd_store.close()
+
+    # Legacy/explicit zlib storage still supports zero-recompress gzip + fallback.
+    fake_r_zlib = fakeredis.FakeRedis(decode_responses=False)
+    store = RedisJobStore("redis://fake", client_factory=lambda _: fake_r_zlib, compression="zlib")
+    try:
         job = await store.create(filename="big.pdf")
         await store.set_succeeded(job.job_id, payload)
 
         # Raw Redis storage remains valid RFC-1950 zlib.
-        raw = await fake_r.get(store.result_key(job.job_id))
+        raw = await fake_r_zlib.get(store.result_key(job.job_id))
         assert zlib.decompress(raw) == encoded
 
         # Zero-recompress gzip path produces valid RFC-1952 gzip matching exact bytes.
@@ -292,7 +310,7 @@ async def test_redis_job_store_zero_recompress_gzip_and_legacy_fallback():
         assert gzip.decompress(await store.get_result_gzip(job.job_id)) == encoded
 
         # Legacy record missing result_crc32 falls back transparently.
-        await fake_r.hdel(store.job_key(job.job_id), b"result_crc32")
+        await fake_r_zlib.hdel(store.job_key(job.job_id), b"result_crc32")
         legacy_job = await store.get_with_gzip(job.job_id, min_bytes=_RESULT_GZIP_MIN_BYTES)
         assert legacy_job is not None
         assert legacy_job.result_gzip is None

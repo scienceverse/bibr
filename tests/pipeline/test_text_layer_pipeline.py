@@ -180,9 +180,11 @@ async def test_a_numbered_formula_and_a_table_are_read_as_printed(
 
     result = await _run(pipeline, pdf)
 
-    # Plain text with its number, not LaTeX ("y = a + b x \\tag{1}").
-    [equation] = [entry for entry in result["text"] if entry["text"] == "[equation]"]
-    assert equation["formatted"] == "y = a + b x (1)"
+    # Plain text with its number, not LaTeX ("y = a + b x \\tag{1}"), in equation[] (no "[equation]" sentinel in text[]).
+    assert not any(entry["text"] == "[equation]" for entry in result["text"])
+    [equation] = result["equation"]
+    assert equation["latex"] == "y = a + b x (1)"
+    assert equation["label"] == "1"
     [table] = result["table"]
     assert table["contents"] == [
         ["Name", "Age", "Score"],
@@ -219,8 +221,10 @@ async def test_formula_specialist_upgrades_numbered_display_formula_to_latex(
     result = await _run(pipeline, pdf)
 
     assert validate_export(result) == []
-    [equation] = [entry for entry in result["text"] if entry["text"] == "[equation]"]
-    assert equation["formatted"] == r"y = a + b x \tag{1}"
+    assert not any(entry["text"] == "[equation]" for entry in result["text"])
+    [equation] = result["equation"]
+    assert equation["latex"] == r"y = a + b x \tag{1}"
+    assert equation["label"] == "1"
     codes = _codes(result)
     assert "TEXT_LAYER_FORMULA_TEXT" not in codes
     assert "TEXT_LAYER_TABLE_REBUILT" in codes

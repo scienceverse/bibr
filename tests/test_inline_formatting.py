@@ -400,8 +400,8 @@ def test_metadata_formatting_keys_are_omitted_without_formatting():
     contents = parser.parse()
     _segment(parser, contents)
     payload = _export(contents, suffix=".xml", mime="application/xml", kind="xml")
-    assert "title_formatted" not in payload["metadata"]
-    assert "abstract_formatted" not in payload["metadata"]
+    assert payload["metadata"]["title_formatted"] is None
+    assert payload["metadata"]["abstract_formatted"] is None
 
 
 def test_html_inline_markup():

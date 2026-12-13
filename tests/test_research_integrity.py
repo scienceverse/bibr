@@ -725,7 +725,9 @@ def test_export_statements_in_metadata_and_funding_roundtrips():
     assert out["metadata"]["coi_statement"] == "No conflict."
     assert out["metadata"]["ethics_statement"] == "IRB approved."
     assert out["metadata"]["data_availability"] == "On OSF."
-    assert out["funding"] == [{"funding_id": 1, "funder": "NSF", "award_ids": ["123"]}]
+    assert out["funding"] == [
+        {"funding_id": 1, "funder": "NSF", "award_ids": ["123"], "funder_doi": None}
+    ]
     assert out["author"][0]["role"] == ["Conceptualization"]
 
 
@@ -769,6 +771,7 @@ def test_export_affiliations_roundtrips():
             "city": "London",
             "country": "UK",
             "author_ids": [1],
+            "ror": None,
         },
         {
             "affiliation_id": 2,
@@ -778,6 +781,7 @@ def test_export_affiliations_roundtrips():
             "city": None,
             "country": None,
             "author_ids": [],
+            "ror": None,
         },
     ]
 

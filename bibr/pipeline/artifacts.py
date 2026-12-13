@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 # "3" (v12) adds the ROR ``affiliation_match`` and ``funding_match`` rows.
 # "4" stores warnings as ``{code, message}`` objects instead of prose.
 ENRICHMENT_SIDECAR_SCHEMA_VERSION = "4"
-CORE_SCHEMA_VERSION = "12.7"
-# Each major is a clean break: a v11 core cannot be replayed into a v12
+CORE_SCHEMA_VERSION = "13.0"
+# Each major is a clean break: a v12 core cannot be replayed into a v13
 # payload, so the gate accepts only the current schema version.
 SUPPORTED_CORE_SCHEMA_VERSIONS = frozenset({CORE_SCHEMA_VERSION})
 CROSSREF_ENRICHMENT_SCHEMA_REVISION = "crossref-v1"

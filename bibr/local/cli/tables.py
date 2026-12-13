@@ -19,6 +19,7 @@ _CORE_SUFFIX = ".core.json"
 # ``bibr batch``'s run_info.json and the evaluation's validation_report.json.
 # Skipped without a warning when they are not exports.
 _OWN_NON_EXPORTS = frozenset({"run_info.json", "validation_report.json"})
+_OWN_NON_EXPORT_JSONL = frozenset({"outcomes.jsonl", "runs.jsonl"})
 
 
 def _chew_export_of(path: Path) -> Path | None:
@@ -37,27 +38,47 @@ def _chew_export_of(path: Path) -> Path | None:
     return None
 
 
-def export_files(inputs: list[str]) -> tuple[list[Path], list[str]]:
-    """JSON files named in *inputs*, and the inputs that do not exist.
+def export_files(inputs: list[str], *, allow_tables_dir: bool = False) -> tuple[list[Path], list[str]]:
+    """Export files (``.json``, ``.jsonl.zst``, ``.jsonl``) named in *inputs*,
+    and inputs that do not exist.
 
     Directories are searched recursively, leaving out what ``bibr chew -o``
-    writes beside each export. A file named explicitly is read unless it is
-    such a sidecar of an export also read (``bibr tables results/*.json``).
+    writes beside each export and ``bibr batch``'s own ledger files. When
+    *allow_tables_dir* is true and a directory holds Parquet corpus tables
+    (``paper.parquet`` or ``paper/``), the tables directory itself is returned
+    as a source for :func:`bibr.export.tables._payloads`.
     """
+    from bibr.export.tables import PAPER_TABLE, _table_source_path
+
     files: list[Path] = []
     missing: list[str] = []
     for raw in inputs:
         path = Path(raw)
         if path.is_dir():
-            files.extend(
-                sorted(
+            if allow_tables_dir and _table_source_path(path, PAPER_TABLE) is not None:
+                files.append(path)
+                continue
+            found_in_dir: list[Path] = []
+            for pattern in ("*.json", "*.jsonl.zst", "*.jsonl"):
+                found_in_dir.extend(
                     p
-                    for p in path.rglob("*.json")
+                    for p in path.rglob(pattern)
                     if not p.name.startswith(".")
                     and _QUARANTINE_DIR not in p.relative_to(path).parts[:-1]
                     and _chew_export_of(p) is None
+                    and p.name not in _OWN_NON_EXPORT_JSONL
                 )
-            )
+            if (
+                allow_tables_dir
+                and not any(
+                    p.name not in _OWN_NON_EXPORTS for p in found_in_dir
+                )
+                and (path / "tables").is_dir()
+                and _table_source_path(path / "tables", PAPER_TABLE) is not None
+            ):
+                files.append(path / "tables")
+                continue
+            files.extend(sorted(found_in_dir))
         elif path.is_file():
             files.append(path)
         else:
@@ -105,10 +126,15 @@ def report_tables(console: Any, report: Any) -> None:
     warn_skipped(console, report.skipped)
     table_rows = {name: n for name, n in report.rows.items() if name != "paper"}
     non_empty = sum(1 for n in table_rows.values() if n)
+    kind = (
+        f"{len(report.files)} Parquet tables ({plural(report.shards, 'shard')})"
+        if getattr(report, "shards", 0)
+        else f"{len(report.files)} Parquet files"
+    )
     ui.ok(
         console,
         f"{plural(report.papers, 'paper')} {ui.ARROW} {escape(str(report.out_dir))}/ "
-        f"({len(report.files)} Parquet files, {non_empty} with rows)",
+        f"({kind}, {non_empty} with rows)",
     )
 
 

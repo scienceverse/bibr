@@ -47,6 +47,7 @@ def test_plural_table_aliases():
     assert list(result.figures) == result["figure"]
     assert list(result.affiliations) == result["affiliation"]
     assert list(result.urls) == result["url"]
-    assert list(result.equations) == result["eq"]
-    for alias in ("figures", "tables", "affiliations", "urls", "equations"):
+    assert list(result.equations) == result["equation"]
+    assert list(result.stats) == result["stat"]
+    for alias in ("figures", "tables", "affiliations", "urls", "equations", "stats"):
         assert alias in dir(result)

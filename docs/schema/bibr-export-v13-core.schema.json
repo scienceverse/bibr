@@ -1,0 +1,3472 @@
+{
+  "$comment": "This schema document is dedicated to the public domain under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). The bibr software that produces it is AGPL-3.0-or-later.",
+  "$defs": {
+    "AffiliationExport": {
+      "additionalProperties": false,
+      "description": "One distinct affiliation from the author byline.\n\nBuilt on every run from the byline strings. The parsed components come\nfrom an LLM and stay null when no LLM ran or it returned no parse.",
+      "properties": {
+        "affiliation_id": {
+          "description": "Primary key; 1-based position in first-seen order.",
+          "minimum": 1,
+          "title": "Affiliation Id",
+          "type": "integer"
+        },
+        "author_ids": {
+          "description": "author[].author_id of every author with this affiliation, in byline order.",
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": "Author Ids",
+          "type": "array"
+        },
+        "city": {
+          "default": null,
+          "description": "Parsed city.",
+          "title": "City",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "country": {
+          "default": null,
+          "description": "Parsed country.",
+          "title": "Country",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "department": {
+          "default": null,
+          "description": "Parsed department or unit.",
+          "title": "Department",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "institution": {
+          "default": null,
+          "description": "Parsed institution name.",
+          "title": "Institution",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ror": {
+          "default": null,
+          "description": "ROR ID the input itself declares for this affiliation, as a URI (https://ror.org/...). A ROR ID bibr looked up is in affiliation_match; null when the input declares none.",
+          "pattern": "^https://ror\\.org/0[a-z0-9]{6}[0-9]{2}$",
+          "title": "Ror",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The affiliation string, verbatim from the byline.",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "affiliation_id",
+        "text",
+        "institution",
+        "department",
+        "city",
+        "country",
+        "author_ids",
+        "ror"
+      ],
+      "title": "AffiliationExport",
+      "type": "object"
+    },
+    "AffiliationMatchExport": {
+      "additionalProperties": false,
+      "description": "The ROR organization matched to one affiliation string.\n\nOnly ROR's own recommended match (``chosen``) is kept; an affiliation\nwithout one has no row.",
+      "properties": {
+        "affiliation_id": {
+          "description": "affiliation[].affiliation_id this record matches.",
+          "minimum": 1,
+          "title": "Affiliation Id",
+          "type": "integer"
+        },
+        "country_code": {
+          "default": null,
+          "description": "ISO 3166-1 alpha-2 country code of the organization.",
+          "pattern": "^[A-Z]{2}$",
+          "title": "Country Code",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "description": "The organization's display name at ROR.",
+          "title": "Name",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "default": null,
+          "description": "The service's match score, 0\u20131 (for ranking, not selection).",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Score",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "External service that returned the record.",
+          "enum": [
+            "crossref",
+            "openalex",
+            "datacite",
+            "doi.org",
+            "openlibrary",
+            "ror",
+            "manual",
+            "other"
+          ],
+          "title": "Service",
+          "type": "string"
+        },
+        "service_id": {
+          "description": "The organization's ROR ID as a URI (https://ror.org/...).",
+          "pattern": "^https://ror\\.org/0[a-z0-9]{6}[0-9]{2}$",
+          "title": "Service Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "affiliation_id",
+        "service",
+        "service_id",
+        "score",
+        "name",
+        "country_code"
+      ],
+      "title": "AffiliationMatchExport",
+      "type": "object"
+    },
+    "AuthorExport": {
+      "additionalProperties": false,
+      "description": "One author of the paper, in byline order.\n\nAffiliations are in ``affiliation[]``, linked by ``author_ids``.",
+      "properties": {
+        "author_id": {
+          "description": "Primary key; 1-based position in the byline.",
+          "minimum": 1,
+          "title": "Author Id",
+          "type": "integer"
+        },
+        "corresponding": {
+          "description": "True when the paper marks this author as a corresponding author; false when it does not, or when that is not known.",
+          "title": "Corresponding",
+          "type": "boolean"
+        },
+        "credit_roles": {
+          "description": "CRediT roles matched from role, as NISO term URIs (https://credit.niso.org/contributor-roles/...); empty when none matched.",
+          "items": {
+            "pattern": "^https://credit\\.niso\\.org/contributor-roles/[a-z-]+/$",
+            "type": "string"
+          },
+          "title": "Credit Roles",
+          "type": "array"
+        },
+        "email": {
+          "default": null,
+          "description": "Email address, as printed.",
+          "title": "Email",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "description": "Family name; null for group authors and when not found.",
+          "title": "Family",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "given": {
+          "description": "Given name(s) or initials; null for mononyms and group authors.",
+          "title": "Given",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "literal": {
+          "default": null,
+          "description": "The whole name of a group or organization author (a consortium, a working group), as printed; given and family are null then. Null for people.",
+          "title": "Literal",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orcid": {
+          "default": null,
+          "description": "ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000).",
+          "pattern": "^https://orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
+          "title": "Orcid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "Contribution roles from the author-contributions statement, as printed; empty when the paper has none.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Role",
+          "type": "array"
+        },
+        "suffix": {
+          "default": null,
+          "description": "Name suffix such as 'Jr.' or 'III'.",
+          "title": "Suffix",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "author_id",
+        "given",
+        "family",
+        "suffix",
+        "literal",
+        "email",
+        "corresponding",
+        "orcid",
+        "role",
+        "credit_roles"
+      ],
+      "title": "AuthorExport",
+      "type": "object"
+    },
+    "BibAuthorExport": {
+      "additionalProperties": false,
+      "description": "One structured author parsed from a reference entry's printed ``bib[].authors`` string.\n\nKept as a flat relational table keyed by ``(bib_id, position)`` so ``bib[]``\nstays flat for R/SQL/Parquet consumers while still exposing structured cited\nnames for bibliometrics and citation networks.",
+      "properties": {
+        "bib_author_id": {
+          "description": "Primary key; 1-based position across the paper.",
+          "minimum": 1,
+          "title": "Bib Author Id",
+          "type": "integer"
+        },
+        "bib_id": {
+          "description": "bib[].bib_id of the reference entry.",
+          "minimum": 1,
+          "title": "Bib Id",
+          "type": "integer"
+        },
+        "family": {
+          "default": null,
+          "description": "Family name; null for group or unsplittable names.",
+          "title": "Family",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "given": {
+          "default": null,
+          "description": "Given name(s) or initials; null for group or unsplittable names.",
+          "title": "Given",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "literal": {
+          "default": null,
+          "description": "Whole name of a group/organization author or an unsplittable name string; given and family are null then. Null for parsed personal names.",
+          "title": "Literal",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "position": {
+          "description": "1-based author position within the reference entry.",
+          "minimum": 1,
+          "title": "Position",
+          "type": "integer"
+        },
+        "suffix": {
+          "default": null,
+          "description": "Name suffix such as 'Jr.' or 'III'.",
+          "title": "Suffix",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "bib_author_id",
+        "bib_id",
+        "position",
+        "given",
+        "family",
+        "suffix",
+        "literal"
+      ],
+      "title": "BibAuthorExport",
+      "type": "object"
+    },
+    "BibExport": {
+      "additionalProperties": false,
+      "description": "One entry of the paper's reference list, parsed from the printed entry.\n\nValues are as printed unless consolidation filled or replaced them from\n``bib_match``; the field names it took are listed per ``bib_id`` in\n``extraction.diagnostics.consolidation``.",
+      "properties": {
+        "access_date": {
+          "default": null,
+          "description": "Accessed/retrieved date of an online source, as printed.",
+          "title": "Access Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arxiv": {
+          "default": null,
+          "description": "arXiv identifier.",
+          "title": "Arxiv",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authors": {
+          "default": null,
+          "description": "Author list exactly as printed, including punctuation and 'et al.'.",
+          "title": "Authors",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bib_id": {
+          "description": "Primary key; 1-based position in the reference list.",
+          "minimum": 1,
+          "title": "Bib Id",
+          "type": "integer"
+        },
+        "bib_type": {
+          "default": null,
+          "description": "Reference type; null when not determined.",
+          "enum": [
+            "journal_article",
+            "book",
+            "book_chapter",
+            "dataset",
+            "software",
+            "preprint",
+            "conference_paper",
+            "report",
+            "thesis",
+            "other",
+            null
+          ],
+          "title": "Bib Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "container": {
+          "default": null,
+          "description": "Journal, book or proceedings the work appeared in.",
+          "title": "Container",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "date": {
+          "default": null,
+          "description": "Fuller publication date, as printed.",
+          "title": "Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "DOI printed in the entry, bare and lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "edition": {
+          "default": null,
+          "description": "Edition.",
+          "title": "Edition",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editors": {
+          "default": null,
+          "description": "Editor list exactly as printed.",
+          "title": "Editors",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_page": {
+          "default": null,
+          "description": "First page or article number.",
+          "title": "First Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_in_press": {
+          "default": false,
+          "description": "True when the entry is marked in press or forthcoming; false otherwise, including when that is not known.",
+          "title": "Is In Press",
+          "type": "boolean"
+        },
+        "issue": {
+          "default": null,
+          "description": "Issue.",
+          "title": "Issue",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_page": {
+          "default": null,
+          "description": "Last page.",
+          "title": "Last Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "default": null,
+          "description": "Trailing free-text note.",
+          "title": "Note",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pmid": {
+          "default": null,
+          "description": "PubMed identifier (digits only).",
+          "pattern": "^[0-9]+$",
+          "title": "Pmid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "published_date": {
+          "default": null,
+          "description": "The publication date as ISO 8601 (YYYY, YYYY-MM or YYYY-MM-DD), as precise as the entry prints it in date or year; consolidation fills it from bib_match[].published_date. Null when neither is known.",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+          "title": "Published Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "publisher": {
+          "default": null,
+          "description": "Publisher.",
+          "title": "Publisher",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "series": {
+          "default": null,
+          "description": "Book or report series.",
+          "title": "Series",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text_id": {
+          "default": null,
+          "description": "text[].text_id of the sentence holding this entry: its row in the reference section, or the note that first cites the work when the references were read from the notes; null when it could not be matched.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "Title of the cited work.",
+          "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "URL as printed, repaired of line-wrap artifacts.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "default": null,
+          "description": "Version (software, datasets).",
+          "title": "Version",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "volume": {
+          "default": null,
+          "description": "Volume.",
+          "title": "Volume",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "year": {
+          "default": null,
+          "description": "Publication year; null when absent or in press.",
+          "title": "Year",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year_suffix": {
+          "default": null,
+          "description": "Disambiguation letter after the year, e.g. 'a' in '2020a'.",
+          "title": "Year Suffix",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "bib_id",
+        "text_id",
+        "bib_type",
+        "doi",
+        "title",
+        "authors",
+        "editors",
+        "publisher",
+        "year",
+        "year_suffix",
+        "date",
+        "published_date",
+        "container",
+        "volume",
+        "issue",
+        "first_page",
+        "last_page",
+        "edition",
+        "version",
+        "url",
+        "is_in_press",
+        "arxiv",
+        "pmid",
+        "series",
+        "access_date",
+        "note"
+      ],
+      "title": "BibExport",
+      "type": "object"
+    },
+    "BibMatchExport": {
+      "additionalProperties": false,
+      "description": "One external-service record matched to a reference-list entry.",
+      "properties": {
+        "author": {
+          "default": null,
+          "description": "Structured authors of the matched record; null when none.",
+          "items": {
+            "$ref": "#/$defs/PersonNameExport"
+          },
+          "title": "Author",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "bib_id": {
+          "description": "bib[].bib_id of the entry this record matches.",
+          "minimum": 1,
+          "title": "Bib Id",
+          "type": "integer"
+        },
+        "bib_type": {
+          "default": null,
+          "description": "Work type at the service.",
+          "enum": [
+            "journal_article",
+            "book",
+            "book_chapter",
+            "dataset",
+            "software",
+            "preprint",
+            "conference_paper",
+            "report",
+            "thesis",
+            "other",
+            null
+          ],
+          "title": "Bib Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "container": {
+          "default": null,
+          "description": "Journal, book or proceedings.",
+          "title": "Container",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "DOI of the matched record, lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "edition": {
+          "default": null,
+          "description": "Edition.",
+          "title": "Edition",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editor": {
+          "default": null,
+          "description": "Structured editors of the matched record; null when none.",
+          "items": {
+            "$ref": "#/$defs/PersonNameExport"
+          },
+          "title": "Editor",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "first_page": {
+          "default": null,
+          "description": "First page or article number.",
+          "title": "First Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "funder": {
+          "default": null,
+          "description": "Funders and awards the record lists.",
+          "items": {
+            "$ref": "#/$defs/MatchFunderExport"
+          },
+          "title": "Funder",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "issue": {
+          "default": null,
+          "description": "Issue.",
+          "title": "Issue",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_page": {
+          "default": null,
+          "description": "Last page.",
+          "title": "Last Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license_spdx": {
+          "default": null,
+          "description": "SPDX identifier of license_url, for Creative Commons licenses and CC0.",
+          "title": "License Spdx",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license_url": {
+          "default": null,
+          "description": "License URL of the version of record (else of an unspecified version); text-mining licenses are skipped.",
+          "title": "License Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "published_date": {
+          "default": null,
+          "description": "Publication date as ISO 8601 (YYYY-MM or YYYY-MM-DD, as precise as the record); null when the record gives only a year (see year).",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+          "title": "Published Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "publisher": {
+          "default": null,
+          "description": "Publisher.",
+          "title": "Publisher",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "default": null,
+          "description": "Match score, 0\u20131: 1 for a DOI lookup; a bibliographic search hit scores its title similarity after author and year checks.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Score",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "External service that returned the record.",
+          "enum": [
+            "crossref",
+            "openalex",
+            "datacite",
+            "doi.org",
+            "openlibrary",
+            "ror",
+            "manual",
+            "other"
+          ],
+          "title": "Service",
+          "type": "string"
+        },
+        "service_id": {
+          "default": null,
+          "description": "The record's identifier at that service.",
+          "title": "Service Id",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "Title of the matched record.",
+          "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "URL of the record.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "default": null,
+          "description": "Version.",
+          "title": "Version",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "volume": {
+          "default": null,
+          "description": "Volume.",
+          "title": "Volume",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "year": {
+          "default": null,
+          "description": "Publication year.",
+          "title": "Year",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service",
+        "service_id",
+        "score",
+        "bib_type",
+        "doi",
+        "title",
+        "author",
+        "editor",
+        "publisher",
+        "year",
+        "published_date",
+        "container",
+        "volume",
+        "issue",
+        "first_page",
+        "last_page",
+        "edition",
+        "version",
+        "url",
+        "license_url",
+        "license_spdx",
+        "funder",
+        "bib_id"
+      ],
+      "title": "BibMatchExport",
+      "type": "object"
+    },
+    "ContributorExport": {
+      "additionalProperties": false,
+      "description": "One person or group credited on the paper who is not an author: an\neditor or a reviewer. Names follow ``author[]``.",
+      "properties": {
+        "affiliation": {
+          "default": null,
+          "description": "Affiliation, as printed.",
+          "title": "Affiliation",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contributor_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Contributor Id",
+          "type": "integer"
+        },
+        "family": {
+          "default": null,
+          "description": "Family name.",
+          "title": "Family",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "given": {
+          "default": null,
+          "description": "Given name(s) or initials.",
+          "title": "Given",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "literal": {
+          "default": null,
+          "description": "The whole name of a group, as printed; given and family are null then.",
+          "title": "Literal",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orcid": {
+          "default": null,
+          "description": "ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000).",
+          "pattern": "^https://orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
+          "title": "Orcid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "Roles as printed, e.g. 'Academic Editor' or 'Reviewer'.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Role",
+          "type": "array"
+        }
+      },
+      "required": [
+        "contributor_id",
+        "given",
+        "family",
+        "literal",
+        "orcid",
+        "role",
+        "affiliation"
+      ],
+      "title": "ContributorExport",
+      "type": "object"
+    },
+    "CoreExtractionExport": {
+      "additionalProperties": true,
+      "description": "Portable extraction header for the CC0 Core Paper Schema.\n\nAny producer or converter (bibr, GROBID, Docling, JATS converter) fills\nthese core fields and may attach tool-specific diagnostics alongside them\n(``additionalProperties: true``).",
+      "properties": {
+        "completed_at": {
+          "description": "When the producer finished extracting the content, as a UTC ISO 8601 timestamp (2026-01-15T09:30:00Z).",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+          "title": "Completed At",
+          "type": "string"
+        },
+        "converter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProducerExport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The software that wrote another extractor's output into this format, or rewrote an export (e.g. 'metacheck'); null when the producer wrote this file itself."
+        },
+        "fields": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldStatesExport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per tracked field, whether it was extracted, absent, abstained, failed or not attempted, and by which step. Omitted when the producer does not report field states."
+        },
+        "producer": {
+          "$ref": "#/$defs/ProducerExport",
+          "description": "The software that extracted the content: 'bibr', or another extractor (e.g. 'grobid') whose output a converter wrote into this format."
+        },
+        "validation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValidationExport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Output validation gate result: error/warning counts, promotion disposition and the issue list. Omitted when validation did not run."
+        },
+        "warnings": {
+          "description": "Non-fatal processing warnings, each a stable code and a message.",
+          "items": {
+            "$ref": "#/$defs/WarningExport"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "producer",
+        "converter",
+        "completed_at",
+        "warnings"
+      ],
+      "title": "CoreExtractionExport",
+      "type": "object"
+    },
+    "EquationExport": {
+      "additionalProperties": false,
+      "description": "One mathematical equation (e.g. a display LaTeX formula).\n\nKept apart from ``text[]`` (no ``\"[equation]\"`` sentinel) and from\n``stat[]`` (reported inline statistics such as ``t(28) = 2.10``).",
+      "properties": {
+        "equation_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Equation Id",
+          "type": "integer"
+        },
+        "label": {
+          "default": null,
+          "description": "Printed equation number or label without surrounding parentheses, e.g. '1' or '2a'; null when unlabeled.",
+          "title": "Label",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latex": {
+          "description": "Equation expression as extracted (LaTeX from OCR/formula model/XML/DOCX, or plain text when read from a PDF text layer without formula recognition).",
+          "title": "Latex",
+          "type": "string"
+        },
+        "page_number": {
+          "default": null,
+          "description": "1-based page the equation starts on; null for inputs without pages.",
+          "minimum": 1,
+          "title": "Page Number",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paragraph_id": {
+          "default": null,
+          "description": "Document-order paragraph slot (1-based) where a display equation appeared, allowing reading-order interleaving with text[]; null when unknown.",
+          "minimum": 1,
+          "title": "Paragraph Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "section_id": {
+          "default": null,
+          "description": "section[].section_id of the section containing the equation; null before the first section or when unknown.",
+          "minimum": 1,
+          "title": "Section Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text_id": {
+          "default": null,
+          "description": "text[].text_id for an inline equation inside a sentence; null for a standalone display equation.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "equation_id",
+        "label",
+        "latex",
+        "section_id",
+        "paragraph_id",
+        "text_id",
+        "page_number"
+      ],
+      "title": "EquationExport",
+      "type": "object"
+    },
+    "FieldRecordExport": {
+      "additionalProperties": false,
+      "description": "What happened to one field (``extraction.fields``).",
+      "properties": {
+        "issues": {
+          "description": "Codes of the extraction.warnings or extraction.validation.issues entries that explain this state, such as VAL_METADATA_FIELD_FAILED or AUTHORS_TRUNCATED.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "rule": {
+          "default": null,
+          "description": "The rule of the field's decision that chose the value or its absence, e.g. 'extracted', 'selected_record_title', 'layout_title_fallback', 'abstract_section_fallback', 'correction_notice', 'abstained', 'self_citation_fill'. Omitted when the field has no such decision (doi, bib), and in exports that predate it.",
+          "title": "Rule",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "The step that produced the value, e.g. 'llm', 'layout_title', 'front_matter_candidate', 'doc_info', 'keywords_section', 'identity', 'classifier', 'self_citation' (the citation the paper prints of itself), 'native' (declared by the input); for doi, the selected identity candidate's source_kind; for a failed field the step that failed. Null when unknown or when nothing was produced.",
+          "title": "Source",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "'extracted' (a value was exported), 'absent' (the extractor ran and found none), 'abstained' (it declined to choose between candidates), 'failed' (the step that produces it failed, so the value is missing) or 'not_attempted' (the run did not try, as with no LLM or references off). A field with a value is always 'extracted'.",
+          "enum": [
+            "extracted",
+            "absent",
+            "abstained",
+            "failed",
+            "not_attempted"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "source",
+        "issues"
+      ],
+      "title": "FieldRecordExport",
+      "type": "object"
+    },
+    "FieldStatesExport": {
+      "additionalProperties": false,
+      "description": "State of each tracked field, keyed by its export name.",
+      "properties": {
+        "abstract": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.abstract."
+        },
+        "author": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "The author table."
+        },
+        "bib": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "The bib table (the reference list)."
+        },
+        "doi": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.doi."
+        },
+        "funding": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "The funding table, parsed from the funding statement."
+        },
+        "funding_statement": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.funding_statement."
+        },
+        "journal": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.journal."
+        },
+        "keywords": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.keywords."
+        },
+        "paper_type": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.paper_type."
+        },
+        "published": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.published (and published_date, derived from it)."
+        },
+        "title": {
+          "$ref": "#/$defs/FieldRecordExport",
+          "description": "metadata.title."
+        }
+      },
+      "required": [
+        "title",
+        "author",
+        "abstract",
+        "keywords",
+        "doi",
+        "published",
+        "journal",
+        "funding_statement",
+        "funding",
+        "paper_type",
+        "bib"
+      ],
+      "title": "FieldStatesExport",
+      "type": "object"
+    },
+    "FigureExport": {
+      "additionalProperties": false,
+      "description": "One figure.",
+      "properties": {
+        "caption": {
+          "default": null,
+          "description": "Caption as printed, starting with its label when one is printed ('Figure 2. Mean ratings\u2026').",
+          "title": "Caption",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "figure_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Figure Id",
+          "type": "integer"
+        },
+        "image": {
+          "default": null,
+          "description": "The whole figure as a data URI naming its media type (data:image/jpeg;base64,...); a figure detected as several panel crops is composited from them, with white between panels. Null unless images are requested.",
+          "pattern": "^data:[a-z]+/[a-z0-9.+-]+;base64,",
+          "title": "Image",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "default": null,
+          "description": "The printed label without the word, as printed with whitespace removed: '3', '3.1', 'S2', 'A1', 'IV'; a 'Supplementary Figure 4' caption gives 'S4'. In-text references resolve by it. Not unique: the unmerged pieces of a figure split across pages repeat it ('Figure 3. Cont.'), and references target the piece not marked as continued. Null when none was printed or detected.",
+          "title": "Label",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page_number": {
+          "description": "1-based page the figure starts on.",
+          "minimum": 1,
+          "title": "Page Number",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "section_id": {
+          "default": null,
+          "description": "section[].section_id of the section the figure is printed in (for PDF, the section being read where it appears); null when it is printed before the first section or its section is not known.",
+          "minimum": 1,
+          "title": "Section Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text_id": {
+          "default": null,
+          "description": "text[].text_id of the caption's row; null when no caption was found.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "figure_id",
+        "label",
+        "section_id",
+        "text_id",
+        "image",
+        "caption",
+        "page_number"
+      ],
+      "title": "FigureExport",
+      "type": "object"
+    },
+    "FootnoteExport": {
+      "additionalProperties": false,
+      "description": "One footnote or endnote. Its text is a row of ``text[]``, after the body;\nthe row may start with the printed mark, which ``label`` holds on its own.",
+      "properties": {
+        "footnote_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Footnote Id",
+          "type": "integer"
+        },
+        "label": {
+          "description": "The marker the note is printed with, e.g. '1', '*' or '\u2020'; null when none is printed or detected.",
+          "title": "Label",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text_id": {
+          "description": "text[].text_id of the note's text row.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "footnote_id",
+        "label",
+        "text_id"
+      ],
+      "title": "FootnoteExport",
+      "type": "object"
+    },
+    "FundingExport": {
+      "additionalProperties": false,
+      "description": "One funder parsed from the funding statement.",
+      "properties": {
+        "award_ids": {
+          "description": "Grant or award numbers attributed to this funder, as printed.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Award Ids",
+          "type": "array"
+        },
+        "funder": {
+          "description": "Funder name, as printed.",
+          "title": "Funder",
+          "type": "string"
+        },
+        "funder_doi": {
+          "default": null,
+          "description": "The funder's Open Funder Registry DOI the input itself declares, bare and lowercase (10.13039/...). A funder bibr looked up is in funding_match; null when the input declares none.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Funder Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "funding_id": {
+          "description": "Primary key; 1-based position.",
+          "minimum": 1,
+          "title": "Funding Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "funding_id",
+        "funder",
+        "award_ids",
+        "funder_doi"
+      ],
+      "title": "FundingExport",
+      "type": "object"
+    },
+    "FundingMatchExport": {
+      "additionalProperties": false,
+      "description": "The ROR organization matched to one printed funder name.\n\nOnly ROR's own recommended match (``chosen``) is kept; a funder without\none has no row.",
+      "properties": {
+        "country_code": {
+          "default": null,
+          "description": "ISO 3166-1 alpha-2 country code of the organization.",
+          "pattern": "^[A-Z]{2}$",
+          "title": "Country Code",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "funder_doi": {
+          "default": null,
+          "description": "The organization's Open Funder Registry DOI, bare and lowercase (10.13039/...), when ROR records one.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Funder Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "funding_id": {
+          "description": "funding[].funding_id this record matches.",
+          "minimum": 1,
+          "title": "Funding Id",
+          "type": "integer"
+        },
+        "name": {
+          "default": null,
+          "description": "The organization's display name at ROR.",
+          "title": "Name",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "default": null,
+          "description": "The service's match score, 0\u20131 (for ranking, not selection).",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Score",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "External service that returned the record.",
+          "enum": [
+            "crossref",
+            "openalex",
+            "datacite",
+            "doi.org",
+            "openlibrary",
+            "ror",
+            "manual",
+            "other"
+          ],
+          "title": "Service",
+          "type": "string"
+        },
+        "service_id": {
+          "description": "The organization's ROR ID as a URI (https://ror.org/...).",
+          "pattern": "^https://ror\\.org/0[a-z0-9]{6}[0-9]{2}$",
+          "title": "Service Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "funding_id",
+        "service",
+        "service_id",
+        "score",
+        "name",
+        "country_code",
+        "funder_doi"
+      ],
+      "title": "FundingMatchExport",
+      "type": "object"
+    },
+    "MatchFunderExport": {
+      "additionalProperties": false,
+      "description": "A funder named on an external-service record.",
+      "properties": {
+        "award_ids": {
+          "description": "Award numbers, as recorded.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Award Ids",
+          "type": "array"
+        },
+        "funder_doi": {
+          "default": null,
+          "description": "Open Funder Registry DOI, bare and lowercase (10.13039/...), when recorded.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Funder Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "description": "Funder name, as the service gives it.",
+          "title": "Name",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ror": {
+          "default": null,
+          "description": "ROR ID as a URI (https://ror.org/...), when recorded.",
+          "pattern": "^https://ror\\.org/0[a-z0-9]{6}[0-9]{2}$",
+          "title": "Ror",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "funder_doi",
+        "ror",
+        "award_ids"
+      ],
+      "title": "MatchFunderExport",
+      "type": "object"
+    },
+    "MatchOrganizationExport": {
+      "additionalProperties": false,
+      "description": "An organization named on an external-service record.",
+      "properties": {
+        "name": {
+          "default": null,
+          "description": "Organization name, as the service gives it.",
+          "title": "Name",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ror": {
+          "default": null,
+          "description": "ROR ID as a URI (https://ror.org/...), when the record has one.",
+          "pattern": "^https://ror\\.org/0[a-z0-9]{6}[0-9]{2}$",
+          "title": "Ror",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "ror"
+      ],
+      "title": "MatchOrganizationExport",
+      "type": "object"
+    },
+    "MetadataExport": {
+      "additionalProperties": false,
+      "description": "Paper-level metadata, as printed in the paper.\n\nFlat scalars (plus ``keywords``, the one string list). How the values were\nproduced lives under ``extraction``; the input file under ``source``.",
+      "properties": {
+        "abstract": {
+          "default": null,
+          "description": "Abstract text; null when the paper has none or it was not found.",
+          "title": "Abstract",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "abstract_formatted": {
+          "default": null,
+          "description": "The abstract with its inline formatting, in the markup of text[].formatted; null when the abstract prints none or none was read.",
+          "title": "Abstract Formatted",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "article_type": {
+          "default": null,
+          "description": "The publisher's own article type, as the input declares it (JATS article-type), lowercase, e.g. 'research-article' or 'correction'. paper_type is bibr's own classification; null when the input declares none.",
+          "title": "Article Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arxiv": {
+          "default": null,
+          "description": "arXiv identifier (e.g. 2101.12345), declared by the input, taken from an arXiv DOI, or read from the arXiv stamp on page 1.",
+          "title": "Arxiv",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coi_statement": {
+          "default": null,
+          "description": "Conflict-of-interest statement text, as printed.",
+          "title": "Coi Statement",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_availability": {
+          "default": null,
+          "description": "Data-availability statement text, as printed.",
+          "title": "Data Availability",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "description": "The paper's own DOI, bare (10.xxxx/..., no resolver prefix) and lowercase; null when none was found.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ethics_statement": {
+          "default": null,
+          "description": "Ethics approval statement text, as printed.",
+          "title": "Ethics Statement",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_page": {
+          "default": null,
+          "description": "The paper's own first page or article number, as printed.",
+          "title": "First Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "funding_statement": {
+          "default": null,
+          "description": "Funding statement text from the paper's funding section. The funders and award numbers parsed from it are in funding[].",
+          "title": "Funding Statement",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issn": {
+          "default": null,
+          "description": "The journal ISSN, normalized to NNNN-NNNC (uppercase X); null when absent.",
+          "pattern": "^[0-9]{4}-[0-9]{3}[0-9X]$",
+          "title": "Issn",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue": {
+          "default": null,
+          "description": "The paper's own issue, as printed. A standard run leaves it empty unless the input declares it or the paper's printed citation gives it (extraction.diagnostics.self_citation).",
+          "title": "Issue",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "journal": {
+          "default": null,
+          "description": "Journal or venue name from the paper's own front matter.",
+          "title": "Journal",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keywords": {
+          "description": "Author keywords in printed order; empty when none were found.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Keywords",
+          "type": "array"
+        },
+        "language": {
+          "default": null,
+          "description": "Language tag the input declares (BCP 47, e.g. 'en'); null for PDFs.",
+          "title": "Language",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_page": {
+          "default": null,
+          "description": "The paper's own last page, as printed.",
+          "title": "Last Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license": {
+          "default": null,
+          "description": "License statement or name, as printed.",
+          "title": "License",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license_spdx": {
+          "default": null,
+          "description": "SPDX identifier of the license (e.g. 'CC-BY-4.0'), for Creative Commons licenses with a known version and CC0.",
+          "title": "License Spdx",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license_url": {
+          "default": null,
+          "description": "License URL: the one printed in license, else the canonical Creative Commons URL when the license is identified.",
+          "title": "License Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oecd_l1": {
+          "default": null,
+          "description": "OECD Fields of Science domain; null when not classified.",
+          "enum": [
+            "Natural Sciences",
+            "Engineering and Technology",
+            "Medical and Health Sciences",
+            "Agricultural and Veterinary Sciences",
+            "Social Sciences",
+            "Humanities and the Arts",
+            null
+          ],
+          "title": "Oecd L1",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oecd_l2": {
+          "default": null,
+          "description": "OECD Fields of Science subdomain, within oecd_l1; null when not classified.",
+          "enum": [
+            "Mathematics",
+            "Computer and Information Sciences",
+            "Physical Sciences",
+            "Chemical Sciences",
+            "Earth and Related Environmental Sciences",
+            "Biological Sciences",
+            "Civil Engineering",
+            "Electrical Engineering, Electronic Engineering, Information Engineering",
+            "Mechanical Engineering",
+            "Chemical Engineering",
+            "Materials Engineering",
+            "Medical Engineering",
+            "Environmental Engineering",
+            "Environmental Biotechnology",
+            "Industrial Biotechnology",
+            "Nano-technology",
+            "Basic Medicine",
+            "Clinical Medicine",
+            "Health Sciences",
+            "Medical Biotechnology",
+            "Agriculture, Forestry, and Fisheries",
+            "Animal and Dairy Science",
+            "Veterinary Science",
+            "Agricultural Biotechnology",
+            "Psychology and Cognitive Sciences",
+            "Economics and Business",
+            "Education",
+            "Sociology",
+            "Law",
+            "Political Science",
+            "Social and Economic Geography",
+            "Media and Communications",
+            "History and Archaeology",
+            "Languages and Literature",
+            "Philosophy, Ethics and Religion",
+            "Arts (arts, history of arts, performing arts, music)",
+            null
+          ],
+          "title": "Oecd L2",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paper_type": {
+          "default": null,
+          "description": "Paper type from bibr's classifier; null when not classified. Its confidence is extraction.diagnostics.paper_classification.paper_type_confidence.",
+          "enum": [
+            "empirical",
+            "review",
+            "meta_analysis",
+            "case_study",
+            "commentary",
+            "corrigendum",
+            "erratum",
+            "retraction",
+            "unknown",
+            null
+          ],
+          "title": "Paper Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pmcid": {
+          "default": null,
+          "description": "PubMed Central ID (PMC\u2026), when the input declares one.",
+          "pattern": "^PMC[0-9]+$",
+          "title": "Pmcid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pmid": {
+          "default": null,
+          "description": "PubMed ID (digits only), when the input declares one.",
+          "pattern": "^[0-9]+$",
+          "title": "Pmid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "published": {
+          "default": null,
+          "description": "Publication date as printed (free text, not normalized).",
+          "title": "Published",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "published_date": {
+          "default": null,
+          "description": "The publication date in published as ISO 8601: YYYY, YYYY-MM or YYYY-MM-DD, as precise as printed; null when absent or ambiguous.",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+          "title": "Published Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "publisher": {
+          "default": null,
+          "description": "The publisher, as printed. A standard run leaves it empty unless the input declares it.",
+          "title": "Publisher",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Paper title; null when none was found.",
+          "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title_formatted": {
+          "default": null,
+          "description": "The title with its inline formatting (italic, bold, sub- and superscript) in the markup of text[].formatted; null when the title prints none or none was read.",
+          "title": "Title Formatted",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "volume": {
+          "default": null,
+          "description": "The paper's own volume, as printed.",
+          "title": "Volume",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "title",
+        "title_formatted",
+        "abstract",
+        "abstract_formatted",
+        "keywords",
+        "doi",
+        "pmid",
+        "pmcid",
+        "arxiv",
+        "language",
+        "paper_type",
+        "article_type",
+        "oecd_l1",
+        "oecd_l2",
+        "journal",
+        "volume",
+        "issue",
+        "first_page",
+        "last_page",
+        "issn",
+        "publisher",
+        "published",
+        "published_date",
+        "license",
+        "license_url",
+        "license_spdx",
+        "funding_statement",
+        "coi_statement",
+        "ethics_statement",
+        "data_availability"
+      ],
+      "title": "MetadataExport",
+      "type": "object"
+    },
+    "MetadataMatchExport": {
+      "additionalProperties": false,
+      "description": "One external-service record matched to the paper itself (self-DOI lookup).",
+      "properties": {
+        "author": {
+          "default": null,
+          "description": "Structured authors of the matched record; null when none.",
+          "items": {
+            "$ref": "#/$defs/PersonNameExport"
+          },
+          "title": "Author",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "bib_type": {
+          "default": null,
+          "description": "Work type at the service.",
+          "enum": [
+            "journal_article",
+            "book",
+            "book_chapter",
+            "dataset",
+            "software",
+            "preprint",
+            "conference_paper",
+            "report",
+            "thesis",
+            "other",
+            null
+          ],
+          "title": "Bib Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "container": {
+          "default": null,
+          "description": "Journal, book or proceedings.",
+          "title": "Container",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "DOI of the matched record, lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "edition": {
+          "default": null,
+          "description": "Edition.",
+          "title": "Edition",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editor": {
+          "default": null,
+          "description": "Structured editors of the matched record; null when none.",
+          "items": {
+            "$ref": "#/$defs/PersonNameExport"
+          },
+          "title": "Editor",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "first_page": {
+          "default": null,
+          "description": "First page or article number.",
+          "title": "First Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "funder": {
+          "default": null,
+          "description": "Funders and awards the record lists.",
+          "items": {
+            "$ref": "#/$defs/MatchFunderExport"
+          },
+          "title": "Funder",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "issue": {
+          "default": null,
+          "description": "Issue.",
+          "title": "Issue",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_page": {
+          "default": null,
+          "description": "Last page.",
+          "title": "Last Page",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license_spdx": {
+          "default": null,
+          "description": "SPDX identifier of license_url, for Creative Commons licenses and CC0.",
+          "title": "License Spdx",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license_url": {
+          "default": null,
+          "description": "License URL of the version of record (else of an unspecified version); text-mining licenses are skipped.",
+          "title": "License Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "published_date": {
+          "default": null,
+          "description": "Publication date as ISO 8601 (YYYY-MM or YYYY-MM-DD, as precise as the record); null when the record gives only a year (see year).",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+          "title": "Published Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "publisher": {
+          "default": null,
+          "description": "Publisher.",
+          "title": "Publisher",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "default": null,
+          "description": "Match score, 0\u20131: 1 for a DOI lookup; a bibliographic search hit scores its title similarity after author and year checks.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Score",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "External service that returned the record.",
+          "enum": [
+            "crossref",
+            "openalex",
+            "datacite",
+            "doi.org",
+            "openlibrary",
+            "ror",
+            "manual",
+            "other"
+          ],
+          "title": "Service",
+          "type": "string"
+        },
+        "service_id": {
+          "default": null,
+          "description": "The record's identifier at that service.",
+          "title": "Service Id",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "Title of the matched record.",
+          "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "URL of the record.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "default": null,
+          "description": "Version.",
+          "title": "Version",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "volume": {
+          "default": null,
+          "description": "Volume.",
+          "title": "Volume",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "year": {
+          "default": null,
+          "description": "Publication year.",
+          "title": "Year",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service",
+        "service_id",
+        "score",
+        "bib_type",
+        "doi",
+        "title",
+        "author",
+        "editor",
+        "publisher",
+        "year",
+        "published_date",
+        "container",
+        "volume",
+        "issue",
+        "first_page",
+        "last_page",
+        "edition",
+        "version",
+        "url",
+        "license_url",
+        "license_spdx",
+        "funder"
+      ],
+      "title": "MetadataMatchExport",
+      "type": "object"
+    },
+    "PersonNameExport": {
+      "additionalProperties": false,
+      "description": "One structured person name from an external service.\n\n``literal`` holds corporate/unsplittable names whole; when it is set,\n``family``/``given`` are absent. Absent parts are omitted.",
+      "properties": {
+        "affiliation": {
+          "default": null,
+          "description": "The person's affiliations on this record, as the service lists them.",
+          "items": {
+            "$ref": "#/$defs/MatchOrganizationExport"
+          },
+          "title": "Affiliation",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "family": {
+          "default": null,
+          "description": "Family name.",
+          "title": "Family",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "given": {
+          "default": null,
+          "description": "Given name(s) or initials.",
+          "title": "Given",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "literal": {
+          "default": null,
+          "description": "Whole name of an organization or an unsplittable name.",
+          "title": "Literal",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orcid": {
+          "default": null,
+          "description": "ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000), as the service records it.",
+          "pattern": "^https://orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$",
+          "title": "Orcid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suffix": {
+          "default": null,
+          "description": "Name suffix such as 'Jr.'.",
+          "title": "Suffix",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "PersonNameExport",
+      "type": "object"
+    },
+    "ProducerExport": {
+      "additionalProperties": false,
+      "description": "A piece of software: the extractor of the content\n(``extraction.producer``) or the converter that wrote it into this format\n(``extraction.converter``).",
+      "properties": {
+        "build_sha": {
+          "default": null,
+          "description": "Commit SHA of the software's build, when known.",
+          "title": "Build Sha",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name of the software, e.g. 'bibr', 'grobid' or 'metacheck'.",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "description": "Version of the software (not the schema version).",
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "build_sha"
+      ],
+      "title": "ProducerExport",
+      "type": "object"
+    },
+    "ReviewExport": {
+      "additionalProperties": false,
+      "description": "One peer-review document published with the paper: a decision letter,\nreferee report, author response or assessment. Its paragraphs are in\n``review_text[]``, never in ``text[]``.",
+      "properties": {
+        "contributor_ids": {
+          "description": "contributor[].contributor_id of the reviewers or editors who wrote it.",
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": "Contributor Ids",
+          "type": "array"
+        },
+        "date": {
+          "default": null,
+          "description": "The document's date as ISO 8601: YYYY, YYYY-MM or YYYY-MM-DD.",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+          "title": "Date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "The document's DOI, bare and lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Review Id",
+          "type": "integer"
+        },
+        "review_type": {
+          "description": "What the document is.",
+          "enum": [
+            "decision_letter",
+            "referee_report",
+            "author_response",
+            "editor_report",
+            "assessment",
+            "acceptance_letter",
+            "other"
+          ],
+          "title": "Review Type",
+          "type": "string"
+        },
+        "round": {
+          "default": null,
+          "description": "Review round, 1-based; null when unknown.",
+          "minimum": 1,
+          "title": "Round",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "The document's title, as printed.",
+          "title": "Title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "Where the document can be read.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "review_id",
+        "review_type",
+        "title",
+        "round",
+        "date",
+        "doi",
+        "url",
+        "contributor_ids"
+      ],
+      "title": "ReviewExport",
+      "type": "object"
+    },
+    "ReviewTextExport": {
+      "additionalProperties": false,
+      "description": "One paragraph of a peer-review document, in reading order. Kept apart\nfrom ``text[]`` so that checks on the paper's text never read a\nreviewer's words as the paper's.",
+      "properties": {
+        "paragraph_id": {
+          "description": "Paragraph within the document (1-based).",
+          "minimum": 1,
+          "title": "Paragraph Id",
+          "type": "integer"
+        },
+        "review_id": {
+          "description": "review[].review_id of the document.",
+          "minimum": 1,
+          "title": "Review Id",
+          "type": "integer"
+        },
+        "review_text_id": {
+          "description": "Primary key; 1-based reading-order position.",
+          "minimum": 1,
+          "title": "Review Text Id",
+          "type": "integer"
+        },
+        "text": {
+          "description": "The paragraph as plain text.",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "review_text_id",
+        "review_id",
+        "paragraph_id",
+        "text"
+      ],
+      "title": "ReviewTextExport",
+      "type": "object"
+    },
+    "SectionExport": {
+      "additionalProperties": false,
+      "description": "One section of the paper, with its place in the section tree.\n\nThe sections the paper has: its printed headings, the title when it is\nprinted as one, and sections inferred where the paper prints no heading,\nsuch as an unheaded abstract. Captions and footnotes are not sections;\n``figure[]``, ``table[]`` and ``footnote[]`` point at their text rows.",
+      "properties": {
+        "header": {
+          "description": "Heading text as printed; null when the section has no heading.",
+          "title": "Header",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "description": "Heading depth: 1 for top-level sections, 2 for their subsections, and so on; 1 when the depth is not known.",
+          "minimum": 1,
+          "title": "Level",
+          "type": "integer"
+        },
+        "parent_section_id": {
+          "description": "section_id of the parent section; null for top-level sections.",
+          "minimum": 1,
+          "title": "Parent Section Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "section_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Section Id",
+          "type": "integer"
+        },
+        "section_type": {
+          "description": "Section role (IMRaD plus front and back matter). How the role was decided is in extraction.diagnostics.section_classification.",
+          "enum": [
+            "title",
+            "abstract",
+            "intro",
+            "method",
+            "results",
+            "discussion",
+            "references",
+            "acknowledgment",
+            "funding",
+            "keywords",
+            "endnote",
+            "appendix",
+            "data_availability",
+            "author_contributions",
+            "coi",
+            "ethics",
+            "unknown",
+            null
+          ],
+          "title": "Section Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "section_id",
+        "header",
+        "level",
+        "parent_section_id",
+        "section_type"
+      ],
+      "title": "SectionExport",
+      "type": "object"
+    },
+    "SourceExport": {
+      "additionalProperties": false,
+      "description": "Identity of the input file \u2014 not of the paper.\n\nIn a converted export (``extraction.converter`` set), the file the\nproducer extracted from, such as the PDF GROBID read, when the converter\nhas it; else the file the converter read, such as GROBID's TEI.",
+      "properties": {
+        "file_name": {
+          "description": "Name of the input file, without directories.",
+          "title": "File Name",
+          "type": "string"
+        },
+        "input_format": {
+          "description": "The input's format: 'jats' for JATS XML, 'tei' for TEI XML (GROBID), otherwise 'pdf', 'docx', 'html' or 'epub'; 'unknown' when it could not be determined.",
+          "enum": [
+            "pdf",
+            "docx",
+            "jats",
+            "tei",
+            "html",
+            "epub",
+            "unknown"
+          ],
+          "title": "Input Format",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 digest of the input file's bytes, as 64 lowercase hexadecimal characters; identical files give the same digest. Null only when the export was made without the input bytes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file_name",
+        "sha256",
+        "input_format"
+      ],
+      "title": "SourceExport",
+      "type": "object"
+    },
+    "StatExport": {
+      "additionalProperties": false,
+      "description": "One reported statistical or mathematical comparison found in a sentence,\ne.g. ``t(28) = 2.10`` or ``p < .001``.",
+      "properties": {
+        "comp": {
+          "description": "Comparator, normalized: '<=' is '\u2264', '>=' is '\u2265', '<<' is '\u226a' and '>>' is '\u226b'.",
+          "enum": [
+            "=",
+            "<",
+            ">",
+            "\u2264",
+            "\u2265",
+            "\u2248",
+            "\u2260",
+            "\u226a",
+            "\u226b",
+            "~"
+          ],
+          "title": "Comp",
+          "type": "string"
+        },
+        "df": {
+          "description": "Degrees of freedom printed with the left-hand side, e.g. '28' for t(28); null when none.",
+          "title": "Df",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "default": null,
+          "description": "Where the printed expression ends (exclusive), in the same units as start.",
+          "minimum": 0,
+          "title": "End",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "grp_id": {
+          "description": "Group of statistics reported together, e.g. the t, p and d of one test.",
+          "minimum": 1,
+          "title": "Grp Id",
+          "type": "integer"
+        },
+        "lhs": {
+          "description": "Left-hand side, e.g. 't', 'p' or 'F'.",
+          "title": "Lhs",
+          "type": "string"
+        },
+        "rhs": {
+          "description": "Right-hand side, e.g. '2.10' or '.003'.",
+          "title": "Rhs",
+          "type": "string"
+        },
+        "start": {
+          "default": null,
+          "description": "Where the printed expression starts in text[].text of text_id: a 0-based offset in Unicode code points; null when it could not be located.",
+          "minimum": 0,
+          "title": "Start",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stat_id": {
+          "description": "Primary key; 1-based position.",
+          "minimum": 1,
+          "title": "Stat Id",
+          "type": "integer"
+        },
+        "text_id": {
+          "description": "text[].text_id of the sentence containing the statistic.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": "integer"
+        },
+        "verbatim": {
+          "default": null,
+          "description": "The expression exactly as printed (text[].text sliced by start and end); null when it could not be located.",
+          "title": "Verbatim",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stat_id",
+        "text_id",
+        "start",
+        "end",
+        "grp_id",
+        "verbatim",
+        "lhs",
+        "df",
+        "comp",
+        "rhs"
+      ],
+      "title": "StatExport",
+      "type": "object"
+    },
+    "SubjectExport": {
+      "additionalProperties": false,
+      "description": "One classified subject term the input declares, with the scheme it\nbelongs to. Author keywords stay in ``metadata.keywords``.",
+      "properties": {
+        "code": {
+          "default": null,
+          "description": "The term's code, when the input gives one.",
+          "title": "Code",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheme": {
+          "description": "What the term classifies, lowercase: the input's own group type (JATS subj-group-type or kwd-group-type), 'heading' for an untyped subject heading, 'open-science-badge' for a badge the journal awarded.",
+          "examples": [
+            "heading",
+            "jel",
+            "open-science-badge",
+            "research-organism",
+            "assessment"
+          ],
+          "minLength": 1,
+          "title": "Scheme",
+          "type": "string"
+        },
+        "subject_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Subject Id",
+          "type": "integer"
+        },
+        "term": {
+          "description": "The term, as printed.",
+          "minLength": 1,
+          "title": "Term",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject_id",
+        "scheme",
+        "term",
+        "code"
+      ],
+      "title": "SubjectExport",
+      "type": "object"
+    },
+    "SupplementExport": {
+      "additionalProperties": false,
+      "description": "One supplementary file the input lists (JATS supplementary-material, a\npublisher's list of files). Its caption, when printed, is a row of\n``text[]`` after the body, so links in it are in ``url[]``.",
+      "properties": {
+        "caption": {
+          "default": null,
+          "description": "The caption, as printed.",
+          "title": "Caption",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doi": {
+          "default": null,
+          "description": "The file's DOI, bare and lowercase.",
+          "pattern": "^10\\.[0-9]{4,9}/[^\\sA-Z]+$",
+          "title": "Doi",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_name": {
+          "default": null,
+          "description": "The file's name, as declared.",
+          "title": "File Name",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "default": null,
+          "description": "The printed label, e.g. 'Supplementary Data 1'.",
+          "title": "Label",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "media_type": {
+          "default": null,
+          "description": "The file's media type as declared, e.g. 'text/csv'.",
+          "title": "Media Type",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supplement_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Supplement Id",
+          "type": "integer"
+        },
+        "text_id": {
+          "default": null,
+          "description": "text[].text_id of the caption's text row; null without one.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "Where the file can be downloaded.",
+          "title": "Url",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "supplement_id",
+        "label",
+        "text_id",
+        "caption",
+        "doi",
+        "url",
+        "file_name",
+        "media_type"
+      ],
+      "title": "SupplementExport",
+      "type": "object"
+    },
+    "TableExport": {
+      "additionalProperties": false,
+      "description": "One table.",
+      "properties": {
+        "caption": {
+          "default": null,
+          "description": "Caption as printed, starting with its label when one is printed ('Table 1. Mean ratings\u2026').",
+          "title": "Caption",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contents": {
+          "description": "Cell text as rows of strings; the first row is the header. A table continued across pages has all its pieces' rows merged.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Contents",
+          "type": "array"
+        },
+        "header_rows": {
+          "default": null,
+          "description": "Number of leading rows in html that form the table header (thead rows; multi-level headers are flattened into contents[0]); null when unknown.",
+          "minimum": 0,
+          "title": "Header Rows",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "html": {
+          "default": null,
+          "description": "HTML markup as printed; a table continued across pages has one <table> element per printed piece, joined by newlines.",
+          "title": "Html",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "default": null,
+          "description": "The printed label without the word, as printed with whitespace removed: '3', '3.1', 'S2', 'A1', 'IV'; a 'Supplementary Table 4' caption gives 'S4'. In-text references resolve by it. Not unique: the unmerged pieces of a table split across pages repeat it ('Table 3 (continued)'), and references target the piece not marked as continued. Null when none was printed or detected.",
+          "title": "Label",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page_number": {
+          "description": "1-based page the table starts on.",
+          "minimum": 1,
+          "title": "Page Number",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "section_id": {
+          "default": null,
+          "description": "section[].section_id of the section the table is printed in (for PDF, the section being read where it appears); null when it is printed before the first section or its section is not known.",
+          "minimum": 1,
+          "title": "Section Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "table_id": {
+          "description": "Primary key; 1-based position in document order.",
+          "minimum": 1,
+          "title": "Table Id",
+          "type": "integer"
+        },
+        "text_id": {
+          "default": null,
+          "description": "text[].text_id of the caption's row; null when no caption was found.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "table_id",
+        "label",
+        "section_id",
+        "text_id",
+        "html",
+        "contents",
+        "caption",
+        "page_number",
+        "header_rows"
+      ],
+      "title": "TableExport",
+      "type": "object"
+    },
+    "TextExport": {
+      "additionalProperties": false,
+      "description": "One row of the document text, in reading order: a sentence of the body,\nabstract or reference list, or a whole caption or footnote.\n\nDisplay equations are no longer placed here \u2014 they live in ``equation[]``\nwith their ``paragraph_id`` preserving document reading order.",
+      "properties": {
+        "formatted": {
+          "default": null,
+          "description": "The row with its inline formatting, when it prints any: text marked up with <i>, <b>, <sub> and <sup> only, and &amp;, &lt; and &gt; escaped, so removing the tags and undoing the escapes gives text exactly. Null when the row prints no inline formatting.",
+          "title": "Formatted",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Role of this text row: 'body' (main narrative text), 'abstract' (abstract section sentences), 'caption' (figure, table or supplement caption), 'footnote' (footnote or endnote text), or 'reference' (bibliography entry text).",
+          "enum": [
+            "body",
+            "abstract",
+            "caption",
+            "footnote",
+            "reference"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "page_number": {
+          "description": "1-based page the sentence starts on; null for inputs without pages.",
+          "minimum": 1,
+          "title": "Page Number",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paragraph_id": {
+          "description": "Paragraph this sentence belongs to (1-based).",
+          "minimum": 1,
+          "title": "Paragraph Id",
+          "type": "integer"
+        },
+        "section_id": {
+          "description": "section[].section_id of the section the sentence belongs to; null for a caption or footnote row (figure[], table[], supplement[] and footnote[] point at those by text_id) and before the first section.",
+          "minimum": 1,
+          "title": "Section Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The row as plain text: one sentence of the body, abstract or reference list, or a whole caption or footnote, which can hold several sentences.",
+          "title": "Text",
+          "type": "string"
+        },
+        "text_id": {
+          "description": "Primary key; 1-based reading-order position. Caption and footnote rows come after the body.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text_id",
+        "paragraph_id",
+        "section_id",
+        "page_number",
+        "kind",
+        "text",
+        "formatted"
+      ],
+      "title": "TextExport",
+      "type": "object"
+    },
+    "UrlExport": {
+      "additionalProperties": false,
+      "description": "One hyperlink found in the text or in a table cell.",
+      "properties": {
+        "end": {
+          "default": null,
+          "description": "Where the link's visible text (or the URL) ends (exclusive), in the same units as start.",
+          "minimum": 0,
+          "title": "End",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "href": {
+          "description": "Link target, repaired of line-wrap whitespace and a trailing sentence period.",
+          "title": "Href",
+          "type": "string"
+        },
+        "link_text": {
+          "description": "Visible link text when it differs from the URL; null when the URL itself is the text.",
+          "title": "Link Text",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "default": null,
+          "description": "Where the link's visible text (or the URL) starts in text[].text of text_id: a 0-based offset in Unicode code points; null when it could not be located.",
+          "minimum": 0,
+          "title": "Start",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "table_id": {
+          "default": null,
+          "description": "table[].table_id of the table whose cell prints the link; null for a link in a sentence.",
+          "minimum": 1,
+          "title": "Table Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text_id": {
+          "description": "text[].text_id of the sentence containing the link; null for a link printed in a table cell, which is in no sentence (see table_id).",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url_id": {
+          "description": "Primary key; 1-based position.",
+          "minimum": 1,
+          "title": "Url Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "url_id",
+        "href",
+        "link_text",
+        "text_id",
+        "table_id",
+        "start",
+        "end"
+      ],
+      "title": "UrlExport",
+      "type": "object"
+    },
+    "ValidationExport": {
+      "additionalProperties": false,
+      "description": "Output validation gate result and promotion disposition.",
+      "properties": {
+        "blocking": {
+          "default": 0,
+          "description": "Issues that block promotion.",
+          "minimum": 0,
+          "title": "Blocking",
+          "type": "integer"
+        },
+        "errors": {
+          "description": "Issues with severity 'error'.",
+          "minimum": 0,
+          "title": "Errors",
+          "type": "integer"
+        },
+        "issues": {
+          "description": "Every finding.",
+          "items": {
+            "$ref": "#/$defs/ValidationIssueExport"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "promotable": {
+          "default": true,
+          "description": "True when no issue blocks promotion.",
+          "title": "Promotable",
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Issues with severity 'warning'.",
+          "minimum": 0,
+          "title": "Warnings",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "errors",
+        "warnings",
+        "blocking",
+        "promotable",
+        "issues"
+      ],
+      "title": "ValidationExport",
+      "type": "object"
+    },
+    "ValidationIssueExport": {
+      "additionalProperties": false,
+      "description": "One finding of the output validation gate.",
+      "properties": {
+        "blocking": {
+          "default": false,
+          "description": "Whether it prevents promotion.",
+          "title": "Blocking",
+          "type": "boolean"
+        },
+        "code": {
+          "description": "Stable issue code in UPPER_SNAKE case, e.g. 'VAL_AUTHOR_BLANK'.",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "title": "Code",
+          "type": "string"
+        },
+        "count": {
+          "description": "Number of occurrences.",
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "evidence_ids": {
+          "description": "Identifiers of the rows involved.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "message": {
+          "description": "Human-readable description.",
+          "title": "Message",
+          "type": "string"
+        },
+        "origin_stage": {
+          "default": "export",
+          "description": "Pipeline stage that raised it.",
+          "title": "Origin Stage",
+          "type": "string"
+        },
+        "severity": {
+          "description": "'error' or 'warning'.",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message",
+        "origin_stage",
+        "evidence_ids",
+        "count",
+        "blocking"
+      ],
+      "title": "ValidationIssueExport",
+      "type": "object"
+    },
+    "WarningExport": {
+      "additionalProperties": false,
+      "description": "One non-fatal processing warning.",
+      "properties": {
+        "code": {
+          "description": "Stable, machine-readable warning code in UPPER_SNAKE case, e.g. 'OCR_PAGE_FAILED'. bibr's codes are listed in its JSON schema reference; other producers and converters may add their own, so readers must accept a code they do not know. A converter starts its own codes with its name ('METACHECK_\u2026'), so they cannot collide with the producer's.",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "description": "Human-readable details, such as the page, counts or exception type.",
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "WarningExport",
+      "type": "object"
+    },
+    "XrefExport": {
+      "additionalProperties": false,
+      "description": "One in-text reference from a sentence to a reference-list entry,\ntable, figure, footnote, equation, supplement or section.\n\nA reference naming several targets (``[1, 2]``, ``Tables 2-4``) is one row\nper target; the rows share ``contents`` and the span.",
+      "properties": {
+        "contents": {
+          "description": "The citation or reference as printed, e.g. '(Smith, 2020)' or 'Table 2'.",
+          "title": "Contents",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "default": null,
+          "description": "Where the printed reference ends (exclusive), in the same units as start.",
+          "minimum": 0,
+          "title": "End",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start": {
+          "default": null,
+          "description": "Where the printed reference starts in text[].text of text_id: a 0-based offset in Unicode code points; null when it was not located, as for every footnote reference bibr writes.",
+          "minimum": 0,
+          "title": "Start",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target_id": {
+          "description": "Primary key of the referenced row, by xref_type: bib \u2192 bib_id, figure \u2192 figure_id, table \u2192 table_id, footnote \u2192 footnote_id, supplement \u2192 supplement_id, equation \u2192 equation_id, section \u2192 section_id. A figure or table reference resolves by the label it prints; extraction.diagnostics.xref_tier says when a paper with no labels fell back to position. Null whenever the reference could not be resolved to an exported row.",
+          "minimum": 1,
+          "title": "Target Id",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text_id": {
+          "description": "text[].text_id of the sentence containing the reference. A footnote reference without start and end was not located in its sentence, so its text_id is approximate. bibr locates no footnote marks: it puts a DOCX note's reference on the last sentence of the paragraph holding the mark and a PDF note's on the sentence before the note, and gives a PDF note printed without a mark no reference.",
+          "minimum": 1,
+          "title": "Text Id",
+          "type": "integer"
+        },
+        "xref_id": {
+          "description": "Primary key; 1-based position.",
+          "minimum": 1,
+          "title": "Xref Id",
+          "type": "integer"
+        },
+        "xref_type": {
+          "description": "What kind of item is referenced; matches the target root table name.",
+          "enum": [
+            "bib",
+            "table",
+            "figure",
+            "footnote",
+            "supplement",
+            "equation",
+            "section"
+          ],
+          "title": "Xref Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "xref_id",
+        "target_id",
+        "xref_type",
+        "contents",
+        "text_id",
+        "start",
+        "end"
+      ],
+      "title": "XrefExport",
+      "type": "object"
+    }
+  },
+  "$id": "https://bibr.org/schema/bibr-export-v13-core.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Portable CC0 Core Paper Schema (v13): paper content + external matches +\nminimal ``extraction`` header (open for producer-specific extensions).",
+  "properties": {
+    "affiliation": {
+      "description": "Distinct byline affiliations: verbatim text, best-effort parsed components, and the authors they belong to.",
+      "items": {
+        "$ref": "#/$defs/AffiliationExport"
+      },
+      "title": "Affiliation",
+      "type": "array"
+    },
+    "affiliation_match": {
+      "description": "ROR organizations matched to affiliation strings; enrichment runs only.",
+      "items": {
+        "$ref": "#/$defs/AffiliationMatchExport"
+      },
+      "title": "Affiliation Match",
+      "type": "array"
+    },
+    "author": {
+      "description": "Authors in byline order, with name, email, corresponding-author flag, ORCID, and contribution roles.",
+      "items": {
+        "$ref": "#/$defs/AuthorExport"
+      },
+      "title": "Author",
+      "type": "array"
+    },
+    "bib": {
+      "description": "Reference-list entries, parsed from the printed entries.",
+      "items": {
+        "$ref": "#/$defs/BibExport"
+      },
+      "title": "Bib",
+      "type": "array"
+    },
+    "bib_author": {
+      "description": "Structured cited authors parsed from each reference entry's bib[].authors.",
+      "items": {
+        "$ref": "#/$defs/BibAuthorExport"
+      },
+      "title": "Bib Author",
+      "type": "array"
+    },
+    "bib_match": {
+      "description": "External-service records matched to reference-list entries, one row per hit.",
+      "items": {
+        "$ref": "#/$defs/BibMatchExport"
+      },
+      "title": "Bib Match",
+      "type": "array"
+    },
+    "contributor": {
+      "description": "Editors and reviewers credited on the paper, who are not authors; empty when the input credits none.",
+      "items": {
+        "$ref": "#/$defs/ContributorExport"
+      },
+      "title": "Contributor",
+      "type": "array"
+    },
+    "equation": {
+      "description": "Mathematical equations (e.g. display LaTeX formulas), with optional label and document position.",
+      "items": {
+        "$ref": "#/$defs/EquationExport"
+      },
+      "title": "Equation",
+      "type": "array"
+    },
+    "extraction": {
+      "$ref": "#/$defs/CoreExtractionExport",
+      "description": "Minimal extraction provenance header; producers may attach tool-specific diagnostics alongside these core fields."
+    },
+    "figure": {
+      "description": "Figures with caption, page and optional image data.",
+      "items": {
+        "$ref": "#/$defs/FigureExport"
+      },
+      "title": "Figure",
+      "type": "array"
+    },
+    "footnote": {
+      "description": "Footnotes and endnotes: the printed marker and the note's text row.",
+      "items": {
+        "$ref": "#/$defs/FootnoteExport"
+      },
+      "title": "Footnote",
+      "type": "array"
+    },
+    "funding": {
+      "description": "Funders and award numbers parsed from the funding statement.",
+      "items": {
+        "$ref": "#/$defs/FundingExport"
+      },
+      "title": "Funding",
+      "type": "array"
+    },
+    "funding_match": {
+      "description": "ROR organizations matched to printed funder names; enrichment runs only.",
+      "items": {
+        "$ref": "#/$defs/FundingMatchExport"
+      },
+      "title": "Funding Match",
+      "type": "array"
+    },
+    "metadata": {
+      "$ref": "#/$defs/MetadataExport",
+      "description": "Paper-level metadata: title, abstract, keywords, DOI, paper type and OECD classification, the paper's own journal/venue identity, and research-integrity statement text."
+    },
+    "metadata_match": {
+      "description": "External-service records matched to the paper itself (self-DOI lookup).",
+      "items": {
+        "$ref": "#/$defs/MetadataMatchExport"
+      },
+      "title": "Metadata Match",
+      "type": "array"
+    },
+    "paper_id": {
+      "description": "Paper identifier and the key that joins this paper's rows across files: the user-supplied --paper-id, else the input file's name without its extension (bibr batch writes its corpus-unique id). A converter uses the name of source.file_name without its extension.",
+      "minLength": 1,
+      "title": "Paper Id",
+      "type": "string"
+    },
+    "review": {
+      "description": "Peer-review documents published with the paper; empty when the input has none.",
+      "items": {
+        "$ref": "#/$defs/ReviewExport"
+      },
+      "title": "Review",
+      "type": "array"
+    },
+    "review_text": {
+      "description": "Paragraphs of the peer-review documents, kept apart from text; empty when the input has none.",
+      "items": {
+        "$ref": "#/$defs/ReviewTextExport"
+      },
+      "title": "Review Text",
+      "type": "array"
+    },
+    "schema_version": {
+      "description": "Export schema version, any 13.x minor.",
+      "pattern": "^13\\.[0-9]+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "section": {
+      "description": "Sections with their headings, hierarchy and section type.",
+      "items": {
+        "$ref": "#/$defs/SectionExport"
+      },
+      "title": "Section",
+      "type": "array"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceExport",
+      "description": "Identity of the input file: name, SHA-256 digest, and format."
+    },
+    "stat": {
+      "description": "Reported statistical and mathematical comparisons found in sentences, split into left-hand side, degrees of freedom, comparator and right-hand side.",
+      "items": {
+        "$ref": "#/$defs/StatExport"
+      },
+      "title": "Stat",
+      "type": "array"
+    },
+    "subject": {
+      "description": "Classified subject terms the input declares (subject headings, JEL codes, open-science badges), with their scheme; empty when it declares none.",
+      "items": {
+        "$ref": "#/$defs/SubjectExport"
+      },
+      "title": "Subject",
+      "type": "array"
+    },
+    "supplement": {
+      "description": "Supplementary files the input lists, with label, caption, DOI, URL and media type; empty when the input lists none.",
+      "items": {
+        "$ref": "#/$defs/SupplementExport"
+      },
+      "title": "Supplement",
+      "type": "array"
+    },
+    "table": {
+      "description": "Tables with HTML markup, cell contents, caption and page.",
+      "items": {
+        "$ref": "#/$defs/TableExport"
+      },
+      "title": "Table",
+      "type": "array"
+    },
+    "text": {
+      "description": "Document text as ordered sentence-level spans, each tagged with its kind (body, abstract, caption, footnote, reference) and linked to its paragraph, section and page; caption and footnote rows follow the body.",
+      "items": {
+        "$ref": "#/$defs/TextExport"
+      },
+      "title": "Text",
+      "type": "array"
+    },
+    "url": {
+      "description": "Hyperlinks in the text or table cells, with link text and source location.",
+      "items": {
+        "$ref": "#/$defs/UrlExport"
+      },
+      "title": "Url",
+      "type": "array"
+    },
+    "xref": {
+      "description": "In-text references linking a sentence to a reference-list entry, table, figure, footnote, equation, supplement or section.",
+      "items": {
+        "$ref": "#/$defs/XrefExport"
+      },
+      "title": "Xref",
+      "type": "array"
+    }
+  },
+  "required": [
+    "paper_id",
+    "schema_version",
+    "source",
+    "metadata",
+    "author",
+    "affiliation",
+    "funding",
+    "section",
+    "text",
+    "bib",
+    "bib_author",
+    "xref",
+    "url",
+    "figure",
+    "table",
+    "footnote",
+    "equation",
+    "stat",
+    "supplement",
+    "subject",
+    "contributor",
+    "review",
+    "review_text",
+    "metadata_match",
+    "affiliation_match",
+    "funding_match",
+    "bib_match",
+    "extraction"
+  ],
+  "title": "CorePaperExport",
+  "type": "object"
+}

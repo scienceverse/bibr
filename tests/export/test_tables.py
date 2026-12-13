@@ -52,12 +52,12 @@ def test_column_types_come_from_the_models_not_the_data(payload, tmp_path):
     import pyarrow as pa
 
     payload = copy.deepcopy(payload)
-    payload["eq"] = []
+    payload["stat"] = []
     write_tables([payload], tmp_path)
 
-    eq = pq.read_schema(tmp_path / "eq.parquet")
-    assert eq.names[:3] == ["paper_id", "eq_id", "text_id"]
-    assert eq.field("start").type == pa.int64()
+    stat = pq.read_schema(tmp_path / "stat.parquet")
+    assert stat.names[:3] == ["paper_id", "stat_id", "text_id"]
+    assert stat.field("start").type == pa.int32()
     author = pq.read_schema(tmp_path / "author.parquet")
     assert author.field("credit_roles").type == pa.list_(pa.string())
     table = pq.read_schema(tmp_path / "table.parquet")
@@ -75,17 +75,17 @@ def test_constrained_columns_keep_their_type(payload, tmp_path):
     write_tables([payload], tmp_path)
 
     xref = pq.read_schema(tmp_path / "xref.parquet")
-    assert xref.field("xref_id").type == pa.int64()
-    assert xref.field("target_id").type == pa.int64()
+    assert xref.field("xref_id").type == pa.int32()
+    assert xref.field("target_id").type == pa.int32()
     affiliation = pq.read_schema(tmp_path / "affiliation.parquet")
-    assert affiliation.field("author_ids").type == pa.list_(pa.int64())
+    assert affiliation.field("author_ids").type == pa.list_(pa.int32())
     parts = pq.read_schema(tmp_path / "extraction_float_parts.parquet")
     assert parts.field("bbox").type == pa.list_(pa.float64())
     for name, (_, model) in TABLES.items():
         schema = pq.read_schema(tmp_path / f"{name}.parquet")
         for field in model.model_fields:
             if field.endswith("_id") and field != "service_id":
-                assert schema.field(field).type == pa.int64(), (name, field)
+                assert schema.field(field).type == pa.int32(), (name, field)
 
 
 def test_same_schema_whatever_the_papers(payload, tmp_path):

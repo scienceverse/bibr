@@ -24,11 +24,46 @@ from typing import Annotated, Any, ClassVar, Literal, Union, cast, get_args, get
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from pydantic.fields import FieldInfo
 
-_SCHEMA_VERSION = "12.7"
+_SCHEMA_VERSION = "13.0"
 
 
 # ---------------------------------------------------------------------------
-# Pydantic v12.7 export schema — single source of truth for validation
+# Pydantic v13.0 export schema — single source of truth for validation
+#
+# v13.0 (vs 12.7) — BREAKING. Cleaner general-purpose adoption contract and
+# separation of core paper content from internal pipeline receipts:
+#   - ``text[]`` gains a closed ``kind`` field (``body``, ``abstract``,
+#     ``caption``, ``footnote``, ``reference``), puts its primary key
+#     ``text_id`` first like every other table, and no longer carries display
+#     equations as ``"[equation]"`` sentinels. ``text[].formatted`` now holds
+#     ONLY the ``<i>``/``<b>``/``<sub>``/``<sup>`` inline HTML subset.
+#   - ``eq[]`` is split into ``stat[]`` (reported statistical/mathematical
+#     comparisons in sentences, PK ``stat_id``) and ``equation[]`` (display and
+#     inline LaTeX mathematical equations, PK ``equation_id``).
+#   - New flat ``bib_author[]`` table (``bib_author_id``, ``bib_id``,
+#     ``position``, ``given``, ``family``, ``suffix``, ``literal``) alongside
+#     verbatim ``bib[].authors`` so bibliometrics and SQL/R consumers have
+#     structured cited authors without nested structs in ``bib[]``.
+#   - ``xref[].xref_type`` aligns with root table names: ``foot`` ->
+#     ``footnote`` and ``supplementary`` -> ``supplement``. ``xref[].target_id``
+#     now resolves for ``equation``, ``section`` and ``supplement`` as well as
+#     ``bib``, ``table``, ``figure`` and ``footnote``.
+#   - ``SectionTypeLiteral`` drops the residual non-section types ``figure``,
+#     ``table`` and ``footnote`` (captions/footnotes left ``section[]`` in v12).
+#   - Uniform presence rule: ``OMITTABLE_ROOT_KEYS`` is empty (every root table
+#     is always present, ``[]`` when empty, including ``supplement``, ``subject``,
+#     ``contributor``, ``review``, ``review_text``), and every declared column on
+#     content rows (``metadata.article_type``, ``metadata.*_formatted``,
+#     ``affiliation.ror``, ``funding.funder_doi``, ``url.table_id``,
+#     ``table.header_rows``) is always present (``null`` when absent).
+#   - Heavy per-candidate pipeline receipts (``diagnostics.citation_linking``,
+#     ``diagnostics.caption_assignment``, ``diagnostics.reference_yield``,
+#     ``identity.receipt``) are opt-in (``include_diagnostics=True`` /
+#     ``--diagnostics``) rather than emitted on every paper by default.
+#   - Published CC0 core schema twin (``bibr-export-v13-core.schema.json``)
+#     separates the portable paper contract from bibr's internal diagnostics.
+#   - Tightened numeric bounds (``ge=0`` / ``ge=1`` / ``[0, 1]``) and identifier
+#     patterns (``pmid``, ``pmcid``, ``issn``, ``validation.issues[].code``).
 #
 # v12.7 (vs 12.6) — additive:
 #   - New ``table[].header_rows``: number of leading printed header rows in
@@ -355,10 +390,15 @@ SectionTypeLiteral = Literal[
     "author_contributions",
     "coi",
     "ethics",
-    "footnote",
-    "table",
-    "figure",
     "unknown",
+]
+
+TextKindLiteral = Literal[
+    "body",
+    "abstract",
+    "caption",
+    "footnote",
+    "reference",
 ]
 
 BibTypeLiteral = Literal[
@@ -444,7 +484,8 @@ InputFormatLiteral = Literal["pdf", "docx", "jats", "tei", "html", "epub", "unkn
 
 # ``bibr.extract.equation_extractor._COMP_PATTERN`` after ``_normalize_comp``, which
 # maps the LaTeX relations it also reads (``_LATEX_COMPS``) into the same set.
-EqCompLiteral = Literal["=", "<", ">", "≤", "≥", "≈", "≠", "≪", "≫", "~"]
+StatCompLiteral = Literal["=", "<", ">", "≤", "≥", "≈", "≠", "≪", "≫", "~"]
+EqCompLiteral = StatCompLiteral  # backwards-compat alias for callers
 
 SeverityLiteral = Literal["error", "warning"]
 
@@ -463,7 +504,9 @@ ReviewTypeLiteral = Literal[
 # ``bibr.field_states.FieldState``.
 FieldStateLiteral = Literal["extracted", "absent", "abstained", "failed", "not_attempted"]
 
-XrefTypeLiteral = Literal["bib", "table", "figure", "foot", "supplementary", "equation", "section"]
+XrefTypeLiteral = Literal[
+    "bib", "table", "figure", "footnote", "supplement", "equation", "section"
+]
 
 # The citation linker's tiers with ``-`` spelled ``_`` (see ``json_export``),
 # then how ``detect_xrefs`` resolved a figure or table xref.
@@ -495,12 +538,18 @@ DOI_PATTERN = r"^10\.[0-9]{4,9}/[^\sA-Z]+$"
 ORCID_PATTERN = r"^https://orcid\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$"
 ROR_PATTERN = r"^https://ror\.org/0[a-z0-9]{6}[0-9]{2}$"
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
+PMID_PATTERN = r"^[0-9]+$"
+PMCID_PATTERN = r"^PMC[0-9]+$"
+ISSN_PATTERN = r"^[0-9]{4}-[0-9]{3}[0-9X]$"
 # ISO 8601, as precise as the source: YYYY, YYYY-MM or YYYY-MM-DD.
 ISO_DATE_PATTERN = r"^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$"
 UTC_TIMESTAMP_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$"
 COUNTRY_CODE_PATTERN = r"^[A-Z]{2}$"
 CREDIT_ROLE_PATTERN = r"^https://credit\.niso\.org/contributor-roles/[a-z-]+/$"
 DATA_URI_PATTERN = r"^data:[a-z]+/[a-z0-9.+-]+;base64,"
+# UPPER_SNAKE, like the validation issue codes. A pattern, not an enum: another
+# producer of the format may add codes of its own.
+WARNING_CODE_PATTERN = r"^[A-Z][A-Z0-9_]*$"
 
 # A 1-based id, and a bounding box of exactly four numbers.
 Id = Annotated[int, Field(ge=1)]
@@ -542,9 +591,8 @@ class SourceExport(BaseModel):
 class MetadataExport(BaseModel):
     """Paper-level metadata, as printed in the paper.
 
-    Scalars only (``keywords`` is the one list), so R consumers can call
-    ``as.data.frame(metadata)`` (metacheck's ``.read_bibr``). How the values
-    were produced lives under ``extraction``; the input file under ``source``.
+    Flat scalars (plus ``keywords``, the one string list). How the values were
+    produced lives under ``extraction``; the input file under ``source``.
     """
 
     model_config = _STRICT
@@ -553,7 +601,7 @@ class MetadataExport(BaseModel):
     title_formatted: str | None = Field(
         default=None,
         description="The title with its inline formatting (italic, bold, sub- and superscript) "
-        "in the markup of text[].formatted. Omitted when the title prints none or none was read.",
+        "in the markup of text[].formatted; null when the title prints none or none was read.",
     )
     abstract: str | None = Field(
         default=None, description="Abstract text; null when the paper has none or it was not found."
@@ -561,19 +609,26 @@ class MetadataExport(BaseModel):
     abstract_formatted: str | None = Field(
         default=None,
         description="The abstract with its inline formatting, in the markup of "
-        "text[].formatted. Omitted when the abstract prints none or none was read.",
+        "text[].formatted; null when the abstract prints none or none was read.",
     )
     keywords: list[str] = Field(
-        description="Author keywords in printed order; empty when none were found."
+        default_factory=list,
+        description="Author keywords in printed order; empty when none were found.",
     )
     doi: str | None = Field(
         pattern=DOI_PATTERN,
         description="The paper's own DOI, bare (10.xxxx/..., no resolver prefix) and lowercase; "
         "null when none was found.",
     )
-    pmid: str | None = Field(default=None, description="PubMed ID, when the input declares one.")
+    pmid: str | None = Field(
+        default=None,
+        pattern=PMID_PATTERN,
+        description="PubMed ID (digits only), when the input declares one.",
+    )
     pmcid: str | None = Field(
-        default=None, description="PubMed Central ID (PMC…), when the input declares one."
+        default=None,
+        pattern=PMCID_PATTERN,
+        description="PubMed Central ID (PMC…), when the input declares one.",
     )
     arxiv: str | None = Field(
         default=None,
@@ -593,7 +648,7 @@ class MetadataExport(BaseModel):
         default=None,
         description="The publisher's own article type, as the input declares it (JATS "
         "article-type), lowercase, e.g. 'research-article' or 'correction'. paper_type is "
-        "bibr's own classification. Omitted when the input declares none.",
+        "bibr's own classification; null when the input declares none.",
     )
     oecd_l1: OecdL1Literal | None = Field(
         default=None, description="OECD Fields of Science domain; null when not classified."
@@ -618,7 +673,11 @@ class MetadataExport(BaseModel):
     last_page: str | None = Field(
         default=None, description="The paper's own last page, as printed."
     )
-    issn: str | None = Field(default=None, description="The journal ISSN, as printed.")
+    issn: str | None = Field(
+        default=None,
+        pattern=ISSN_PATTERN,
+        description="The journal ISSN, normalized to NNNN-NNNC (uppercase X); null when absent.",
+    )
     publisher: str | None = Field(
         default=None,
         description="The publisher, as printed. A standard run leaves it empty unless the input "
@@ -659,23 +718,6 @@ class MetadataExport(BaseModel):
         default=None, description="Data-availability statement text, as printed."
     )
 
-    # A reader of a 12.5 export finds no such keys. Written only when the
-    # title or abstract prints inline formatting, or the input declares an
-    # article type.
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = (
-        "title_formatted",
-        "abstract_formatted",
-        "article_type",
-    )
-
-    @model_serializer(mode="wrap")
-    def _omit_absent(self, handler):
-        data = handler(self)
-        for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
-
 
 class AuthorExport(BaseModel):
     """One author of the paper, in byline order.
@@ -709,12 +751,12 @@ class AuthorExport(BaseModel):
         description="ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000).",
     )
     role: list[str] = Field(
-        default=[],
+        default_factory=list,
         description="Contribution roles from the author-contributions statement, as printed; "
         "empty when the paper has none.",
     )
     credit_roles: list[Annotated[str, Field(pattern=CREDIT_ROLE_PATTERN)]] = Field(
-        default=[],
+        default_factory=list,
         description="CRediT roles matched from role, as NISO term URIs "
         "(https://credit.niso.org/contributor-roles/...); empty when none matched.",
     )
@@ -736,27 +778,16 @@ class AffiliationExport(BaseModel):
     city: str | None = Field(default=None, description="Parsed city.")
     country: str | None = Field(default=None, description="Parsed country.")
     author_ids: list[Id] = Field(
-        default=[],
+        default_factory=list,
         description="author[].author_id of every author with this affiliation, in byline order.",
     )
     ror: str | None = Field(
         default=None,
         pattern=ROR_PATTERN,
         description="ROR ID the input itself declares for this affiliation, as a URI "
-        "(https://ror.org/...). A ROR ID bibr looked up is in affiliation_match. Omitted when "
+        "(https://ror.org/...). A ROR ID bibr looked up is in affiliation_match; null when "
         "the input declares none.",
     )
-
-    # New in 12.6: a reader of a 12.5 export finds no such key.
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("ror",)
-
-    @model_serializer(mode="wrap")
-    def _omit_absent(self, handler):
-        data = handler(self)
-        for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
 
 
 class FundingExport(BaseModel):
@@ -767,42 +798,28 @@ class FundingExport(BaseModel):
     funding_id: Id = Field(description="Primary key; 1-based position.")
     funder: str = Field(description="Funder name, as printed.")
     award_ids: list[str] = Field(
-        default=[], description="Grant or award numbers attributed to this funder, as printed."
+        default_factory=list,
+        description="Grant or award numbers attributed to this funder, as printed.",
     )
     funder_doi: str | None = Field(
         default=None,
         pattern=DOI_PATTERN,
         description="The funder's Open Funder Registry DOI the input itself declares, bare and "
-        "lowercase (10.13039/...). A funder bibr looked up is in funding_match. Omitted when "
+        "lowercase (10.13039/...). A funder bibr looked up is in funding_match; null when "
         "the input declares none.",
     )
-
-    # New in 12.6: a reader of a 12.5 export finds no such key.
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("funder_doi",)
-
-    @model_serializer(mode="wrap")
-    def _omit_absent(self, handler):
-        data = handler(self)
-        for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
 
 
 class TextExport(BaseModel):
     """One row of the document text, in reading order: a sentence of the body,
-    or a whole caption or footnote."""
+    abstract or reference list, or a whole caption or footnote.
+
+    Display equations are no longer placed here — they live in ``equation[]``
+    with their ``paragraph_id`` preserving document reading order.
+    """
 
     model_config = _STRICT
 
-    # Key order mirrors the upstream schema (text, text_id, paragraph_id,
-    # section_id, page_number, formatted) so metacheck's R data.frame columns
-    # line up.
-    text: str = Field(
-        description="The row as plain text: one sentence of the body, or a whole caption or "
-        "footnote, which can hold several sentences. A display equation is the placeholder "
-        "'[equation]', with the expression in formatted."
-    )
     text_id: Id = Field(
         description="Primary key; 1-based reading-order position. Caption and footnote rows "
         "come after the body."
@@ -810,18 +827,27 @@ class TextExport(BaseModel):
     paragraph_id: Id = Field(description="Paragraph this sentence belongs to (1-based).")
     section_id: Id | None = Field(
         description="section[].section_id of the section the sentence belongs to; null for a "
-        "caption or footnote row (figure[], table[] and footnote[] point at those by text_id) "
-        "and before the first section."
+        "caption or footnote row (figure[], table[], supplement[] and footnote[] point at those "
+        "by text_id) and before the first section."
     )
     page_number: Id | None = Field(
         description="1-based page the sentence starts on; null for inputs without pages."
+    )
+    kind: TextKindLiteral = Field(
+        description="Role of this text row: 'body' (main narrative text), 'abstract' (abstract "
+        "section sentences), 'caption' (figure, table or supplement caption), 'footnote' "
+        "(footnote or endnote text), or 'reference' (bibliography entry text)."
+    )
+    text: str = Field(
+        description="The row as plain text: one sentence of the body, abstract or reference list, "
+        "or a whole caption or footnote, which can hold several sentences."
     )
     formatted: str | None = Field(
         default=None,
         description="The row with its inline formatting, when it prints any: text marked up "
         "with <i>, <b>, <sub> and <sup> only, and &amp;, &lt; and &gt; escaped, so removing the "
-        "tags and undoing the escapes gives text exactly. For a display equation (text "
-        "'[equation]'), the expression as the input gives it (LaTeX from OCR). Null otherwise.",
+        "tags and undoing the escapes gives text exactly. Null when the row prints no inline "
+        "formatting.",
     )
 
 
@@ -848,15 +874,13 @@ class SectionExport(BaseModel):
         description="section_id of the parent section; null for top-level sections."
     )
     section_type: SectionTypeLiteral | None = Field(
-        description="Section role (IMRaD plus front and back matter). 'figure', 'table' and "
-        "'footnote' mark a printed heading over floats or notes, such as 'Footnotes'; the notes "
-        "themselves are footnote[] rows, not this section's text. How the role was decided is in "
-        "extraction.diagnostics.section_classification."
+        description="Section role (IMRaD plus front and back matter). How the role was decided "
+        "is in extraction.diagnostics.section_classification."
     )
 
 
 class UrlExport(BaseModel):
-    """One hyperlink found in the text."""
+    """One hyperlink found in the text or in a table cell."""
 
     model_config = _STRICT
 
@@ -874,8 +898,8 @@ class UrlExport(BaseModel):
     )
     table_id: Id | None = Field(
         default=None,
-        description="table[].table_id of the table whose cell prints the link. Omitted for a "
-        "link in a sentence, and before schema 12.5.",
+        description="table[].table_id of the table whose cell prints the link; null for a "
+        "link in a sentence.",
     )
     start: int | None = Field(
         default=None,
@@ -889,18 +913,6 @@ class UrlExport(BaseModel):
         description="Where the link's visible text (or the URL) ends (exclusive), in the same "
         "units as start.",
     )
-
-    # A reader of a 12.4 export finds no such key. Written only on a link
-    # printed in a table cell.
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("table_id",)
-
-    @model_serializer(mode="wrap")
-    def _omit_absent(self, handler):
-        data = handler(self)
-        for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
 
 
 class BibExport(BaseModel):
@@ -967,12 +979,43 @@ class BibExport(BaseModel):
         "including when that is not known.",
     )
     arxiv: str | None = Field(default=None, description="arXiv identifier.")
-    pmid: str | None = Field(default=None, description="PubMed identifier.")
+    pmid: str | None = Field(
+        default=None,
+        pattern=PMID_PATTERN,
+        description="PubMed identifier (digits only).",
+    )
     series: str | None = Field(default=None, description="Book or report series.")
     access_date: str | None = Field(
         default=None, description="Accessed/retrieved date of an online source, as printed."
     )
     note: str | None = Field(default=None, description="Trailing free-text note.")
+
+
+class BibAuthorExport(BaseModel):
+    """One structured author parsed from a reference entry's printed ``bib[].authors`` string.
+
+    Kept as a flat relational table keyed by ``(bib_id, position)`` so ``bib[]``
+    stays flat for R/SQL/Parquet consumers while still exposing structured cited
+    names for bibliometrics and citation networks.
+    """
+
+    model_config = _STRICT
+
+    bib_author_id: Id = Field(description="Primary key; 1-based position across the paper.")
+    bib_id: Id = Field(description="bib[].bib_id of the reference entry.")
+    position: Id = Field(description="1-based author position within the reference entry.")
+    given: str | None = Field(
+        default=None, description="Given name(s) or initials; null for group or unsplittable names."
+    )
+    family: str | None = Field(
+        default=None, description="Family name; null for group or unsplittable names."
+    )
+    suffix: str | None = Field(default=None, description="Name suffix such as 'Jr.' or 'III'.")
+    literal: str | None = Field(
+        default=None,
+        description="Whole name of a group/organization author or an unsplittable name string; "
+        "given and family are null then. Null for parsed personal names.",
+    )
 
 
 class XrefExport(BaseModel):
@@ -988,13 +1031,15 @@ class XrefExport(BaseModel):
     xref_id: Id = Field(description="Primary key; 1-based position.")
     target_id: Id | None = Field(
         description="Primary key of the referenced row, by xref_type: bib → bib_id, figure → "
-        "figure_id, table → table_id, foot → footnote_id. A figure or table reference resolves "
+        "figure_id, table → table_id, footnote → footnote_id, supplement → supplement_id, "
+        "equation → equation_id, section → section_id. A figure or table reference resolves "
         "by the label it prints; extraction.diagnostics.xref_tier says when a paper with no "
-        "labels fell back to position. Null for equation, section and supplementary "
-        "references, which name no exported row (the printed label is in contents), and "
-        "whenever the reference did not resolve."
+        "labels fell back to position. Null whenever the reference could not be resolved to an "
+        "exported row."
     )
-    xref_type: XrefTypeLiteral = Field(description="What kind of item is referenced.")
+    xref_type: XrefTypeLiteral = Field(
+        description="What kind of item is referenced; matches the target root table name."
+    )
     contents: str | None = Field(
         description="The citation or reference as printed, e.g. '(Smith, 2020)' or 'Table 2'."
     )
@@ -1100,26 +1145,15 @@ class TableExport(BaseModel):
     caption: str | None = Field(
         default=None,
         description="Caption as printed, starting with its label when one is printed "
-        "('Figure 2. Mean ratings…').",
+        "('Table 1. Mean ratings…').",
     )
     page_number: Id | None = Field(description="1-based page the table starts on.")
     header_rows: int | None = Field(
         default=None,
         ge=0,
         description="Number of leading rows in html that form the table header (thead rows; "
-        "multi-level headers are flattened into contents[0]). Omitted when absent.",
+        "multi-level headers are flattened into contents[0]); null when unknown.",
     )
-
-    # New in 12.7: a reader of a 12.6 export finds no such key.
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("header_rows",)
-
-    @model_serializer(mode="wrap")
-    def _omit_absent(self, handler):
-        data = handler(self)
-        for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
 
 
 class FootnoteExport(BaseModel):
@@ -1198,7 +1232,8 @@ class ContributorExport(BaseModel):
         description="ORCID iD as a canonical URI (https://orcid.org/0000-0000-0000-0000).",
     )
     role: list[str] = Field(
-        default=[], description="Roles as printed, e.g. 'Academic Editor' or 'Reviewer'."
+        default_factory=list,
+        description="Roles as printed, e.g. 'Academic Editor' or 'Reviewer'.",
     )
     affiliation: str | None = Field(default=None, description="Affiliation, as printed.")
 
@@ -1224,7 +1259,7 @@ class ReviewExport(BaseModel):
     )
     url: str | None = Field(default=None, description="Where the document can be read.")
     contributor_ids: list[Id] = Field(
-        default=[],
+        default_factory=list,
         description="contributor[].contributor_id of the reviewers or editors who wrote it.",
     )
 
@@ -1242,14 +1277,54 @@ class ReviewTextExport(BaseModel):
     text: str = Field(description="The paragraph as plain text.")
 
 
-class EqExport(BaseModel):
-    """One statistical or mathematical expression found in a sentence,
-    e.g. ``t(28) = 2.10``."""
+class EquationExport(BaseModel):
+    """One mathematical equation (e.g. a display LaTeX formula).
+
+    Kept apart from ``text[]`` (no ``"[equation]"`` sentinel) and from
+    ``stat[]`` (reported inline statistics such as ``t(28) = 2.10``).
+    """
 
     model_config = _STRICT
 
-    eq_id: Id = Field(description="Primary key; 1-based position.")
-    text_id: Id = Field(description="text[].text_id of the sentence containing the expression.")
+    equation_id: Id = Field(description="Primary key; 1-based position in document order.")
+    label: str | None = Field(
+        default=None,
+        description="Printed equation number or label without surrounding parentheses, e.g. '1' "
+        "or '2a'; null when unlabeled.",
+    )
+    latex: str = Field(
+        description="Equation expression as extracted (LaTeX from OCR/formula model/XML/DOCX, "
+        "or plain text when read from a PDF text layer without formula recognition)."
+    )
+    section_id: Id | None = Field(
+        default=None,
+        description="section[].section_id of the section containing the equation; null before the "
+        "first section or when unknown.",
+    )
+    paragraph_id: Id | None = Field(
+        default=None,
+        description="Document-order paragraph slot (1-based) where a display equation appeared, "
+        "allowing reading-order interleaving with text[]; null when unknown.",
+    )
+    text_id: Id | None = Field(
+        default=None,
+        description="text[].text_id for an inline equation inside a sentence; null for a "
+        "standalone display equation.",
+    )
+    page_number: Id | None = Field(
+        default=None,
+        description="1-based page the equation starts on; null for inputs without pages.",
+    )
+
+
+class StatExport(BaseModel):
+    """One reported statistical or mathematical comparison found in a sentence,
+    e.g. ``t(28) = 2.10`` or ``p < .001``."""
+
+    model_config = _STRICT
+
+    stat_id: Id = Field(description="Primary key; 1-based position.")
+    text_id: Id = Field(description="text[].text_id of the sentence containing the statistic.")
     start: int | None = Field(
         default=None,
         ge=0,
@@ -1262,7 +1337,7 @@ class EqExport(BaseModel):
         description="Where the printed expression ends (exclusive), in the same units as start.",
     )
     grp_id: Id = Field(
-        description="Group of expressions reported together, e.g. the t, p and d of one test."
+        description="Group of statistics reported together, e.g. the t, p and d of one test."
     )
     verbatim: str | None = Field(
         default=None,
@@ -1274,10 +1349,14 @@ class EqExport(BaseModel):
         description="Degrees of freedom printed with the left-hand side, e.g. '28' for t(28); "
         "null when none."
     )
-    comp: EqCompLiteral = Field(
+    comp: StatCompLiteral = Field(
         description="Comparator, normalized: '<=' is '≤', '>=' is '≥', '<<' is '≪' and '>>' is '≫'."
     )
     rhs: str = Field(description="Right-hand side, e.g. '2.10' or '.003'.")
+
+
+# Backwards-compat alias while downstream callers migrate from EqExport -> StatExport.
+EqExport = StatExport
 
 
 # ---------------------------------------------------------------------------
@@ -1372,119 +1451,71 @@ class PersonNameExport(BaseModel):
         return {k: v for k, v in data.items() if v is not None}
 
 
-class BibMatchExport(BaseModel):
+class _WorkMatchBase(BaseModel):
+    """Shared bibliographic match fields for ``metadata_match[]`` and ``bib_match[]``."""
+
+    model_config = _STRICT
+
+    service: MatchServiceLiteral = Field(description="External service that returned the record.")
+    service_id: str | None = Field(
+        default=None, description="The record's identifier at that service."
+    )
+    score: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Match score, 0–1: 1 for a DOI lookup; a bibliographic search hit scores "
+        "its title similarity after author and year checks.",
+    )
+    bib_type: BibTypeLiteral | None = Field(default=None, description="Work type at the service.")
+    doi: str | None = Field(
+        default=None, pattern=DOI_PATTERN, description="DOI of the matched record, lowercase."
+    )
+    title: str | None = Field(default=None, description="Title of the matched record.")
+    author: list[PersonNameExport] | None = Field(
+        default=None, description="Structured authors of the matched record; null when none."
+    )
+    editor: list[PersonNameExport] | None = Field(
+        default=None, description="Structured editors of the matched record; null when none."
+    )
+    publisher: str | None = Field(default=None, description="Publisher.")
+    year: int | None = Field(default=None, description="Publication year.")
+    published_date: str | None = Field(
+        default=None,
+        pattern=ISO_DATE_PATTERN,
+        description="Publication date as ISO 8601 (YYYY-MM or YYYY-MM-DD, as precise as the "
+        "record); null when the record gives only a year (see year).",
+    )
+    container: str | None = Field(default=None, description="Journal, book or proceedings.")
+    volume: str | None = Field(default=None, description="Volume.")
+    issue: str | None = Field(default=None, description="Issue.")
+    first_page: str | None = Field(default=None, description="First page or article number.")
+    last_page: str | None = Field(default=None, description="Last page.")
+    edition: str | None = Field(default=None, description="Edition.")
+    version: str | None = Field(default=None, description="Version.")
+    url: str | None = Field(default=None, description="URL of the record.")
+    license_url: str | None = Field(
+        default=None,
+        description="License URL of the version of record (else of an unspecified version); "
+        "text-mining licenses are skipped.",
+    )
+    license_spdx: str | None = Field(
+        default=None,
+        description="SPDX identifier of license_url, for Creative Commons licenses and CC0.",
+    )
+    funder: list[MatchFunderExport] | None = Field(
+        default=None, description="Funders and awards the record lists."
+    )
+
+
+class BibMatchExport(_WorkMatchBase):
     """One external-service record matched to a reference-list entry."""
 
-    model_config = _STRICT
-
     bib_id: Id = Field(description="bib[].bib_id of the entry this record matches.")
-    service: MatchServiceLiteral = Field(description="External service that returned the record.")
-    service_id: str | None = Field(
-        default=None, description="The record's identifier at that service."
-    )
-    score: float | None = Field(
-        default=None,
-        ge=0,
-        le=1,
-        description="Match score, 0–1: 1 for a DOI lookup; a bibliographic search hit scores "
-        "its title similarity after author and year checks.",
-    )
-    bib_type: BibTypeLiteral | None = Field(default=None, description="Work type at the service.")
-    doi: str | None = Field(
-        default=None, pattern=DOI_PATTERN, description="DOI of the matched record, lowercase."
-    )
-    title: str | None = Field(default=None, description="Title of the matched record.")
-    author: list[PersonNameExport] | None = Field(
-        default=None, description="Structured authors of the matched record; null when none."
-    )
-    editor: list[PersonNameExport] | None = Field(
-        default=None, description="Structured editors of the matched record; null when none."
-    )
-    publisher: str | None = Field(default=None, description="Publisher.")
-    year: int | None = Field(default=None, description="Publication year.")
-    published_date: str | None = Field(
-        default=None,
-        pattern=ISO_DATE_PATTERN,
-        description="Publication date as ISO 8601 (YYYY-MM or YYYY-MM-DD, as precise as the "
-        "record); null when the record gives only a year (see year).",
-    )
-    container: str | None = Field(default=None, description="Journal, book or proceedings.")
-    volume: str | None = Field(default=None, description="Volume.")
-    issue: str | None = Field(default=None, description="Issue.")
-    first_page: str | None = Field(default=None, description="First page or article number.")
-    last_page: str | None = Field(default=None, description="Last page.")
-    edition: str | None = Field(default=None, description="Edition.")
-    version: str | None = Field(default=None, description="Version.")
-    url: str | None = Field(default=None, description="URL of the record.")
-    license_url: str | None = Field(
-        default=None,
-        description="License URL of the version of record (else of an unspecified version); "
-        "text-mining licenses are skipped.",
-    )
-    license_spdx: str | None = Field(
-        default=None,
-        description="SPDX identifier of license_url, for Creative Commons licenses and CC0.",
-    )
-    funder: list[MatchFunderExport] | None = Field(
-        default=None, description="Funders and awards the record lists."
-    )
 
 
-class MetadataMatchExport(BaseModel):
+class MetadataMatchExport(_WorkMatchBase):
     """One external-service record matched to the paper itself (self-DOI lookup)."""
-
-    model_config = _STRICT
-
-    service: MatchServiceLiteral = Field(description="External service that returned the record.")
-    service_id: str | None = Field(
-        default=None, description="The record's identifier at that service."
-    )
-    score: float | None = Field(
-        default=None,
-        ge=0,
-        le=1,
-        description="Match score, 0–1: 1 for a DOI lookup; a bibliographic search hit scores "
-        "its title similarity after author and year checks.",
-    )
-    bib_type: BibTypeLiteral | None = Field(default=None, description="Work type at the service.")
-    doi: str | None = Field(
-        default=None, pattern=DOI_PATTERN, description="DOI of the matched record, lowercase."
-    )
-    title: str | None = Field(default=None, description="Title of the matched record.")
-    author: list[PersonNameExport] | None = Field(
-        default=None, description="Structured authors of the matched record; null when none."
-    )
-    editor: list[PersonNameExport] | None = Field(
-        default=None, description="Structured editors of the matched record; null when none."
-    )
-    publisher: str | None = Field(default=None, description="Publisher.")
-    year: int | None = Field(default=None, description="Publication year.")
-    published_date: str | None = Field(
-        default=None,
-        pattern=ISO_DATE_PATTERN,
-        description="Publication date as ISO 8601 (YYYY-MM or YYYY-MM-DD, as precise as the "
-        "record); null when the record gives only a year (see year).",
-    )
-    container: str | None = Field(default=None, description="Journal, book or proceedings.")
-    volume: str | None = Field(default=None, description="Volume.")
-    issue: str | None = Field(default=None, description="Issue.")
-    first_page: str | None = Field(default=None, description="First page or article number.")
-    last_page: str | None = Field(default=None, description="Last page.")
-    edition: str | None = Field(default=None, description="Edition.")
-    version: str | None = Field(default=None, description="Version.")
-    url: str | None = Field(default=None, description="URL of the record.")
-    license_url: str | None = Field(
-        default=None,
-        description="License URL of the version of record (else of an unspecified version); "
-        "text-mining licenses are skipped.",
-    )
-    license_spdx: str | None = Field(
-        default=None,
-        description="SPDX identifier of license_url, for Creative Commons licenses and CC0.",
-    )
-    funder: list[MatchFunderExport] | None = Field(
-        default=None, description="Funders and awards the record lists."
-    )
 
 
 class AffiliationMatchExport(BaseModel):
@@ -1563,8 +1594,9 @@ class RegionExport(BaseModel):
 
     page: Id = Field(description="1-based page number.")
     index: int = Field(
+        ge=0,
         description="0-based position of the region among its page's regions after OCR "
-        "post-processing."
+        "post-processing.",
     )
     label: str | None = Field(description="Layout class, e.g. 'text', 'title', 'table'.")
     bbox: Box | None = Field(
@@ -1574,7 +1606,7 @@ class RegionExport(BaseModel):
     font_size: float | None = Field(default=None, description="Dominant font size, in points.")
     font_weight: float | None = Field(default=None, description="Dominant font weight.")
     font_bold: bool | None = Field(default=None, description="Whether the dominant font is bold.")
-    section_id: int | None = Field(
+    section_id: Id | None = Field(
         default=None, description="section[].section_id the region was assigned to."
     )
     content: str | None = Field(default=None, description="Region text after post-processing.")
@@ -1737,17 +1769,18 @@ class DoiCandidateExport(BaseModel):
         "'publication_region' or 'text_layer'; 'link_annotation', 'pdf_info' or 'hidden_text' "
         "(text the PDF never prints, since 12.3) for an agreement-only row."
     )
-    page: int | None = Field(description="1-based page, when known.")
-    section_id: int | None = Field(description="section[].section_id, when known.")
+    page: Id | None = Field(description="1-based page, when known.")
+    section_id: Id | None = Field(description="section[].section_id, when known.")
     section_type: str | None = Field(
         description="section_type of that section, when known; 'figure', 'table' or 'footnote' "
         "for a caption or footnote row, whose section_id is null."
     )
     region_index: int | None = Field(
-        description="0-based region position on the page; see the model description."
+        ge=0,
+        description="0-based region position on the page; see the model description.",
     )
     region_type: str | None = Field(description="Layout class of that region.")
-    text_id: int | None = Field(description="text[].text_id of the sentence, when from text.")
+    text_id: Id | None = Field(description="text[].text_id of the sentence, when from text.")
     marker_kind: str = Field(
         description="Label printed before the DOI, e.g. 'article_doi', 'data_doi', "
         "'structured_doi' or 'first_published_as' (a repository banner); for a link row "
@@ -1755,7 +1788,8 @@ class DoiCandidateExport(BaseModel):
         "'hidden_text'."
     )
     repeated_header_footer_count: int = Field(
-        description="On how many pages the same DOI appears as header or footer furniture."
+        ge=0,
+        description="On how many pages the same DOI appears as header or footer furniture.",
     )
     semantic_context: str = Field(
         description="Surrounding-context class used in selection; for a 'hidden_text' row "
@@ -1825,8 +1859,8 @@ class EnrichmentExport(BaseModel):
         description="False when enrichment stopped before every reference was looked up, "
         "e.g. on a timeout."
     )
-    refs_enriched: int = Field(description="References with at least one bib_match row.")
-    refs_total: int = Field(description="References in bib[].")
+    refs_enriched: int = Field(ge=0, description="References with at least one bib_match row.")
+    refs_total: int = Field(ge=0, description="References in bib[].")
 
 
 class CitationCandidateExport(BaseModel):
@@ -1834,30 +1868,34 @@ class CitationCandidateExport(BaseModel):
 
     model_config = _STRICT
 
-    text_id: int = Field(description="text[].text_id of the sentence.")
-    start: int = Field(description="Start character offset within the sentence.")
-    end: int = Field(description="End character offset (exclusive).")
+    text_id: Id = Field(description="text[].text_id of the sentence.")
+    start: int = Field(ge=0, description="Start character offset within the sentence.")
+    end: int = Field(ge=0, description="End character offset (exclusive).")
     raw: str = Field(description="The citation text as printed.")
     style: str = Field(description="Citation style the candidate was read as.")
-    bib_ids: list[int] = Field(description="bib[].bib_id values the candidate links to.")
+    bib_ids: list[Id] = Field(description="bib[].bib_id values the candidate links to.")
     evidence: list[str] = Field(description="Signals supporting the link.")
-    confidence: float = Field(description="Detector confidence.")
+    confidence: float = Field(ge=0, le=1, description="Detector confidence, 0–1.")
     accepted: bool = Field(description="Whether the candidate became an xref row.")
     rejection_reasons: list[str] = Field(description="Why a rejected candidate was dropped.")
 
 
 class CitationLinkingExport(BaseModel):
-    """Evidence-bearing receipt for inline citation linking."""
+    """Evidence-bearing receipt for inline citation linking (opt-in ``include_diagnostics``)."""
 
     model_config = _STRICT
 
     style_scores: dict[str, float] = Field(description="Score per citation style for this paper.")
     candidates: list[CitationCandidateExport] = Field(description="Every candidate considered.")
     resolved_candidate_fraction: float | None = Field(
-        description="Share of candidates linked to at least one reference."
+        ge=0,
+        le=1,
+        description="Share of candidates linked to at least one reference, 0–1.",
     )
     unique_linked_bib_fraction: float | None = Field(
-        description="Share of references cited at least once."
+        ge=0,
+        le=1,
+        description="Share of references cited at least once, 0–1.",
     )
 
 
@@ -1869,12 +1907,12 @@ class CaptionCandidateExport(BaseModel):
     caption_id: str = Field(description="Receipt-local caption identifier.")
     text: str = Field(description="Caption text.")
     object_type: str = Field(description="'figure' or 'table'.")
-    page_number: int | None = Field(description="1-based page.")
+    page_number: Id | None = Field(description="1-based page.")
     bbox: Box | None = Field(
         description="Bounding box [x0, y0, x1, y1] in PDF points from the top-left corner of the "
         "displayed page (see extraction.pages)."
     )
-    source_index: int = Field(description="Position of the caption in the source order.")
+    source_index: int = Field(ge=0, description="Position of the caption in the source order.")
 
 
 class CaptionAssignmentExport(BaseModel):
@@ -1908,7 +1946,7 @@ class ReferenceSegmentationAttemptExport(BaseModel):
 
     strategy: str = Field(description="Segmentation strategy tried.")
     spans: list[list[int]] = Field(description="Character spans [start, end] of the entries found.")
-    credible_starts: int | None = Field(description="Entries that start like a reference.")
+    credible_starts: int | None = Field(ge=0, description="Entries that start like a reference.")
     selected: bool = Field(description="Whether this attempt was used.")
     reason_flags: list[str] = Field(description="Why the attempt was or was not selected.")
 
@@ -1948,23 +1986,29 @@ class ReferenceReviewExport(BaseModel):
 
 
 class ReferenceYieldExport(BaseModel):
-    """How many references were found, and how the reference section was split."""
+    """How many references were found, and how the reference section was split
+    (opt-in ``include_diagnostics``)."""
 
     model_config = _STRICT
 
     credible_source_starts: int | None = Field(
-        description="Entry starts visible in the source reference section."
+        ge=0,
+        description="Entry starts visible in the source reference section.",
     )
     attempts: list[ReferenceSegmentationAttemptExport] = Field(
         description="Every segmentation attempt."
     )
     selected_spans: list[list[int]] = Field(description="Spans of the selected attempt.")
     source_character_coverage: float | None = Field(
-        description="Share of the reference section's characters covered by entries."
+        ge=0,
+        le=1,
+        description="Share of the reference section's characters covered by entries, 0–1.",
     )
-    parsed_count: int = Field(description="Entries parsed.")
-    valid_count: int = Field(description="Parsed entries that passed validity checks.")
-    duplicate_rate: float = Field(description="Share of entries that duplicate another.")
+    parsed_count: int = Field(ge=0, description="Entries parsed.")
+    valid_count: int = Field(ge=0, description="Parsed entries that passed validity checks.")
+    duplicate_rate: float = Field(
+        ge=0, le=1, description="Share of entries that duplicate another, 0–1."
+    )
     reason_flags: list[str] = Field(description="Yield warnings, e.g. suspected under-extraction.")
 
 
@@ -2498,11 +2542,13 @@ class UsageRowExport(BaseModel):
     label: str = Field(description="Call site, e.g. 'extract_authors'.")
     provider: str | None = Field(default=None, description="LLM provider.")
     model: str | None = Field(default=None, description="Model identifier.")
-    calls: int = Field(description="Number of calls.")
-    input_tokens: int = Field(description="Input tokens, including cached ones.")
-    cached_input_tokens: int = Field(description="Input tokens served from the provider cache.")
-    output_tokens: int = Field(description="Output tokens.")
-    total_tokens: int = Field(description="Input plus output tokens.")
+    calls: int = Field(ge=0, description="Number of calls.")
+    input_tokens: int = Field(ge=0, description="Input tokens, including cached ones.")
+    cached_input_tokens: int = Field(
+        ge=0, description="Input tokens served from the provider cache."
+    )
+    output_tokens: int = Field(ge=0, description="Output tokens.")
+    total_tokens: int = Field(ge=0, description="Input plus output tokens.")
 
 
 class UsageTotalsExport(BaseModel):
@@ -2510,11 +2556,13 @@ class UsageTotalsExport(BaseModel):
 
     model_config = _STRICT
 
-    calls: int = Field(description="Number of calls.")
-    input_tokens: int = Field(description="Input tokens, including cached ones.")
-    cached_input_tokens: int = Field(description="Input tokens served from the provider cache.")
-    output_tokens: int = Field(description="Output tokens.")
-    total_tokens: int = Field(description="Input plus output tokens.")
+    calls: int = Field(ge=0, description="Number of calls.")
+    input_tokens: int = Field(ge=0, description="Input tokens, including cached ones.")
+    cached_input_tokens: int = Field(
+        ge=0, description="Input tokens served from the provider cache."
+    )
+    output_tokens: int = Field(ge=0, description="Output tokens.")
+    total_tokens: int = Field(ge=0, description="Input plus output tokens.")
 
 
 class UsageExport(BaseModel):
@@ -2565,7 +2613,7 @@ class LlmTraceExport(BaseModel):
     params: dict = Field(
         default_factory=dict, description="Resolved sampling parameters, provider-shaped."
     )
-    attempt: int = Field(default=1, description="Attempt number; currently always 1.")
+    attempt: int = Field(default=1, ge=1, description="Attempt number; currently always 1.")
     error: str | None = Field(default=None, description="Error message of a failed call.")
 
 
@@ -2574,14 +2622,17 @@ class ValidationIssueExport(BaseModel):
 
     model_config = _STRICT
 
-    code: str = Field(description="Stable issue code, e.g. 'VAL_AUTHOR_BLANK'.")
+    code: str = Field(
+        pattern=WARNING_CODE_PATTERN,
+        description="Stable issue code in UPPER_SNAKE case, e.g. 'VAL_AUTHOR_BLANK'.",
+    )
     severity: SeverityLiteral = Field(description="'error' or 'warning'.")
     message: str = Field(description="Human-readable description.")
     origin_stage: str = Field(default="export", description="Pipeline stage that raised it.")
     evidence_ids: list[str] = Field(
         default_factory=list, description="Identifiers of the rows involved."
     )
-    count: int = Field(description="Number of occurrences.")
+    count: int = Field(ge=0, description="Number of occurrences.")
     blocking: bool = Field(default=False, description="Whether it prevents promotion.")
 
 
@@ -2590,9 +2641,9 @@ class ValidationExport(BaseModel):
 
     model_config = _STRICT
 
-    errors: int = Field(description="Issues with severity 'error'.")
-    warnings: int = Field(description="Issues with severity 'warning'.")
-    blocking: int = Field(default=0, description="Issues that block promotion.")
+    errors: int = Field(ge=0, description="Issues with severity 'error'.")
+    warnings: int = Field(ge=0, description="Issues with severity 'warning'.")
+    blocking: int = Field(default=0, ge=0, description="Issues that block promotion.")
     promotable: bool = Field(default=True, description="True when no issue blocks promotion.")
     issues: list[ValidationIssueExport] = Field(description="Every finding.")
 
@@ -2615,11 +2666,6 @@ class ProducerExport(BaseModel):
     build_sha: str | None = Field(
         default=None, description="Commit SHA of the software's build, when known."
     )
-
-
-# UPPER_SNAKE, like the validation issue codes. A pattern, not an enum: another
-# producer of the format may add codes of its own.
-WARNING_CODE_PATTERN = r"^[A-Z][A-Z0-9_]*$"
 
 
 class WarningExport(BaseModel):
@@ -2772,55 +2818,89 @@ class ExtractionExport(BaseModel):
         return data
 
 
-# The ONLY root keys the exporter may omit (see ``PaperExport._omit_absent``);
-# since v12 there are none. Every root key is always emitted — record arrays
-# because the uniform-tables contract requires them (empty allowed), the
-# object blocks because they are unconditional.
+# The ONLY root keys the exporter may omit: none in v13.0. Every root key is
+# always emitted — record arrays because the uniform-tables contract requires
+# them (empty allowed), the object blocks because they are unconditional.
 #
-# This tuple, and the ``OMITTED_WHEN_ABSENT`` of the few nested models that
-# drop an absent key, are the single authority on which keys may be missing:
-# ``bibr.export.schema_artifact`` makes every other key ``required`` in the
-# published schema, so the artifact can never claim a key is optional that the
-# exporter in fact always emits.
-OMITTABLE_ROOT_KEYS: tuple[str, ...] = (
-    # New in 12.6: what a publisher's XML declares beyond the text, written
-    # only when the input declares any, so a reader of a 12.5 export finds
-    # none of them and bibr's PDF exports do not change.
-    "supplement",
-    "subject",
-    "contributor",
-    "review",
-    "review_text",
-)
+# This tuple, and the ``OMITTED_WHEN_ABSENT`` of the opt-in/sparse nested
+# models that drop an absent key, are the single authority on which keys may be
+# missing: ``bibr.export.schema_artifact`` makes every other key ``required``
+# in the published strict schema.
+OMITTABLE_ROOT_KEYS: tuple[str, ...] = ()
+
+
+class CoreExtractionExport(BaseModel):
+    """Portable extraction header for the CC0 Core Paper Schema.
+
+    Any producer or converter (bibr, GROBID, Docling, JATS converter) fills
+    these core fields and may attach tool-specific diagnostics alongside them
+    (``additionalProperties: true``).
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    producer: ProducerExport = Field(
+        description="The software that extracted the content: 'bibr', or another extractor "
+        "(e.g. 'grobid') whose output a converter wrote into this format."
+    )
+    converter: ProducerExport | None = Field(
+        default=None,
+        description="The software that wrote another extractor's output into this format, or "
+        "rewrote an export (e.g. 'metacheck'); null when the producer wrote this file itself.",
+    )
+    completed_at: str = Field(
+        pattern=UTC_TIMESTAMP_PATTERN,
+        json_schema_extra={"format": "date-time"},
+        description="When the producer finished extracting the content, as a UTC ISO 8601 "
+        "timestamp (2026-01-15T09:30:00Z).",
+    )
+    fields: FieldStatesExport | None = Field(
+        default=None,
+        description="Per tracked field, whether it was extracted, absent, abstained, failed or "
+        "not attempted, and by which step. Omitted when the producer does not report field states.",
+    )
+    validation: ValidationExport | None = Field(
+        default=None,
+        description="Output validation gate result: error/warning counts, promotion disposition "
+        "and the issue list. Omitted when validation did not run.",
+    )
+    warnings: list[WarningExport] = Field(
+        default_factory=list,
+        description="Non-fatal processing warnings, each a stable code and a message.",
+    )
+
+    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("fields", "validation")
 
 
 class PaperExport(BaseModel):
-    """A research paper as extracted by bibr (export schema v12).
+    """A research paper as extracted by bibr (export schema v13).
 
     ``extraction`` holds everything about how the output was produced.
     Everything else is the paper: ``paper_id``, ``schema_version`` and
     ``source`` identify the paper and its input file; ``metadata`` and the
-    record tables ``author``, ``affiliation``, ``funding``, ``text``,
-    ``section``, ``url``, ``bib``, ``xref``, ``figure``, ``table``, ``footnote``
-    and ``eq`` hold what the paper says; the ``*_match`` tables hold what external
-    registries returned for the paper, its affiliations, funders and references.
+    record tables ``author``, ``affiliation``, ``funding``, ``section``,
+    ``text``, ``bib``, ``bib_author``, ``xref``, ``url``, ``figure``,
+    ``table``, ``footnote``, ``equation``, ``stat``, ``supplement``,
+    ``subject``, ``contributor``, ``review`` and ``review_text`` hold what the
+    paper says; the ``*_match`` tables hold what external registries returned
+    for the paper, its affiliations, funders and references.
 
     Every record table has an integer primary key named ``<table>_id``,
-    1-based; the other ``*_id`` columns are foreign keys to the table they name.
-    Absent values are ``null``, never an empty-string or zero sentinel. Every
-    root key is always present; record tables may be empty. Readers dispatch on
-    the presence of the root ``schema_version``. Character offsets count
-    Unicode code points of the exported text. Every score and confidence is
-    0–1. Identifiers use each registry's canonical form: DOIs bare and
-    lowercase, ORCID iDs and ROR IDs as https URIs. Every bounding box is
-    ``[x0, y0, x1, y1]`` in PDF points (1/72 inch) on the page as displayed,
-    measured from its top-left corner with y increasing downward;
+    1-based, as its first field; the other ``*_id`` columns are foreign keys to
+    the table they name. Absent values are ``null``, never an empty-string or
+    zero sentinel. Every root key is always present; record tables may be
+    empty. Readers dispatch on the presence of the root ``schema_version``.
+    Character offsets count Unicode code points of the exported text. Every
+    score and confidence is 0–1. Identifiers use each registry's canonical
+    form: DOIs bare and lowercase, ORCID iDs and ROR IDs as https URIs. Every
+    bounding box is ``[x0, y0, x1, y1]`` in PDF points (1/72 inch) on the page
+    as displayed, measured from its top-left corner with y increasing downward;
     ``extraction.pages`` gives each page's size in the same units.
 
     A tool that writes another extractor's output in this format, or rewrites
     an export, names itself in ``extraction.converter`` and keeps the
     producer's ``extraction.producer``. A rewrite keeps ``schema_version`` and
-    every key, including those of a later 12.x that the tool does not know.
+    every key, including those of a later 13.x that the tool does not know.
     """
 
     model_config = _STRICT
@@ -2829,10 +2909,10 @@ class PaperExport(BaseModel):
         min_length=1,
         description="Paper identifier and the key that joins this paper's rows across files: "
         "the user-supplied --paper-id, else the input file's name without its extension "
-        "(bibr batch writes its corpus-unique id, the name of the JSON file). A converter uses "
-        "the name of source.file_name without its extension.",
+        "(bibr batch writes its corpus-unique id). A converter uses the name of "
+        "source.file_name without its extension.",
     )
-    schema_version: Literal["12.7"] = Field(
+    schema_version: Literal["13.0"] = Field(
         description="Export schema version. Its presence at the root is how readers "
         "distinguish v11 and later from all earlier versions.",
     )
@@ -2849,30 +2929,32 @@ class PaperExport(BaseModel):
         "ORCID, and contribution roles.",
     )
     affiliation: list[AffiliationExport] = Field(
-        [],
         description="Distinct byline affiliations: verbatim text, best-effort parsed components, "
         "and the authors they belong to.",
     )
     funding: list[FundingExport] = Field(
-        [],
         description="Funders and award numbers parsed from the funding statement.",
-    )
-    text: list[TextExport] = Field(
-        description="Document text as ordered sentence-level spans, each linked to its "
-        "paragraph, section and page; caption and footnote rows follow the body.",
     )
     section: list[SectionExport] = Field(
         description="Sections with their headings, hierarchy and section type.",
     )
-    url: list[UrlExport] = Field(
-        description="Hyperlinks in the text, with link text and source sentence.",
+    text: list[TextExport] = Field(
+        description="Document text as ordered sentence-level spans, each tagged with its kind "
+        "(body, abstract, caption, footnote, reference) and linked to its paragraph, section "
+        "and page; caption and footnote rows follow the body.",
     )
     bib: list[BibExport] = Field(
         description="Reference-list entries, parsed from the printed entries.",
     )
+    bib_author: list[BibAuthorExport] = Field(
+        description="Structured cited authors parsed from each reference entry's bib[].authors.",
+    )
     xref: list[XrefExport] = Field(
         description="In-text references linking a sentence to a reference-list entry, table, "
         "figure, footnote, equation, supplement or section.",
+    )
+    url: list[UrlExport] = Field(
+        description="Hyperlinks in the text or table cells, with link text and source location.",
     )
     figure: list[FigureExport] = Field(
         description="Figures with caption, page and optional image data.",
@@ -2881,52 +2963,46 @@ class PaperExport(BaseModel):
         description="Tables with HTML markup, cell contents, caption and page.",
     )
     footnote: list[FootnoteExport] = Field(
-        [],
         description="Footnotes and endnotes: the printed marker and the note's text row.",
     )
-    eq: list[EqExport] = Field(
-        description="Statistical and mathematical expressions, split into left-hand side, "
-        "degrees of freedom, comparator and right-hand side.",
+    equation: list[EquationExport] = Field(
+        description="Mathematical equations (e.g. display LaTeX formulas), with optional label "
+        "and document position.",
     )
-    supplement: list[SupplementExport] | None = Field(
-        None,
+    stat: list[StatExport] = Field(
+        description="Reported statistical and mathematical comparisons found in sentences, split "
+        "into left-hand side, degrees of freedom, comparator and right-hand side.",
+    )
+    supplement: list[SupplementExport] = Field(
         description="Supplementary files the input lists, with label, caption, DOI, URL and "
-        "media type. Omitted when the input lists none.",
+        "media type; empty when the input lists none.",
     )
-    subject: list[SubjectExport] | None = Field(
-        None,
+    subject: list[SubjectExport] = Field(
         description="Classified subject terms the input declares (subject headings, JEL codes, "
-        "open-science badges), with their scheme. Omitted when it declares none.",
+        "open-science badges), with their scheme; empty when it declares none.",
     )
-    contributor: list[ContributorExport] | None = Field(
-        None,
-        description="Editors and reviewers credited on the paper, who are not authors. Omitted "
+    contributor: list[ContributorExport] = Field(
+        description="Editors and reviewers credited on the paper, who are not authors; empty "
         "when the input credits none.",
     )
-    review: list[ReviewExport] | None = Field(
-        None,
-        description="Peer-review documents published with the paper. Omitted when the input "
-        "has none.",
+    review: list[ReviewExport] = Field(
+        description="Peer-review documents published with the paper; empty when the input has "
+        "none.",
     )
-    review_text: list[ReviewTextExport] | None = Field(
-        None,
-        description="Paragraphs of the peer-review documents, kept apart from text. Omitted "
-        "when the input has none.",
+    review_text: list[ReviewTextExport] = Field(
+        description="Paragraphs of the peer-review documents, kept apart from text; empty when "
+        "the input has none.",
     )
     metadata_match: list[MetadataMatchExport] = Field(
-        [],
         description="External-service records matched to the paper itself (self-DOI lookup).",
     )
     affiliation_match: list[AffiliationMatchExport] = Field(
-        [],
         description="ROR organizations matched to affiliation strings; enrichment runs only.",
     )
     funding_match: list[FundingMatchExport] = Field(
-        [],
         description="ROR organizations matched to printed funder names; enrichment runs only.",
     )
     bib_match: list[BibMatchExport] = Field(
-        [],
         description="External-service records matched to reference-list entries, one row per hit.",
     )
     extraction: ExtractionExport = Field(
@@ -2935,18 +3011,21 @@ class PaperExport(BaseModel):
         "qualification provenance, validation and warnings.",
     )
 
-    OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = OMITTABLE_ROOT_KEYS
 
-    @model_serializer(mode="wrap")
-    def _omit_absent(self, handler):
-        # Root record arrays are ALWAYS present (empty allowed) — metacheck's
-        # uniform-tables contract needs every table to exist. Only keys listed
-        # in OMITTABLE_ROOT_KEYS (none since v12) may be omitted.
-        data = handler(self)
-        for key in self.OMITTED_WHEN_ABSENT:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
+class CorePaperExport(PaperExport):
+    """Portable CC0 Core Paper Schema (v13): paper content + external matches +
+    minimal ``extraction`` header (open for producer-specific extensions)."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    schema_version: str = Field(  # type: ignore[assignment]
+        pattern=r"^13\.[0-9]+$",
+        description="Export schema version, any 13.x minor.",
+    )
+    extraction: CoreExtractionExport = Field(  # type: ignore[assignment]
+        description="Minimal extraction provenance header; producers may attach tool-specific "
+        "diagnostics alongside these core fields.",
+    )
 
 
 # ---------------------------------------------------------------------------

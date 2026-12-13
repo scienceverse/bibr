@@ -41,12 +41,46 @@ _FORM_OPTION_NAMES = (
     "include_figures",
     "include_regions",
     "include_region_meta",
+    "include_diagnostics",
     "crossref",
     "consolidate",
     "refs",
     "ref_seg",
     "mode",
 )
+#: Root keys that may be requested via ``?tables=...`` projection (the envelope
+#: keys ``paper_id``, ``schema_version``, and ``source`` are always included).
+_PROJECTABLE_ROOT_KEYS = frozenset(
+    {
+        "metadata",
+        "author",
+        "affiliation",
+        "funding",
+        "text",
+        "section",
+        "url",
+        "bib",
+        "bib_author",
+        "xref",
+        "figure",
+        "table",
+        "footnote",
+        "supplement",
+        "subject",
+        "contributor",
+        "review",
+        "review_text",
+        "equation",
+        "stat",
+        "metadata_match",
+        "affiliation_match",
+        "funding_match",
+        "bib_match",
+        "extraction",
+    }
+)
+_ENVELOPE_ROOT_KEYS = ("paper_id", "schema_version", "source")
+PARQUET_MEDIA_TYPE = "application/vnd.apache.parquet"
 #: Text parts one request may carry. Unknown names are ignored but still
 #: counted by the parser, so they get an allowance of their own on top of the
 #: options: every option plus a few names this server does not know (a newer
@@ -78,6 +112,14 @@ MULTIPART_OPENAPI_EXTRA = {
                                 "extraction.text_regions, each text row's page, box "
                                 "(PDF points from the top-left), font and region type. "
                                 "Off by default; it adds about a fifth to the output."
+                            ),
+                        },
+                        "include_diagnostics": {
+                            "type": "string",
+                            "description": (
+                                "Boolean (true/false, 1/0, yes/no): emit verbose per-candidate "
+                                "stage receipts (citation_linking, caption_assignment, "
+                                "reference_yield, identity.receipt). Off by default."
                             ),
                         },
                         "crossref": {
@@ -340,7 +382,13 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
             f"start_page ({start_page}) must be <= end_page ({end_page})"
         )
 
-    for name in ("include_figures", "include_regions", "include_region_meta", "crossref"):
+    for name in (
+        "include_figures",
+        "include_regions",
+        "include_region_meta",
+        "include_diagnostics",
+        "crossref",
+    ):
         value = bounded.get(name)
         if value is None:
             continue
@@ -649,26 +697,108 @@ class InferenceDispatchTracker:
                     raise result
 
 
-def render_json_response(content: object, accept_encoding: str) -> Response:
-    """Render ``content`` as FastAPI's default response, gzipped as the middleware would.
-
-    Blocking, so routes call it in a thread: for a large export (figure data
-    URIs) the JSON encoding and the compression take about a second, which
-    FastAPI and GZipMiddleware would otherwise spend on the event loop. The
-    middleware passes a body that is already gzipped through untouched.
-    """
-    from bibr.serve.worker import PreEncodedJson
-
-    if isinstance(content, PreEncodedJson):
-        body = content.data
-        if "gzip" not in accept_encoding or len(body) < GZIP_MIN_BYTES:
-            return Response(body, media_type="application/json")
-        return Response(
-            gzip.compress(body, compresslevel=GZIP_COMPRESSLEVEL),
-            media_type="application/json",
-            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+def parse_tables_param(raw: str | None) -> list[str] | None:
+    """Parse and validate a comma-separated ``?tables=...`` projection parameter."""
+    if not raw or not raw.strip():
+        return None
+    requested = [tok.strip() for tok in raw.split(",") if tok.strip()]
+    if not requested:
+        return None
+    unknown = [name for name in requested if name not in _PROJECTABLE_ROOT_KEYS]
+    if unknown:
+        raise InvalidUploadOptionError(
+            "unknown table(s) in tables parameter: " + ", ".join(unknown[:5])
         )
-    from bibr.utils.json_fast import dumps_bytes
+    return list(dict.fromkeys(requested))
+
+
+def project_tables(payload: Mapping[str, Any], tables: list[str]) -> dict[str, Any]:
+    """Return a slim view of *payload* keeping envelope keys plus *tables*."""
+    out: dict[str, Any] = {}
+    for key in _ENVELOPE_ROOT_KEYS:
+        if key in payload:
+            out[key] = payload[key]
+    for key in tables:
+        if key in payload:
+            out[key] = payload[key]
+    return out
+
+
+def resolve_response_format(query_format: str | None, accept_header: str) -> str:
+    """Resolve ``?format=json|parquet`` or ``Accept: application/vnd.apache.parquet``."""
+    if query_format:
+        norm = query_format.strip().lower()
+        if norm in ("json", "parquet"):
+            return norm
+        raise InvalidUploadOptionError("format must be 'json' or 'parquet'")
+    if PARQUET_MEDIA_TYPE in (accept_header or "").lower():
+        return "parquet"
+    return "json"
+
+
+def render_json_response(
+    content: object,
+    accept_encoding: str,
+    *,
+    tables: list[str] | None = None,
+    fmt: str = "json",
+) -> Response:
+    """Render ``content`` as Zstd/gzip/plain JSON (or nested Parquet) off the event loop.
+
+    Negotiates ``Content-Encoding`` via :func:`bibr.utils.compression.negotiate_encoding`
+    (preferring ``zstd`` over ``gzip``). When *content* is a :class:`PreEncodedJson`
+    already carrying pre-compressed Zstd bytes and the client accepts ``zstd`` (with no
+    table projection), the bytes are served directly with zero decompression or recompression.
+    """
+    import io
+
+    from bibr.serve.worker import PreEncodedJson
+    from bibr.utils.compression import negotiate_encoding, zstd_compress
+    from bibr.utils.json_fast import dumps_bytes, loads_bytes
+
+    if fmt == "parquet":
+        from bibr.export.corpus import write_nested_parquet
+
+        payload = loads_bytes(content.data) if isinstance(content, PreEncodedJson) else content
+        if not isinstance(payload, Mapping):
+            raise InvalidUploadOptionError("Parquet export requires a JSON object payload")
+        buf = io.BytesIO()
+        write_nested_parquet([payload], buf)
+        return Response(buf.getvalue(), media_type=PARQUET_MEDIA_TYPE)
+
+    encoding = negotiate_encoding(accept_encoding)
+
+    if isinstance(content, PreEncodedJson) and not tables:
+        if encoding == "zstd":
+            if content.zstd is not None and (
+                content.raw_size is None or content.raw_size >= GZIP_MIN_BYTES
+            ):
+                return Response(
+                    content.zstd,
+                    media_type="application/json",
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                )
+            body = content.data
+            if len(body) >= GZIP_MIN_BYTES:
+                return Response(
+                    content.zstd_bytes(level=3),
+                    media_type="application/json",
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                )
+            return Response(body, media_type="application/json")
+        body = content.data
+        if encoding == "gzip" and len(body) >= GZIP_MIN_BYTES:
+            return Response(
+                gzip.compress(body, compresslevel=GZIP_COMPRESSLEVEL),
+                media_type="application/json",
+                headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+            )
+        return Response(body, media_type="application/json")
+
+    if tables:
+        obj = loads_bytes(content.data) if isinstance(content, PreEncodedJson) else content
+        if isinstance(obj, Mapping):
+            content = project_tables(obj, tables)
 
     try:
         # An export is plain JSON data, which renders to the same bytes without
@@ -681,9 +811,15 @@ def render_json_response(content: object, accept_encoding: str) -> Response:
         response = JSONResponse(jsonable_encoder(content))
         body = response.body
         media_type = response.media_type
-    # Starlette's own test for whether the client takes gzip.
-    if "gzip" not in accept_encoding or len(body) < GZIP_MIN_BYTES:
+
+    if len(body) < GZIP_MIN_BYTES or encoding is None:
         return Response(body, media_type=media_type)
+    if encoding == "zstd":
+        return Response(
+            zstd_compress(body, level=3),
+            media_type=media_type,
+            headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+        )
     return Response(
         gzip.compress(body, compresslevel=GZIP_COMPRESSLEVEL),
         media_type=media_type,
@@ -703,6 +839,11 @@ def register_extract_route(
         request: Request,
     ):
         try:
+            tables = parse_tables_param(request.query_params.get("tables"))
+            fmt = resolve_response_format(
+                request.query_params.get("format"),
+                request.headers.get("accept", ""),
+            )
             stored, options = await persist_multipart_request(request, store)
             descriptor = stored.to_descriptor(options)
             descriptor["_raw_json"] = True
@@ -734,7 +875,11 @@ def register_extract_route(
         if isinstance(result, Response):
             return result
         return await asyncio.to_thread(
-            render_json_response, result, request.headers.get("accept-encoding", "")
+            render_json_response,
+            result,
+            request.headers.get("accept-encoding", ""),
+            tables=tables,
+            fmt=fmt,
         )
 
 

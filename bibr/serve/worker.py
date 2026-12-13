@@ -64,13 +64,55 @@ class WorkerStartError(RuntimeError):
     """The inference worker exited or failed its setup before it was ready."""
 
 
+#: Payloads at or above this size are Zstd-compressed before crossing the
+#: worker → API IPC pipe (~6× smaller IPC, and reused directly for HTTP
+#: ``Content-Encoding: zstd`` and job-store persistence with zero recompression).
+_IPC_ZSTD_MIN_BYTES = 1000
+_IPC_ZSTD_LEVEL = 3
+
+
 class PreEncodedJson:
-    """Compact UTF-8 JSON bytes already serialized in the worker process."""
+    """Compact UTF-8 JSON bytes and/or Zstd-compressed bytes already prepared in the worker."""
 
-    __slots__ = ("data",)
+    __slots__ = ("_data", "_raw_size", "_zstd")
 
-    def __init__(self, data: bytes) -> None:
-        self.data = data
+    def __init__(
+        self,
+        data: bytes | None = None,
+        *,
+        zstd: bytes | None = None,
+        raw_size: int | None = None,
+    ) -> None:
+        if data is None and zstd is None:
+            raise ValueError("PreEncodedJson requires data or zstd bytes")
+        self._data = data
+        self._zstd = zstd
+        self._raw_size = len(data) if data is not None else raw_size
+
+    @property
+    def data(self) -> bytes:
+        if self._data is None:
+            assert self._zstd is not None
+            from bibr.utils.compression import zstd_decompress
+
+            self._data = zstd_decompress(self._zstd)
+            self._raw_size = len(self._data)
+        return self._data
+
+    @property
+    def zstd(self) -> bytes | None:
+        return self._zstd
+
+    @property
+    def raw_size(self) -> int | None:
+        return self._raw_size
+
+    def zstd_bytes(self, *, level: int = _IPC_ZSTD_LEVEL) -> bytes:
+        if self._zstd is None:
+            from bibr.utils.compression import zstd_compress
+
+            self._zstd = zstd_compress(self.data, level=level)
+        return self._zstd
 
 
 class InferenceWorker:
@@ -210,6 +252,14 @@ class InferenceWorker:
         kind = reply[0]
         if kind == "ok":
             return reply[1]
+        if kind == "ok_zstd":
+            zstd_payload, raw_size = reply[1], reply[2]
+            if raw_json:
+                return PreEncodedJson(zstd=zstd_payload, raw_size=raw_size)
+            from bibr.utils.compression import zstd_decompress
+            from bibr.utils.json_fast import loads_bytes
+
+            return await asyncio.to_thread(lambda: loads_bytes(zstd_decompress(zstd_payload)))
         if kind == "ok_json":
             if raw_json:
                 return PreEncodedJson(reply[1])
@@ -422,17 +472,48 @@ async def _serve(api, requests, replies, timeout) -> None:
             predicted = await _call(api.predict, decoded)
             del decoded
             encoded = await _call(api.encode_response, predicted)
+            pre_zstd = predicted.get("_encoded_zstd") if isinstance(predicted, dict) else None
+            pre_size = predicted.get("_encoded_size") if isinstance(predicted, dict) else None
             pre_encoded = predicted.get("_encoded_json") if isinstance(predicted, dict) else None
             if isinstance(encoded, PreEncodedJson):
-                answer: tuple = ("ok_json", encoded.data)
+                if encoded.zstd is not None:
+                    answer: tuple = ("ok_zstd", encoded.zstd, encoded.raw_size)
+                elif len(encoded.data) >= _IPC_ZSTD_MIN_BYTES:
+                    from bibr.utils.compression import zstd_compress
+
+                    raw = encoded.data
+                    zbytes = await asyncio.to_thread(zstd_compress, raw, level=_IPC_ZSTD_LEVEL)
+                    answer = ("ok_zstd", zbytes, len(raw))
+                else:
+                    answer = ("ok_json", encoded.data)
+            elif isinstance(pre_zstd, bytes) and (isinstance(encoded, dict) or encoded is None):
+                answer = ("ok_zstd", pre_zstd, pre_size)
             elif isinstance(pre_encoded, bytes) and isinstance(encoded, dict):
-                answer = ("ok_json", pre_encoded)
+                if len(pre_encoded) >= _IPC_ZSTD_MIN_BYTES:
+                    from bibr.utils.compression import zstd_compress
+
+                    zbytes = await asyncio.to_thread(
+                        zstd_compress, pre_encoded, level=_IPC_ZSTD_LEVEL
+                    )
+                    answer = ("ok_zstd", zbytes, len(pre_encoded))
+                else:
+                    answer = ("ok_json", pre_encoded)
             elif isinstance(encoded, dict):
+                from bibr.utils.compression import zstd_compress
                 from bibr.utils.json_fast import dumps_bytes
 
+                def _pack_dict() -> tuple:
+                    raw_bytes = dumps_bytes(encoded)
+                    if len(raw_bytes) >= _IPC_ZSTD_MIN_BYTES:
+                        return (
+                            "ok_zstd",
+                            zstd_compress(raw_bytes, level=_IPC_ZSTD_LEVEL),
+                            len(raw_bytes),
+                        )
+                    return ("ok_json", raw_bytes)
+
                 try:
-                    raw_bytes = await asyncio.to_thread(dumps_bytes, encoded)
-                    answer = ("ok_json", raw_bytes)
+                    answer = await asyncio.to_thread(_pack_dict)
                 except (TypeError, ValueError):
                     answer = ("ok", encoded)
             else:

@@ -37,18 +37,18 @@ def _example() -> dict:
     return json.loads(EXAMPLE.read_text())
 
 
-def test_new_tables_are_the_only_omittable_root_keys():
-    assert set(OMITTABLE_ROOT_KEYS) == set(NEW_TABLES)
+def test_no_omittable_root_keys_in_v13():
+    assert OMITTABLE_ROOT_KEYS == ()
 
 
-def test_bibrs_own_export_writes_none_of_them(export_payload):
+def test_bibrs_own_export_emits_uniform_empty_tables_and_null_columns(export_payload):
     for table in NEW_TABLES:
-        assert table not in export_payload, table
-    assert "article_type" not in export_payload["metadata"]
+        assert export_payload[table] == [], table
+    assert export_payload["metadata"]["article_type"] is None
     for row in export_payload["affiliation"]:
-        assert "ror" not in row
+        assert row["ror"] is None
     for row in export_payload["funding"]:
-        assert "funder_doi" not in row
+        assert row["funder_doi"] is None
 
 
 def test_the_example_round_trips_through_the_models():
@@ -74,13 +74,13 @@ def test_review_text_stays_out_of_the_paper_text():
     assert not paper_text & {row["text"] for row in example["review_text"]}
 
 
-def test_without_the_new_keys_the_example_is_still_valid():
+def test_empty_tables_and_null_columns_are_valid():
     example = _example()
     for table in NEW_TABLES:
-        example.pop(table)
-    example["metadata"].pop("article_type")
-    example["affiliation"][0].pop("ror")
-    example["funding"][0].pop("funder_doi")
+        example[table] = []
+    example["metadata"]["article_type"] = None
+    example["affiliation"][0]["ror"] = None
+    example["funding"][0]["funder_doi"] = None
     assert not list(_validator(reader=False).iter_errors(example))
     PaperExport.model_validate(example)
 
@@ -116,19 +116,15 @@ def test_reader_accepts_a_review_type_a_later_minor_adds():
     PaperExportReader.model_validate(example)
 
 
-def test_reader_accepts_a_12_5_export_without_the_new_keys():
+def test_reader_accepts_a_later_minor_with_extra_keys():
     example = _example()
-    example["schema_version"] = "12.5"
-    for table in NEW_TABLES:
-        example.pop(table)
-    example["metadata"].pop("article_type")
-    example["affiliation"][0].pop("ror")
-    example["funding"][0].pop("funder_doi")
+    example["schema_version"] = "13.1"
+    example["future_publisher_block"] = {"open_peer_review": True}
     assert not list(_validator(reader=True).iter_errors(example))
     PaperExportReader.model_validate(example)
 
 
-def test_result_exposes_12_6_tables_and_optional_metadata_fields():
+def test_result_exposes_publisher_tables_and_metadata_fields():
     from bibr.api import Records, Result
 
     example = _example()
@@ -141,20 +137,18 @@ def test_result_exposes_12_6_tables_and_optional_metadata_fields():
         example["contributor"]
     )
     assert isinstance(res.review, Records) and len(res.reviews) == len(example["review"])
-    assert isinstance(res.review_text, Records) and len(res.review_text) == len(
+    assert isinstance(res.review_text, Records) and len(res.review_texts) == len(
         example["review_text"]
     )
     assert res.article_type == "research-article"
 
-    # When omitted (e.g. a PDF or 12.5 export), missing tables resolve as empty
-    # Records and omitted optional metadata fields resolve as None.
-    stripped = _example()
+    empty = _example()
     for table in NEW_TABLES:
-        stripped.pop(table)
-    stripped["metadata"].pop("article_type", None)
-    stripped["metadata"].pop("title_formatted", None)
-    stripped["metadata"].pop("abstract_formatted", None)
-    res_empty = Result(stripped)
+        empty[table] = []
+    empty["metadata"]["article_type"] = None
+    empty["metadata"]["title_formatted"] = None
+    empty["metadata"]["abstract_formatted"] = None
+    res_empty = Result(empty)
     for table in NEW_TABLES:
         val = getattr(res_empty, table)
         assert isinstance(val, Records) and len(val) == 0
@@ -215,10 +209,12 @@ def test_validate_export_checks_12_6_keys_fks_and_inline_formatting():
     bad_mismatch["metadata"]["title_formatted"] = "<i>Different title</i>"
     assert "VAL_INLINE_FORMATTING" in {i.code for i in validate_export(bad_mismatch)}
 
-    eq_ok = copy.deepcopy(clean)
-    eq_ok["text"][0]["text"] = "[equation]"
-    eq_ok["text"][0]["formatted"] = r"\alpha < \beta"
-    assert "VAL_INLINE_FORMATTING" not in {i.code for i in validate_export(eq_ok)}
+    # In v13, display formulas live in equation[] (never "[equation]" in text[]),
+    # so unescaped LaTeX in text[].formatted is rightly flagged.
+    eq_bad = copy.deepcopy(clean)
+    eq_bad["text"][0]["text"] = "[equation]"
+    eq_bad["text"][0]["formatted"] = r"\alpha < \beta"
+    assert "VAL_INLINE_FORMATTING" in {i.code for i in validate_export(eq_bad)}
 
 
 def test_mcp_text_row_keeps_formatted_when_present():

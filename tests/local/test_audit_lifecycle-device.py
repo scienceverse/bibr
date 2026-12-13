@@ -258,7 +258,10 @@ def test_batch_exits_130_when_interrupted_outside_the_executors(
     papers.mkdir()
     (papers / "a.html").write_text("<html><body><h1>A</h1><p>Text.</p></body></html>")
     out = tmp_path / "out"
-    monkeypatch.setattr("sys.argv", ["bibr", "batch", str(papers), "--out", str(out), "--no-llm"])
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bibr", "batch", str(papers), "--out", str(out), "--no-llm", "--format", "json"],
+    )
 
     try:
         cli.main()

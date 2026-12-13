@@ -642,7 +642,7 @@ class TestB9AndB10AndSchema127:
             contents=contents,
         )
         payload = export_paper_to_json(paper)
-        assert payload["schema_version"] == "12.7"
+        assert payload["schema_version"] == "13.0"
         assert payload["table"][0]["header_rows"] == 2
         assert payload["table"][0]["contents"] == t.contents
         PaperExport.model_validate(payload)

@@ -1613,7 +1613,7 @@ async def test_a_standard_run_end_to_end(tmp_path, monkeypatch):
     assert {"abstract", "intro", "results", "funding", "references"} <= types
     assert result["metadata"]["funding_statement"].startswith("This work was supported by")
     assert result["metadata"]["data_availability"].startswith("The data are available")
-    assert [e["verbatim"] for e in result["eq"]] == ["t(28) = 3.42", "p < .001"]
+    assert [e["verbatim"] for e in result["stat"]] == ["t(28) = 3.42", "p < .001"]
     # The citation the reference list settles is linked; the other is the one left over.
     assert [(x["xref_type"], x["target_id"]) for x in result["xref"]] == [("bib", 1), ("bib", 2)]
 
@@ -1702,7 +1702,7 @@ async def test_a_standard_run_whose_tagger_did_not_load_says_so(tmp_path, monkey
     # The rest of the paper does not depend on the tagger.
     assert [b["title"] for b in result["bib"]] == ["Attention in toddlers", "Memory span"]
     assert result["metadata"]["funding_statement"].startswith("This work was supported by")
-    assert [e["verbatim"] for e in result["eq"]] == ["t(28) = 3.42", "p < .001"]
+    assert [e["verbatim"] for e in result["stat"]] == ["t(28) = 3.42", "p < .001"]
 
 
 # Two headings the alias table does not know, so the trained section classifier decides them.

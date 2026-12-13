@@ -32,6 +32,7 @@ class ResolvedRunConfig:
     figure_images: bool | None = None
     include_regions: bool = False
     include_region_meta: bool = False
+    include_diagnostics: bool = False
     start_page: int | None = None
     end_page: int | None = None
     consolidate: str | None = None
@@ -197,6 +198,7 @@ def resolve_run_config(args) -> ResolvedRunConfig:
         figure_images=args.figure_images or None,
         include_regions=args.regions,
         include_region_meta=args.region_meta,
+        include_diagnostics=getattr(args, "diagnostics", False),
         start_page=start_page,
         end_page=end_page,
         consolidate=args.consolidate,

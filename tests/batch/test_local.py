@@ -92,11 +92,12 @@ def _install(monkeypatch, fake: _FakeChewMany) -> None:
 
 
 def _options(corpus: Path, out: Path, **overrides) -> BatchOptions:
-    base = {
+    base: dict = {
         "inputs": [str(corpus)],
         "out": out,
         "local": LocalOptions(chew_options={"memory_mode": "balanced"}, batch_size=2),
         "cli_options": {"batch_size": 2, "no_llm": True},
+        "output_format": "json",
     }
     base.update(overrides)
     return BatchOptions(**base)

@@ -91,6 +91,7 @@ def test_full_export_structure_counts(capsys):
     assert "Tables: 1" in out
     assert "Figures: 1" in out
     assert "Equations: 1" in out
+    assert "Stats: 1" in out
 
 
 def test_full_export_references_block(capsys):

@@ -2703,7 +2703,7 @@ class JobsOptions(_BibrSettings):
         description="Max job inference descriptors dispatched concurrently.",
     )
     max_retained: int = Field(
-        128,
+        1024,
         ge=0,
         description="Max completed job results retained (in the process, or in Redis across "
         "every replica); oldest results are evicted.",
