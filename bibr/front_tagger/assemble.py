@@ -3393,6 +3393,163 @@ def _is_post_abstract_stranger(inp: TaggerInput, author: _Author) -> bool:
     return bool(_EPIGRAPH_CITE_RE.match(tail_compact) or _ACK_ASSIST_RE.match(tail))
 
 
+_CREDIT_AFTER_AUTHOR_RE = re.compile(
+    r"^:\s*(?:writing\b|conceptualization\b|methodology\b|data\s+curation\b|"
+    r"formal\s+analysis\b|investigation\b|supervision\b|validation\b|"
+    r"visualization\b|project\s+administration\b|funding\s+acquisition\b|"
+    r"resources\b|software\b|drafted\b|designed\b|performed\b|contributed\b)",
+    re.IGNORECASE,
+)
+
+_ACADEMIC_ROLE_SURNAMES = frozenset(
+    {
+        "estudiante",
+        "student",
+        "alumno",
+        "alumna",
+        "profesor",
+        "profesora",
+        "professor",
+        "docente",
+        "investigador",
+        "investigadora",
+        "researcher",
+        "lecturer",
+        "candidate",
+        "fellow",
+        "becario",
+        "becaria",
+        "doctorando",
+        "maestrando",
+        "licenciado",
+        "licenciada",
+        "graduado",
+        "graduada",
+        "assistant",
+        "associate",
+    }
+)
+
+
+def _drop_credit_statement_authors(inp: TaggerInput, authors: list[_Author]) -> list[_Author]:
+    """Drop author hits tagged inside CRediT contribution statements (``Name: Writing – ...``)."""
+    words = inp.words
+    kept: list[_Author] = []
+    for a in authors:
+        reg = words[a.last_word].region
+        tail_tokens = []
+        i = a.last_word + 1
+        while i < len(words) and words[i].region == reg and len(tail_tokens) < 8:
+            tail_tokens.append(words[i].text)
+            i += 1
+        tail = " ".join(tail_tokens).lstrip()
+        # Normalize space before colon ("Zayed : Writing" -> ": Writing")
+        if tail.startswith(":"):
+            tail_norm = tail
+        elif tail_tokens and tail_tokens[0] == ":":
+            tail_norm = ": " + " ".join(tail_tokens[1:])
+        else:
+            tail_norm = tail
+        if _CREDIT_AFTER_AUTHOR_RE.match(tail_norm):
+            continue
+        kept.append(a)
+    return kept
+
+
+def _merge_trailing_role_surname(inp: TaggerInput, authors: list[_Author]) -> list[_Author]:
+    """Reattach a compound surname when an adjacent role line was tagged as a second author.
+
+    When layout merges an author line and its academic status line into one region
+    (e.g. ``Camila V. Bordón Gabriele\\nEstudiante del Profesorado...``), the tagger
+    can emit ``(Camila V., Bordón)`` followed by ``(Gabriele, Estudiante)``. Merge
+    ``Gabriele`` back onto the preceding author's family name and drop the role word.
+    """
+    if len(authors) < 2:
+        return authors
+    words = inp.words
+    merged: list[_Author] = [authors[0]]
+    for cur in authors[1:]:
+        prev = merged[-1]
+        fam_words = [w for s in cur.family for w in s.text.split()]
+        if (
+            len(fam_words) == 1
+            and _fold(fam_words[0]) in _ACADEMIC_ROLE_SURNAMES
+            and cur.given
+            and prev.family
+            and words[prev.last_word].region == words[cur.first_word].region
+            and not any(
+                words[i].text in _AUTHOR_HARD_SEPARATORS or _is_connective(words[i].text)
+                for i in range(prev.last_word + 1, cur.first_word)
+            )
+        ):
+            prev.family.extend(cur.given)
+            prev.last_word = max(prev.last_word, cur.given[-1].words[-1])
+            continue
+        merged.append(cur)
+    return merged
+
+
+def _drop_duplicate_incomplete_authors(inp: TaggerInput, authors: list[_Author]) -> list[_Author]:
+    """Drop a single-token clipped/concatenated incomplete author that duplicates a complete one.
+
+    Layout boxes can occasionally clip an author's name across a boundary on one
+    region (``HendWibowo``) while another region carries the complete name
+    (``Hendy Wibowo``). Drop the incomplete duplicate when a complete author in
+    the same byline matches its folded concatenation closely, promoting that
+    complete author into the earlier slot when it came from a later region so
+    printed first-author order is preserved.
+    """
+    from difflib import SequenceMatcher
+
+    complete: list[tuple[int, str, _Author]] = [
+        (idx, re.sub(r"\W+", "", _full_name_key(a)), a)
+        for idx, a in enumerate(authors)
+        if a.given and a.family
+    ]
+    if not complete:
+        return authors
+    words = inp.words
+    promoted: set[int] = set()
+    kept: list[_Author] = []
+    for idx, a in enumerate(authors):
+        if idx in promoted:
+            continue
+        if (not a.given or not a.family) and _incomplete_name(a):
+            inc_key = re.sub(r"\W+", "", _full_name_key(a))
+            match = (
+                next(
+                    (
+                        (c_idx, ca)
+                        for c_idx, ck, ca in complete
+                        if c_idx != idx
+                        and (
+                            inc_key in ck
+                            or (
+                                inc_key[:3] == ck[:3]
+                                and inc_key[-3:] == ck[-3:]
+                                and SequenceMatcher(None, inc_key, ck).ratio() >= 0.85
+                            )
+                        )
+                    ),
+                    None,
+                )
+                if len(inc_key) >= 6
+                else None
+            )
+            if match is not None:
+                c_idx, ca = match
+                if (
+                    c_idx > idx
+                    and c_idx not in promoted
+                    and words[ca.first_word].region != words[a.first_word].region
+                ):
+                    promoted.add(c_idx)
+                    kept.append(ca)
+                continue
+        kept.append(a)
+    return kept
+
+
 def _drop_note_strangers(
     inp: TaggerInput, spans: list[Span], authors: list[_Author]
 ) -> list[_Author]:
@@ -3499,6 +3656,9 @@ def assemble(
     if rules:
         authors = _drop_title_bleed_orphan_authors(inp, spans, authors)
         authors = _drop_note_strangers(inp, spans, authors)
+        authors = _drop_credit_statement_authors(inp, authors)
+        authors = _merge_trailing_role_surname(inp, authors)
+        authors = _drop_duplicate_incomplete_authors(inp, authors)
     if not authors:
         problems.append("no_authors")
     name_words = [i for a in authors for s in (*a.given, *a.family) for i in s.words]

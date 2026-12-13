@@ -87,6 +87,7 @@ _CONTACT_RE = re.compile(r"@|https?://|\bwww\.|\bdoi\b|\b10\.\d{4,9}/", re.IGNOR
 # row labels such as "Running title:" or "Keywords:".
 _LABEL_PREFIX_RE = re.compile(
     r"^(?:by\b|received\b|accepted\b|published\b|revised\b|available\s+online\b|"
+    r"article\s+(?:info(?:rmation)?|history)\b|paper\s+info(?:rmation)?\b|"
     r"submitted\b|citation\b|cite\s+(?:this|as)\b|copyright\b|©|\(c\)|correspond\w*|"
     r"e-?mail\b|running\s+(?:title|head)\b|short\s+title\b|key\s*words?\b|abstract\b|"
     r"summary\b|in\s+memoriam\b|in\s+memory\s+of\b|dedicated\s+to\b|edited\s+by\b|"
@@ -128,6 +129,9 @@ _MIN_LANGUAGE_WORDS = 2
 _LABEL_ROWS = frozenset(
     {
         "article",
+        "article history",
+        "article info",
+        "article information",
         "author",
         "author information",
         "authors",

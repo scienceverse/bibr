@@ -679,3 +679,45 @@ def test_empty_authors_recover_collective_spaced_caps_and_above_title_honorifics
     )
     tags3 = label(inp3, ("TITLE", _TITLE), ("ABSTRACT", _ABSTRACT))
     assert _names(inp3, tags3) == [("Bartosz", "Straszak"), ("Paweł", "Łabuz")]
+
+
+def test_credit_statement_role_surname_and_clipped_duplicate_author_guards():
+    # 1. CRediT authorship contribution line on page 2 must not be read as a byline
+    inp1 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Dalia Zayed: Writing – review & editing, Data curation."),
+    )
+    tags1 = label(inp1, ("TITLE", _TITLE), ("GIVEN", "Dalia"), ("FAMILY", "Zayed"))
+    assert _names(inp1, tags1) == []
+
+    # 2. Merged author + academic role line ("Estudiante") reattaches compound surname
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Camila V. Bordón Gabriele Estudiante del Profesorado en Filosofía"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Camila V."),
+        ("FAMILY", "Bordón"),
+        ("GIVEN", "Gabriele"),
+        ("FAMILY", "Estudiante"),
+    )
+    assert _names(inp2, tags2) == [("Camila V.", "Bordón Gabriele")]
+
+    # 3. Clipped single-token duplicate ("HendWibowo") replaced in-place by full author
+    inp3 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "HendWibowo dan Habib Adjie"),
+        ("text", "Hendy Wibowo"),
+    )
+    tags3 = label(
+        inp3,
+        ("TITLE", _TITLE),
+        ("GIVEN", "HendWibowo"),
+        ("GIVEN", "Habib"),
+        ("FAMILY", "Adjie"),
+        ("GIVEN", "Hendy"),
+        ("FAMILY", "Wibowo"),
+    )
+    assert _names(inp3, tags3) == [("Hendy", "Wibowo"), ("Habib", "Adjie")]

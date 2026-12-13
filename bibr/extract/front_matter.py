@@ -3832,11 +3832,17 @@ def _select_tagger_record(
     families = [
         key for author in tagged.byline.authors if (key := _identity_key(author.family or ""))
     ]
-    author_keys = {
-        _identity_key(f"{getattr(author, 'given', None) or ''} {author.family or ''}")
-        for author in tagged.byline.authors
-        if getattr(author, "family", None)
-    }
+    author_keys: set[str] = set()
+    for author in tagged.byline.authors:
+        family = author.family or ""
+        if not family:
+            continue
+        try:
+            given = author.given or ""
+        except AttributeError:
+            given = ""
+        if key := _identity_key(f"{given} {family}"):
+            author_keys.add(key)
     title_key = _identity_key(title)
     for idx, identity in enumerate(identities):
         printed = "".join(

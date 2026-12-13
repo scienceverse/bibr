@@ -352,3 +352,14 @@ def test_keyword_list_row_under_title_is_not_folded_as_subtitle():
     title, issue = fold_printed_subtitle(_TITLE, resolution)
     assert title == _TITLE
     assert issue is None
+
+
+def test_article_info_sidebar_row_under_title_is_not_folded_as_subtitle():
+    info_row = _row(
+        "c2",
+        "ARTICLE INFO Handling Editor: Patricia Schlagenhauf Keywords: Gaza War Polio",
+    )
+    resolution = _resolution(_title(), info_row)
+    title, issue = fold_printed_subtitle(_TITLE, resolution)
+    assert title == _TITLE
+    assert issue is None
