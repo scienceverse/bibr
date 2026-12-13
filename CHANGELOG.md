@@ -21,9 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `www.` URLs from detected page headers and footers (journal homepages, CC
   licenses, publisher links, clickable PDF `/URI` targets) tagged with
   `where="furniture"`, while skipping URLs already owned by body, reference, or
-  table rows and never synthesizing links from bare DOIs. On the 120-paper
-  diverse validation cohort (`val120`), macro `url_exact_f1` jumped from
-  `0.7585` to `0.8857` (+12.72 pp; `url_norm_f1` `0.7866` → `0.9176`).
+  table rows and never synthesizing links from bare DOIs. On a 120-paper diverse
+  multilingual validation cohort, macro `url_exact_f1` jumped from `0.7585` to
+  `0.8857` (+12.72 pp; `url_norm_f1` `0.7866` → `0.9176`).
 - **Text-layer math and table specialists:** Added auto-downloaded ONNX
   specialists for `--ocr text-layer` standard mode — Pix2Text MFR 1.5
   (`strangelab/pix2text-mfr-1.5-onnx-cache@876b9db2`) for display equations and
@@ -39,19 +39,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed — PP-DocLayoutV4, front-matter tagger v3.1, and GPU/ONNX acceleration
 
 - **Front-matter tagger v3.1 (`scienceverse/bibr-front-tagger@3af857ad`):**
-  Retrained from scratch on a sealed-clean balanced corpus (31,008 items, zero
+  Retrained from scratch on a clean balanced corpus (31,008 items, zero
   holdout overlap) with exact `O(log T)` partial-field marginal CRF at
   `max_length=4096` followed by low-LR multilingual + English replay polish
   (268.7 MB row-wise INT8-embedding ONNX bundle, contract v2), paired with
   `assemble.py` guards for bilingual CJK/Latin title splits, conference
   category/presenter title-tail bleed, overlapping `doc_title` byline
   deduplication, and zero-author Cyrillic/Japanese presenter recovery.
-  Validated across 5 cohorts (506 PDFs, offline text-layer standard mode; 5/5
-  pass `--fail-on-regression`): `jats_bs_v1` pass rate `99.5%` (+2.0 pp),
-  `keywords_f1` `0.9884` (+1.41 pp), `affiliation_sim` `0.9516` (+1.51 pp);
-  `jats_other_v1` pass rate `99.0%`, `abstract_rouge_l` `0.9854` (+1.38 pp),
-  `affiliation_exact_rate` `0.9350` (+4.40 pp); `psych48` `100%`
-  (`first_author` `1.0000`); `dgmdpi38` `100%`; `val120`
+  Validated across 5 validation cohorts (506 PDFs, offline text-layer standard
+  mode; 5/5 pass zero-regression gating): 200-paper PMC JATS cohort pass rate
+  `99.5%` (+2.0 pp), `keywords_f1` `0.9884` (+1.41 pp), `affiliation_sim`
+  `0.9516` (+1.51 pp); 100-paper multi-publisher JATS cohort pass rate `99.0%`,
+  `abstract_rouge_l` `0.9854` (+1.38 pp), `affiliation_exact_rate` `0.9350`
+  (+4.40 pp); 48-paper psychology cohort `100%` (`first_author` `1.0000`);
+  38-paper publisher cohort `100%`; 120-paper diverse multilingual cohort
   `authors_fullname_f1` `0.9979`, `affiliation_exact_f1` `0.7752` (+2.72 pp),
   `author_affil_pair_f1` `0.7158` (+3.10 pp).
 - **PP-DocLayoutV4 default & Tranche 3 v2/v2.2 ONNX/GBM models:** Switched
