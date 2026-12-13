@@ -6,6 +6,11 @@
 - [R REST client](r_api_demo.qmd): the same API through `httr2`.
 - [R library and JSON](r_library_demo.qmd): call `bibr.chew_file()` through
   reticulate, or read an existing export with the shared R helper.
+- [Google Colab large-scale validation](colab_large_scale_validation.ipynb):
+  mount Google Drive for persistent caches and run resumable multi-worker GPU
+  extraction (`--standard --ocr text-layer`), unlabeled quality triage, and
+  paired A/B regression gating (with headless multi-GPU CLI companion
+  [scripts/colab_validate.py](../scripts/colab_validate.py)).
 
 None of them needs `bibr setup`: by default, bibr runs in standard mode
 (local models only, no API key) and reads each PDF's own text layer. The
