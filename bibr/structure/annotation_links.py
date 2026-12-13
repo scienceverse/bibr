@@ -23,9 +23,9 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Sequence
 
-from bibr.paper_contents import PaperSentence, PaperURLLink
+from bibr.paper_contents import PaperContents, PaperSentence, PaperURLLink
 from bibr.utils.link_targets import printed_forms
-from bibr.utils.text import clean_extracted_url
+from bibr.utils.text import clean_extracted_url, find_text_links
 
 # Edits a misread link may be from its target, and the shortest target (after
 # its scheme) a repair or an addition trusts.
@@ -207,3 +207,106 @@ def add_annotated_links(
             added += 1
             break
     return added
+
+
+def add_furniture_links(contents: PaperContents) -> int:
+    """Add deduplicated URLs from running page headers and footers as ``where='furniture'``.
+
+    Scans ``contents.detected_headers`` and ``contents.detected_footers`` with
+    ``bare=False`` (explicit schemes and ``www.`` URLs only, never synthesizing
+    links from bare DOIs), completes/recovers clickable PDF ``/URI`` targets
+    printed in headers or footers, and repairs 1–2 edit OCR typos via
+    :func:`repair_links`. Any URL already present in body, reference or table
+    links is skipped so content rows keep ownership, and repeated running
+    headers/footers emit one row per distinct normalized URL.
+    """
+    furniture_lines = list(
+        dict.fromkeys(
+            text.strip()
+            for text in (
+                *(contents.detected_headers or ()),
+                *(contents.detected_footers or ()),
+            )
+            if isinstance(text, str) and text.strip()
+        )
+    )
+    if not furniture_lines:
+        return 0
+
+    seen = {_key(link.url) for link in contents.links}
+    uri_targets = _clean_targets(
+        link.get("uri")
+        for link in (contents.pdf_uri_links or ())
+        if isinstance(link, dict) and isinstance(link.get("uri"), str)
+    )
+    compact_lines = [_INVISIBLE_OR_SPACE_RE.sub("", line).casefold() for line in furniture_lines]
+    new_links: list[PaperURLLink] = []
+
+    for line, compact in zip(furniture_lines, compact_lines, strict=True):
+        for found in find_text_links(line, bare=False):
+            url = found.url
+            key = _key(url)
+            if not key or key in seen:
+                continue
+            for target in uri_targets:
+                tkey = _key(target)
+                if tkey.startswith(key) and len(tkey) > len(key):
+                    forms = [f for f in printed_forms(target) if "/" in f and len(f) >= _MIN_TARGET]
+                    if any(f in compact for f in forms):
+                        url = target
+                        key = tkey
+                        break
+            if key in seen:
+                continue
+            seen.add(key)
+            new_links.append(
+                PaperURLLink(
+                    url=url,
+                    section_id=0,
+                    paragraph_id=None,
+                    text_id=None,
+                    link_text=found.link_text,
+                    completed=found.link_text is not None,
+                    where="furniture",
+                )
+            )
+
+    for target in uri_targets:
+        key = _key(target)
+        if (
+            len(key) < _MIN_TARGET
+            or "/" not in key
+            or key in seen
+            or any(other.startswith(key) for other in seen)
+        ):
+            continue
+        forms = sorted(
+            (f for f in printed_forms(target) if "/" in f and len(f) >= _MIN_TARGET),
+            key=len,
+            reverse=True,
+        )
+        for compact in compact_lines:
+            form = next((f for f in forms if f in compact), None)
+            if form is None:
+                continue
+            seen.add(key)
+            new_links.append(
+                PaperURLLink(
+                    url=target,
+                    section_id=0,
+                    paragraph_id=None,
+                    text_id=None,
+                    link_text=None if _SCHEME_RE.match(form) else form,
+                    completed=not _SCHEME_RE.match(form),
+                    where="furniture",
+                )
+            )
+            break
+
+    if not new_links:
+        return 0
+    if uri_targets:
+        repair_links(new_links, uri_targets, lambda _sid: False)
+    contents.links.extend(new_links)
+    contents.invalidate_text_caches()
+    return len(new_links)

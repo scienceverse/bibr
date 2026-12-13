@@ -482,13 +482,38 @@ def _title_text_problems(inp: TaggerInput, tags, first_word: int, last_word: int
     return problems
 
 
+_CJK_SCRIPTS = frozenset({"CJK", "HIRAGANA", "KATAKANA"})
+_MIN_TITLE_SCRIPT_LETTERS = 6
+
+
+def _title_script(text: str) -> str | None:
+    """Dominant script family of a title segment, grouping Japanese/CJK scripts.
+
+    Requires at least :data:`_MIN_TITLE_SCRIPT_LETTERS` alphabetic characters so
+    a short Greek symbol or formula term never splits a monolingual title.
+    """
+    counts: dict[str, int] = {}
+    for char in text:
+        if char.isalpha():
+            script = unicodedata.name(char, "").split(" ", 1)[0]
+            if script in _CJK_SCRIPTS:
+                script = "CJK"
+            counts[script] = counts.get(script, 0) + 1
+    total = sum(counts.values())
+    if total < _MIN_TITLE_SCRIPT_LETTERS:
+        return None
+    script, count = max(counts.items(), key=lambda item: item[1])
+    return script if count * 5 >= total * 3 else None
+
+
 def _second_version_start(inp: TaggerInput, group: list[Span]) -> int | None:
     """The first word of a translation the title's tags run on into, if they do.
 
-    A title printed in two languages on rows of their own is often tagged as
-    one ("Severity levels of ... analysis" "Níveis de gravidade da ..."). A row
-    that starts a new region and reads as another language than the rows
-    before it, both of a title's length, starts the second version.
+    A title printed in two languages or scripts on rows of their own is often
+    tagged as one ("Severity levels of ... analysis" "Níveis de gravidade da ...",
+    or a Japanese title followed by its English translation). A row that starts a
+    new region and reads as another script or language than the rows before it,
+    both of a title's length, starts the second version.
     """
     from bibr.extract.front_matter import language_from_title
 
@@ -501,9 +526,10 @@ def _second_version_start(inp: TaggerInput, group: list[Span]) -> int | None:
     for n in starts:
         before = inp.text[inp.words[words[0]].start : inp.words[words[n - 1]].end]
         after = inp.text[inp.words[words[n]].start : inp.words[words[-1]].end]
-        first, other = language_from_title(before), language_from_title(after)
-        if first and other and first != other:
-            return words[n]
+        for read in (_title_script, language_from_title):
+            first, other = read(before), read(after)
+            if first and other and first != other:
+                return words[n]
     return None
 
 
@@ -2444,6 +2470,295 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
             return
 
 
+# Trailing metadata regions or non-title lines that a tagger can run I-TITLE into.
+_TITLE_TAIL_REGION_RE = re.compile(
+    r"^\W*(?:"
+    r"priority\s+\d+\s*\([^)]*category[^)]*\)"
+    r"|research\s+category\b"
+    r"|submission\s+id\s*[:#]"
+    r"|article\s+(?:info|history|type)\b"
+    r"|presenters?\s*[:：]?"
+    r"|(?:key\s*words?|keywords?|キーワード)\s*[:：]"
+    r")",
+    re.IGNORECASE,
+)
+_TITLE_TAIL_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"[○●◎]\s*[\u3400-\u9fff\u3040-\u30ff\u3005]{2,}"
+    r"|(?:key\s*words?|keywords?|キーワード)\s*[:：]"
+    r")",
+    re.IGNORECASE,
+)
+_CYRILLIC_INITIAL_RE = re.compile(r"^[А-ЯЁІЇЄҐ]$")
+_CYRILLIC_SURNAME_RE = re.compile(
+    r"^(?:[А-ЯЁІЇЄҐ][а-яёіїєґ]{2,}(?:-[А-ЯЁІЇЄҐ][а-яёіїєґ]{2,})?"
+    r"|[А-ЯЁІЇЄҐ]{3,}(?:-[А-ЯЁІЇЄҐ]{2,})?)$"
+)
+_CYRILLIC_NOT_SURNAME = frozenset(
+    {
+        "удк",
+        "ббк",
+        "грнти",
+        "аннотация",
+        "резюме",
+        "введение",
+        "статья",
+        "рис",
+        "табл",
+        "университет",
+        "институт",
+        "академия",
+        "факультет",
+        "кафедра",
+        "лаборатория",
+        "центр",
+        "отдел",
+    }
+)
+_CJK_NAME_CHAR_RE = re.compile(r"^[\u3400-\u9fff\u3040-\u30ff\u3005]$")
+_JP_PRESENTER_MARKERS = frozenset({"○", "●", "◎"})
+
+
+def _trim_title_tail_tags(inp: TaggerInput, tags: list[str], lines: list[tuple[int, int]]) -> None:
+    """Clear TITLE tags bled into trailing conference-category regions or
+    post-title presenter/keyword lines inside a TITLE region."""
+    title_words = [i for i, t in enumerate(tags) if _field(t) == "TITLE"]
+    if not title_words:
+        return
+    # 1. Trailing non-title lines inside a TITLE-bearing region (e.g. "○芝崎良典 1"
+    #    or "キーワード：..." printed under a Japanese subtitle in one layout box).
+    by_region: dict[int, list[int]] = {}
+    for i in title_words:
+        by_region.setdefault(inp.words[i].region, []).append(i)
+    for reg_words in by_region.values():
+        line_groups: dict[int, list[int]] = {}
+        for i in reg_words:
+            line_groups.setdefault(lines[i][1], []).append(i)
+        ordered_lines = sorted(line_groups)
+        cut_line: int | None = None
+        for pos, line_no in enumerate(ordered_lines):
+            if pos == 0 and len(by_region) == 1:
+                continue
+            line_words = line_groups[line_no]
+            text = _printed(inp, line_words)
+            if _TITLE_TAIL_LINE_RE.match(text):
+                cut_line = line_no
+                break
+        if cut_line is not None:
+            for line_no in ordered_lines:
+                if line_no >= cut_line:
+                    for i in line_groups[line_no]:
+                        tags[i] = "O"
+    # 2. Whole trailing TITLE region opening with a conference/submission metadata
+    #    label (e.g. "Priority 1 (Research Category)") after a real title region.
+    title_words = [i for i, t in enumerate(tags) if _field(t) == "TITLE"]
+    runs = _region_runs(inp, title_words)
+    while len(runs) >= 2:
+        tail_text = " ".join(_printed(inp, runs[-1]).split())
+        if not _TITLE_TAIL_REGION_RE.match(tail_text):
+            break
+        for i in runs[-1]:
+            tags[i] = "O"
+        runs.pop()
+
+
+def _parse_cyrillic_author_line(
+    inp: TaggerInput, row: list[int]
+) -> list[tuple[list[int], list[int], list[int]]] | None:
+    """Parse a full printed line of Cyrillic initial+surname author(s).
+
+    Matches ``Н. О. Садовникова``, ``В.В. Шишков``, ``Иванов И. И.``, or a
+    comma-separated list of such names (with optional digit/symbol marks).
+    Returns ``[(given_words, family_words, mark_words), ...]`` or ``None`` if
+    any token on the line does not fit cleanly.
+    """
+    words = inp.words
+    n = len(row)
+    pos = 0
+    parsed: list[tuple[list[int], list[int], list[int]]] = []
+
+    def _consume_initials(start: int) -> tuple[list[int], int] | None:
+        idx = start
+        toks: list[int] = []
+        count = 0
+        while idx + 1 < n and count < 2:
+            if (
+                _CYRILLIC_INITIAL_RE.fullmatch(words[row[idx]].text)
+                and words[row[idx + 1]].text == "."
+            ):
+                toks.extend((row[idx], row[idx + 1]))
+                idx += 2
+                count += 1
+            else:
+                break
+        return (toks, idx) if count >= 1 else None
+
+    def _is_cyrillic_surname(word_idx: int) -> bool:
+        tok = words[word_idx].text
+        return (
+            bool(_CYRILLIC_SURNAME_RE.fullmatch(tok))
+            and tok.casefold() not in _CYRILLIC_NOT_SURNAME
+            and not _INSTITUTION_RE.search(tok)
+        )
+
+    while pos < n:
+        if parsed:
+            sep = words[row[pos]].text
+            if sep in _LIST_SEPARATORS or sep.casefold() in {"и", "and", "&"}:
+                pos += 1
+                if pos >= n:
+                    return None
+            else:
+                return None
+        given: list[int]
+        family: list[int]
+        if (init := _consume_initials(pos)) is not None:
+            given, after_init = init
+            if after_init >= n or not _is_cyrillic_surname(row[after_init]):
+                return None
+            family = [row[after_init]]
+            pos = after_init + 1
+        elif _is_cyrillic_surname(row[pos]):
+            family = [row[pos]]
+            if (init := _consume_initials(pos + 1)) is None:
+                return None
+            given, pos = init
+        else:
+            return None
+        marks: list[int] = []
+        while pos < n:
+            tok = words[row[pos]].text
+            if (tok.isdigit() and len(tok) <= 2) or tok in _SYMBOL_MARKS:
+                marks.append(row[pos])
+                pos += 1
+            else:
+                break
+        parsed.append((given, family, marks))
+    return parsed or None
+
+
+def _parse_jp_presenter_line(
+    inp: TaggerInput, row: list[int]
+) -> list[tuple[list[int], list[int], list[int]]] | None:
+    """Parse a Japanese conference presenter line opening with ``○``/``●``/``◎``
+    (e.g. ``○芝崎良典 1`` or ``○山田太郎 1・鈴木花子 2``)."""
+    words = inp.words
+    if len(row) < 3 or words[row[0]].text not in _JP_PRESENTER_MARKERS:
+        return None
+    n = len(row)
+    pos = 0
+    parsed: list[tuple[list[int], list[int], list[int]]] = []
+    while pos < n:
+        if words[row[pos]].text in _JP_PRESENTER_MARKERS:
+            pos += 1
+        elif parsed and words[row[pos]].text in (_LIST_SEPARATORS | {"・", "、"}):
+            pos += 1
+            if pos < n and words[row[pos]].text in _JP_PRESENTER_MARKERS:
+                pos += 1
+        elif parsed:
+            return None
+        chars: list[int] = []
+        while pos < n and _CJK_NAME_CHAR_RE.fullmatch(words[row[pos]].text):
+            chars.append(row[pos])
+            pos += 1
+        if not 2 <= len(chars) <= 7:
+            return None
+        marks: list[int] = []
+        while pos < n:
+            tok = words[row[pos]].text
+            if (tok.isdigit() and len(tok) <= 2) or tok in _SYMBOL_MARKS:
+                marks.append(row[pos])
+                pos += 1
+            else:
+                break
+        # Split family vs given on an explicit space if printed, else standard 2+k.
+        split: int | None = None
+        for k in range(1, len(chars)):
+            gap = inp.text[words[chars[k - 1]].end : words[chars[k]].start]
+            if any(c.isspace() for c in gap):
+                split = k
+                break
+        if split is None:
+            split = 1 if len(chars) == 2 else 2
+        parsed.append((chars[split:], chars[:split], marks))
+    return parsed or None
+
+
+def _byline_under_title_scripted(
+    inp: TaggerInput,
+    tags: list[str],
+    spans: list[Span],
+    lines: list[tuple[int, int]],
+) -> None:
+    """Recover untagged Cyrillic (initial+surname) or Japanese presenter
+    (``○Name``) authors printed between the title and abstract on page 0 when
+    the tagger produced zero authors."""
+    words = inp.words
+    title = _first(spans, "TITLE")
+    if title is not None:
+        title_last_word = next((s for s in reversed(spans) if s.field == "TITLE"), title).words[-1]
+        title_region = words[title_last_word].region
+    else:
+        doc_title_region = max(
+            (ri for ri, reg in enumerate(inp.regions) if reg.label == "doc_title"),
+            default=None,
+        )
+        if doc_title_region is None:
+            return
+        title_region = doc_title_region
+        title_last_word = max(
+            (i for i, w in enumerate(words) if w.region == doc_title_region),
+            default=-1,
+        )
+    abstract_span = _first(spans, "ABSTRACT")
+    stop_word = abstract_span.words[0] if abstract_span is not None else len(words)
+    max_region = min(len(inp.regions), title_region + 12)
+
+    candidate_rows: list[list[int]] = []
+    seen_keys: dict[tuple[int, int], list[int]] = {}
+    for i in range(title_last_word + 1, stop_word):
+        reg_idx = words[i].region
+        if reg_idx >= max_region:
+            break
+        reg = inp.regions[reg_idx]
+        if reg.page != 0 or reg.label in {"header", "footer", "page_number"}:
+            continue
+        key = lines[i]
+        if key not in seen_keys:
+            seen_keys[key] = []
+            candidate_rows.append(seen_keys[key])
+        seen_keys[key].append(i)
+
+    def _apply(parsed: list[tuple[list[int], list[int], list[int]]]) -> None:
+        for given, family, marks in parsed:
+            for k, w_idx in enumerate(given):
+                tags[w_idx] = "B-GIVEN" if k == 0 else "I-GIVEN"
+            for k, w_idx in enumerate(family):
+                tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
+            for k, w_idx in enumerate(marks):
+                tags[w_idx] = "B-AUTHOR_MARK" if k == 0 else "I-AUTHOR_MARK"
+
+    # Pass 1: Cyrillic initial+surname author lines (collect across regions since
+    # Russian papers often interleave author -> affiliation -> email blocks).
+    found_cyrillic = False
+    for row in candidate_rows:
+        if any(_field(tags[i]) is not None for i in row):
+            continue
+        if (parsed := _parse_cyrillic_author_line(inp, row)) is not None:
+            _apply(parsed)
+            found_cyrillic = True
+    if found_cyrillic:
+        return
+
+    # Pass 2: Japanese conference presenter line ("○芝崎良典 1").
+    for row in candidate_rows:
+        if any(_field(tags[i]) is not None for i in row):
+            continue
+        if (parsed := _parse_jp_presenter_line(inp, row)) is not None:
+            _apply(parsed)
+            return
+
+
 def _byline_above_title(
     inp: TaggerInput, tags: list[str], spans: list[Span], lines: list[tuple[int, int]]
 ) -> None:
@@ -3276,23 +3591,46 @@ def _adjacent_stacked_authors(
 def _drop_title_bleed_orphan_authors(
     inp: TaggerInput, spans: list[Span], authors: list[_Author]
 ) -> list[_Author]:
-    """Drop a single-token FAMILY-only fragment bled into a TITLE-bearing region
-    when complete (given + family) authors exist in another region."""
+    """Drop author hits bled into a TITLE-bearing region when a non-title region
+    carries the clean byline.
+
+    Handles both single-token FAMILY-only fragments bled into a TITLE region and
+    overlapping layout boxes where every complete author captured inside a TITLE
+    region already appears in a non-title region (dropping the TITLE-region copy
+    preserves printed first-author order).
+    """
     words = inp.words
     title_regions = {words[i].region for s in spans if s.field == "TITLE" for i in s.words}
     if not title_regions:
         return authors
-    complete_elsewhere = any(
-        a.given and a.family and words[a.first_word].region not in title_regions for a in authors
-    )
-    if not complete_elsewhere:
+    complete_elsewhere_keys = {
+        _full_name_key(a)
+        for a in authors
+        if a.given and a.family and words[a.first_word].region not in title_regions
+    }
+    if not complete_elsewhere_keys:
         return authors
+    overlap_title_regions = {
+        reg
+        for reg in title_regions
+        if (
+            reg_complete := [
+                _full_name_key(a)
+                for a in authors
+                if words[a.first_word].region == reg and a.given and a.family
+            ]
+        )
+        and all(k in complete_elsewhere_keys for k in reg_complete)
+    }
     kept: list[_Author] = []
     for a in authors:
+        reg = words[a.first_word].region
+        if reg in overlap_title_regions:
+            continue
         if (
             not a.given
             and a.family
-            and words[a.first_word].region in title_regions
+            and reg in title_regions
             and sum(len(s.words) for s in a.family) == 1
             and not any(_COLLECTIVE_RE.search(s.text) for s in a.family)
         ):
@@ -3306,12 +3644,15 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     and the names that are no author's taken out."""
     repaired = list(tags)
     lines = _word_lines(inp)
+    _trim_title_tail_tags(inp, repaired, lines)
     _tidy_name_spans(inp, repaired, _spans(inp, repaired, conf))
     _trim_affiliation_line_bleed(inp, repaired, _spans(inp, repaired, conf), lines)
     spans = _spans(inp, repaired, conf)
     authors = _group_authors(spans, inp)
     if not authors:
         _byline_under_title(inp, repaired, spans)
+        if not _group_authors(_spans(inp, repaired, conf), inp):
+            _byline_under_title_scripted(inp, repaired, spans, lines)
         if not _group_authors(_spans(inp, repaired, conf), inp):
             _byline_above_title(inp, repaired, spans, lines)
         return repaired

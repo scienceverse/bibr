@@ -2545,3 +2545,111 @@ def test_elife_assessment_is_dropped_and_real_abstract_recovered():
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert got.title_keywords is not None
     assert got.title_keywords.abstract == real_abstract
+
+
+def test_second_version_start_splits_bilingual_japanese_and_english_title():
+    jp = "ジベレリン散布による露地栽培‘カラマンダリン’の果皮障害軽減の検証"
+    en = "Verification of Rind Blemish Reduction in Field-grown Kara Mandarin"
+    inp = tagger_input(("doc_title", jp), ("doc_title", en))
+    tags = label(inp, ("TITLE", jp), ("TITLE", en))
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert got.title_keywords is not None
+    assert got.title_keywords.title == jp
+
+
+def test_trim_title_tail_drops_conference_research_category_region():
+    title = "Examining the role of physician areas of practice on the gender pay gap"
+    tail = "Priority 1 (Research Category)\nEconomic or policy analysis"
+    inp = tagger_input(("text", title), ("text", tail), ("text", "Fanor Balderrama"))
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("TITLE", "Priority 1 (Research Category) Economic or policy analysis"),
+        ("GIVEN", "Fanor"),
+        ("FAMILY", "Balderrama"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert got.title_keywords is not None
+    assert got.title_keywords.title == title
+
+
+def test_trim_title_tail_and_recover_japanese_presenter_author():
+    head = "孤独を抱いて眠れるか"
+    block = "孤独感と睡眠の質との関連\n○芝崎良典 1\n（1 東大阪大学）\nキーワード：孤独・睡眠"
+    inp = tagger_input(("doc_title", head), ("text", block))
+    tags = label(
+        inp,
+        ("TITLE", head),
+        ("TITLE", "孤独感と睡眠の質との関連 ○芝崎良典 1 （1 東大阪大学） キーワード：孤独・睡眠"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert got.title_keywords is not None
+    assert got.title_keywords.title == "孤独を抱いて眠れるか 孤独感と睡眠の質との関連"
+    assert _given_family(got) == [("良典", "芝崎")]
+
+
+def test_overlap_title_region_authors_dropped_to_preserve_printed_order():
+    inp = tagger_input(
+        ("doc_title", "PERJANJIAN KEMITRAAN\nHendWibowo1\ndan Habib Adjie2"),
+        ("text", "Hendy Wibowo1\ndan Habib Adjie2"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "PERJANJIAN KEMITRAAN"),
+        ("FAMILY", "HendWibowo"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Habib"),
+        ("FAMILY", "Adjie"),
+        ("AUTHOR_MARK", "2"),
+        ("GIVEN", "Hendy"),
+        ("FAMILY", "Wibowo"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Habib"),
+        ("FAMILY", "Adjie"),
+        ("AUTHOR_MARK", "2"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("Hendy", "Wibowo"), ("Habib", "Adjie")]
+
+
+def test_byline_under_title_recovers_cyrillic_initial_authors_across_blocks():
+    inp = tagger_input(
+        ("doc_title", "АКТУАЛЬНЫЕ СМЫСЛОВЫЕ СОСТОЯНИЯ ПЕДАГОГОВ"),
+        ("text", "Н. О. Садовникова"),
+        ("text", "Российский государственный университет"),
+        ("text", "E-mail: nosadovnikova@gmail.com"),
+        ("text", "А. М. Мирзаахмедов"),
+        ("text", "Наманганский институт"),
+        ("abstract", "Аннотация текста статьи."),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "АКТУАЛЬНЫЕ СМЫСЛОВЫЕ СОСТОЯНИЯ ПЕДАГОГОВ"),
+        ("EMAIL", "nosadovnikova@gmail.com"),
+        ("AFFILIATION", "Наманганский институт"),
+        ("ABSTRACT", "Аннотация текста статьи."),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("Н. О.", "Садовникова"), ("А. М.", "Мирзаахмедов")]
+    assert got.byline is not None
+    assert got.byline.authors[0].email == "nosadovnikova@gmail.com"
+
+
+def test_byline_under_title_recovers_cyrillic_author_above_doi_line():
+    inp = tagger_input(
+        ("doc_title", "КРИЗИС ГЛОБАЛЬНОЙ ГЕГЕМОНИИ"),
+        ("text", "В.В. Шишков\nDOI 10.24833/2071-8160-2017-1-52-36-56"),
+        ("text", "Российская академия народного хозяйства"),
+        ("abstract", "В статье анализируется политика."),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "КРИЗИС ГЛОБАЛЬНОЙ ГЕГЕМОНИИ"),
+        ("DOI", "10.24833/2071-8160-2017-1-52-36-56"),
+        ("AFFILIATION", "Российская академия народного хозяйства"),
+        ("ABSTRACT", "В статье анализируется политика."),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("В.В.", "Шишков")]
+    assert got.byline is not None
+    assert got.byline.authors[0].affiliation == "Российская академия народного хозяйства"

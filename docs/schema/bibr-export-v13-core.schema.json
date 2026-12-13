@@ -2935,7 +2935,7 @@
     },
     "UrlExport": {
       "additionalProperties": false,
-      "description": "One hyperlink found in the text or in a table cell.",
+      "description": "One hyperlink found in the text, in a table cell, or in page furniture.",
       "properties": {
         "end": {
           "default": null,
@@ -2972,7 +2972,7 @@
         },
         "table_id": {
           "default": null,
-          "description": "table[].table_id of the table whose cell prints the link; null for a link in a sentence.",
+          "description": "table[].table_id of the table whose cell prints the link; null for a link in a sentence or page furniture.",
           "minimum": 1,
           "title": "Table Id",
           "type": [
@@ -2981,7 +2981,7 @@
           ]
         },
         "text_id": {
-          "description": "text[].text_id of the sentence containing the link; null for a link printed in a table cell, which is in no sentence (see table_id).",
+          "description": "text[].text_id of the sentence containing the link; null for a link printed in a table cell (see table_id) or in running header/footer furniture.",
           "minimum": 1,
           "title": "Text Id",
           "type": [
@@ -2994,6 +2994,22 @@
           "minimum": 1,
           "title": "Url Id",
           "type": "integer"
+        },
+        "where": {
+          "default": null,
+          "description": "Where in the paper the link appears: 'body' (body, abstract, caption or footnote text), 'references' (a reference-list entry), 'table' (a table cell), or 'furniture' (a running page header or footer outside text[] and table[]).",
+          "enum": [
+            "body",
+            "references",
+            "table",
+            "furniture",
+            null
+          ],
+          "title": "Where",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -3003,7 +3019,8 @@
         "text_id",
         "table_id",
         "start",
-        "end"
+        "end",
+        "where"
       ],
       "title": "UrlExport",
       "type": "object"

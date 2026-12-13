@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from bibr.exceptions import ModelOverrideError
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.structure.annotation_links import add_furniture_links
 from bibr.structure.table_links import add_table_links, repair_links_from_targets
 from bibr.utils.link_targets import LinkTargets
 
@@ -495,6 +496,7 @@ class ParseSegmentStage:
                     # Both run after segmentation: sentence links exist only
                     # from there on.
                     add_table_links(contents, bare=native_parser is None)
+                    add_furniture_links(contents)
                     repair_links_from_targets(contents)
 
                 fs.stage_times["parse_segment"] = time.monotonic() - fs_t0

@@ -150,3 +150,51 @@ def test_a_repair_takes_the_cleaned_target():
 def test_no_repair_to_a_longer_or_encoded_target(printed, target):
     links = [_link(printed)]
     assert repair_links(links, [target], _not_refs) == 0
+
+
+def test_add_furniture_links_deduplicates_skips_body_and_ignores_bare_dois():
+    from bibr.paper_contents import PaperContents
+    from bibr.structure.annotation_links import add_furniture_links
+
+    contents = PaperContents(
+        sections=[],
+        sentences=[],
+        tables=[],
+        sections_text={},
+        links=[
+            PaperURLLink(
+                url="https://example.org/already-in-body",
+                section_id=1,
+                paragraph_id=1,
+                text_id=1,
+            )
+        ],
+        detected_headers=[
+            "www.impactjournals.com/oncotarget/ Oncotarget, Vol. 6",
+            "www.impactjournals.com/oncotarget 15640 Oncotarget",
+            "www.impactjournals.com/oncotarget 15641 Oncotarget",
+            "See https://example.org/already-in-body",
+            "DOI: 10.1234/bare.header.doi",
+        ],
+        detected_footers=[
+            "Licensed under (http://creativecommons.org/ licenses/by-nc-sa/4.0/)",
+            "https://doi.org/10.9758/cpn.2019.17.1.93 pISSN 1738-1088",
+            "Available at journals.sagepub.com/home/pss",
+        ],
+        pdf_uri_links=[
+            {"uri": "https://journals.sagepub.com/home/pss"},
+        ],
+    )
+
+    added = add_furniture_links(contents)
+    assert added == 4
+    furn = [link for link in contents.links if link.where == "furniture"]
+    assert [link.url for link in furn] == [
+        "www.impactjournals.com/oncotarget/",
+        "http://creativecommons.org/licenses/by-nc-sa/4.0/",
+        "https://doi.org/10.9758/cpn.2019.17.1.93",
+        "https://journals.sagepub.com/home/pss",
+    ]
+    assert all(link.text_id is None and link.table_id is None for link in furn)
+    # Idempotent on repeat call.
+    assert add_furniture_links(contents) == 0

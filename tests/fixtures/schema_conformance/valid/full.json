@@ -242,7 +242,8 @@
       "text_id": 2,
       "table_id": null,
       "start": 60,
-      "end": 64
+      "end": 64,
+      "where": "body"
     }
   ],
   "figure": [

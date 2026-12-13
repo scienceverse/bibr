@@ -52,12 +52,22 @@ def test_classifier_resources_forward_unlocks_cpu_onnx_and_locks_cuda() -> None:
         session = _FakeOrtSession("CUDAExecutionProvider", "CPUExecutionProvider")
 
         def classify_batch(self, items):
+            # ONNX models lock tightly around session.run() inside the model so CPU
+            # tokenization/softmax overlap across requests even on CUDA.
             seen["cuda_free"] = _lock_free_from_other_thread()
+            return list(items)
+
+    class _TorchModel:
+        session = None
+
+        def classify_batch(self, items):
+            seen["torch_free"] = _lock_free_from_other_thread()
             return list(items)
 
     assert _locked_forward(_CpuModel(), ["a"]) == ["a"]
     assert _locked_forward(_CudaModel(), ["b"]) == ["b"]
-    assert seen == {"cpu_free": True, "cuda_free": False}
+    assert _locked_forward(_TorchModel(), ["c"]) == ["c"]
+    assert seen == {"cpu_free": True, "cuda_free": True, "torch_free": False}
 
 
 async def test_section_and_paper_classifiers_unlock_cpu_onnx(monkeypatch) -> None:

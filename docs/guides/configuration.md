@@ -527,7 +527,7 @@ These bundles are published, so a core install needs no configuration (the front
 | Geometry line tagger | `scienceverse/bibr-ref-line-tagger-v2` | `e22fe891` |
 | Text reference segmenter | `scienceverse/bibr-ref-text-segmenter-v2` | `529dd7e4` |
 | Statement tagger | `scienceverse/bibr-statement-tagger-v2` | `2c6cf05a` |
-| Front-matter tagger | `scienceverse/bibr-front-tagger` | `13a0f5c3` |
+| Front-matter tagger | `scienceverse/bibr-front-tagger` | `3af857ad` |
 | Formula specialist | `strangelab/pix2text-mfr-1.5-onnx-cache` | `876b9db2` |
 | Table structure specialist | `Xenova/table-transformer-structure-recognition-v1.1-all` | `76c3afa1` |
 

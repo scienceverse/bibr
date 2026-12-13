@@ -1110,6 +1110,7 @@ def test_table_cell_link_points_at_its_table_and_at_no_text_row(demo_paper):
 
     in_sentence, in_table = payload["url"]
     assert in_sentence["table_id"] is None
+    assert in_sentence["where"] == "body"
     assert in_table == {
         "url_id": 2,
         "href": "https://doi.org/10.35802/227093",
@@ -1118,7 +1119,35 @@ def test_table_cell_link_points_at_its_table_and_at_no_text_row(demo_paper):
         "start": None,
         "end": None,
         "table_id": payload["table"][0]["table_id"],
+        "where": "table",
     }
+    PaperExport.model_validate(payload)
+
+
+def test_furniture_url_link_emits_where_furniture(demo_paper):
+    from bibr.export import PaperExport, export_paper_to_json
+    from bibr.paper_contents import PaperURLLink
+
+    demo_paper.contents.links.append(
+        PaperURLLink(
+            url="https://creativecommons.org/licenses/by/4.0/",
+            section_id=0,
+            paragraph_id=None,
+            text_id=None,
+            link_text=None,
+            completed=False,
+            table_id=None,
+            where="furniture",
+        )
+    )
+    payload = export_paper_to_json(demo_paper)
+    furn = payload["url"][-1]
+    assert furn["href"] == "https://creativecommons.org/licenses/by/4.0/"
+    assert furn["text_id"] is None
+    assert furn["table_id"] is None
+    assert furn["start"] is None
+    assert furn["end"] is None
+    assert furn["where"] == "furniture"
     PaperExport.model_validate(payload)
 
 

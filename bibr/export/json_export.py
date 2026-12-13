@@ -77,6 +77,7 @@ from bibr.export.models import (
     TextKindLiteral,
     TextRegionExport,
     UrlExport,
+    UrlWhereLiteral,
     ValidationExport,
     ValidationIssueExport,
     XrefExport,
@@ -1659,6 +1660,44 @@ def _export_paper_payload(
     }
     valid_review_ids = {r.review_id for r in paper.contents.reviews if r.review_id >= 1}
 
+    text_kind_by_id = {row.text_id: row.kind for row in text_data}
+
+    def _export_url_where(
+        link: Any, remapped_tid: int | None, remapped_table_id: int | None
+    ) -> UrlWhereLiteral:
+        if link.where == "furniture":
+            return "furniture"
+        if remapped_table_id is not None:
+            return "table"
+        if remapped_tid is not None and text_kind_by_id.get(remapped_tid) == "reference":
+            return "references"
+        return "body"
+
+    url_data = [
+        UrlExport(
+            url_id=position,
+            href=href,
+            link_text=link.link_text,
+            text_id=remapped_tid,
+            start=span[0] if span else None,
+            end=span[1] if span else None,
+            # Written on every row in v13 (null unless printed in a table cell).
+            table_id=remapped_table_id,
+            where=_export_url_where(link, remapped_tid, remapped_table_id),
+        )
+        for position, link in enumerate(exported_links, start=1)
+        for href in (_normalize_export_url(link.url),)
+        for remapped_tid in (ids.text_id(link.text_id) if link.text_id is not None else None,)
+        for remapped_table_id in (
+            ids.table_id(link.table_id) if link.table_id is not None else None,
+        )
+        for span in (
+            url_span(url_locator, link, href, text_id=remapped_tid)
+            if remapped_tid is not None
+            else None,
+        )
+    ]
+
     export = PaperExport(
         paper_id=(
             paper._compute_paper_id()
@@ -1724,26 +1763,7 @@ def _export_paper_payload(
             )
             for position, s in enumerate(ids.sections, start=1)
         ],
-        url=[
-            UrlExport(
-                url_id=position,
-                href=href,
-                link_text=link.link_text,
-                text_id=remapped_tid,
-                start=span[0] if span else None,
-                end=span[1] if span else None,
-                # Written only on a link printed in a table cell.
-                table_id=ids.table_id(link.table_id) if link.table_id is not None else None,
-            )
-            for position, link in enumerate(exported_links, start=1)
-            for href in (_normalize_export_url(link.url),)
-            for remapped_tid in (ids.text_id(link.text_id) if link.text_id is not None else None,)
-            for span in (
-                url_span(url_locator, link, href, text_id=remapped_tid)
-                if remapped_tid is not None
-                else None,
-            )
-        ],
+        url=url_data,
         bib=bib_data,
         bib_author=bib_author_data,
         xref=[
@@ -1768,9 +1788,7 @@ def _export_paper_payload(
                 image=_data_uri(f.image_b64),
                 caption=f.caption,
                 page_number=(
-                    f.page_number
-                    if isinstance(f.page_number, int) and f.page_number >= 1
-                    else None
+                    f.page_number if isinstance(f.page_number, int) and f.page_number >= 1 else None
                 ),
             )
             for position, f in enumerate(ids.figures, start=1)
@@ -1785,14 +1803,10 @@ def _export_paper_payload(
                 contents=t.contents,
                 caption=t.caption,
                 page_number=(
-                    t.page_number
-                    if isinstance(t.page_number, int) and t.page_number >= 1
-                    else None
+                    t.page_number if isinstance(t.page_number, int) and t.page_number >= 1 else None
                 ),
                 header_rows=(
-                    t.header_rows
-                    if isinstance(t.header_rows, int) and t.header_rows >= 0
-                    else None
+                    t.header_rows if isinstance(t.header_rows, int) and t.header_rows >= 0 else None
                 ),
             )
             for position, t in enumerate(ids.tables, start=1)

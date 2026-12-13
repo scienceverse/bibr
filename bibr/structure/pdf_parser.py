@@ -1135,7 +1135,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         self._repeated_margin_text_cache = cached
         return cached
 
-    def _is_rescued_page_margin_text(self, page_idx: int, label: str, content: str) -> bool:
+    def _is_rescued_page_margin_text(self, _page_idx: int, label: str, content: str) -> bool:
         """Whether a ``header``/``footer`` region is paper text, not furniture.
 
         The layout model boxes the last lines of a column as ``footer`` and the

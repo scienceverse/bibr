@@ -27,9 +27,12 @@ class TestLayoutDetectorBase:
 
     def test_inference_core_is_shared_not_copied(self):
         base, local, serve = self._classes()
-        for method in ("_postprocess", "_detect_images", "_detect_pytorch"):
+        for method in ("_postprocess", "_detect_pytorch"):
             assert getattr(local, method) is getattr(base, method)
             assert getattr(serve, method) is getattr(base, method)
+        # Local inherits _detect_images directly; serve wraps super()._detect_images
+        # only to unpack GpuBatcher's pre-resized / uint8 GPU page wrappers.
+        assert local._detect_images is base._detect_images
 
     def test_lifecycle_stays_variant_specific(self):
         _, local, serve = self._classes()

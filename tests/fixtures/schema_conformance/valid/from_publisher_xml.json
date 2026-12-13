@@ -108,7 +108,8 @@
       "text_id": 2,
       "start": 27,
       "end": 47,
-      "table_id": null
+      "table_id": null,
+      "where": "body"
     }
   ],
   "figure": [],

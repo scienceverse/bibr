@@ -2289,7 +2289,7 @@ class MlOptions(_BibrSettings):
         "'primary' or 'only'; null leaves the tagger off.",
     )
     front_tagger_revision: str | None = Field(
-        "13a0f5c386ea9325e9197d789a93c2c39fdf336a",
+        "3af857ad9ba4821f5e7033389a7b565d2a1d9107",
         description="Pinned revision of the front-matter tagger bundle on the Hub.",
     )
     # Statement tagger (bibr/statement_tagger/): a small encoder that types the

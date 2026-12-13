@@ -189,6 +189,7 @@ def test_local_layout_uses_double_buffer_not_cpu_dp_for_mlx() -> None:
 
     fake_model = MagicMock()
     fake_model.session = fake_sess
+    fake_model.supports_gpu_preprocess = False
     fake_model.preprocess.side_effect = lambda imgs: np.zeros(
         (len(imgs), 3, 8, 8), dtype=np.float32
     )

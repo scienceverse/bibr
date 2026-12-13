@@ -401,6 +401,13 @@ TextKindLiteral = Literal[
     "reference",
 ]
 
+UrlWhereLiteral = Literal[
+    "body",
+    "references",
+    "table",
+    "furniture",
+]
+
 BibTypeLiteral = Literal[
     "journal_article",
     "book",
@@ -504,9 +511,7 @@ ReviewTypeLiteral = Literal[
 # ``bibr.field_states.FieldState``.
 FieldStateLiteral = Literal["extracted", "absent", "abstained", "failed", "not_attempted"]
 
-XrefTypeLiteral = Literal[
-    "bib", "table", "figure", "footnote", "supplement", "equation", "section"
-]
+XrefTypeLiteral = Literal["bib", "table", "figure", "footnote", "supplement", "equation", "section"]
 
 # The citation linker's tiers with ``-`` spelled ``_`` (see ``json_export``),
 # then how ``detect_xrefs`` resolved a figure or table xref.
@@ -880,7 +885,7 @@ class SectionExport(BaseModel):
 
 
 class UrlExport(BaseModel):
-    """One hyperlink found in the text or in a table cell."""
+    """One hyperlink found in the text, in a table cell, or in page furniture."""
 
     model_config = _STRICT
 
@@ -894,12 +899,12 @@ class UrlExport(BaseModel):
     )
     text_id: Id | None = Field(
         description="text[].text_id of the sentence containing the link; null for a link "
-        "printed in a table cell, which is in no sentence (see table_id)."
+        "printed in a table cell (see table_id) or in running header/footer furniture."
     )
     table_id: Id | None = Field(
         default=None,
         description="table[].table_id of the table whose cell prints the link; null for a "
-        "link in a sentence.",
+        "link in a sentence or page furniture.",
     )
     start: int | None = Field(
         default=None,
@@ -912,6 +917,12 @@ class UrlExport(BaseModel):
         ge=0,
         description="Where the link's visible text (or the URL) ends (exclusive), in the same "
         "units as start.",
+    )
+    where: UrlWhereLiteral | None = Field(
+        default=None,
+        description="Where in the paper the link appears: 'body' (body, abstract, caption or "
+        "footnote text), 'references' (a reference-list entry), 'table' (a table cell), or "
+        "'furniture' (a running page header or footer outside text[] and table[]).",
     )
 
 

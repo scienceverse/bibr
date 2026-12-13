@@ -879,6 +879,9 @@ class PaperURLLink:
     # ``PaperTable.table_id`` of the table whose cell prints the link (see
     # bibr.structure.table_links); None for a link in a sentence.
     table_id: int | None = None
+    # Provenance when the link lies outside ``text[]`` and ``table[]`` (e.g.
+    # ``"furniture"`` for a running page header or footer); None otherwise.
+    where: str | None = None
 
 
 @dataclass
