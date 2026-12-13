@@ -55,7 +55,110 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REPO_URL = "https://github.com/scienceverse/bibr.git"
 DEFAULT_WORK_DIR = "/content/bibr-work"
-DEFAULT_CHUNK_BYTES = 3 * 1024 * 1024  # 3 MiB chunks avoid Colab proxy SSL EOFs
+DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MiB max upload payload avoids Colab proxy SSL EOFs
+
+_IPV4_COLAB_WRAPPER = """\
+import socket, sys
+_orig_gai = socket.getaddrinfo
+def _ipv4_gai(host, port, family=0, type=0, proto=0, flags=0):
+    if family in (0, socket.AF_UNSPEC):
+        try:
+            res = _orig_gai(host, port, socket.AF_INET, type, proto, flags)
+            if res:
+                return res
+        except OSError:
+            pass
+    return _orig_gai(host, port, family, type, proto, flags)
+socket.getaddrinfo = _ipv4_gai
+from colab_cli.cli import main
+sys.exit(main())
+"""
+
+
+def detect_ssh_identity(explicit: Path | None = None) -> Path | None:
+    """Return an SSH private key path whose matching ``.pub`` exists, or ``None``."""
+    if explicit is not None:
+        p = explicit.expanduser()
+        return p if p.is_file() else None
+    ssh_dir = Path.home() / ".ssh"
+    if not ssh_dir.is_dir():
+        return None
+    for name in ("id_ed25519", "id_ecdsa", "bibr_gpu_ed25519", "id_rsa"):
+        cand = ssh_dir / name
+        if cand.is_file() and (ssh_dir / f"{name}.pub").is_file():
+            return cand
+    for pub in sorted(ssh_dir.glob("*.pub")):
+        priv = pub.with_suffix("")
+        if priv.is_file():
+            return priv
+    return None
+
+
+def _colab_python_from_script(colab_bin: str) -> str | None:
+    """Return the Python interpreter from a ``colab`` CLI script's shebang, if any."""
+    try:
+        first = Path(colab_bin).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    if first.startswith("#!") and "python" in first.lower():
+        interp = first[2:].strip().split()[0]
+        if Path(interp).is_file():
+            return interp
+    return None
+
+
+def _ensure_ipv4_colab_shim() -> str | None:
+    """Create a tiny IPv4-first wrapper script for ``colab`` to avoid flaky IPv6 SSL EOFs."""
+    colab_bin = shutil.which("colab")
+    if not colab_bin:
+        return None
+    py = _colab_python_from_script(colab_bin)
+    if not py:
+        return None
+    shim = Path(tempfile.gettempdir()) / "bibr-colab-configs" / "colab-ipv4"
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    content = f"#!{py}\n{_IPV4_COLAB_WRAPPER}"
+    if not shim.is_file() or shim.read_text(encoding="utf-8", errors="ignore") != content:
+        shim.write_text(content, encoding="utf-8")
+        shim.chmod(0o755)
+    return str(shim)
+
+
+def build_colab_argv(args: list[str], *, config_path: Path, prefer_ipv4: bool = True) -> list[str]:
+    """Construct the ``colab`` CLI argv, using the IPv4-preferring shim when enabled."""
+    colab_bin = (
+        (_ensure_ipv4_colab_shim() if prefer_ipv4 else None) or shutil.which("colab") or "colab"
+    )
+    return [colab_bin, "--config", str(config_path), *args]
+
+
+def sanitize_run_name(name: str) -> str:
+    """Sanitize a run/cohort name for use as a remote subdirectory under ``work_dir/runs``."""
+    cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name.strip())
+    return cleaned.strip("._-") or "default"
+
+
+def split_bytes(data: bytes, max_part_bytes: int = DEFAULT_CHUNK_BYTES) -> list[bytes]:
+    """Slice *data* into contiguous parts each at most *max_part_bytes* long."""
+    if max_part_bytes < 1:
+        raise ValueError("max_part_bytes must be >= 1")
+    if not data:
+        return [b""]
+    return [data[i : i + max_part_bytes] for i in range(0, len(data), max_part_bytes)]
+
+
+def parse_extra_env(items: list[str] | None) -> dict[str, str]:
+    """Parse repeatable ``KEY=VAL`` CLI flags into an environment dictionary."""
+    out: dict[str, str] = {}
+    for raw in items or []:
+        if "=" not in raw:
+            raise ValueError(f"Expected KEY=VAL for --env, got: {raw!r}")
+        k, v = raw.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise ValueError(f"Empty environment variable name in --env {raw!r}")
+        out[k] = v
+    return out
 
 
 @dataclass(frozen=True)
@@ -222,14 +325,15 @@ def run_colab_cmd(
     *,
     config_path: Path,
     stdin_text: str | None = None,
-    retries: int = 3,
+    retries: int = 6,
     retry_delay: float = 3.0,
     stream: bool = False,
     label: str = "",
+    prefer_ipv4: bool = True,
+    cmd_timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute a ``colab`` CLI command with transient SSL/WebSocket retry handling."""
-    colab_bin = shutil.which("colab") or "colab"
-    cmd = [colab_bin, "--config", str(config_path), *args]
+    """Execute a ``colab`` CLI command with IPv4 preference and transient retry handling."""
+    cmd = build_colab_argv(args, config_path=config_path, prefer_ipv4=prefer_ipv4)
     last_exc: Exception | None = None
     last_proc: subprocess.CompletedProcess[str] | None = None
 
@@ -264,6 +368,7 @@ def run_colab_cmd(
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=cmd_timeout,
                 )
             last_proc = res
             if res.returncode == 0:
@@ -273,26 +378,37 @@ def run_colab_cmd(
                 marker in combined
                 for marker in (
                     "SSLEOFError",
+                    "EOF occurred in violation of protocol",
+                    "SSL",
                     "WebSocketConnectionClosedException",
                     "Connection is already closed",
                     "socket is already closed",
-                    "503",
+                    "ConnectionResetError",
+                    "BrokenPipeError",
+                    "ConnectionError",
+                    "ChunkedEncodingError",
                     "RemoteDisconnected",
                     "Read timed out",
+                    "timed out",
+                    "502",
+                    "503",
+                    "504",
+                    "Bad Gateway",
                 )
             )
             if not transient or attempt == retries:
                 return res
+            sleep_s = min(retry_delay * attempt, 15.0)
             sys.stderr.write(
                 f"[{label or 'colab'}] transient transport error on attempt {attempt}/{retries}, "
-                f"retrying in {retry_delay:.0f}s...\n"
+                f"retrying in {sleep_s:.0f}s...\n"
             )
-            time.sleep(retry_delay * attempt)
+            time.sleep(sleep_s)
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
             if attempt == retries:
                 raise
-            time.sleep(retry_delay * attempt)
+            time.sleep(min(retry_delay * attempt, 15.0))
 
     if last_proc is not None:
         return last_proc
@@ -424,21 +540,32 @@ def build_remote_extract_script(
     concurrency: int,
     gzip_out: bool,
     url_entries: list[tuple[str, str]] | None = None,
+    run_dir: str | None = None,
+    force_reextract: bool = False,
+    extra_env: dict[str, str] | None = None,
 ) -> str:
     """Generate the remote multi-worker ``bibr serve`` extraction script."""
     entries_json = json.dumps(url_entries or [])
+    extra_env_json = json.dumps(extra_env or {})
+    effective_run_dir = run_dir or work_dir
     return textwrap.dedent(
         f"""\
         import concurrent.futures, gzip, json, os, signal, subprocess, sys, time, urllib.request
         from pathlib import Path
 
         WORK = Path({work_dir!r})
+        RUN_DIR = Path({effective_run_dir!r})
         PY = WORK / ".venv" / "bin" / "python"
         BIBR = WORK / ".venv" / "bin" / "bibr"
-        IN_DIR = WORK / "in_pdfs"
-        OUT_DIR = WORK / "out_json"
+        IN_DIR = RUN_DIR / "in_pdfs"
+        OUT_DIR = RUN_DIR / "out_json"
         LOG_DIR = WORK / "logs"
+        IN_DIR.mkdir(parents=True, exist_ok=True)
         OUT_DIR.mkdir(parents=True, exist_ok=True)
+        if {force_reextract!r}:
+            for old in OUT_DIR.iterdir():
+                if old.is_file():
+                    old.unlink()
         MODE = {mode!r}
         WORKERS = {workers}
         CONCURRENCY = {concurrency}
@@ -490,9 +617,14 @@ def build_remote_extract_script(
             "BIBR_RESOLVER_ENRICH": "false",
             "OCR_MODE": "text-layer",
             "EXTRACT_MODE": "standard",
+            **json.loads({extra_env_json!r}),
         }}
 
         ports = [8200 + i for i in range(WORKERS)]
+        # Reap any lingering bibr serve workers from an earlier warm-session run
+        # so CUDA memory is completely free before booting the new worker pool.
+        subprocess.run(["pkill", "-9", "-f", "bibr serve"], check=False)
+        time.sleep(0.5)
         procs = []
         t_boot = time.time()
         try:
@@ -595,59 +727,288 @@ def build_remote_extract_script(
     )
 
 
+def _rsync_ssh_transport(
+    *,
+    session_name: str,
+    config_path: Path,
+    ssh_identity: Path,
+    prefer_ipv4: bool = True,
+) -> str:
+    """Build the ``rsync -e`` SSH transport string using ``colab ssh --proxy-mode``."""
+    proxy_argv = build_colab_argv(
+        ["ssh", "--proxy-mode", "-i", str(ssh_identity), "-s", session_name],
+        config_path=config_path,
+        prefer_ipv4=prefer_ipv4,
+    )
+    proxy_cmd = shlex.join(proxy_argv)
+    return (
+        f"ssh -i {shlex.quote(str(ssh_identity))} "
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
+        f"-o ProxyCommand={shlex.quote(proxy_cmd)}"
+    )
+
+
+def upload_pdfs_rsync(
+    *,
+    session_name: str,
+    config_path: Path,
+    run_dir: str,
+    pdfs: list[Path],
+    ssh_identity: Path,
+    retries: int,
+    prefer_ipv4: bool = True,
+) -> bool:
+    """Upload *pdfs* at streaming speed via ``rsync`` over ``colab ssh --proxy-mode``."""
+    rsync_bin = shutil.which("rsync")
+    if not rsync_bin or not pdfs:
+        return False
+    remote_in = f"{run_dir.rstrip('/')}/in_pdfs"
+    transport = _rsync_ssh_transport(
+        session_name=session_name,
+        config_path=config_path,
+        ssh_identity=ssh_identity,
+        prefer_ipv4=prefer_ipv4,
+    )
+    with tempfile.TemporaryDirectory(prefix="bibr-rsync-stage-") as stage_dir:
+        stage = Path(stage_dir)
+        for p in pdfs:
+            link = stage / p.name
+            if not link.exists():
+                link.symlink_to(p.resolve())
+        cmd = [
+            rsync_bin,
+            "-aL",
+            "--partial",
+            f"--rsync-path=mkdir -p {shlex.quote(remote_in)} && rsync",
+            "-e",
+            transport,
+            f"{stage}/",
+            f"root@colab:{remote_in}/",
+        ]
+        for attempt in range(1, max(2, retries // 2) + 1):
+            t0 = time.time()
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603 - explicit rsync argv
+            if res.returncode == 0:
+                total_mb = sum(p.stat().st_size for p in pdfs) / (1024 * 1024)
+                print(
+                    f"[{session_name}] rsync uploaded {len(pdfs)} PDFs ({total_mb:.1f} MiB) "
+                    f"in {time.time() - t0:.1f}s",
+                    flush=True,
+                )
+                return True
+            sys.stderr.write(
+                f"[{session_name}] rsync upload attempt {attempt} failed (rc={res.returncode}): "
+                f"{(res.stderr or res.stdout).strip()[-200:]}\n"
+            )
+            time.sleep(min(3.0 * attempt, 10.0))
+    return False
+
+
+def download_outputs_rsync(
+    *,
+    session_name: str,
+    config_path: Path,
+    run_dir: str,
+    output_dir: Path,
+    ssh_identity: Path,
+    retries: int,
+    prefer_ipv4: bool = True,
+) -> int | None:
+    """Download extracted JSON outputs via ``rsync`` over ``colab ssh --proxy-mode``."""
+    rsync_bin = shutil.which("rsync")
+    if not rsync_bin:
+        return None
+    output_dir.mkdir(parents=True, exist_ok=True)
+    remote_out = f"{run_dir.rstrip('/')}/out_json"
+    transport = _rsync_ssh_transport(
+        session_name=session_name,
+        config_path=config_path,
+        ssh_identity=ssh_identity,
+        prefer_ipv4=prefer_ipv4,
+    )
+    with tempfile.TemporaryDirectory(prefix="bibr-rsync-dl-") as tmp:
+        cmd = [
+            rsync_bin,
+            "-az",
+            "--partial",
+            "-e",
+            transport,
+            f"root@colab:{remote_out}/",
+            f"{tmp}/",
+        ]
+        for attempt in range(1, max(2, retries // 2) + 1):
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603 - explicit rsync argv
+            if res.returncode == 0:
+                extracted = 0
+                for item in sorted(Path(tmp).iterdir()):
+                    if not item.is_file():
+                        continue
+                    if item.name == "telemetry.jsonl":
+                        shutil.copy2(item, output_dir / f"telemetry_{session_name}.jsonl")
+                    else:
+                        shutil.copy2(item, output_dir / item.name)
+                        extracted += 1
+                return extracted
+            sys.stderr.write(
+                f"[{session_name}] rsync download attempt {attempt} failed (rc={res.returncode}): "
+                f"{(res.stderr or res.stdout).strip()[-200:]}\n"
+            )
+            time.sleep(min(3.0 * attempt, 10.0))
+    return None
+
+
 def upload_pdfs_chunked(
     *,
     session_name: str,
     config_path: Path,
-    work_dir: str,
+    run_dir: str,
     pdfs: list[Path],
     retries: int,
+    max_chunk_bytes: int = DEFAULT_CHUNK_BYTES,
 ) -> None:
-    """Upload local PDFs to Colab in bounded tar chunks to avoid proxy SSL EOFs."""
-    chunks = make_tar_chunks(pdfs)
-    with tempfile.TemporaryDirectory(prefix="bibr-colab-up-") as tmp:
-        for idx, chunk_bytes in enumerate(chunks, start=1):
-            local_tar = Path(tmp) / f"pdfs_{idx:03d}.tar"
-            local_tar.write_bytes(chunk_bytes)
-            remote_tar = f"{work_dir}/pdfs_{idx:03d}.tar"
-            res = run_colab_cmd(
-                ["upload", str(local_tar), remote_tar, "-s", session_name],
-                config_path=config_path,
-                retries=retries,
-                label=session_name,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(
-                    f"Upload chunk {idx}/{len(chunks)} failed: {(res.stderr or res.stdout)[-300:]}"
-                )
-    unpack_code = textwrap.dedent(
+    """Upload local PDFs to Colab in bounded <=2 MiB payloads with resume support.
+
+    Oversized single PDFs (e.g. >2 MiB) are split into raw byte parts before
+    ``colab upload`` and reassembled remotely so the Colab proxy never hits
+    request-size SSL EOFs. Already-present PDFs with matching size are skipped.
+    """
+    probe_code = textwrap.dedent(
         f"""\
-        import glob, os, tarfile
-        in_dir = {work_dir!r} + "/in_pdfs"
-        os.makedirs(in_dir, exist_ok=True)
-        for tf in sorted(glob.glob({work_dir!r} + "/pdfs_*.tar")):
-            with tarfile.open(tf, "r") as tar:
-                tar.extractall(in_dir)
-            os.remove(tf)
-        print("UPLOADED_PDFS=", len(glob.glob(in_dir + "/*.pdf")), flush=True)
+        import glob, json, os, tarfile
+        from pathlib import Path
+        run_dir = Path({run_dir!r})
+        in_dir = run_dir / "in_pdfs"
+        in_dir.mkdir(parents=True, exist_ok=True)
+        for tf in sorted(run_dir.glob("pdfs_*.tar")):
+            try:
+                with tarfile.open(tf, "r") as tar:
+                    tar.extractall(in_dir)
+            except Exception:
+                pass
+            tf.unlink(missing_ok=True)
+        existing = {{p.name: p.stat().st_size for p in in_dir.glob("*.pdf") if p.is_file()}}
+        print("EXISTING_PDFS=" + json.dumps(existing), flush=True)
         """
     )
-    res = run_colab_cmd(
+    probe = run_colab_cmd(
         ["exec", "-s", session_name, "--timeout", "180"],
         config_path=config_path,
-        stdin_text=unpack_code,
+        stdin_text=probe_code,
         retries=retries,
         label=session_name,
     )
-    if res.returncode != 0:
-        raise RuntimeError(f"Unpack PDFs failed: {(res.stderr or res.stdout)[-300:]}")
+    if probe.returncode != 0:
+        raise RuntimeError(f"Probe remote PDFs failed: {(probe.stderr or probe.stdout)[-300:]}")
+    existing: dict[str, int] = {}
+    for line in probe.stdout.splitlines():
+        if line.startswith("EXISTING_PDFS="):
+            existing = json.loads(line.split("=", 1)[1])
+
+    missing = [p for p in pdfs if existing.get(p.name) != p.stat().st_size]
+    if not missing:
+        print(
+            f"[{session_name}] All {len(pdfs)} PDF(s) already cached on Colab, skipping upload",
+            flush=True,
+        )
+        return
+    if len(missing) < len(pdfs):
+        print(
+            f"[{session_name}] Resuming upload: {len(missing)}/{len(pdfs)} PDF(s) remaining",
+            flush=True,
+        )
+
+    chunks = make_tar_chunks(missing, max_chunk_bytes=max_chunk_bytes)
+
+    def _unpack_remote(reassemble_prefix: str | None = None) -> None:
+        code = textwrap.dedent(
+            f"""\
+            import glob, os, tarfile
+            from pathlib import Path
+            run_dir = Path({run_dir!r})
+            in_dir = run_dir / "in_pdfs"
+            in_dir.mkdir(parents=True, exist_ok=True)
+            prefix = {reassemble_prefix!r}
+            if prefix:
+                parts = sorted(run_dir.glob(prefix + ".part*"))
+                assembled = run_dir / prefix
+                with open(assembled, "wb") as out_f:
+                    for part in parts:
+                        out_f.write(part.read_bytes())
+                        part.unlink(missing_ok=True)
+            for tf in sorted(run_dir.glob("pdfs_*.tar")):
+                with tarfile.open(tf, "r") as tar:
+                    tar.extractall(in_dir)
+                tf.unlink(missing_ok=True)
+            print("UPLOADED_PDFS=", len(list(in_dir.glob("*.pdf"))), flush=True)
+            """
+        )
+        res = run_colab_cmd(
+            ["exec", "-s", session_name, "--timeout", "300"],
+            config_path=config_path,
+            stdin_text=code,
+            retries=retries,
+            label=session_name,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Unpack PDFs failed: {(res.stderr or res.stdout)[-300:]}")
+
+    with tempfile.TemporaryDirectory(prefix="bibr-colab-up-") as tmp:
+        pending_tars = 0
+        for idx, chunk_bytes in enumerate(chunks, start=1):
+            tar_name = f"pdfs_{idx:03d}.tar"
+            if len(chunk_bytes) <= max_chunk_bytes:
+                local_tar = Path(tmp) / tar_name
+                local_tar.write_bytes(chunk_bytes)
+                remote_tar = f"{run_dir}/{tar_name}"
+                res = run_colab_cmd(
+                    ["upload", str(local_tar), remote_tar, "-s", session_name],
+                    config_path=config_path,
+                    retries=retries,
+                    label=session_name,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError(
+                        f"Upload chunk {idx}/{len(chunks)} failed: "
+                        f"{(res.stderr or res.stdout)[-300:]}"
+                    )
+                pending_tars += 1
+                if pending_tars >= 5:
+                    _unpack_remote()
+                    pending_tars = 0
+            else:
+                parts = split_bytes(chunk_bytes, max_part_bytes=max_chunk_bytes)
+                print(
+                    f"[{session_name}] Uploading large chunk {idx}/{len(chunks)} "
+                    f"({len(chunk_bytes) / (1024 * 1024):.1f} MiB in {len(parts)} parts)...",
+                    flush=True,
+                )
+                for p_idx, part_bytes in enumerate(parts):
+                    part_name = f"{tar_name}.part{p_idx:03d}"
+                    local_part = Path(tmp) / part_name
+                    local_part.write_bytes(part_bytes)
+                    remote_part = f"{run_dir}/{part_name}"
+                    res = run_colab_cmd(
+                        ["upload", str(local_part), remote_part, "-s", session_name],
+                        config_path=config_path,
+                        retries=retries,
+                        label=session_name,
+                    )
+                    if res.returncode != 0:
+                        raise RuntimeError(
+                            f"Upload chunk {idx}/{len(chunks)} part {p_idx + 1}/{len(parts)} "
+                            f"failed: {(res.stderr or res.stdout)[-300:]}"
+                        )
+                _unpack_remote(reassemble_prefix=tar_name)
+                pending_tars = 0
+        if pending_tars > 0:
+            _unpack_remote()
 
 
 def download_outputs_chunked(
     *,
     session_name: str,
     config_path: Path,
-    work_dir: str,
+    run_dir: str,
     output_dir: Path,
     retries: int,
 ) -> int:
@@ -656,8 +1017,8 @@ def download_outputs_chunked(
         f"""\
         import glob, json, os, tarfile
         from pathlib import Path
-        out_dir = Path({work_dir!r}) / "out_json"
-        chunk_dir = Path({work_dir!r}) / "dl_chunks"
+        out_dir = Path({run_dir!r}) / "out_json"
+        chunk_dir = Path({run_dir!r}) / "dl_chunks"
         chunk_dir.mkdir(parents=True, exist_ok=True)
         for old in chunk_dir.glob("out_*.tar.gz"):
             old.unlink()
@@ -666,7 +1027,7 @@ def download_outputs_chunked(
         idx = 1
         cur = []
         cur_bytes = 0
-        limit = {DEFAULT_CHUNK_BYTES * 3}
+        limit = {DEFAULT_CHUNK_BYTES * 2}
         for f in files:
             sz = f.stat().st_size
             if cur and cur_bytes + sz > limit:
@@ -772,25 +1133,58 @@ def run_shard(
         if boot.returncode != 0 or "BOOTSTRAP_OK" not in boot.stdout:
             raise RuntimeError(f"Bootstrap failed for {spec.session_name}")
 
-        if spec.mode == "pdf":
-            upload_pdfs_chunked(
-                session_name=spec.session_name,
+        run_name = sanitize_run_name(args.run_name or args.output_dir.name)
+        run_dir = f"{args.work_dir.rstrip('/')}/runs/{run_name}"
+        ssh_id = detect_ssh_identity(args.ssh_identity)
+
+        if args.drive_mount:
+            dm = run_colab_cmd(
+                ["drivemount", "/content/drive", "-s", spec.session_name],
                 config_path=spec.config_path,
-                work_dir=args.work_dir,
-                pdfs=[Path(p) for p in spec.items],
                 retries=args.retries,
+                label=spec.session_name,
+                cmd_timeout=90,
             )
+            if dm.returncode != 0:
+                print(
+                    f"[{spec.session_name}] Warning: drivemount returned rc={dm.returncode}",
+                    flush=True,
+                )
+
+        if spec.mode == "pdf":
+            pdf_paths = [Path(p) for p in spec.items]
+            used_rsync = False
+            if ssh_id is not None:
+                used_rsync = upload_pdfs_rsync(
+                    session_name=spec.session_name,
+                    config_path=spec.config_path,
+                    run_dir=run_dir,
+                    pdfs=pdf_paths,
+                    ssh_identity=ssh_id,
+                    retries=args.retries,
+                )
+            if not used_rsync:
+                upload_pdfs_chunked(
+                    session_name=spec.session_name,
+                    config_path=spec.config_path,
+                    run_dir=run_dir,
+                    pdfs=pdf_paths,
+                    retries=args.retries,
+                )
             url_entries = None
         else:
             url_entries = [(pid, url_map[pid]) for pid in spec.items]
 
         ext_code = build_remote_extract_script(
             work_dir=args.work_dir,
+            run_dir=run_dir,
             mode=spec.mode,
             workers=args.workers,
             concurrency=args.concurrency,
             gzip_out=args.gzip,
             url_entries=url_entries,
+            force_reextract=args.force_reextract,
+            extra_env=parse_extra_env(args.env),
         )
         ext = run_colab_cmd(
             ["exec", "-s", spec.session_name, "--timeout", str(args.exec_timeout)],
@@ -803,13 +1197,26 @@ def run_shard(
         if ext.returncode != 0 or "[EXTRACT_DONE]" not in ext.stdout:
             raise RuntimeError(f"Extraction failed for {spec.session_name}")
 
-        n_dl = download_outputs_chunked(
-            session_name=spec.session_name,
-            config_path=spec.config_path,
-            work_dir=args.work_dir,
-            output_dir=args.output_dir,
-            retries=args.retries,
+        n_dl = (
+            download_outputs_rsync(
+                session_name=spec.session_name,
+                config_path=spec.config_path,
+                run_dir=run_dir,
+                output_dir=args.output_dir,
+                ssh_identity=ssh_id,
+                retries=args.retries,
+            )
+            if ssh_id is not None
+            else None
         )
+        if n_dl is None:
+            n_dl = download_outputs_chunked(
+                session_name=spec.session_name,
+                config_path=spec.config_path,
+                run_dir=run_dir,
+                output_dir=args.output_dir,
+                retries=args.retries,
+            )
         return {
             "session": spec.session_name,
             "gpu": allocated_gpu,
@@ -921,7 +1328,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep Colab VM(s) warm after exit for fast follow-up iterations (remember to stop later!)",
     )
     colab_g.add_argument(
-        "--retries", type=int, default=3, help="Retries on transient Colab proxy errors"
+        "--retries", type=int, default=6, help="Retries on transient Colab proxy errors"
+    )
+    colab_g.add_argument(
+        "--run-name",
+        default="",
+        help="Remote run/cohort subdirectory name under work-dir/runs (defaults to output-dir basename)",
+    )
+    colab_g.add_argument(
+        "--force-reextract",
+        action="store_true",
+        help="Clear cached remote out_json for this run before extracting (use after hot-patching code)",
+    )
+    colab_g.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="KEY=VAL",
+        help="Extra environment variable passed to bibr serve workers (repeatable)",
+    )
+    colab_g.add_argument(
+        "--ssh-identity",
+        type=Path,
+        default=None,
+        help="SSH private key for fast rsync transfers over colab ssh --proxy-mode (auto-detected if omitted)",
+    )
+    colab_g.add_argument(
+        "--drive-mount",
+        action="store_true",
+        help="Mount Google Drive at /content/drive before extraction",
     )
     colab_g.add_argument(
         "--exec-timeout", type=int, default=3600, help="Colab exec timeout in seconds"

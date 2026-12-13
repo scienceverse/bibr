@@ -96,11 +96,26 @@ def test_build_bootstrap_and_extract_scripts_contain_required_guards():
 
     ext = colab_validate.build_remote_extract_script(
         work_dir="/content/bibr-work",
+        run_dir="/content/bibr-work/runs/val120",
         mode="pdf",
         workers=2,
         concurrency=6,
         gzip_out=False,
+        force_reextract=True,
+        extra_env={"ML_FRONT_TAGGER_MODEL_ID": "/content/ft-v3"},
     )
     assert '"CROSSREF_ENRICH": "false"' in ext
     assert '"OCR_MODE": "text-layer"' in ext
+    assert "/content/bibr-work/runs/val120" in ext
+    assert "ML_FRONT_TAGGER_MODEL_ID" in ext
     assert "[EXTRACT_DONE]" in ext
+
+
+def test_split_bytes_and_helpers():
+    parts = colab_validate.split_bytes(b"abcdefghij", max_part_bytes=4)
+    assert parts == [b"abcd", b"efgh", b"ij"]
+    assert b"".join(parts) == b"abcdefghij"
+    assert colab_validate.sanitize_run_name("val120 / track a!") == "val120___track_a"
+    assert colab_validate.parse_extra_env(["A=1", "B=x=y"]) == {"A": "1", "B": "x=y"}
+    with pytest.raises(ValueError, match="KEY=VAL"):
+        colab_validate.parse_extra_env(["NO_EQUALS"])
