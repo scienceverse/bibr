@@ -612,3 +612,12 @@ def test_own_bare_doi_and_sub_doi_filtered_from_export_links():
     assert _is_own_bare_doi_link(bare_fig, own) is True
     assert _is_own_bare_doi_link(explicit_own, own) is False
     assert _is_own_bare_doi_link(external_data, own) is False
+
+
+def test_sici_doi_url_keeps_angle_bracket_segment():
+    sici = "https://doi.org/10.1002/(SICI)1099-0984(199811/12)12:6<411::AID-PER317>3.0.CO;2-C"
+    assert [link.url for link in find_text_links(f"See {sici}.")] == [sici]
+    # Regular HTML tags after a URL still terminate it cleanly.
+    assert [link.url for link in find_text_links("See https://example.org/a<sup>1</sup>")] == [
+        "https://example.org/a"
+    ]

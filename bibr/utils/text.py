@@ -52,9 +52,17 @@ def strip_lone_surrogates(text: str) -> str:
 # CJK/fullwidth closing brackets and sentence punctuation never belong inside
 # a printed URL (e.g. Japanese reference "〈https://...〉．").
 _CJK_URL_TRAILERS = "\u3001\u3002\u3009\u300b\u300d\u300f\u3011\u3015\uff01\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3d\uff5d"
+_URL_CHAR = rf"[^\s<>\"'\],;@}}{_CJK_URL_TRAILERS}]"
+# Wiley SICI DOIs carry a bounded ``<item::AID-code>`` segment (often followed
+# by ``3.0.CO;2-X``) inside the URL path; bounded like DOI_CANDIDATE_RE so HTML
+# tags like ``<sup>`` and prose semicolons never match.
+_URL_SICI_BRACKET = (
+    r"<[-._;()/A-Za-z0-9]{0,40}::[-._;()/:A-Za-z0-9]{0,60}>"
+    r"(?:[0-9.]+\w*;\d-[A-Za-z0-9])?"
+)
 
 URL_RE = re.compile(
-    rf"(?:https?://[^\s<>\"'\],;@}}{_CJK_URL_TRAILERS}]+|www\.[^\s<>\"'\],;@}}{_CJK_URL_TRAILERS}]+)",
+    rf"(?:https?://(?:{_URL_CHAR}|{_URL_SICI_BRACKET})+|www\.(?:{_URL_CHAR}|{_URL_SICI_BRACKET})+)",
     re.IGNORECASE,
 )
 
