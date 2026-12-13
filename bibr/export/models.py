@@ -33,7 +33,7 @@ _SCHEMA_VERSION = "12.7"
 # v12.7 (vs 12.6) — additive:
 #   - New ``table[].header_rows``: number of leading printed header rows in
 #     ``table[].html`` (``<thead>`` rows) flattened into ``table[].contents[0]``
-#     as ``"Parent | Child"``. Omitted when absent, so every 12.6 export stays
+#     as ``"Parent / Child"``. Omitted when absent, so every 12.6 export stays
 #     a valid 12.7 reader input.
 #
 # v12.6 (vs 12.5) — additive:

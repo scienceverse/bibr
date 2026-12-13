@@ -931,7 +931,7 @@ class PaperTable:
         """Convert DataFrame to ``[headers_row, *data_rows]`` with all values stringified.
 
         Multi-level (``MultiIndex``) column headers are flattened into
-        ``"Parent | Child"`` strings instead of Python tuple literals. A
+        ``"Parent / Child"`` strings instead of Python tuple literals. A
         header-only frame (columns, no rows) yields just ``[headers_row]``;
         only a column-less frame yields ``[]``.
         """

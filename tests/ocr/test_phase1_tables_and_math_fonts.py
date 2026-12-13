@@ -213,8 +213,8 @@ class TestSharedTableHeadersAndFlattening:
         ]
         assert flatten_header_levels(hdrs) == [
             "Group",
-            "Treatment A | Mean",
-            "Treatment A | SD",
+            "Treatment A / Mean",
+            "Treatment A / SD",
             "p-value",
         ]
 
@@ -235,7 +235,7 @@ class TestSharedTableHeadersAndFlattening:
             header_rows=2,
         )
         assert tbl.contents == [
-            ["Group", "Treatment A | Mean", "Treatment A | SD", "p-value"],
+            ["Group", "Treatment A / Mean", "Treatment A / SD", "p-value"],
             ["Control", "12.4", "1.2", "0.03"],
         ]
         assert flatten_dataframe_columns(mi) == tbl.contents[0]
@@ -598,7 +598,7 @@ class TestB9AndB10AndSchema127:
         t = h.tables[0]
         assert t.header_rows == 2
         assert t.contents == [
-            ["Metric", "Treatment A | Mean", "Treatment A | SD"],
+            ["Metric", "Treatment A / Mean", "Treatment A / SD"],
             ["Acc", "0.92", "0.04"],
         ]
         chk = check_html_contents_consistency(

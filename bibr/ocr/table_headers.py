@@ -4,7 +4,7 @@ Used by both table HTML emitters (:mod:`bibr.ocr.text_layer_tables` and
 :mod:`bibr.ocr.otsl`) so ``<thead>`` / ``<th>`` semantics stay uniform across
 lite text-layer and OCR paths, and by :mod:`bibr.paper_contents` /
 :mod:`bibr.structure.parse_media` so multi-row headers flatten consistently
-into ``"Parent | Child"`` column labels instead of pandas ``MultiIndex`` tuple
+into ``"Parent / Child"`` column labels instead of pandas ``MultiIndex`` tuple
 strings.
 """
 
@@ -183,7 +183,7 @@ def detect_header_rows(
 
 
 def _flatten_column_levels(levels: Sequence[Any]) -> str:
-    """Flatten one column's vertical header levels into ``'Parent | Child'``."""
+    """Flatten one column's vertical header levels into ``'Parent / Child'``."""
     parts: list[str] = []
     for raw in levels:
         text = str(raw).strip()
@@ -192,14 +192,15 @@ def _flatten_column_levels(levels: Sequence[Any]) -> str:
         if parts and parts[-1] == text:
             continue
         parts.append(text)
-    return " | ".join(parts)
+    return " / ".join(parts)
 
 
 def flatten_header_levels(header_rows: Sequence[Sequence[str]]) -> list[str]:
     """Flatten one or more header rows of equal width into single-row column labels.
 
     Single-row headers are returned verbatim as strings. Multi-row headers join
-    distinct non-empty vertical levels with ``" | "`` (deduplicating repeated
+    distinct non-empty vertical levels with ``" / "`` (matching the JATS/GROBID
+    and metacheck multi-row header convention, deduplicating repeated
     consecutive labels from ``rowspan`` cells and dropping pandas ``Unnamed:``
     placeholder levels).
     """
