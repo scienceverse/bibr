@@ -268,3 +268,55 @@ def test_an_error_in_the_fallback_abstains_as_before(monkeypatch):
     assert resolution.selected_block_id is None
     assert "tagger_record_error" in resolution.reason_flags
     assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
+def test_standard_mode_reunites_v4_heading_split_byline_block():
+    """When PP-DocLayoutV4 labels a single-author byline as a heading below the
+    title, standard mode reunites the title block with its byline/abstract block
+    instead of abstaining with VAL_METADATA_MULTI_ITEM."""
+    from types import SimpleNamespace
+
+    contents = _contents(
+        [
+            _row(
+                1,
+                "Psychological Drivers of Individual Differences in Risk Perception",
+                y=60.0,
+                label="doc_title",
+                section_id=1,
+            ),
+            _row(
+                2,
+                "Psychological Science 2021, Vol. 32(10) doi:10.1177/0956797621998312",
+                y=95.0,
+                section_id=1,
+            ),
+            _row(3, "Renato Frey", y=140.0, label="doc_title", section_id=2),
+            _row(
+                4,
+                "Department of Psychology, University of Basel, Switzerland",
+                y=170.0,
+                section_id=2,
+            ),
+            _row(
+                5,
+                "Abstract. What drives perceptions of novel risks and how malleable are they?",
+                y=210.0,
+                label="abstract",
+                section_id=3,
+            ),
+        ]
+    )
+    contents.front_tagger_result = SimpleNamespace(
+        title_keywords=SimpleNamespace(
+            title="Psychological Drivers of Individual Differences in Risk Perception"
+        ),
+        byline=SimpleNamespace(authors=[SimpleNamespace(given="Renato", family="Frey")]),
+    )
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert issues == ()
+    assert resolution.selection_method == "tagger_record"
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert {1, 2, 3, 4, 5} <= resolution.allowed_text_ids

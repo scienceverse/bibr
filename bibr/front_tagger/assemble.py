@@ -845,7 +845,8 @@ def _opens_in(inp: TaggerInput, after: Sequence[int], first: str) -> bool:
 _COMPANION_HEADING_RE = re.compile(
     r"^\W*(?:simple\s+summary|plain\s+(?:language|english)\s+summary|lay\s+summary|"
     r"author\s+summary|graphical\s+abstract|research\s+highlights|highlights|"
-    r"significance\s+statement)\b",
+    r"significance\s+statement|elife\s+assessment|editor(?:'s|’s)?\s+evaluation|"
+    r"public\s+review|impact\s+statement|in\s+brief)\b",
     re.IGNORECASE,
 )
 # Boxed summaries; some journals print the same words as a part of the
@@ -865,10 +866,54 @@ def _opens_companion(opening: str, heading: bool) -> bool:
     need ...") opens with the same word in prose.
     """
     m = _COMPANION_HEADING_RE.match(opening)
-    if not m or not next((c for c in m.group() if c.isalpha()), "").isupper():
+    if not m:
+        return False
+    matched_text = m.group().lstrip()
+    first_alpha = next((c for c in matched_text if c.isalpha()), "")
+    if not first_alpha.isupper() and not matched_text.startswith("eLife"):
         return False
     after = opening[m.end() :].lstrip()
     return heading or not after or not after[0].isalnum() or after[0].isupper()
+
+
+def _abstract_after_companion(inp: TaggerInput, after_region: int) -> list[int]:
+    """Words of an explicit ``Abstract`` section printed after a dropped companion
+    summary (e.g. eLife's ``eLife Assessment`` box followed by ``Abstract``)."""
+    n_regions = len(inp.regions)
+    words_by_region: dict[int, list[int]] = {}
+    for idx, word in enumerate(inp.words):
+        if word.region > after_region:
+            words_by_region.setdefault(word.region, []).append(idx)
+    start_region: int | None = None
+    for reg_idx in range(after_region + 1, n_regions):
+        reg = inp.regions[reg_idx]
+        text = (reg.text or "").strip()
+        if not text:
+            continue
+        if _ABSTRACT_HEADING_RE.fullmatch(text.strip(_TRIM) or "-"):
+            start_region = reg_idx + 1
+            break
+        if _ABSTRACT_LABEL_RE.match(text):
+            start_region = reg_idx
+            break
+    if start_region is None:
+        return []
+    out: list[int] = []
+    for reg_idx in range(start_region, n_regions):
+        reg = inp.regions[reg_idx]
+        label = reg.label or ""
+        if label in _FURNITURE_LABELS:
+            continue
+        text = (reg.text or "").strip()
+        if not text:
+            continue
+        if out and label in ("doc_title", "paragraph_title"):
+            break
+        if out and _opens_companion(text, label == "paragraph_title"):
+            break
+        if reg_idx in words_by_region:
+            out.extend(words_by_region[reg_idx])
+    return out
 
 
 def _without_companions(inp: TaggerInput, words: list[int]) -> list[int]:
@@ -877,21 +922,52 @@ def _without_companions(inp: TaggerInput, words: list[int]) -> list[int]:
     A region that opens with a companion heading (or a box heading, in a region
     the layout calls a heading) starts a summary that is not the abstract; it
     runs until a region that opens with an abstract label. When every region is
-    a summary's, the words are kept: there is nothing better to read.
+    a summary's, look for an explicit ``Abstract`` section right after it before
+    falling back to the original words.
     """
     kept: list[int] = []
     dropping = False
+    last_dropped_region = -1
     for run in _region_runs(inp, words):
+        reg_idx = inp.words[run[0]].region
         opening = _opening(inp, run[0])
-        heading = (inp.regions[inp.words[run[0]].region].label or "") == "paragraph_title"
+        heading = (inp.regions[reg_idx].label or "") == "paragraph_title"
         if _opens_companion(opening, heading) or (heading and _BOX_HEADING_RE.match(opening)):
             dropping = True
+            last_dropped_region = max(last_dropped_region, reg_idx)
             continue
-        if dropping and _ABSTRACT_LABEL_RE.match(opening):
+        # Also detect when the immediately preceding heading region is a companion heading
+        # (e.g. a standalone "eLife Assessment" heading followed by its body paragraph).
+        if not dropping and reg_idx > 0:
+            prev_reg = inp.regions[reg_idx - 1]
+            prev_text = (prev_reg.text or "").strip()
+            if prev_text and _opens_companion(
+                prev_text, (prev_reg.label or "") in ("paragraph_title", "doc_title")
+            ):
+                dropping = True
+                last_dropped_region = max(last_dropped_region, reg_idx)
+                continue
+        if dropping and (
+            _ABSTRACT_LABEL_RE.match(opening)
+            or (
+                reg_idx > 0
+                and _ABSTRACT_HEADING_RE.fullmatch(
+                    (inp.regions[reg_idx - 1].text or "").strip().strip(_TRIM) or "-"
+                )
+            )
+        ):
             dropping = False
         if not dropping:
             kept.extend(run)
-    return kept or words
+        else:
+            last_dropped_region = max(last_dropped_region, reg_idx)
+    if kept:
+        return kept
+    if last_dropped_region >= 0:
+        recovered = _abstract_after_companion(inp, last_dropped_region)
+        if recovered:
+            return recovered
+    return words
 
 
 # The marks that close a sentence. The tagger leaves the full stop after an

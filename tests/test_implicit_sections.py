@@ -1761,3 +1761,110 @@ def test_implicit_intro_stops_at_a_printed_heading_section():
 
     intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
     assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
+
+
+def test_positional_intro_fallback_splits_headingless_intro_from_abstract_and_keywords():
+    """Standard mode splits headingless Introduction prose appended to ABSTRACT
+    (when front_tagger already bounded the abstract) or KEYWORDS."""
+    from types import SimpleNamespace
+
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    abs_text = (
+        "North Africa has a complex demographic history of migrations across the Sahara "
+        "and Mediterranean coast. We analyzed 399 autosomal single nucleotide polymorphisms "
+        "across 65 populations to characterize genetic diversity in Tunisia."
+    )
+    title = PaperSection(1, "Genetic Variation in Tunisia", 1, 0, CanonicalSection.TITLE, 1.0, "t")
+    abstract = PaperSection(2, "ABSTRACT", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias")
+    methods = PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    sentences = [
+        PaperSentence(
+            1,
+            "North Africa has a complex demographic history of migrations across the Sahara and Mediterranean coast.",
+            2,
+            1,
+            page_number=1,
+        ),
+        PaperSentence(
+            2,
+            "We analyzed 399 autosomal single nucleotide polymorphisms across 65 populations to characterize genetic diversity in Tunisia.",
+            2,
+            2,
+            page_number=1,
+        ),
+        PaperSentence(3, "Keywords: Tunisia, genetics, polymorphisms", 2, 3, page_number=1),
+        PaperSentence(
+            4,
+            "Situated at the northern tip of the African continent, Tunisia bridges the Maghreb and the Levant.",
+            2,
+            4,
+            page_number=1,
+        ),
+        PaperSentence(
+            5,
+            "Archaeological records demonstrate repeated waves of settlement since the Paleolithic period.",
+            2,
+            5,
+            page_number=1,
+        ),
+        PaperSentence(
+            6,
+            "Prior mitochondrial and Y-chromosome studies revealed substantial Berber and Eurasian ancestry.",
+            2,
+            6,
+            page_number=2,
+        ),
+        PaperSentence(7, "DNA was extracted from blood samples.", 3, 7, page_number=2),
+    ]
+    contents = _make_contents([title, abstract, methods], sentences)
+    contents.front_tagger_result = SimpleNamespace(
+        title_keywords=SimpleNamespace(abstract=abs_text)
+    )
+
+    _apply_positional_intro_fallback(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences[:3]] == [2, 2, 2]
+    assert [s.section_id for s in sentences[3:6]] == [intro.section_id] * 3
+    assert sentences[6].section_id == 3
+
+    # Keywords-stuffed headingless intro (e.g. SAGE Psychological Science).
+    kw = PaperSection(2, "Keywords", 1, 0, CanonicalSection.KEYWORDS, 1.0, "exact_alias")
+    kw_sents = [
+        PaperSentence(
+            1, "risk perception, individual differences, modeling, 5G", 2, 1, page_number=1
+        ),
+        PaperSentence(2, "Received 9/30/20; Revision accepted 2/4/21", 2, 2, page_number=1),
+        PaperSentence(
+            3,
+            "In the complex modern world, people are confronted with novel risks at an ever-increasing pace.",
+            2,
+            3,
+            page_number=1,
+        ),
+        PaperSentence(
+            4,
+            "Some of these constitute pure downside risks and almost exclusively imply substantial societal losses.",
+            2,
+            4,
+            page_number=1,
+        ),
+        PaperSentence(
+            5,
+            "Yet many novel technological risks also reflect opportunities for individuals and society at large.",
+            2,
+            5,
+            page_number=1,
+        ),
+        PaperSentence(6, "Participants completed a survey.", 3, 6, page_number=2),
+    ]
+    contents_kw = _make_contents([title, kw, methods], kw_sents)
+    _apply_positional_intro_fallback(contents_kw)
+
+    intro_kw = next(
+        s for s in contents_kw.sections if s.section_type == CanonicalSection.INTRODUCTION
+    )
+    assert [s.section_id for s in kw_sents[:2]] == [2, 2]
+    assert [s.section_id for s in kw_sents[2:5]] == [intro_kw.section_id] * 3
+    assert kw_sents[5].section_id == 3

@@ -49,9 +49,20 @@ def strip_lone_surrogates(text: str) -> str:
 # don't match as a single URL.
 # Lives here (leaf module) so both bibr.structure and bibr.input can use it
 # without an import cycle; bibr.structure.xref_utils re-exports it.
+# CJK/fullwidth closing brackets and sentence punctuation never belong inside
+# a printed URL (e.g. Japanese reference "〈https://...〉．").
+_CJK_URL_TRAILERS = "\u3001\u3002\u3009\u300b\u300d\u300f\u3011\u3015\uff01\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3d\uff5d"
+
 URL_RE = re.compile(
-    r"(?:https?://[^\s<>\"'\]},;@]+|www\.[^\s<>\"'\]},;@]+)",
+    rf"(?:https?://[^\s<>\"'\],;@}}{_CJK_URL_TRAILERS}]+|www\.[^\s<>\"'\],;@}}{_CJK_URL_TRAILERS}]+)",
     re.IGNORECASE,
+)
+
+# A bare domain with no path followed immediately by a glued capitalized prose
+# word after a sentence period ("www.AnnFamMed.org.Copyright © 2024").
+_GLUED_HOST_PROSE_RE = re.compile(
+    r"^((?:https?://)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\."
+    r"(?:com|org|net|edu|gov|int|info))\.[A-Z][a-z]{2,}$"
 )
 
 
@@ -105,14 +116,18 @@ def clean_extracted_url(url: str) -> str:
     end = len(url)
     while end:
         last = url[end - 1]
-        if last in ".,;:!?":
+        if last in ".,;:!?" or last in _CJK_URL_TRAILERS:
             end -= 1
         elif last == ")" and closes > opens:
             closes -= 1
             end -= 1
         else:
             break
-    return url[:end]
+    cleaned = url[:end]
+    glued_prose = _GLUED_HOST_PROSE_RE.match(cleaned)
+    if glued_prose is not None:
+        return glued_prose.group(1)
+    return cleaned
 
 
 # DOI URL prefixes to strip (order matters — longest first)
@@ -832,7 +847,9 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
             start, printed = match.start(), match.group(1)
             if overlaps(start, start + len(printed)):
                 continue
-            links.append(TextLink(start, start + len(printed), "https://" + printed.lower(), printed))
+            links.append(
+                TextLink(start, start + len(printed), "https://" + printed.lower(), printed)
+            )
 
     if has_dot_and_slash and "10." in text:
         for match in _BARE_DOI_WRAPPED_RE.finditer(text):
@@ -865,9 +882,7 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
             doi = normalize_doi(printed.translate(DOI_HYPHENS))
             if doi is None or overlaps(start, start + len(printed)):
                 continue
-            links.append(
-                TextLink(start, start + len(printed), "https://doi.org/" + doi, printed)
-            )
+            links.append(TextLink(start, start + len(printed), "https://doi.org/" + doi, printed))
 
     if len(links) > schemed:
         links.sort(key=lambda link: link.start)

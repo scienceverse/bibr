@@ -555,3 +555,60 @@ def test_a_host_the_sentence_splitter_cut_is_joined_with_its_rest(
 )
 def test_the_next_sentence_or_words_are_not_joined_to_a_link(text, expected):
     assert [url for url, _ in _found(text)] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "気象庁〈https://www.data.jma.go.jp/risk/obsdl/〉．",
+            ["https://www.data.jma.go.jp/risk/obsdl/"],
+        ),
+        (
+            "参照〈http://lib.ruralnet.or.jp/cgi-bin/ruraldetail2.php?DSP=a〉。",
+            ["http://lib.ruralnet.or.jp/cgi-bin/ruraldetail2.php?DSP=a"],
+        ),
+        (
+            "Downloaded from www.AnnFamMed.org.Copyright © 2024",
+            ["www.AnnFamMed.org"],
+        ),
+        (
+            "Available at https://example.org.uk/data for review.",
+            ["https://example.org.uk/data"],
+        ),
+    ],
+)
+def test_cjk_trailing_punctuation_and_glued_host_prose_are_trimmed(text, expected):
+    assert [url for url, _ in _found(text)] == expected
+
+
+def test_own_bare_doi_and_sub_doi_filtered_from_export_links():
+    from types import SimpleNamespace
+
+    from bibr.export.json_export import _is_own_bare_doi_link
+
+    own = "10.1371/journal.pone.0130688"
+    bare_own = SimpleNamespace(
+        completed=True,
+        link_text="10.1371/journal.pone.0130688",
+        url="https://doi.org/10.1371/journal.pone.0130688",
+    )
+    bare_fig = SimpleNamespace(
+        completed=True,
+        link_text="10.1371/journal.pone.0130688.g004",
+        url="https://doi.org/10.1371/journal.pone.0130688.g004",
+    )
+    explicit_own = SimpleNamespace(
+        completed=False,
+        link_text=None,
+        url="https://doi.org/10.1371/journal.pone.0130688",
+    )
+    external_data = SimpleNamespace(
+        completed=True,
+        link_text="10.6084/m9.figshare.1234",
+        url="https://doi.org/10.6084/m9.figshare.1234",
+    )
+    assert _is_own_bare_doi_link(bare_own, own) is True
+    assert _is_own_bare_doi_link(bare_fig, own) is True
+    assert _is_own_bare_doi_link(explicit_own, own) is False
+    assert _is_own_bare_doi_link(external_data, own) is False

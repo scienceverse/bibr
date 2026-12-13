@@ -3715,6 +3715,87 @@ def _tagger_title_translates(
     )
 
 
+def _merge_front_matter_blocks(
+    first: FrontMatterBlock, second: FrontMatterBlock
+) -> FrontMatterBlock:
+    """Combine a title block with an immediately following byline/abstract block
+    that a heading-labelled author name (e.g. PP-DocLayoutV4) split off."""
+    candidate_ids = tuple(dict.fromkeys((*first.candidate_ids, *second.candidate_ids)))
+    pages = tuple(sorted(set(first.pages) | set(second.pages)))
+    bbox = first.bbox
+    if first.bbox is not None and second.bbox is not None:
+        bbox = (
+            min(first.bbox[0], second.bbox[0]),
+            min(first.bbox[1], second.bbox[1]),
+            max(first.bbox[2], second.bbox[2]),
+            max(first.bbox[3], second.bbox[3]),
+        )
+    elif second.bbox is not None:
+        bbox = second.bbox
+    norm_text = " ".join(part for part in (first.normalized_text, second.normalized_text) if part)
+    return FrontMatterBlock(
+        block_id=first.block_id,
+        candidate_ids=candidate_ids,
+        title_candidate_ids=first.title_candidate_ids,
+        pages=pages,
+        bbox=bbox,
+        normalized_text=norm_text,
+    )
+
+
+def _try_merge_split_byline_block(
+    identity: _RecordIdentity,
+    next_identity: _RecordIdentity,
+    by_id: dict[str, FrontMatterCandidate],
+    families: list[str],
+    author_keys: set[str],
+) -> FrontMatterBlock | None:
+    """Merge *identity* with *next_identity* when layout split a single paper's
+    author byline into a heading right below the title (common on PP-DocLayoutV4).
+
+    Guards against merging two genuine papers (e.g. abstract books):
+    - *next_identity* must start on the same page or next page after *identity*;
+    - *next_identity* must not introduce a conflicting DOI;
+    - every title candidate of *next_identity* must match a tagger author name
+      (or be a short <=4-word heading containing a tagger family name), never a
+      second independent multi-word paper title;
+    - combining both blocks must cover every tagger author family name.
+    """
+    if not families:
+        return None
+    if (
+        identity.block.pages
+        and next_identity.block.pages
+        and min(next_identity.block.pages) > max(identity.block.pages) + 1
+    ):
+        return None
+    if identity.dois and next_identity.dois and not (next_identity.dois <= identity.dois):
+        return None
+    next_titles = [by_id[cid] for cid in next_identity.block.title_candidate_ids if cid in by_id]
+    if not next_titles:
+        return None
+    for row in next_titles:
+        row_key = _identity_key(row.raw_text)
+        row_words = row.raw_text.split()
+        matches_author = row_key in author_keys or (
+            len(row_words) <= 6 and any(fam in row_key for fam in families)
+        )
+        if not matches_author:
+            return None
+    first_printed = "".join(
+        _identity_key(row.raw_text) for row in _block_candidates(identity.block, by_id)
+    )
+    next_printed = "".join(
+        _identity_key(row.raw_text) for row in _block_candidates(next_identity.block, by_id)
+    )
+    if not any(key in next_printed for key in families):
+        return None
+    combined = first_printed + next_printed
+    if any(key not in combined for key in families):
+        return None
+    return _merge_front_matter_blocks(identity.block, next_identity.block)
+
+
 def _select_tagger_record(
     blocks: tuple[FrontMatterBlock, ...],
     by_id: dict[str, FrontMatterCandidate],
@@ -3748,12 +3829,38 @@ def _select_tagger_record(
     bylined = [identity for identity in identities if identity.byline]
     if len(bylined) > 1:
         return None, ("several_bylines",)
+    families = [
+        key for author in tagged.byline.authors if (key := _identity_key(author.family or ""))
+    ]
+    author_keys = {
+        _identity_key(f"{getattr(author, 'given', None) or ''} {author.family or ''}")
+        for author in tagged.byline.authors
+        if getattr(author, "family", None)
+    }
     title_key = _identity_key(title)
-    for identity in identities:
+    for idx, identity in enumerate(identities):
         printed = "".join(
             _identity_key(row.raw_text) for row in _block_candidates(identity.block, by_id)
         )
         if title_key and title_key in printed:
+            # When layout labelled the author byline itself as a heading right
+            # below the title (common under PP-DocLayoutV4), block[idx] holds the
+            # title alone while block[idx + 1] holds the author + affiliation +
+            # abstract. Reunite them before checking record/byline completeness.
+            if idx + 1 < len(identities) and (
+                not identity.is_record
+                or (bylined and bylined[0] is not identity)
+                or not families
+                or any(key not in printed for key in families)
+            ):
+                merged = _try_merge_split_byline_block(
+                    identity, identities[idx + 1], by_id, families, author_keys
+                )
+                if merged is not None:
+                    return merged, (
+                        f"tagger_record:{merged.block_id}",
+                        f"tagger_merged_byline_block:{identities[idx + 1].block.block_id}",
+                    )
             if not identity.is_record:
                 return None, (f"tagger_title_outside_record:{identity.block.block_id}",)
             # The one byline in sight is another block's: the title the tagger
@@ -3777,11 +3884,6 @@ def _select_tagger_record(
                 )
             # Every family name the tagger read must be printed in the block, or
             # its byline took in names from a second byline the blocks missed.
-            families = [
-                key
-                for author in tagged.byline.authors
-                if (key := _identity_key(author.family or ""))
-            ]
             if not families or any(key not in printed for key in families):
                 return None, (f"tagger_authors_outside_record:{selected.block.block_id}",)
             return selected.block, flags
@@ -3948,6 +4050,10 @@ def resolve_front_matter(
                         selected, tagger_flags = None, ("tagger_record_error",)
                 if selected is not None:
                     method = "tagger_record"
+                    blocks = tuple(
+                        selected if block.block_id == selected.block_id else block
+                        for block in blocks
+                    )
                 else:
                     reason_flags.append("multiple_plausible_blocks")
                 reason_flags.extend(tagger_flags)

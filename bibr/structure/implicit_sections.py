@@ -903,6 +903,205 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
     )
 
 
+_INTRO_META_LINE_RE = re.compile(
+    r"^(?:keywords?|key\s+words?|received|accepted|revised|published|available\s+online|"
+    r"doi\s*:|https?://|©|copyright\b|correspond(?:ing|ence)|\*?\s*e-?mail|"
+    r"abbreviations?\s*:|jel\s+classification|article\s+history|funding\s*:|"
+    r"open\s+access|creative\s+commons)",
+    re.IGNORECASE,
+)
+_INTRO_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+_MIN_INTRO_TAIL_SENTS = 3
+_MIN_INTRO_TAIL_CHARS = 250
+
+
+def _intro_tokens(text: str) -> list[str]:
+    return [m.group(0).casefold() for m in _INTRO_WORD_RE.finditer(text)]
+
+
+def _is_intro_prose_sentence(text: str) -> bool:
+    stripped = text.strip()
+    if len(stripped) < 40 or _INTRO_META_LINE_RE.match(stripped):
+        return False
+    return stripped[-1] in ".?!\"'”’)]" or len(stripped) >= 90
+
+
+def _split_abstract_tail_for_intro(
+    abs_sents: list[PaperSentence],
+    tagged_abstract: str,
+) -> list[PaperSentence]:
+    """Return trailing headingless-introduction sentences stuck inside an ABSTRACT
+    section after the end of *tagged_abstract*."""
+    abs_words = _intro_tokens(tagged_abstract)
+    if len(abs_words) < 20 or len(abs_sents) < _MIN_INTRO_TAIL_SENTS + 2:
+        return []
+    abs_vocab = set(abs_words)
+    tail_anchor = abs_words[-min(8, len(abs_words)) :]
+    tail_anchor_set = set(tail_anchor)
+
+    last_abs_idx: int | None = None
+    matched_words = 0
+    for idx, sent in enumerate(abs_sents):
+        toks = _intro_tokens(sent.text)
+        if not toks:
+            continue
+        overlap = sum(1 for tok in toks if tok in abs_vocab) / len(toks)
+        if overlap >= 0.65:
+            matched_words += len(toks)
+            last_abs_idx = idx
+            # Once we hit a sentence that holds the closing anchor of the
+            # tagger's abstract and we've covered most of the abstract, stop.
+            if matched_words >= 0.6 * len(abs_words) and sum(
+                1 for tok in toks if tok in tail_anchor_set
+            ) >= max(3, int(0.6 * len(tail_anchor_set))):
+                break
+        elif last_abs_idx is not None and matched_words >= 0.6 * len(abs_words):
+            break
+
+    if last_abs_idx is None or matched_words < 0.55 * len(abs_words):
+        return []
+
+    # Advance past any immediate metadata/keywords/dates rows between Abstract and Intro.
+    start = last_abs_idx + 1
+    while start < len(abs_sents) and not _is_intro_prose_sentence(abs_sents[start].text):
+        start += 1
+    tail = abs_sents[start:]
+    # Confirm the tail is genuinely outside the abstract (low overlap with tagged_abstract).
+    if len(tail) < _MIN_INTRO_TAIL_SENTS:
+        return []
+    tail_chars = sum(len(s.text.strip()) for s in tail)
+    if tail_chars < _MIN_INTRO_TAIL_CHARS:
+        return []
+    first_tail_toks = _intro_tokens(" ".join(s.text for s in tail[:3]))
+    if first_tail_toks and (
+        sum(1 for t in first_tail_toks if t in abs_vocab) / len(first_tail_toks) >= 0.75
+    ):
+        return []
+    return tail
+
+
+def _split_keywords_tail_for_intro(kw_sents: list[PaperSentence]) -> list[PaperSentence]:
+    """Return trailing headingless-introduction sentences stuck inside a KEYWORDS section."""
+    if len(kw_sents) < _MIN_INTRO_TAIL_SENTS + 1:
+        return []
+    start: int | None = None
+    for idx in range(1, len(kw_sents)):
+        if _is_intro_prose_sentence(kw_sents[idx].text):
+            start = idx
+            break
+    if start is None:
+        return []
+    tail = kw_sents[start:]
+    if len(tail) < _MIN_INTRO_TAIL_SENTS:
+        return []
+    if sum(len(s.text.strip()) for s in tail) < _MIN_INTRO_TAIL_CHARS:
+        return []
+    return tail
+
+
+def _apply_positional_intro_fallback(contents: PaperContents) -> None:
+    """Deterministic fallback: split a headingless Introduction off the tail of
+    ABSTRACT or KEYWORDS when no populated INTRODUCTION section exists."""
+    resolution = getattr(contents, "front_matter_resolution", None)
+    if resolution is not None and resolution.selected_block_id is None:
+        return
+    populated_sids = {sent.section_id for sent in contents.sentences if sent.text.strip()}
+    has_populated_intro = any(
+        sec.section_type == CanonicalSection.INTRODUCTION and sec.section_id in populated_sids
+        for sec in contents.sections
+    )
+    if has_populated_intro:
+        return
+
+    allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
+    first_body_text_id = (
+        _selected_body_anchor(contents, allowed_text_ids)
+        if allowed_text_ids is not None
+        else _first_body_text_id(contents)
+    )
+
+    tagged = getattr(contents, "front_tagger_result", None)
+    tagged_abstract = (
+        getattr(getattr(tagged, "title_keywords", None), "abstract", None) or ""
+    ).strip()
+
+    intro_sents: list[PaperSentence] = []
+    source_section_id: int | None = None
+
+    # Case A: Headingless Introduction appended to the ABSTRACT section.
+    if tagged_abstract:
+        abs_section = next(
+            (
+                sec
+                for sec in contents.sections
+                if sec.section_type == CanonicalSection.ABSTRACT
+                and sec.section_id in populated_sids
+            ),
+            None,
+        )
+        if abs_section is not None:
+            abs_sents = [
+                sent
+                for sent in contents.sentences
+                if sent.section_id == abs_section.section_id
+                and (first_body_text_id is None or sent.text_id < first_body_text_id)
+            ]
+            tail = _split_abstract_tail_for_intro(abs_sents, tagged_abstract)
+            if tail:
+                intro_sents = tail
+                source_section_id = abs_section.section_id
+
+    # Case B: Headingless Introduction appended to the KEYWORDS section (e.g. SAGE PsychSci).
+    if not intro_sents:
+        kw_section = next(
+            (
+                sec
+                for sec in contents.sections
+                if sec.section_type == CanonicalSection.KEYWORDS
+                and sec.section_id in populated_sids
+            ),
+            None,
+        )
+        if kw_section is not None:
+            kw_sents = [
+                sent
+                for sent in contents.sentences
+                if sent.section_id == kw_section.section_id
+                and (first_body_text_id is None or sent.text_id < first_body_text_id)
+            ]
+            tail = _split_keywords_tail_for_intro(kw_sents)
+            if tail:
+                intro_sents = tail
+                source_section_id = kw_section.section_id
+
+    if not intro_sents or source_section_id is None:
+        return
+
+    max_id = max(s.section_id for s in contents.sections)
+    intro_section = PaperSection(
+        section_id=max_id + 1,
+        header="Introduction",
+        level=1,
+        parent_section_id=0,
+        section_type=CanonicalSection.INTRODUCTION,
+        classification_score=0.9,
+        classification_source="positional",
+        header_is_synthetic=True,
+    )
+    _insert_after_source(contents.sections, intro_section, source_section_id, set())
+
+    old_sids = {sent.section_id for sent in intro_sents}
+    for sent in intro_sents:
+        sent.section_id = intro_section.section_id
+
+    _rebuild_sections_text(contents, old_sids | {intro_section.section_id})
+    logger.info(
+        "Created implicit Introduction section (%d sentences) split from section %d",
+        len(intro_sents),
+        source_section_id,
+    )
+
+
 async def _detect_via_llm(
     llm_client,
     front_matter: list[PaperSentence],
@@ -1038,6 +1237,7 @@ async def detect_implicit_sections(
     if len(front_matter) < 2:
         if CanonicalSection.ABSTRACT not in section_types:
             _apply_positional_abstract_fallback(contents)
+        _apply_positional_intro_fallback(contents)
         return
 
     # A standard run has no LLM to detect with: the positional fallback decides, as
@@ -1045,6 +1245,7 @@ async def detect_implicit_sections(
     if not effective.IMPLICIT_SECTION_DETECTION or is_skipped(llm_client):
         if CanonicalSection.ABSTRACT not in section_types:
             _apply_positional_abstract_fallback(contents)
+        _apply_positional_intro_fallback(contents)
         return
 
     from bibr.clients.llm import LLMClient

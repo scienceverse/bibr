@@ -473,8 +473,29 @@ def _normalize_export_url(url: str) -> str:
     return cleaned.rstrip(".")
 
 
+def _is_own_bare_doi_link(link, own_doi: str | None) -> bool:
+    """True when *link* was synthesized from a bare DOI matching the paper's own
+    DOI or one of its figure/table/supplement sub-DOIs (e.g. ``.g001``, ``.t001``).
+
+    Explicit ``https://doi.org/...`` URLs (``link.completed is False``) and
+    external dataset/code bare DOIs (e.g. ``doi:10.6084/m9.figshare.1``) stay.
+    """
+    if not own_doi or not link.completed or not link.link_text:
+        return False
+    printed = link.link_text.strip()
+    if "://" in printed or printed.lower().startswith(("doi.org/", "dx.doi.org/", "www.")):
+        return False
+    doi = normalize_doi(printed)
+    if not doi:
+        return False
+    doi_l = doi.lower()
+    own_l = own_doi.lower()
+    return doi_l == own_l or doi_l.startswith(own_l + ".")
+
+
 def _links_outside_reference_entries(paper: Paper) -> list:
-    """The paper's links, without those bibr completed inside a reference entry.
+    """The paper's links, without those bibr completed inside a reference entry
+    or synthesized from the paper's own bare DOI / figure-table sub-DOIs.
 
     A DOI a reference entry prints is that reference's own (``bib.doi``), not a
     link of the paper. The parser already skips bare DOIs and scheme-less URLs
@@ -485,6 +506,7 @@ def _links_outside_reference_entries(paper: Paper) -> list:
     links = paper.contents.links
     if not any(link.completed for link in links):
         return links
+    own_doi = normalize_doi(paper.metadata.doi) if paper.metadata and paper.metadata.doi else None
     reference_sections = {
         section.section_id
         for section in paper.contents.sections
@@ -501,7 +523,12 @@ def _links_outside_reference_entries(paper: Paper) -> list:
         for sentence in paper.contents.sentences
         if sentence.section_id in reference_sections
     )
-    return [link for link in links if not (link.completed and link.text_id in entry_rows)]
+    return [
+        link
+        for link in links
+        if not (link.completed and link.text_id in entry_rows)
+        and not _is_own_bare_doi_link(link, own_doi)
+    ]
 
 
 def _sane_export_links(links: list) -> tuple[list, list]:

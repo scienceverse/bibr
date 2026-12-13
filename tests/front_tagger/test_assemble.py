@@ -2510,3 +2510,38 @@ def test_envelope_mark_flags_corresponding_author_like_asterisk():
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert [a.corresponding for a in got.byline.authors] == [True, False]
     assert [a.affiliation for a in got.byline.authors] == ["Univ A", "Univ B"]
+
+
+def test_elife_assessment_is_dropped_and_real_abstract_recovered():
+    assessment = (
+        "The study presents important findings from a rich EEG-fMRI dataset "
+        "collected during nocturnal naps using solid methods."
+    )
+    real_abstract = (
+        "Sleep rhythms coordinate hippocampal-neocortical communication during "
+        "memory consolidation across human brain-wide networks."
+    )
+    inp = tagger_input(
+        ("doc_title", "Human brain-wide activation of sleep rhythms"),
+        ("text", "Haiteng Wang, Yunzhe Liu"),
+        ("paragraph_title", "eLife Assessment"),
+        ("text", assessment),
+        ("paragraph_title", "Abstract"),
+        ("abstract", real_abstract),
+        ("paragraph_title", "Introduction"),
+        ("text", "Introductory background sentence."),
+    )
+    # Even when the tagger tags only the eLife Assessment box as ABSTRACT,
+    # the real Abstract section right below is recovered.
+    tags = label(
+        inp,
+        ("TITLE", "Human brain-wide activation of sleep rhythms"),
+        ("GIVEN", "Haiteng"),
+        ("FAMILY", "Wang"),
+        ("GIVEN", "Yunzhe"),
+        ("FAMILY", "Liu"),
+        ("ABSTRACT", assessment),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert got.title_keywords is not None
+    assert got.title_keywords.abstract == real_abstract

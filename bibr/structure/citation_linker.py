@@ -1342,6 +1342,15 @@ def _citation_number_to_bib_id(sentences, references) -> dict[int, int]:
     return mapping
 
 
+def _delimited_ref_marker(source: str) -> int | None:
+    """Return a punctuated leading citation number (``[1]``, ``(1)``, ``1.``, ``1)``, ``^{1}``)."""
+    match = _PRINTED_REFERENCE_PREFIX_RE.match(source)
+    if match is None:
+        return None
+    marker = next((value for value in match.groups() if value is not None), None)
+    return int(marker) if marker is not None else None
+
+
 def _printed_reference_sources(
     sentences, sections, references, citation_to_bib: dict[int, int] | None = None
 ) -> dict[int, str]:
@@ -1352,7 +1361,13 @@ def _printed_reference_sources(
     Restricting the fallback scan to REFERENCES-typed sections keeps those raw
     source strings eligible without treating dense internal IDs or body lists
     as bibliography-style evidence.
+
+    Delimiter-free Vancouver numbering (``1 Smith J...``, ``2 Jones A...``) is
+    accepted ONLY on the anchored ``reference.text_id`` path where explicit
+    marker-to-bibliography agreement holds across a majority (>=3) of anchored
+    references; the unanchored section scan remains strictly delimited.
     """
+    from bibr.extract.ref_locator import _printed_entry_number
 
     text_by_id = {sent.text_id: sent.text for sent in sentences if sent.text}
     valid_bib_ids = {reference.bib_id for reference in references}
@@ -1363,25 +1378,36 @@ def _printed_reference_sources(
         if section.section_type == CanonicalSection.REFERENCES
     }
     sources: dict[int, str] = {}
+    bare_anchored: dict[int, str] = {}
+    anchored_count = 0
     for reference in references:
         if reference.text_id is None:
             continue
+        anchored_count += 1
         source = text_by_id.get(reference.text_id, "")
-        match = _PRINTED_REFERENCE_PREFIX_RE.match(source)
-        if match is None:
+        marker = _delimited_ref_marker(source)
+        if marker is not None:
+            if numbering.get(marker) == reference.bib_id:
+                sources[marker] = source
             continue
-        marker = next((value for value in match.groups() if value is not None), None)
-        if marker is not None and numbering.get(int(marker)) == reference.bib_id:
-            sources[int(marker)] = source
+        bare_marker = _printed_entry_number(source)
+        if (
+            bare_marker is not None
+            and bare_marker > 0
+            and numbering.get(bare_marker) == reference.bib_id
+        ):
+            bare_anchored[bare_marker] = source
+    # Admit anchored delimiter-free numbering (Lancet, BMJ, Wiley, Oxford, Cambridge)
+    # only when marker-to-bib agreement covers at least 3 entries and >50% of anchored refs.
+    if bare_anchored and len(bare_anchored) >= 3 and len(bare_anchored) * 2 > anchored_count:
+        for marker, source in bare_anchored.items():
+            sources.setdefault(marker, source)
     for sentence in sentences:
         if sentence.section_id not in reference_section_ids or not sentence.text:
             continue
-        match = _PRINTED_REFERENCE_PREFIX_RE.match(sentence.text)
-        if match is None:
-            continue
-        marker = next((value for value in match.groups() if value is not None), None)
-        if marker is not None and int(marker) in numbering:
-            sources.setdefault(int(marker), sentence.text)
+        marker = _delimited_ref_marker(sentence.text)
+        if marker is not None and marker in numbering:
+            sources.setdefault(marker, sentence.text)
     return sources
 
 
@@ -1717,6 +1743,33 @@ def _parenthetical_candidates(
     return resolved, score
 
 
+_SPACE_SEP_SUP_TAIL_RE = re.compile(r"((?:\s+\d{1,3}(?:[\u2013-]\d{1,3})?)+)(?=\s*$|[.,;:)\]])")
+
+
+def _extend_space_separated_superscript(
+    text: str, word: str, digits: str, end: int, nums: list[int], valid_bib_ids: set[int]
+) -> tuple[str, int, list[int]]:
+    """Extend a punctuation-attached flattened superscript across BMJ-style space-separated
+    citation numbers (e.g. ``WHO.1 2`` or ``outcomes.3 5-7``) at sentence/clause end."""
+    if not word or word[-1] not in ".,;:" or not nums:
+        return digits, end, nums
+    tail_match = _SPACE_SEP_SUP_TAIL_RE.match(text, end)
+    if tail_match is None:
+        return digits, end, nums
+    extra_nums: list[int] = []
+    prev = nums[-1]
+    for token in tail_match.group(1).split():
+        expanded = _expand_numeric_range(token)
+        if not expanded or expanded[0] <= prev or any(n not in valid_bib_ids for n in expanded):
+            return digits, end, nums
+        extra_nums.extend(expanded)
+        prev = expanded[-1]
+    if not extra_nums:
+        return digits, end, nums
+    new_end = tail_match.end(1)
+    return text[end - len(digits) : new_end], new_end, nums + extra_nums
+
+
 def _flattened_candidates(
     body_sents,
     valid_bib_ids: set[int],
@@ -1735,12 +1788,17 @@ def _flattened_candidates(
     for sent in body_sents:
         for match in FLATTENED_SUP_CITE_RE.finditer(sent.text):
             word, digits = match.group(1), match.group(2)
+            match_end = match.end(2)
             reasons: list[str] = []
             if sum(char.isalpha() for char in word) < 2:
                 reasons.append("single_letter_carrier")
-            if _is_non_citation_digit_run(sent.text, digits, match.end()):
-                reasons.append("math_or_measurement_context")
             nums = _expand_numeric_range(digits)
+            if nums and all(num in valid_bib_ids for num in nums):
+                digits, match_end, nums = _extend_space_separated_superscript(
+                    sent.text, word, digits, match_end, nums, valid_bib_ids
+                )
+            if _is_non_citation_digit_run(sent.text, digits, match_end):
+                reasons.append("math_or_measurement_context")
             if not nums or any(num not in valid_bib_ids for num in nums):
                 reasons.append("unknown_bib_id")
             high_specificity = _flattened_marker_is_high_specificity(word, digits)
@@ -1771,7 +1829,7 @@ def _flattened_candidates(
                 _flattened_local_context_reasons(
                     sent.text,
                     match.start(1),
-                    match.end(2),
+                    match_end,
                 )
             )
             if grounding_required and not grounded:
@@ -1792,7 +1850,7 @@ def _flattened_candidates(
                 CitationCandidate(
                     text_id=sent.text_id,
                     start=match.start(2),
-                    end=match.end(2),
+                    end=match_end,
                     raw=digits,
                     style="flattened-superscript",
                     bib_ids=tuple(num for num in nums if num in valid_bib_ids),

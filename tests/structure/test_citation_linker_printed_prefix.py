@@ -74,6 +74,36 @@ def test_delimiter_free_numbering_is_not_printed_evidence():
     assert set(_printed_reference_sources(sentences, _sections(), references)) == set()
 
 
+def test_anchored_delimiter_free_numbering_accepted_with_agreement():
+    """Anchored PDF rows with Vancouver space-separated numbers (Lancet/BMJ/Wiley)
+    are accepted once >=3 anchored rows agree with their bibliography IDs."""
+    from bibr.structure.citation_linker import _detect_candidates
+
+    rows = [
+        "1 United Nations. World population prospects 2022.",
+        "2 Prakash A. The impact of climate change in Southeast Asia. 2018.",
+        "3 Trends in maternal mortality 2000 to 2020: estimates by WHO.",
+        "4 Getchell M. Pathogen genomic surveillance in Asia. 2023.",
+    ]
+    body = [
+        PaperSentence(1, "Health challenges are amplified by climate change.1 2", 1, 1),
+        PaperSentence(2, "Regional collaboration reduces maternal mortality.3", 1, 2),
+        PaperSentence(3, "Genomic surveillance strengthens preparedness.4", 1, 3),
+    ]
+    ref_sents = [_sentence(100 + idx, row) for idx, row in enumerate(rows)]
+    references = [_reference(idx + 1, text_id=100 + idx) for idx in range(len(rows))]
+
+    assert set(_printed_reference_sources(ref_sents, _sections(), references)) == {1, 2, 3, 4}
+
+    _, _, _, _, _, candidates = _detect_candidates(body + ref_sents, _sections(), references)
+    accepted = [c for c in candidates if c.accepted and c.style == "flattened-superscript"]
+    assert {(c.text_id, c.bib_ids) for c in accepted} == {
+        (1, (1, 2)),
+        (2, (3,)),
+        (3, (4,)),
+    }
+
+
 def test_delimited_numbering_is_printed_evidence():
     """The delimited forms are accepted as printed evidence.
 
