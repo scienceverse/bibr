@@ -2261,3 +2261,225 @@ def test_an_author_tagged_with_one_part_takes_the_rest_of_its_line():
     )
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert _given_family(got) == [("Imamul", "Arifin"), ("Agung", "Nugraha Nursya’bana")]
+
+
+def test_parenthetical_nickname_closure_and_backward_absorption():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Zhiying (Bella) Ren and Xiaohan (Hannah) Guo"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Zhiying (Bella"),
+        ("FAMILY", "Ren"),
+        ("FAMILY", "Guo"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("Zhiying (Bella)", "Ren"), ("Xiaohan (Hannah)", "Guo")]
+
+
+def test_generational_suffixes_attach_without_absorbing_job_titles():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        (
+            "text",
+            "Charles B. Simone II 1, Márcio Tasinafo Júnior 2, "
+            "Ada Kell Junior Scientist, Department of Biology",
+        ),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Charles B."),
+        ("FAMILY", "Simone"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Márcio"),
+        ("FAMILY", "Tasinafo"),
+        ("AUTHOR_MARK", "2"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("AFFILIATION", "Department of Biology"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [
+        ("Charles B.", "Simone II"),
+        ("Márcio", "Tasinafo Júnior"),
+        ("Ada", "Kell"),
+    ]
+
+
+def test_names_before_in_region_recovers_leading_authors_but_skips_repeated_byline():
+    # Primary byline with untagged leading authors -> recovered.
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Lucas Woodley*, Xavier Roberts-Gaal*, Rachel Calcott*, and Fiery Cushman"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Rachel"),
+        ("FAMILY", "Calcott"),
+        ("GIVEN", "Fiery"),
+        ("FAMILY", "Cushman"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [
+        ("Lucas", "Woodley"),
+        ("Xavier", "Roberts-Gaal"),
+        ("Rachel", "Calcott"),
+        ("Fiery", "Cushman"),
+    ]
+
+    # Secondary/repeated byline with glued affiliation mark -> skipped so no duplicate.
+    inp_dup = tagger_input(
+        ("text", "Title words Gunnar P. Epping, Jerome R. Busemeyer"),
+        ("text", "Highlights page summary text separating cover from title page."),
+        ("text", "Gunnar P. Eppinga,1, Jerome R. Busemeyer a,1"),
+    )
+    tags_dup = label(
+        inp_dup,
+        ("TITLE", "Title words"),
+        ("GIVEN", "Gunnar P."),
+        ("FAMILY", "Epping"),
+        ("GIVEN", "Jerome R."),
+        ("FAMILY", "Busemeyer"),
+    )
+    # Tag Jerome R. Busemeyer in region 2 too so region 2 mirrors a repeated byline.
+    for idx, w in enumerate(inp_dup.words):
+        if w.region == 2 and w.text == "Jerome":
+            tags_dup[idx] = "B-GIVEN"
+            tags_dup[idx + 1] = "I-GIVEN"
+            tags_dup[idx + 2] = "I-GIVEN"
+            tags_dup[idx + 3] = "B-FAMILY"
+            break
+    got_dup = assemble(inp_dup, tags_dup, [1.0] * len(tags_dup), rules=True)
+    assert ("Gunnar P.", "Eppinga") not in _given_family(got_dup)
+    assert ("Gunnar P.", "Epping") in _given_family(got_dup)
+
+
+def test_names_between_recovers_two_consecutive_untagged_authors_with_particles():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Harriet Yates 1 , Bob van Tiel 1 , Peter de Swart 2 , and Corien Bary 1"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("FAMILY", "Yates"),
+        ("AUTHOR_MARK", "1"),
+        ("AUTHOR_MARK", "1"),
+        ("AUTHOR_MARK", "2"),
+        ("GIVEN", "Corien"),
+        ("FAMILY", "Bary"),
+        ("AUTHOR_MARK", "1"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [
+        ("Harriet", "Yates"),
+        ("Bob", "van Tiel"),
+        ("Peter", "de Swart"),
+        ("Corien", "Bary"),
+    ]
+
+
+def test_byline_under_title_skips_copyright_sidebar_to_recover_author_list():
+    inp = tagger_input(
+        ("doc_title", "Agreement Marking May Facilitate Noun Class Learning"),
+        ("text", "Copyright: © 2026 Shira Tal, Kenny Smith, and Jennifer Culbertson."),
+        ("text", "Shira Tal , Kenny Smith , and Jennifer Culbertson"),
+        ("text", "Centre for Language Evolution, University of Edinburgh"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Agreement Marking May Facilitate Noun Class Learning"),
+        ("AFFILIATION", "Centre for Language Evolution, University of Edinburgh"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [
+        ("Shira", "Tal"),
+        ("Kenny", "Smith"),
+        ("Jennifer", "Culbertson"),
+    ]
+
+
+def test_eponym_institution_opening_line_in_author_block_is_dropped():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        (
+            "text",
+            "John B. Holbein\nAssociate Professor\n"
+            "Frank Batten School of Leadership and Public Policy",
+        ),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "John B."),
+        ("FAMILY", "Holbein"),
+        ("GIVEN", "Frank"),
+        ("FAMILY", "Batten"),
+        ("AFFILIATION", "School of Leadership and Public Policy"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("John B.", "Holbein")]
+
+
+def test_post_abstract_epigraph_and_research_assistance_strangers_are_dropped():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Anastasia Malyshevskaya, Martin H. Fischer"),
+        ("abstract", "The processing of temporal concepts is intertwined with spatial cognition."),
+        ("text", "Edith Pearlman (Pearlman, 2011)"),
+        ("text", "Marcin Stawarz provided research assistance."),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Anastasia"),
+        ("FAMILY", "Malyshevskaya"),
+        ("GIVEN", "Martin H."),
+        ("FAMILY", "Fischer"),
+        ("ABSTRACT", "The processing of temporal concepts is intertwined with spatial cognition."),
+        ("GIVEN", "Edith"),
+        ("FAMILY", "Pearlman"),
+        ("GIVEN", "Marcin"),
+        ("FAMILY", "Stawarz"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("Anastasia", "Malyshevskaya"), ("Martin H.", "Fischer")]
+
+
+def test_title_bleed_orphan_surname_dropped_when_complete_authors_exist():
+    inp = tagger_input(
+        ("doc_title", "Analysis of Public Policy Adi"),
+        ("text", "Budi Santoso, Siti Rahma"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Analysis of Public Policy"),
+        ("FAMILY", "Adi"),
+        ("GIVEN", "Budi"),
+        ("FAMILY", "Santoso"),
+        ("GIVEN", "Siti"),
+        ("FAMILY", "Rahma"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("Budi", "Santoso"), ("Siti", "Rahma")]
+
+
+def test_names_between_does_not_tag_institution_ending_with_school():
+    inp = tagger_input(
+        ("doc_title", "Title words here"),
+        ("text", "Osher Nikapros, Harel Bnei Akiva School, Eva Gladky"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words here"),
+        ("GIVEN", "Osher"),
+        ("FAMILY", "Nikapros"),
+        ("GIVEN", "Eva"),
+        ("FAMILY", "Gladky"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert _given_family(got) == [("Osher", "Nikapros"), ("Eva", "Gladky")]

@@ -344,3 +344,11 @@ async def test_extracted_title_keeps_out_an_author_line_printed_under_it():
     metadata = await ext.extract()
 
     assert metadata.title == _TITLE
+
+
+def test_keyword_list_row_under_title_is_not_folded_as_subtitle():
+    kw_row = _row("c2", "cognitive aging; working memory; executive function; fMRI")
+    resolution = _resolution(_title(), kw_row, _byline())
+    title, issue = fold_printed_subtitle(_TITLE, resolution)
+    assert title == _TITLE
+    assert issue is None

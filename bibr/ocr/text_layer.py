@@ -1250,8 +1250,126 @@ class TextLayerStream:
         return _finish_read(self._result)
 
 
+_LIGATURE_CANDIDATES: tuple[str, ...] = ("ff", "fi", "fl", "ffi", "ffl", "ft", "st")
+_CLEAN_ALPHA_WORD_RE = re.compile(
+    r"(?<![A-Za-zÀ-ÖØ-öø-ÿ\ufffd])([A-Za-zÀ-ÖØ-öø-ÿ]{4,})(?![A-Za-zÀ-ÖØ-öø-ÿ\ufffd])"
+)
+_UNMAPPED_WORD_RE = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ÿ]*\ufffd[A-Za-zÀ-ÖØ-öø-ÿ]*(?:\ufffd[A-Za-zÀ-ÖØ-öø-ÿ]*)*"
+)
+
+
+def _recover_unmapped_ligatures(result: TextLayerRead) -> int:
+    """Recover unmapped Latin ligatures (U+FFFD) using the same document's clean vocabulary.
+
+    Many PDF display fonts (especially title/heading fonts) omit ToUnicode CMap
+    entries for Latin ligatures (``ff``, ``fi``, ``fl``, ``ffi``, ``ffl``, ``ft``,
+    ``st``) while the body font prints the exact same words cleanly (e.g. title
+    ``e\ufffdect`` / ``self-e\ufffdcacy`` while body prints ``effect`` / ``efficacy``).
+
+    A token containing 1–2 U+FFFD marks and at least two real letters is repaired
+    only when substituting standard ligatures yields **exactly one** candidate
+    word (length >= 4) that appears cleanly elsewhere in the same document. This
+    is 100% print-grounded, language-agnostic, and never guesses from an external
+    dictionary.
+    """
+    if result.unmapped_glyphs <= 0 or not result.layout_results:
+        return 0
+
+    clean_vocab: set[str] = set()
+    for page_regions in result.layout_results:
+        for region in page_regions:
+            if region.get("_text_layer_table"):
+                continue
+            content = region.get("content")
+            if not content or not isinstance(content, str):
+                continue
+            for m in _CLEAN_ALPHA_WORD_RE.finditer(content):
+                clean_vocab.add(m.group(1).casefold())
+    if not clean_vocab:
+        return 0
+
+    def _resolve_token(tok: str, at_sentence_start: bool) -> str | None:
+        marks = tok.count(_UNMAPPED_GLYPH)
+        if marks == 0 or marks > 2:
+            return None
+        alphas = [ch for ch in tok if ch.isalpha()]
+        if len(alphas) < 2:
+            return None
+        all_upper = all(ch.isupper() for ch in alphas)
+        parts = tok.split(_UNMAPPED_GLYPH)
+        low_parts = [p.casefold() for p in parts]
+
+        matches: list[tuple[str, ...]] = []
+        if marks == 1:
+            p0, p1 = low_parts
+            for lig in _LIGATURE_CANDIDATES:
+                cand = p0 + lig + p1
+                if len(cand) >= 4 and cand in clean_vocab:
+                    matches.append((lig,))
+        else:
+            p0, p1, p2 = low_parts
+            for lig1 in _LIGATURE_CANDIDATES:
+                for lig2 in _LIGATURE_CANDIDATES:
+                    cand = p0 + lig1 + p1 + lig2 + p2
+                    if len(cand) >= 4 and cand in clean_vocab:
+                        matches.append((lig1, lig2))
+                        if len(matches) > 1:
+                            return None
+        if len(matches) != 1:
+            return None
+
+        chosen = matches[0]
+        out: list[str] = []
+        for idx, lig in enumerate(chosen):
+            out.append(parts[idx])
+            if all_upper:
+                rep = lig.upper()
+            elif idx == 0 and not parts[0] and at_sentence_start:
+                rep = lig[0].upper() + lig[1:]
+            else:
+                rep = lig
+            out.append(rep)
+        out.append(parts[-1])
+        return "".join(out)
+
+    recovered_total = 0
+    for page_regions in result.layout_results:
+        for region in page_regions:
+            if region.get("_text_layer_table"):
+                continue
+            content = region.get("content")
+            if not content or not isinstance(content, str) or _UNMAPPED_GLYPH not in content:
+                continue
+            reg_recovered = 0
+
+            def _sub(m: re.Match[str], _content: str = content) -> str:
+                nonlocal reg_recovered
+                tok = m.group(0)
+                prefix = _content[: m.start()].rstrip()
+                at_start = not prefix or prefix[-1] in ".!?\n"
+                fixed = _resolve_token(tok, at_start)
+                if fixed is None:
+                    return tok
+                reg_recovered += tok.count(_UNMAPPED_GLYPH)
+                return fixed
+
+            new_content = _UNMAPPED_WORD_RE.sub(_sub, content)
+            if reg_recovered:
+                region["content"] = new_content
+                prev_unmapped = int(region.get("_unmapped_glyphs") or 0)
+                if prev_unmapped:
+                    region["_unmapped_glyphs"] = max(0, prev_unmapped - reg_recovered)
+                recovered_total += reg_recovered
+
+    if recovered_total:
+        result.unmapped_glyphs = max(0, result.unmapped_glyphs - recovered_total)
+    return recovered_total
+
+
 def _finish_read(result: TextLayerRead) -> TextLayerRead:
     """Add the file's warnings to a read whose pages are all done."""
+    _recover_unmapped_ligatures(result)
     if result.ocr_layer_pages:
         result.warnings.append(
             ProcessingWarning(

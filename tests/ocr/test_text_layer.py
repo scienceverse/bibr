@@ -1211,3 +1211,34 @@ def test_lexicon_word_share_loads_no_lexicon_once_the_share_is_enough(monkeypatc
     assert lexicon_word_share(nonsense, enough=MIN_LEXICON_WORD_SHARE) == lexicon_word_share(
         nonsense
     )
+
+
+def test_recover_unmapped_ligatures_uses_document_vocabulary_and_skips_tables():
+    from bibr.ocr.text_layer import TextLayerRead, _recover_unmapped_ligatures
+
+    result = TextLayerRead(
+        layout_results=[
+            [
+                {
+                    "label": "text",
+                    "content": "The main effect and high efficacy were clear. "
+                    "Later we saw an e\ufffdect on self-e\ufffdcacy and 0\ufffd6 at Ume\ufffda.",
+                },
+                {
+                    "label": "table",
+                    "_text_layer_table": True,
+                    "content": "<table><tr><td>e\ufffdect</td></tr></table>",
+                },
+            ]
+        ],
+        pages=[],
+        warnings=[],
+        unmapped_glyphs=4,
+    )
+    recovered = _recover_unmapped_ligatures(result)
+    assert recovered == 2
+    text_out = result.layout_results[0][0]["content"]
+    assert "an effect on self-efficacy" in text_out
+    assert "0\ufffd6" in text_out
+    assert "Ume\ufffda" in text_out
+    assert "e\ufffdect" in result.layout_results[0][1]["content"]

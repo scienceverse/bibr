@@ -1678,7 +1678,7 @@ _NAME_HYPHENS = frozenset("-\u2010\u2011")
 _MIN_NAME_UNITS = 2
 _MAX_NAME_UNITS = 4
 _MAX_GIVEN_UNITS = 3
-_MAX_NAME_GAP_WORDS = 12
+_MAX_NAME_GAP_WORDS = 24
 
 
 def _is_connective(text: str) -> bool:
@@ -1748,6 +1748,26 @@ def _surname_after(inp: TaggerInput, tags: list[str], i: int) -> list[int]:
     return picked
 
 
+_GENERATIONAL_SUFFIXES_CI = frozenset({"jr", "sr", "junior", "júnior", "filho", "neto", "sobrinho"})
+_GENERATIONAL_ROMAN = frozenset({"II", "III", "IV"})
+_STACKED_AUTHOR_FURNITURE = frozenset(
+    {
+        "research article",
+        "original article",
+        "original research",
+        "review article",
+        "short report",
+        "brief report",
+        "case report",
+        "perspective",
+        "commentary",
+        "editorial",
+        "article",
+        "report",
+    }
+)
+
+
 def _given_before(inp: TaggerInput, tags: list[str], i: int) -> list[int]:
     """The untagged given names printed right before word ``i + 1``, nearest last."""
     words = inp.words
@@ -1759,6 +1779,33 @@ def _given_before(inp: TaggerInput, tags: list[str], i: int) -> list[int]:
         text = words[i].text
         if len(text) > 1 and text.isupper() and not family_in_capitals:
             break  # the end of a title in capitals, run on into the byline
+        if text == ")":
+            # Parenthetical preferred/alternate given name: "Xiaohan (Hannah) Guo".
+            j = i - 1
+            inner: list[int] = []
+            while (
+                j >= 0
+                and len(inner) < 2
+                and words[j].region == region
+                and tags[j] == "O"
+                and _is_name_word(words[j].text)
+            ):
+                inner.append(j)
+                j -= 1
+            if (
+                inner
+                and j >= 0
+                and words[j].region == region
+                and tags[j] == "O"
+                and words[j].text == "("
+            ):
+                picked.append(i)
+                picked.extend(inner)
+                picked.append(j)
+                i = j - 1
+                units += 1
+                continue
+            break
         if (
             text == "."
             and i > 0
@@ -1858,6 +1905,26 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
                 tags[kept.pop(0)] = "O"
         if kept:
             tags[kept[0]] = f"B-{span.field}"
+            # Close a trailing parenthetical nickname left unclosed by the tagger:
+            # "Zhiying (Bella" + ")" -> "Zhiying (Bella)".
+            if span.field == "GIVEN":
+                open_p = sum(words[k].text.count("(") for k in kept)
+                close_p = sum(words[k].text.count(")") for k in kept)
+                if open_p > close_p:
+                    nxt = kept[-1] + 1
+                    reg = words[kept[-1]].region
+                    if nxt < len(words) and words[nxt].region == reg and tags[nxt] == "O":
+                        if words[nxt].text == ")":
+                            tags[nxt] = "I-GIVEN"
+                        elif (
+                            _is_name_word(words[nxt].text)
+                            and nxt + 1 < len(words)
+                            and words[nxt + 1].region == reg
+                            and tags[nxt + 1] == "O"
+                            and words[nxt + 1].text == ")"
+                        ):
+                            tags[nxt] = "I-GIVEN"
+                            tags[nxt + 1] = "I-GIVEN"
     # A single-letter middle initial tagged FAMILY between a GIVEN and another
     # GIVEN/FAMILY in the same region with no separator ("Angus" / "I." / "G." /
     # "Ramsay") is a middle initial, not a surname.
@@ -2158,6 +2225,7 @@ def _names_between(inp: TaggerInput, tags: list[str], authors: list[_Author]) ->
             continue
         if any(
             _INSTITUTION_RE.search(words[i].text)
+            or _INSTITUTION_RE.search(f"{words[i].text} of")
             or words[i].text.casefold() in _CREDENTIALS
             or (
                 words[i].text[:1].islower()
@@ -2230,59 +2298,74 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
         if doc_title_region is None:
             return
         region = doc_title_region + 1
-    members = [i for i, w in enumerate(words) if w.region == region]
-    if not members:
-        return
-    member_texts = [words[i].text for i in members]
-    # Collective/group author directly under title ("BASE Medicine Task Force") — allow a
-    # stray JOURNAL/PUBLISHER tag on part of the region when the whole region reads as a
-    # collective author and holds no other structured field.
-    region_text = " ".join(member_texts)
-    if (
-        2 <= len(members) <= 8
-        and all(_field(tags[i]) in (None, "FURNITURE", "JOURNAL", "PUBLISHER") for i in members)
-        and any(_field(tags[i]) in (None, "FURNITURE") for i in members)
-        and _COLLECTIVE_RE.search(region_text)
-        and not _INSTITUTION_RE.search(region_text)
-        and not _ABSTRACT_HEADING_RE.match(member_texts[0])
-        and not any(any(c.isdigit() for c in t) for t in member_texts)
-        and sum(1 for t in member_texts if t[:1].isupper()) * 2 >= len(members)
-    ):
-        for k, w_idx in enumerate(members):
-            tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
-        return
-    if any(_field(tags[i]) not in (None, "FURNITURE") for i in members):
-        return
-    # 1. Letter-spaced ALL-CAPS single author ("JAN K O U M A R"): 1-2 uppercase
-    # given words followed by >= 3 single uppercase letters.
-    if (
-        len(members) >= 4
-        and all(t.isalpha() and t.isupper() for t in member_texts)
-        and sum(1 for t in member_texts if len(t) == 1) >= 3
-    ):
-        split = next((k for k, t in enumerate(member_texts) if len(t) == 1), 0)
-        if 1 <= split <= 2 and all(len(t) == 1 for t in member_texts[split:]):
-            for k, w_idx in enumerate(members[:split]):
-                tags[w_idx] = "B-GIVEN" if k == 0 else "I-GIVEN"
-            for k, w_idx in enumerate(members[split:]):
+    base_region = region
+    for candidate_region in (base_region, base_region + 1):
+        if candidate_region >= len(inp.regions):
+            break
+        if candidate_region > base_region:
+            prev_members = [i for i, w in enumerate(words) if w.region == base_region]
+            if any(_field(tags[i]) in ("ABSTRACT", "AFFILIATION") for i in prev_members):
+                break
+            if inp.regions[candidate_region].page != inp.regions[base_region].page:
+                break
+        members = [i for i, w in enumerate(words) if w.region == candidate_region]
+        if not members:
+            continue
+        member_texts = [words[i].text for i in members]
+        # Collective/group author directly under title ("BASE Medicine Task Force") — allow a
+        # stray JOURNAL/PUBLISHER tag on part of the region when the whole region reads as a
+        # collective author and holds no other structured field.
+        region_text = " ".join(member_texts)
+        if (
+            candidate_region == base_region
+            and 2 <= len(members) <= 8
+            and all(_field(tags[i]) in (None, "FURNITURE", "JOURNAL", "PUBLISHER") for i in members)
+            and any(_field(tags[i]) in (None, "FURNITURE") for i in members)
+            and _COLLECTIVE_RE.search(region_text)
+            and not _INSTITUTION_RE.search(region_text)
+            and not _ABSTRACT_HEADING_RE.match(member_texts[0])
+            and not any(any(c.isdigit() for c in t) for t in member_texts)
+            and sum(1 for t in member_texts if t[:1].isupper()) * 2 >= len(members)
+        ):
+            for k, w_idx in enumerate(members):
                 tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
             return
-    # 2. Standard multi-author list right under title.
-    names: list[list[list[int]]] = []
-    i, stop = members[0], members[-1] + 1
-    while i < stop:
-        if words[i].text in _LIST_SEPARATORS or _is_connective(words[i].text):
-            i += 1
+        if any(_field(tags[i]) not in (None, "FURNITURE") for i in members):
             continue
-        units = _name_units(inp, tags, i, stop)
-        if not _whole_name(inp, units):
+        # 1. Letter-spaced ALL-CAPS single author ("JAN K O U M A R"): 1-2 uppercase
+        # given words followed by >= 3 single uppercase letters.
+        if (
+            candidate_region == base_region
+            and len(members) >= 4
+            and all(t.isalpha() and t.isupper() for t in member_texts)
+            and sum(1 for t in member_texts if len(t) == 1) >= 3
+        ):
+            split = next((k for k, t in enumerate(member_texts) if len(t) == 1), 0)
+            if 1 <= split <= 2 and all(len(t) == 1 for t in member_texts[split:]):
+                for k, w_idx in enumerate(members[:split]):
+                    tags[w_idx] = "B-GIVEN" if k == 0 else "I-GIVEN"
+                for k, w_idx in enumerate(members[split:]):
+                    tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
+                return
+        # 2. Standard multi-author list right under title (also allowed one region further
+        # down when a non-abstract sidebar/copyright block sits between title and byline).
+        names: list[list[list[int]]] = []
+        i, stop = members[0], members[-1] + 1
+        ok = True
+        while i < stop:
+            if words[i].text in _LIST_SEPARATORS or _is_connective(words[i].text):
+                i += 1
+                continue
+            units = _name_units(inp, tags, i, stop)
+            if not _whole_name(inp, units):
+                ok = False
+                break
+            names.append(units)
+            i = units[-1][-1] + 1
+        if ok and len(names) >= _MIN_NAME_UNITS:
+            for units in names:
+                _tag_whole_name(inp, tags, units)
             return
-        names.append(units)
-        i = units[-1][-1] + 1
-    if len(names) < _MIN_NAME_UNITS:
-        return
-    for units in names:
-        _tag_whole_name(inp, tags, units)
 
 
 def _byline_above_title(
@@ -2757,17 +2840,31 @@ def _opens_line(inp: TaggerInput, tags: list[str], i: int, lines: list[tuple[int
 
 
 def _names_an_institution(
-    inp: TaggerInput, tags: list[str], author: _Author, lines: list[tuple[int, int]]
+    inp: TaggerInput,
+    tags: list[str],
+    author: _Author,
+    lines: list[tuple[int, int]],
+    *,
+    same_region: bool = False,
 ) -> bool:
     """Whether the name is an eponym: printed inside a line, not opening it, and an
     institution word follows it on its line after nothing but a few capitalised
     words ("Faculty of Law, Ivo Marn State University"). A name opening its line,
     after its key or title at most, is the author whose affiliation the line goes
-    on with ("2 Ada Kell Assistant Professor, Department of Law")."""
+    on with ("2 Ada Kell Assistant Professor, Department of Law") — UNLESS an
+    earlier author already occupies the same region and an ``AFFILIATION``-tagged
+    institution head immediately follows the name on its line ("John B. Holbein /
+    Associate Professor / Frank Batten School of Leadership...")."""
     words = inp.words
-    if _opens_line(inp, tags, author.first_word, lines):
-        return False
     line = lines[author.last_word]
+    if _opens_line(inp, tags, author.first_word, lines):
+        if not same_region:
+            return False
+        nxt = author.last_word + 1
+        if nxt >= len(words) or lines[nxt] != line or _field(tags[nxt]) != "AFFILIATION":
+            return False
+        text = words[nxt].text
+        return bool(_INSTITUTION_RE.search(text) or _INSTITUTION_RE.search(f"{text} of"))
     i = author.last_word + 1
     while i < len(words) and lines[i] == line and i - author.last_word <= _MAX_EPONYM_GAP_WORDS + 1:
         text = words[i].text
@@ -2826,7 +2923,10 @@ def _drop_names_in_affiliations(
         after = author.last_word + 1
         if after < len(words) and _field(tags[after]) in ("AUTHOR_MARK", "EMAIL", "ORCID"):
             continue
-        if _names_an_institution(inp, tags, author, lines) or _names_a_place(inp, author, lines):
+        same_region = words[before.first_word].region == words[author.first_word].region
+        if _names_an_institution(
+            inp, tags, author, lines, same_region=same_region
+        ) or _names_a_place(inp, author, lines):
             for s in (*author.given, *author.family):
                 for i in s.words:
                     tags[i] = "O"
@@ -2887,6 +2987,244 @@ def _drop_own_citation_names(inp: TaggerInput, tags: list[str]) -> None:
             tags[i] = "O"
 
 
+def _attach_generational_suffixes(
+    inp: TaggerInput, tags: list[str], authors: list[_Author]
+) -> None:
+    """Attach an untagged generational suffix immediately after a tagged family name.
+
+    Handles printed suffixes the tagger left untagged between ``FAMILY`` and the
+    affiliation mark or separator: "Márcio Fernando Tasinafo Júnior 2", "Taft
+    Parsons III 2", "John Smith Jr.". Requires a non-name boundary after the
+    suffix so titles like "Junior Scientist" are never absorbed.
+    """
+    words = inp.words
+    n = len(words)
+    for author in authors:
+        if not (author.given and author.family):
+            continue
+        fam_end = author.family[-1].words[-1]
+        if fam_end != author.last_word:
+            continue
+        j = fam_end + 1
+        region = words[fam_end].region
+        if j >= n or words[j].region != region or tags[j] != "O":
+            continue
+        tok = words[j].text
+        if tok not in _GENERATIONAL_ROMAN and tok.casefold() not in _GENERATIONAL_SUFFIXES_CI:
+            continue
+        end = j
+        if (
+            end + 1 < n
+            and words[end + 1].region == region
+            and tags[end + 1] == "O"
+            and words[end + 1].text == "."
+            and words[end + 1].start == words[end].end
+        ):
+            end += 1
+        after = end + 1
+        if (
+            after < n
+            and words[after].region == region
+            and tags[after] == "O"
+            and words[after].text[:1].isalpha()
+            and not _is_connective(words[after].text)
+        ):
+            continue
+        for k in range(j, end + 1):
+            tags[k] = "I-FAMILY"
+
+
+def _names_before_in_region(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
+    """Tag untagged leading authors printed before the first tagged author in a byline region.
+
+    When the tagger starts mid-list ("Lucas Woodley*, Xavier Roberts-Gaal*,
+    Rachel/GIVEN Calcott/FAMILY*, and Fiery Cushman"), the prefix of that same
+    region before the first tagged author consists purely of whole person names
+    separated by commas/semicolons, affiliation marks, and connectives. Every
+    non-separator/non-mark token sequence in the prefix must parse cleanly as a
+    whole name (``_whole_name``) so prose, headings, and labels are never tagged.
+    """
+    words = inp.words
+    first_by_region: dict[int, _Author] = {}
+    for author in authors:
+        if not (author.given and author.family):
+            continue
+        reg = words[author.first_word].region
+        if reg not in first_by_region or author.first_word < first_by_region[reg].first_word:
+            first_by_region[reg] = author
+
+    for reg, first_author in first_by_region.items():
+        # Skip repeated/secondary bylines (e.g. title page repeating a Highlights cover
+        # page author) so glued affiliation keys on the secondary copy are never re-added.
+        earlier_keys = {
+            _full_name_key(a)
+            for a in authors
+            if a.given and a.family and words[a.first_word].region < reg
+        }
+        if _full_name_key(first_author) in earlier_keys:
+            continue
+        hi = first_author.first_word
+        lo = hi
+        while lo > 0 and words[lo - 1].region == reg:
+            lo -= 1
+        if lo >= hi:
+            continue
+        prefix = range(lo, hi)
+        if any(_field(tags[k]) not in (None, "AUTHOR_MARK", "AFF_MARK") for k in prefix):
+            continue
+        # Must end with an explicit separator or connective before the tagged author.
+        k_end = hi - 1
+        while k_end >= lo and _field(tags[k_end]) in ("AUTHOR_MARK", "AFF_MARK"):
+            k_end -= 1
+        if k_end < lo or (
+            words[k_end].text not in _LIST_SEPARATORS and not _is_connective(words[k_end].text)
+        ):
+            continue
+        if any(
+            _INSTITUTION_RE.search(words[k].text)
+            or words[k].text.casefold() in _CREDENTIALS
+            or words[k].text in (":", "@")
+            or "http" in words[k].text.casefold()
+            for k in prefix
+        ):
+            continue
+        parsed_names: list[list[list[int]]] = []
+        idx = lo
+        ok = True
+        while idx < hi:
+            tok = words[idx].text
+            if (
+                _field(tags[idx]) in ("AUTHOR_MARK", "AFF_MARK")
+                or tok in _LIST_SEPARATORS
+                or tok in _SYMBOL_MARKS
+                or _is_connective(tok)
+                or tok.isdigit()
+            ):
+                idx += 1
+                continue
+            units = _name_units(inp, tags, idx, hi)
+            if not units or not _whole_name(inp, units):
+                ok = False
+                break
+            if not all(tags[j] == "O" for unit in units for j in unit):
+                ok = False
+                break
+            parsed_names.append(units)
+            idx = units[-1][-1] + 1
+            # After a parsed name, consume optional inline affiliation marks / digits / symbols
+            # and require a separator or connective before the next name (or end of prefix).
+            while idx < hi and (
+                _field(tags[idx]) in ("AUTHOR_MARK", "AFF_MARK")
+                or words[idx].text in _SYMBOL_MARKS
+                or words[idx].text.isdigit()
+            ):
+                idx += 1
+            if idx < hi and (
+                words[idx].text in _LIST_SEPARATORS or _is_connective(words[idx].text)
+            ):
+                idx += 1
+            elif idx < hi:
+                ok = False
+                break
+        if ok and parsed_names:
+            for units in parsed_names:
+                _tag_whole_name(inp, tags, units)
+
+
+def _adjacent_stacked_authors(
+    inp: TaggerInput, tags: list[str], spans: list[Span], authors: list[_Author]
+) -> None:
+    """Tag an untagged ALL-CAPS single-author region stacked next to tagged ALL-CAPS authors.
+
+    Ubiquity Press and similar layouts stack each author in its own ALL-CAPS
+    region (``CAROLIEN KONIJNENBERG`` / ``RESEARCH ARTICLE`` / ``SVEIN ÅGE KJØS
+    JOHNSEN`` / ``ABSTRACT``). When all tagged authors live in single-author
+    ALL-CAPS regions, recover untagged ALL-CAPS whole-name regions immediately
+    neighboring them (skipping at most one generic article-type furniture region
+    and stopping at ``ABSTRACT`` / ``AFFILIATION``).
+    """
+    if not authors:
+        return
+    words = inp.words
+    author_regions = {words[a.first_word].region for a in authors}
+    if any(words[a.first_word].region != words[a.last_word].region for a in authors):
+        return
+    if len(author_regions) != len(authors):
+        return
+    # Require every tagged author to be ALL-CAPS and own its entire region.
+    for a in authors:
+        reg = words[a.first_word].region
+        reg_words = [i for i, w in enumerate(words) if w.region == reg]
+        name_words = {i for s in (*a.given, *a.family) for i in s.words}
+        if not name_words or any(
+            i not in name_words and _field(tags[i]) not in ("AUTHOR_MARK", "AFF_MARK")
+            for i in reg_words
+        ):
+            return
+        letters = [ch for i in name_words for ch in words[i].text if ch.isalpha()]
+        if not letters or not all(ch.isupper() for ch in letters):
+            return
+
+    abstract_region = min(
+        (words[s.words[0]].region for s in spans if s.field == "ABSTRACT"),
+        default=len(inp.regions),
+    )
+    last_reg = max(author_regions)
+    furniture_skipped = 0
+    for reg in range(last_reg + 1, min(len(inp.regions), abstract_region, last_reg + 4)):
+        reg_words = [i for i, w in enumerate(words) if w.region == reg]
+        if not reg_words:
+            continue
+        reg_text = " ".join(words[i].text for i in reg_words)
+        if reg_text.casefold() in _STACKED_AUTHOR_FURNITURE:
+            furniture_skipped += 1
+            if furniture_skipped > 1:
+                break
+            continue
+        if any(tags[i] != "O" for i in reg_words):
+            break
+        if _ABSTRACT_HEADING_RE.match(reg_text) or _KEYWORD_HEADING_RE.match(reg_text):
+            break
+        if any(_INSTITUTION_RE.search(words[i].text) for i in reg_words):
+            break
+        letters = [ch for i in reg_words for ch in words[i].text if ch.isalpha()]
+        if not letters or not all(ch.isupper() for ch in letters):
+            break
+        units = _name_units(inp, tags, reg_words[0], reg_words[-1] + 1)
+        if units and units[-1][-1] == reg_words[-1] and _whole_name(inp, units):
+            _tag_whole_name(inp, tags, units)
+        else:
+            break
+
+
+def _drop_title_bleed_orphan_authors(
+    inp: TaggerInput, spans: list[Span], authors: list[_Author]
+) -> list[_Author]:
+    """Drop a single-token FAMILY-only fragment bled into a TITLE-bearing region
+    when complete (given + family) authors exist in another region."""
+    words = inp.words
+    title_regions = {words[i].region for s in spans if s.field == "TITLE" for i in s.words}
+    if not title_regions:
+        return authors
+    complete_elsewhere = any(
+        a.given and a.family and words[a.first_word].region not in title_regions for a in authors
+    )
+    if not complete_elsewhere:
+        return authors
+    kept: list[_Author] = []
+    for a in authors:
+        if (
+            not a.given
+            and a.family
+            and words[a.first_word].region in title_regions
+            and sum(len(s.words) for s in a.family) == 1
+            and not any(_COLLECTIVE_RE.search(s.text) for s in a.family)
+        ):
+            continue
+        kept.append(a)
+    return kept
+
+
 def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float]) -> list[str]:
     """The tags with the name parts in print that the tagger left out added back,
     and the names that are no author's taken out."""
@@ -2902,13 +3240,18 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
             _byline_above_title(inp, repaired, spans, lines)
         return repaired
     _complete_names(inp, repaired, authors)
+    _attach_generational_suffixes(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _split_unpaired_multiword_given(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _names_inside_repeated_affiliations(inp, repaired, _spans(inp, repaired, conf), lines)
     _one_name_per_line(inp, repaired, lines)
     _complete_lines(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
     _names_between(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
+    _names_before_in_region(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _keyed_last_name(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _given_across_regions(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
+    _adjacent_stacked_authors(
+        inp, repaired, _spans(inp, repaired, conf), _group_authors(_spans(inp, repaired, conf), inp)
+    )
     _names_from_emails(inp, repaired, _spans(inp, repaired, conf))
     _drop_names_in_affiliations(
         inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines
@@ -2950,6 +3293,30 @@ def _full_name_key(author: _Author) -> str:
     return _fold(" ".join(s.text for s in (*author.given, *author.family)))
 
 
+_EPIGRAPH_CITE_RE = re.compile(r"^\(\s*(?:[^()]{0,40}?,\s*)?(?:1[5-9]\d{2}|20\d{2})[a-z]?\s*\)")
+_ACK_ASSIST_RE = re.compile(
+    r"^(?:provided\s+(?:excellent\s+|valuable\s+|able\s+)?research\s+assistance\b"
+    r"|assisted\s+(?:with|in)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_post_abstract_stranger(inp: TaggerInput, author: _Author) -> bool:
+    """Whether a post-abstract name is an epigraph attribution or assistance credit."""
+    words = inp.words
+    reg = words[author.last_word].region
+    tail_tokens = []
+    i = author.last_word + 1
+    while i < len(words) and words[i].region == reg and len(tail_tokens) < 10:
+        tail_tokens.append(words[i].text)
+        i += 1
+    if not tail_tokens:
+        return False
+    tail = " ".join(tail_tokens)
+    tail_compact = re.sub(r"\s*([(),])\s*", r"\1", tail)
+    return bool(_EPIGRAPH_CITE_RE.match(tail_compact) or _ACK_ASSIST_RE.match(tail))
+
+
 def _drop_note_strangers(
     inp: TaggerInput, spans: list[Span], authors: list[_Author]
 ) -> list[_Author]:
@@ -2958,8 +3325,9 @@ def _drop_note_strangers(
     A note printed after the abstract may repeat the byline with each author's
     post ("Ada Kell is Professor of Law at Norland University and the Ivo Marn
     Fellow"): the other names in it, a chair's or a colleague's, are no authors.
-    Only when a byline with whole names is printed before the abstract and the
-    note's region repeats one of its authors in full.
+    Also drops post-abstract epigraph attributions ("Edith Pearlman (Pearlman,
+    2011)") and research-assistance credits ("Marcin Stawarz provided research
+    assistance.") once a complete pre-abstract byline is already present.
     """
     abstract = next((s.words[0] for s in spans if s.field == "ABSTRACT"), None)
     if abstract is None:
@@ -2977,8 +3345,8 @@ def _drop_note_strangers(
         a
         for a in authors
         if a.first_word < abstract
-        or words[a.first_word].region not in notes
         or _full_name_key(a) in byline
+        or (words[a.first_word].region not in notes and not _is_post_abstract_stranger(inp, a))
     ]
 
 
@@ -3053,6 +3421,7 @@ def assemble(
         a for a in _group_authors(spans, inp if rules else None) if not (rules and _is_publisher(a))
     ]
     if rules:
+        authors = _drop_title_bleed_orphan_authors(inp, spans, authors)
         authors = _drop_note_strangers(inp, spans, authors)
     if not authors:
         problems.append("no_authors")

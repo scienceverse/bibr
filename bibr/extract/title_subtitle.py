@@ -338,6 +338,28 @@ def _is_date_or_citation(text: str) -> bool:
     return bool(_MONTH_RE.search(text)) or len(_DIGIT_GROUP_RE.findall(text)) >= 2
 
 
+def _looks_like_keyword_list(text: str) -> bool:
+    """Whether *text* is a delimiter-separated keyword list rather than a subtitle.
+
+    Cambridge University Press and similar layouts print unlabelled keyword rows
+    directly after the title (``cognitive function; cross-lagged panel network
+    analysis; psychological distress; rural older adults; sleep quality``).
+    A subtitle never breaks into three or more short semicolon/bullet-separated
+    phrases.
+    """
+    for sep in (";", "·", "•"):
+        if text.count(sep) < 2:
+            continue
+        parts = [part.strip() for part in text.split(sep)]
+        if len(parts) < 3 or any(not part for part in parts):
+            continue
+        if any(part.endswith((".", "!", "?")) for part in parts[:-1]):
+            continue
+        if all(1 <= len(_WORD_RE.findall(part)) <= 7 for part in parts):
+            return True
+    return False
+
+
 def _is_subtitle_row(
     row: FrontMatterCandidate,
     title_rows: tuple[FrontMatterCandidate, ...],
@@ -382,6 +404,7 @@ def _is_subtitle_row(
         or _LABEL_PREFIX_RE.match(text)
         or _is_date_or_citation(text)
         or _is_label_row(text)
+        or _looks_like_keyword_list(text)
     ):
         return False
     # Series numbering ("V. Psychotherapy") is not a middle initial.

@@ -2771,6 +2771,23 @@ class CoreMetadataExtractor:
                 [proposal.candidate() for proposal in author_trail], notice=notice
             )
             final_authors = author_decision.value
+            if not final_authors and not is_notice:
+                from bibr.extract.deferred_authors import extract_deferred_authors
+
+                deferred = extract_deferred_authors(self.contents)
+                if deferred:
+                    author_trail.append(
+                        _AuthorProposal(
+                            "deferred_authors",
+                            deferred,
+                            ("deferred_authors_recovered",),
+                            None,
+                        )
+                    )
+                    author_decision = decide_authors(
+                        [proposal.candidate() for proposal in author_trail], notice=notice
+                    )
+                    final_authors = author_decision.value
             contacts_before = [(author.email, author.corresponding) for author in final_authors]
             self._email_harvester.harvest(final_authors)
             orcids_before = [author.orcid for author in final_authors]
