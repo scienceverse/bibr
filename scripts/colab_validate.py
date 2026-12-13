@@ -382,6 +382,7 @@ def run_colab_cmd(
                     "SSL",
                     "WebSocketConnectionClosedException",
                     "Connection is already closed",
+                    "Connection was lost",
                     "socket is already closed",
                     "ConnectionResetError",
                     "BrokenPipeError",
@@ -753,7 +754,7 @@ def _rsync_ssh_transport(
 ) -> str:
     """Build the ``rsync -e`` SSH transport string using ``colab ssh --proxy-mode``."""
     proxy_argv = build_colab_argv(
-        ["ssh", "--proxy-mode", "-i", str(ssh_identity), "-s", session_name],
+        ["ssh", "--proxy-mode", "--force", "-i", str(ssh_identity), "-s", session_name],
         config_path=config_path,
         prefer_ipv4=prefer_ipv4,
     )
@@ -761,6 +762,7 @@ def _rsync_ssh_transport(
     return (
         f"ssh -i {shlex.quote(str(ssh_identity))} "
         "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
+        "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 "
         f"-o ProxyCommand={shlex.quote(proxy_cmd)}"
     )
 
@@ -796,6 +798,7 @@ def upload_pdfs_rsync(
             rsync_bin,
             "-aL",
             "--partial",
+            "--timeout=60",
             f"--rsync-path=mkdir -p {shlex.quote(remote_in)} && rsync",
             "-e",
             transport,
@@ -848,6 +851,7 @@ def download_outputs_rsync(
             rsync_bin,
             "-az",
             "--partial",
+            "--timeout=60",
             "-e",
             transport,
             f"root@colab:{remote_out}/",
