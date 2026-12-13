@@ -194,7 +194,14 @@ class StreamSegmentation:
     section_key: str = ""
 
 
+_ASCII_ALNUM_TRANS = str.maketrans(
+    {c: (chr(c).lower() if chr(c).isalnum() else None) for c in range(128)}
+)
+
+
 def _alnum(text: str) -> str:
+    if text.isascii():
+        return text.translate(_ASCII_ALNUM_TRANS)
     return "".join(ch for ch in text.lower() if ch.isalnum())
 
 

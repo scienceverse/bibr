@@ -1156,6 +1156,96 @@ def architecture_label(architecture: str) -> str:
     return architecture
 
 
+def _gpu_layout_preprocess_enabled() -> bool:
+    """Whether CUDA PP-DocLayoutV4 runs bicubic resize/normalize on GPU via ONNX."""
+    import os
+
+    raw = os.environ.get("BIBR_GPU_LAYOUT_PREPROCESS", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _build_v4_gpu_preprocessor_bytes(out_h: int, out_w: int, rescale_factor: float) -> bytes:
+    """Build a minimal 8-node ONNX graph: ``uint8 (B, H, W, 3) -> float32 (B, 3, out_h, out_w)``."""
+    from bibr.utils.onnx_graph_opt import (
+        _enc_attr_float,
+        _enc_attr_int,
+        _enc_attr_ints,
+        _enc_ld,
+        _enc_str,
+        _enc_tag,
+        _enc_tensor,
+        _enc_varint,
+    )
+
+    def _attr_str(name: str, val: str) -> bytes:
+        return (
+            _enc_str(1, name) + _enc_ld(4, val.encode("utf-8")) + _enc_tag(20, 0) + _enc_varint(3)
+        )
+
+    def _node(op_type: str, inputs: list[str], outputs: list[str], name: str, attrs=()) -> bytes:
+        parts = [_enc_str(1, x) for x in inputs] + [_enc_str(2, x) for x in outputs]
+        parts += [_enc_str(3, name), _enc_str(4, op_type)]
+        parts += [_enc_ld(5, a) for a in attrs]
+        return b"".join(parts)
+
+    def _vi(name: str, elem_type: int, dims: list[int | str]) -> bytes:
+        dim_bytes = [
+            _enc_ld(1, _enc_tag(1, 0) + _enc_varint(d))
+            if isinstance(d, int)
+            else _enc_ld(1, _enc_str(2, d))
+            for d in dims
+        ]
+        tensor_t = _enc_tag(1, 0) + _enc_varint(elem_type) + _enc_ld(2, b"".join(dim_bytes))
+        return _enc_str(1, name) + _enc_ld(2, _enc_ld(1, tensor_t))
+
+    inits = [
+        _enc_tensor("scale_f", np.array(rescale_factor, dtype=np.float32)),
+        _enc_tensor("roi_empty", np.array([], dtype=np.float32)),
+        _enc_tensor("scales_empty", np.array([], dtype=np.float32)),
+        _enc_tensor("zero_f", np.array(0.0, dtype=np.float32)),
+        _enc_tensor("one_f", np.array(1.0, dtype=np.float32)),
+        _enc_tensor("idx_0", np.array([0], dtype=np.int64)),
+        _enc_tensor("chw_target", np.array([3, int(out_h), int(out_w)], dtype=np.int64)),
+    ]
+    nodes = [
+        _node("Cast", ["img_u8"], ["img_f32"], "pre_cast", [_enc_attr_int("to", 1)]),
+        _node("Mul", ["img_f32", "scale_f"], ["img_01"], "pre_mul"),
+        _node(
+            "Transpose", ["img_01"], ["img_nchw"], "pre_tr", [_enc_attr_ints("perm", [0, 3, 1, 2])]
+        ),
+        _node("Shape", ["img_nchw"], ["sh"], "pre_sh"),
+        _node("Gather", ["sh", "idx_0"], ["b_dim"], "pre_b", [_enc_attr_int("axis", 0)]),
+        _node(
+            "Concat",
+            ["b_dim", "chw_target"],
+            ["target_sizes"],
+            "pre_cat",
+            [_enc_attr_int("axis", 0)],
+        ),
+        _node(
+            "Resize",
+            ["img_nchw", "roi_empty", "scales_empty", "target_sizes"],
+            ["resized"],
+            "pre_resize",
+            [
+                _attr_str("mode", "cubic"),
+                _attr_str("coordinate_transformation_mode", "half_pixel"),
+                _enc_attr_float("cubic_coeff_a", -0.75),
+            ],
+        ),
+        _node("Clip", ["resized", "zero_f", "one_f"], ["pixel_values"], "pre_clip"),
+    ]
+    graph = b"".join(
+        [_enc_ld(1, n) for n in nodes]
+        + [_enc_str(2, "pre_v4")]
+        + [_enc_ld(5, init) for init in inits]
+        + [_enc_ld(11, _vi("img_u8", 2, ["B", "H", "W", 3]))]
+        + [_enc_ld(12, _vi("pixel_values", 1, ["B", 3, int(out_h), int(out_w)]))]
+    )
+    opset = _enc_str(1, "") + _enc_tag(2, 0) + _enc_varint(17)
+    return _enc_tag(1, 0) + _enc_varint(9) + _enc_ld(7, graph) + _enc_ld(8, opset)
+
+
 class OnnxLayoutBackend:
     """ORT session + numpy pre/post-processing behind ``BaseLayoutDetector``."""
 
@@ -1191,6 +1281,9 @@ class OnnxLayoutBackend:
         self._model_path = model_path
         self._cpu_session = None
         self._cpu_session_lock = threading.Lock()
+        self._gpu_pre_session = None
+        self._gpu_pre_lock = threading.Lock()
+        self._gpu_device_id = 0
         self.session, self.device = create_session(
             model_path,
             device=device,
@@ -1203,6 +1296,12 @@ class OnnxLayoutBackend:
             allow_coreml=False,
         )
         self._input_name = self.session.get_inputs()[0].name
+        if self.device == "cuda":
+            try:
+                cuda_opts = self.session.get_provider_options().get("CUDAExecutionProvider", {})
+                self._gpu_device_id = int(cuda_opts.get("device_id", 0))
+            except Exception:  # noqa: BLE001
+                self._gpu_device_id = 0
         outputs = {o.name for o in self.session.get_outputs()}
         for required in self.output_names:
             if required not in outputs:
@@ -1226,12 +1325,135 @@ class OnnxLayoutBackend:
     def close(self) -> None:
         import contextlib
 
-        for sess in (self.session, self._cpu_session):
+        for sess in (self.session, self._cpu_session, self._gpu_pre_session):
             if sess is not None and hasattr(sess, "close"):
                 with contextlib.suppress(Exception):
                     sess.close()
         self.session = None
         self._cpu_session = None
+        self._gpu_pre_session = None
+
+    @property
+    def supports_gpu_preprocess(self) -> bool:
+        """True when CUDA GPU ONNX bicubic preprocessing is active for this layout model."""
+        return (
+            self.device == "cuda"
+            and self.architecture == PP_DOCLAYOUT_V4
+            and self.rescale_before_resize
+            and self.image_mean == [0.0, 0.0, 0.0]
+            and self.image_std == [1.0, 1.0, 1.0]
+            and hasattr(self.session, "io_binding")
+            and _gpu_layout_preprocess_enabled()
+        )
+
+    def _get_gpu_preprocessor(self):
+        sess = self._gpu_pre_session
+        if sess is not None:
+            return sess
+        with self._gpu_pre_lock:
+            if self._gpu_pre_session is not None:
+                return self._gpu_pre_session
+            try:
+                from bibr.utils.onnx_providers import (
+                    _REGISTERED_CUDA_ARENAS,
+                    get_ort_providers,
+                    import_onnxruntime,
+                    shrink_arena_after_runs,
+                )
+
+                ort = import_onnxruntime("GPU layout preprocessor")
+                model_bytes = _build_v4_gpu_preprocessor_bytes(
+                    self.size[0], self.size[1], self.rescale_factor
+                )
+                opts = ort.SessionOptions()
+                opts.log_severity_level = 3
+                use_shared = self._gpu_device_id in _REGISTERED_CUDA_ARENAS
+                if use_shared:
+                    import contextlib
+
+                    with contextlib.suppress(Exception):
+                        opts.add_session_config_entry("session.use_env_allocators", "1")
+                provs = get_ort_providers(
+                    enable_cuda=True,
+                    enable_coreml=False,
+                    model_name="layout_preprocess",
+                    cuda_device_id=self._gpu_device_id,
+                )
+                raw_pre_sess = ort.InferenceSession(model_bytes, sess_options=opts, providers=provs)
+                self._gpu_pre_session = shrink_arena_after_runs(
+                    raw_pre_sess, shared_cuda_arena=use_shared
+                )
+            except Exception:  # noqa: BLE001 — fail closed to CPU preprocess
+                logger.debug("GPU layout preprocessor init failed; using CPU resize", exc_info=True)
+                self._gpu_pre_session = False
+            return self._gpu_pre_session
+
+    def _forward_gpu_u8(
+        self,
+        u8_batch: np.ndarray,
+        *,
+        session=None,
+        fixed_batch: int = 0,
+    ) -> tuple[np.ndarray, ...] | None:
+        """Run GPU uint8 resize + V4 forward with zero-copy GPU OrtValue handoff.
+
+        When ``fixed_batch > 1`` and ``u8_batch.shape[0] < fixed_batch``, pads
+        the tail batch to ``fixed_batch`` (repeating the last frame) and slices
+        outputs back to ``actual_b`` so ORT's single-entry cuDNN Conv plan cache
+        never sees a batch-size transition (avoiding multi-second cuDNN v9
+        re-planning stalls on partial tail batches).
+        """
+        if session is not None and session is not self.session:
+            return None
+        pre_sess = self._get_gpu_preprocessor()
+        if not pre_sess:
+            return None
+        actual_b = int(u8_batch.shape[0])
+        padded = False
+        feed_u8 = np.ascontiguousarray(u8_batch)
+        if fixed_batch > 1 and 0 < actual_b < fixed_batch:
+            pad_n = fixed_batch - actual_b
+            tail = np.repeat(feed_u8[-1:], pad_n, axis=0)
+            feed_u8 = np.ascontiguousarray(np.concatenate((feed_u8, tail), axis=0))
+            padded = True
+        gpu_id = self._gpu_device_id
+        pre_io = pre_sess.io_binding()
+        pre_io.bind_cpu_input("img_u8", feed_u8)
+        pre_io.bind_output("pixel_values", device_type="cuda", device_id=gpu_id)
+        pre_sess.run_with_iobinding(pre_io)
+        pv_gpu = pre_io.get_outputs()[0]
+
+        det_io = self.session.io_binding()
+        det_io.bind_ortvalue_input(self._input_name, pv_gpu)
+        for out_name in self.output_names:
+            det_io.bind_output(out_name, device_type="cpu")
+        self.session.run_with_iobinding(det_io)
+        outs = tuple(ov.numpy() for ov in det_io.get_outputs())
+        if padded:
+            outs = tuple(
+                arr[:actual_b] if arr.ndim > 0 and arr.shape[0] == fixed_batch else arr
+                for arr in outs
+            )
+        return outs
+
+    def run_u8_batch(
+        self,
+        u8_batch: np.ndarray,
+        orig_sizes: list[tuple[int, int]],
+        *,
+        session=None,
+        fixed_batch: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Execute zero-copy GPU resize + forward + decode on a ``(B, H, W, 3)`` uint8 batch."""
+        outputs = self._forward_gpu_u8(u8_batch, session=session, fixed_batch=fixed_batch)
+        if outputs is None:
+            from PIL import Image as PilImage
+
+            imgs = [PilImage.fromarray(u8_batch[i], mode="RGB") for i in range(u8_batch.shape[0])]
+            return self.run_preprocessed(self.preprocess(imgs), orig_sizes, session=session)
+        if self.architecture == PP_DOCLAYOUT_V4:
+            return decode_detections_v4(*outputs, orig_sizes, self.threshold)
+        return decode_detections(*outputs, orig_sizes, self.threshold)
 
     def _session_on_cpu(self):
         """A CPU session on the same graph, opened on first use (GPU OOM last resort)."""
@@ -1251,11 +1473,31 @@ class OnnxLayoutBackend:
                 )
             return self._cpu_session
 
-    def forward(self, pixel_values: np.ndarray, *, session=None) -> tuple[np.ndarray, ...]:
+    def forward(
+        self, pixel_values: np.ndarray, *, session=None, fixed_batch: int = 0
+    ) -> tuple[np.ndarray, ...]:
         """Raw graph outputs, in :attr:`output_names` order."""
         session = self.session if session is None else session
-        outs = session.run(list(self.output_names), {self._input_name: pixel_values})
-        return tuple(outs)
+        actual_b = int(pixel_values.shape[0])
+        padded = False
+        feed_pv = pixel_values
+        if (
+            fixed_batch > 1
+            and 0 < actual_b < fixed_batch
+            and self.device == "cuda"
+            and session is self.session
+        ):
+            pad_n = fixed_batch - actual_b
+            tail = np.repeat(feed_pv[-1:], pad_n, axis=0)
+            feed_pv = np.ascontiguousarray(np.concatenate((feed_pv, tail), axis=0))
+            padded = True
+        outs = tuple(session.run(list(self.output_names), {self._input_name: feed_pv}))
+        if padded:
+            outs = tuple(
+                arr[:actual_b] if arr.ndim > 0 and arr.shape[0] == fixed_batch else arr
+                for arr in outs
+            )
+        return outs
 
     def run_on_cpu(self, images: list[Image.Image]) -> list[dict[str, Any]]:
         """``run`` on a CPU session: for a page the GPU has no memory left for."""
@@ -1284,9 +1526,10 @@ class OnnxLayoutBackend:
         orig_sizes: list[tuple[int, int]],
         *,
         session=None,
+        fixed_batch: int = 0,
     ) -> list[dict[str, Any]]:
         """Execute forward + decode on pre-resized ``pixel_values``."""
-        outputs = self.forward(pixel_values, session=session)
+        outputs = self.forward(pixel_values, session=session, fixed_batch=fixed_batch)
         if self.architecture == PP_DOCLAYOUT_V4:
             return decode_detections_v4(*outputs, orig_sizes, self.threshold)
         return decode_detections(*outputs, orig_sizes, self.threshold)
@@ -1297,10 +1540,24 @@ class OnnxLayoutBackend:
         *,
         session=None,
         allow_inner_parallel: bool = True,
+        fixed_batch: int = 0,
     ) -> list[dict[str, Any]]:
         """Detect on PIL page images; one HF-shaped result dict per image."""
         if not images:
             return []
         orig_sizes = [(img.height, img.width) for img in images]
+        if session is None and self.supports_gpu_preprocess:
+            first_size = orig_sizes[0]
+            if all(sz == first_size for sz in orig_sizes):
+                arrays = [
+                    np.asarray(img if img.mode == "RGB" else img.convert("RGB"), dtype=np.uint8)
+                    for img in images
+                ]
+                u8_batch = arrays[0][None, ...] if len(arrays) == 1 else np.stack(arrays, axis=0)
+                outputs = self._forward_gpu_u8(u8_batch, fixed_batch=fixed_batch)
+                if outputs is not None:
+                    return decode_detections_v4(*outputs, orig_sizes, self.threshold)
         pixel_values = self.preprocess(images, allow_inner_parallel=allow_inner_parallel)
-        return self.run_preprocessed(pixel_values, orig_sizes, session=session)
+        return self.run_preprocessed(
+            pixel_values, orig_sizes, session=session, fixed_batch=fixed_batch
+        )

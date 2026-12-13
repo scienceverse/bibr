@@ -57,6 +57,8 @@ _SCRIPT_REACH = 6
 _SCRIPT_GAP = 2.5
 # Keys are glyph centres rounded to this many decimals of a point.
 _KEY_DIGITS = 2
+_ASCII_SPACE = tuple(chr(c).isspace() for c in range(128))
+_ASCII_ALNUM = tuple(chr(c).isalnum() for c in range(128))
 
 
 _TEXT_OBJ_ADDR_CACHE: tuple[object, object] | None = None
@@ -189,15 +191,24 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
     get_obj_font = raw.FPDFTextObj_GetFont
     glyphs_append = glyphs.append
     obj_get = object_info.get
+    ascii_space = _ASCII_SPACE
+    ascii_alnum = _ASCII_ALNUM
+    any_font_style = 0
+    first_size: float | None = None
+    any_size_change = False
     for i in range(n_chars):
         code = codes[i] if codes is not None else get_unicode(handle, i)
-        if code in (0x0A, 0x0D) or code == 0x20 or code == 0 or code > 0x10FFFF:
-            continue
-        if 0xD800 <= code <= 0xDFFF:
-            continue
-        ch = chr(code)
-        if ch.isspace():
-            continue
+        if code < 128:
+            if code == 0 or ascii_space[code]:
+                continue
+            alnum = ascii_alnum[code]
+        else:
+            if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                continue
+            ch = chr(code)
+            if ch.isspace():
+                continue
+            alnum = ch.isalnum()
         if boxes is not None:
             box = boxes[i]
             if box is None:
@@ -240,6 +251,11 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
                 style, size = cached_obj
             else:
                 size = float(get_font_size(handle, i))
+        any_font_style |= style
+        if first_size is None:
+            first_size = size
+        elif size != first_size:
+            any_size_change = True
         glyphs_append(
             (
                 (box_left + box_right) * 0.5,
@@ -248,9 +264,14 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
                 size,
                 i,
                 box_right,
-                ch.isalnum(),
+                alnum,
             )
         )
+
+    if not any_font_style and not any_size_change:
+        return {}
+    if not any_size_change:
+        return {_key(cx, cy): style for cx, cy, style, _s, _i, _r, _a in glyphs if style}
 
     # Baselines are read only for the glyphs a script test needs: only glyphs
     # within ±_SCRIPT_REACH of a font-size change can have a different-sized

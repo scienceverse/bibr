@@ -461,6 +461,67 @@ def _wrap_sat_custom_session(
     return sat_inst
 
 
+_FAST_SAT_PATCHED = False
+
+
+def _install_fast_token_to_char_probs() -> None:
+    """Replace wtpsplit-lite's pure-Python per-token scatter with vectorized NumPy.
+
+    Mathematically identical to ``wtpsplit_lite._utils.token_to_char_probs``
+    (writes ``token_logits`` into ``char_probs[end - 1]`` in token order, with
+    last write winning on duplicate ends), but eliminates per-token list
+    allocations, float64 allocation overhead, and the Python scatter loop.
+    """
+    global _FAST_SAT_PATCHED
+    if _FAST_SAT_PATCHED:
+        return
+    try:
+        import numpy as np
+        import wtpsplit_lite._sat as sat_mod
+        import wtpsplit_lite._utils as utils_mod
+    except Exception:  # noqa: BLE001 — optional/mocked wtpsplit_lite
+        return
+
+    def _fast_token_to_char_probs(text, tokens, token_logits, tokenizer, offsets_mapping):
+        n_chars = len(text)
+        out_dtype = (
+            token_logits.dtype
+            if getattr(token_logits, "dtype", None) in (np.float32, np.float16)
+            else np.float32
+        )
+        char_probs = np.full((n_chars, token_logits.shape[1]), -np.inf, dtype=out_dtype)
+        n_off = len(offsets_mapping)
+        n_tok = min(len(tokens), n_off)
+        if n_tok == 0 or n_chars == 0:
+            return char_probs
+        if isinstance(tokens[0], str):
+            specials = {tokenizer.cls_token, tokenizer.sep_token, tokenizer.pad_token}
+            valid_idx = np.fromiter(
+                (i for i in range(n_tok) if tokens[i] not in specials),
+                dtype=np.intp,
+            )
+            if valid_idx.size == 0:
+                return char_probs
+            ends = np.fromiter(
+                (offsets_mapping[i][1] - 1 for i in valid_idx),
+                dtype=np.intp,
+                count=valid_idx.size,
+            )
+            char_probs[ends] = token_logits[valid_idx]
+        else:
+            ends = np.fromiter(
+                (offsets_mapping[i][1] - 1 for i in range(n_tok)),
+                dtype=np.intp,
+                count=n_tok,
+            )
+            char_probs[ends] = token_logits[:n_tok]
+        return char_probs
+
+    sat_mod.token_to_char_probs = _fast_token_to_char_probs
+    utils_mod.token_to_char_probs = _fast_token_to_char_probs
+    _FAST_SAT_PATCHED = True
+
+
 def _open_sat_with_cache(
     sat_cls: Any,
     sat_target: str | Path,
@@ -482,6 +543,7 @@ def _open_sat_with_cache(
 
     from bibr.utils.onnx_providers import _graph_cache_path, selected_device
 
+    _install_fast_token_to_char_probs()
     if selected_device(providers) != "cpu":
         return sat_cls(sat_target, **model_kwargs)
     target_dir = Path(sat_target)
@@ -695,6 +757,7 @@ class BaseSentenceSegmenter:
         from bibr.utils.device import report_device
         from bibr.utils.onnx_providers import (
             cpu_ort_session_options,
+            cuda_ort_session_options,
             cuda_provider_available,
             get_ort_providers,
             is_session_gpu_oom,
@@ -758,13 +821,17 @@ class BaseSentenceSegmenter:
             gpu_mem_limit=mem_limit,
         )
         model_kwargs: dict[str, Any] = {"ort_providers": providers, "hub_prefix": None}
+        use_shared_cuda_arena = False
         if selected_device(providers) != "cuda":
             # CPU-only SaT session: skip ORT's CPU arena (audit-measured
-            # ~2.8 GB after one paper). Unverified for CUDA sessions, where
-            # the CUDA EP manages its own arena, so those keep the default.
+            # ~2.8 GB after one paper).
             cpu_options = cpu_ort_session_options()
             if cpu_options is not None:
                 model_kwargs["ort_kwargs"] = {"sess_options": cpu_options}
+        else:
+            cuda_options, use_shared_cuda_arena = cuda_ort_session_options(gpu_mem_limit=mem_limit)
+            if cuda_options is not None:
+                model_kwargs["ort_kwargs"] = {"sess_options": cuda_options}
         sat_target = self._model_name
         tokenizer = self._resolved_model.tokenizer_name_or_path
         if not self._resolved_model.is_local:
@@ -813,8 +880,12 @@ class BaseSentenceSegmenter:
         self._cpu_model: SaT | None = None
         self._cpu_model_lock = threading.Lock()
         # SaT also runs the session itself, so wrap it in place: on CUDA, each
-        # run then frees the arena memory it no longer uses.
-        self.model.model.ort_session = shrink_arena_after_runs(session)
+        # run (or periodic interval under the shared env arena) frees unused blocks.
+        self.model.model.ort_session = shrink_arena_after_runs(
+            session,
+            gpu_mem_limit=mem_limit,
+            shared_cuda_arena=use_shared_cuda_arena and device == "cuda",
+        )
         logger.info(
             "SentenceSegmenter ready (source=%s, threshold=%s, threshold_source=%s, "
             "windowing=%s/%s, windowing_source=%s, manifest_revision=%s, providers=%s)",

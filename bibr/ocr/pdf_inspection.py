@@ -264,6 +264,7 @@ def inspect_pdf(
                                 if trace is not None and trace.complete:
                                     page_cache["codes"] = trace.codes
                                     page_cache["boxes"] = trace.boxes
+                                    page_cache["codes_repaired"] = True
                             char_count = textpage.count_chars()
                             if reject_invisible_text_layer and char_count:
                                 try:
@@ -285,11 +286,19 @@ def inspect_pdf(
                                 )
                             ):
                                 raw_out: dict[str, object] = {}
+                                has_legacy = page_cache.get("has_legacy_math_font")
                                 try:
-                                    records = _build_page_char_records(textpage, raw_out=raw_out)
+                                    records = _build_page_char_records(
+                                        textpage,
+                                        raw_out=raw_out,
+                                        has_legacy_math_font=(
+                                            has_legacy if isinstance(has_legacy, bool) else None
+                                        ),
+                                    )
                                     if "codes" in raw_out:
                                         page_cache["codes"] = raw_out["codes"]
                                         page_cache["boxes"] = raw_out["boxes"]
+                                        page_cache["codes_repaired"] = True
                                 except Exception:  # noqa: BLE001
                                     records = None
                             if fill_native_text and not invisible_text_layer:
@@ -330,6 +339,14 @@ def inspect_pdf(
                                     if "codes" in page_cache and "boxes" in page_cache:
                                         fallback_cache["codes"] = page_cache["codes"]
                                         fallback_cache["boxes"] = page_cache["boxes"]
+                                        if "codes_repaired" in page_cache:
+                                            fallback_cache["codes_repaired"] = page_cache[
+                                                "codes_repaired"
+                                            ]
+                                    if "has_legacy_math_font" in page_cache:
+                                        fallback_cache["has_legacy_math_font"] = page_cache[
+                                            "has_legacy_math_font"
+                                        ]
                                     if "invisible_share" in page_cache:
                                         fallback_cache["invisible_share"] = page_cache[
                                             "invisible_share"
@@ -358,10 +375,15 @@ def inspect_pdf(
                                         if _REF_HEADER_RE.search(full_text):
                                             header_page = page_index
                                     capture_ref = header_page is not None
+                                    has_legacy = page_cache.get("has_legacy_math_font")
                                     page_chars = _extract_page_chars(
                                         textpage,
                                         codes=page_cache.get("codes"),  # type: ignore[arg-type]
                                         char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
+                                        codes_repaired=bool(page_cache.get("codes_repaired")),
+                                        has_legacy_math_font=(
+                                            has_legacy if isinstance(has_legacy, bool) else None
+                                        ),
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"ref_geometry:{page_index}"] = _error_text(

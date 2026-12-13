@@ -72,7 +72,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 # Bump whenever any graph transform changes so stale cache files regenerate.
-_OPT_SCHEMA_VERSION = "gopt-v4"
+_OPT_SCHEMA_VERSION = "gopt-v5"
 
 # ONNX TensorProto.DataType constants
 _DT_FLOAT = 1
@@ -2486,11 +2486,14 @@ def prepare_mfr_split_decoders(
         else_g, then_g = branches
         pre_m = _build_split_mfr_branch(model, else_g, is_step=False, append_argmax=append_argmax)
         stp_m = _build_split_mfr_branch(model, then_g, is_step=True, append_argmax=append_argmax)
-        for sub_m in (pre_m, stp_m):
+        for idx_branch, sub_m in enumerate((pre_m, stp_m)):
             fuse_modernbert_exact(
                 sub_m, exact_gelu=True, drop_isnan_where=False, dedup_mask_where=False
             )
-            if use_fp16:
+            # Prefill benefits from FP16 GEMMs; the tiny 4-layer step decoder
+            # is launch/overhead-bound on CUDA and runs identically fast in
+            # clean FP32/TF32 without per-MatMul Cast sandwiches.
+            if use_fp16 and idx_branch == 0:
                 convert_mixed_fp16_for_cuda(
                     sub_m.graph,
                     include_conv=False,
@@ -2562,6 +2565,259 @@ def _classify_model_kind(model_name: str, model: _OnnxModel) -> str:
     return "generic"
 
 
+_FP16_CHAIN_UNARY_OPS = frozenset(
+    {
+        "Relu",
+        "Sigmoid",
+        "HardSwish",
+        "HardSigmoid",
+        "LeakyRelu",
+        "Transpose",
+        "Reshape",
+        "Squeeze",
+        "Unsqueeze",
+        "Slice",
+        "Split",
+        "MaxPool",
+        "AveragePool",
+        "GlobalAveragePool",
+        "Flatten",
+        "Identity",
+        "Pad",
+        "Resize",
+        "Clip",
+    }
+)
+_FP16_CHAIN_MULTI_OPS = frozenset({"Add", "Mul", "Sub", "Concat"})
+_LAYOUT_FP16_PROP_EXCL = _LAYOUT_FP16_EXCL + (
+    "sampling_offsets",
+    "attention_weights",
+    "reference_points",
+    "grid_sample",
+    "GridSample",
+    "layer_norm",
+    "LayerNorm",
+    "softmax",
+    "Softmax",
+    "position_embedding",
+    "pos_embed",
+)
+
+
+def propagate_fp16_chains(
+    graph: _OnnxGraph,
+    *,
+    scope_substrings: tuple[str, ...] = ("backbone", "encoder"),
+    exclude_substrings: tuple[str, ...] = _LAYOUT_FP16_PROP_EXCL,
+) -> tuple[int, int]:
+    """Propagate FP16 through safe elementwise/layout ops and cancel redundant Casts.
+
+    Eliminates per-Conv ``Cast(FP16->FP32) -> Relu/Add/Concat -> Cast(FP32->FP16)``
+    sandwiches inside CNN backbones and hybrid encoders while keeping
+    LayerNorm, Softmax, GridSample, and decoder/detection heads strictly FP32.
+    Returns ``(n_propagated, n_cancelled)``.
+    """
+
+    def _cast_to(node: _OnnxNode) -> int | None:
+        if node.op_type != "Cast":
+            return None
+        for a in node.raw_attrs:
+            name, _atype, val = _parse_attr_name_and_payload(a)
+            if name == "to":
+                return int(val)
+        return None
+
+    inits_by_name = {init.name: init for init in graph.initializers}
+    const_f32_ok: dict[str, np.ndarray] = {}
+    for n in graph.nodes:
+        if n.op_type == "Constant" and n.outputs:
+            res = _get_constant_array(n)
+            if res is not None:
+                dt, arr = res
+                if dt == _DT_FLOAT and (
+                    arr.size == 0
+                    or (bool(np.isfinite(arr).all()) and float(np.max(np.abs(arr))) < 60000.0)
+                ):
+                    const_f32_ok[n.outputs[0]] = arr
+
+    def _init_as_fp16_ok(name: str) -> bool:
+        init = inits_by_name.get(name)
+        if init is None or init.data_type != _DT_FLOAT or init.is_external:
+            return False
+        arr = init.to_array()
+        if arr.size == 0:
+            return True
+        mx = float(np.max(np.abs(arr)))
+        return bool(np.isfinite(mx)) and mx < 60000.0
+
+    graph_outs = {o.name for o in graph.outputs}
+    new_inits = list(graph.initializers)
+    fp16_const_cache: dict[str, str] = {}
+    fp16_tensors: set[str] = set()
+
+    def _get_fp16_const(name: str) -> str | None:
+        if name in fp16_const_cache:
+            return fp16_const_cache[name]
+        if name in inits_by_name:
+            arr = inits_by_name[name].to_array().astype(np.float16)
+            cname = f"{name}__fp16c"
+            new_inits.append(_OnnxInit.from_array(cname, arr))
+            fp16_const_cache[name] = cname
+            fp16_tensors.add(cname)
+            return cname
+        if name in const_f32_ok:
+            arr = const_f32_ok[name].astype(np.float16)
+            cname = f"{name}__fp16c"
+            new_inits.append(_OnnxInit.from_array(cname, arr))
+            fp16_const_cache[name] = cname
+            fp16_tensors.add(cname)
+            return cname
+        return None
+
+    remap_f16: dict[str, str] = {}
+    fp32_from_fp16: dict[str, str] = {}
+    new_nodes: list[_OnnxNode] = []
+    propagated = 0
+    cancelled = 0
+    cast_counter = 0
+
+    for n in graph.nodes:
+        inps = [remap_f16.get(x, x) for x in n.inputs]
+        n_name = n.name or ""
+        op = n.op_type
+        to = _cast_to(n)
+
+        if to == _DT_FLOAT16 and len(inps) == 1 and inps[0] in fp32_from_fp16:
+            remap_f16[n.outputs[0]] = fp32_from_fp16[inps[0]]
+            cancelled += 1
+            continue
+
+        if to == _DT_FLOAT and len(inps) == 1 and inps[0] in fp16_tensors:
+            new_nodes.append(
+                _OnnxNode(op, inps, list(n.outputs), n.name, n.domain, list(n.raw_attrs))
+            )
+            fp32_from_fp16[n.outputs[0]] = inps[0]
+            continue
+
+        if op in ("Conv", "MatMul") and inps and inps[0] in fp16_tensors:
+            new_nodes.append(
+                _OnnxNode(op, inps, list(n.outputs), n.name, n.domain, list(n.raw_attrs))
+            )
+            for o in n.outputs:
+                fp16_tensors.add(o)
+            continue
+
+        if to == _DT_FLOAT16:
+            new_nodes.append(
+                _OnnxNode(op, inps, list(n.outputs), n.name, n.domain, list(n.raw_attrs))
+            )
+            for o in n.outputs:
+                fp16_tensors.add(o)
+            continue
+
+        in_scope = (
+            not scope_substrings or any(sc in n_name for sc in scope_substrings)
+        ) and not any(ex in n_name for ex in exclude_substrings)
+        if in_scope and not any(o in graph_outs for o in n.outputs):
+            if op in _FP16_CHAIN_UNARY_OPS and inps and inps[0] in fp32_from_fp16:
+                can_prop = True
+                new_inps = [fp32_from_fp16[inps[0]]]
+                for idx_i, x in enumerate(inps[1:], start=1):
+                    if not x or op in (
+                        "Reshape",
+                        "Slice",
+                        "Split",
+                        "Squeeze",
+                        "Unsqueeze",
+                        "Resize",
+                    ):
+                        new_inps.append(x)
+                    elif op == "Pad":
+                        if idx_i == 2:
+                            c16 = _get_fp16_const(x)
+                            if c16 is None:
+                                can_prop = False
+                                break
+                            new_inps.append(c16)
+                        else:
+                            new_inps.append(x)
+                    elif op == "Clip":
+                        c16 = _get_fp16_const(x)
+                        if c16 is None:
+                            can_prop = False
+                            break
+                        new_inps.append(c16)
+                    else:
+                        can_prop = False
+                        break
+                if can_prop:
+                    outs_f16 = [f"{o}__f16p" for o in n.outputs]
+                    new_nodes.append(
+                        _OnnxNode(op, new_inps, outs_f16, n.name, n.domain, list(n.raw_attrs))
+                    )
+                    for o_orig, o_f16 in zip(n.outputs, outs_f16, strict=True):
+                        fp16_tensors.add(o_f16)
+                        cast_counter += 1
+                        new_nodes.append(
+                            _OnnxNode(
+                                "Cast",
+                                [o_f16],
+                                [o_orig],
+                                f"{n.name}__to_f32_{cast_counter}",
+                                "",
+                                [_enc_attr_int("to", _DT_FLOAT)],
+                            )
+                        )
+                        fp32_from_fp16[o_orig] = o_f16
+                    propagated += 1
+                    continue
+
+            if op in _FP16_CHAIN_MULTI_OPS and inps and any(x in fp32_from_fp16 for x in inps):
+                can_prop = True
+                new_inps = []
+                for x in inps:
+                    if x in fp32_from_fp16:
+                        new_inps.append(fp32_from_fp16[x])
+                    elif _init_as_fp16_ok(x) or x in const_f32_ok:
+                        c16 = _get_fp16_const(x)
+                        if c16 is None:
+                            can_prop = False
+                            break
+                        new_inps.append(c16)
+                    else:
+                        can_prop = False
+                        break
+                if can_prop:
+                    outs_f16 = [f"{o}__f16p" for o in n.outputs]
+                    new_nodes.append(
+                        _OnnxNode(op, new_inps, outs_f16, n.name, n.domain, list(n.raw_attrs))
+                    )
+                    for o_orig, o_f16 in zip(n.outputs, outs_f16, strict=True):
+                        fp16_tensors.add(o_f16)
+                        cast_counter += 1
+                        new_nodes.append(
+                            _OnnxNode(
+                                "Cast",
+                                [o_f16],
+                                [o_orig],
+                                f"{n.name}__to_f32_{cast_counter}",
+                                "",
+                                [_enc_attr_int("to", _DT_FLOAT)],
+                            )
+                        )
+                        fp32_from_fp16[o_orig] = o_f16
+                    propagated += 1
+                    continue
+
+        new_nodes.append(_OnnxNode(op, inps, list(n.outputs), n.name, n.domain, list(n.raw_attrs)))
+
+    if propagated or cancelled:
+        graph.nodes = new_nodes
+        graph.initializers = new_inits
+        _prune_dead_nodes_and_inits(graph)
+    return propagated, cancelled
+
+
 def _optimize_model_inplace(
     model: _OnnxModel,
     *,
@@ -2590,24 +2846,19 @@ def _optimize_model_inplace(
             )
             if nc or nm:
                 changed = True
+                propagate_fp16_chains(
+                    model.graph,
+                    scope_substrings=("backbone", "encoder"),
+                    exclude_substrings=_LAYOUT_FP16_PROP_EXCL,
+                )
         if changed:
             _prune_dead_nodes_and_inits(model.graph)
         return changed
 
     if kind == "tatr":
-        # Keep TATR strictly FP32 on CPU (dyn-INT8 shifts ~1-2% of DETR table
-        # row/col coordinates on dense tables), while CUDA mixed-FP16 achieves
-        # 100% exact table parity on Tensor Cores.
-        if do_fp16:
-            nc, nm = convert_mixed_fp16_for_cuda(
-                model.graph,
-                include_conv=True,
-                include_matmul=True,
-                exclude_substrings=_TATR_EXCL,
-                min_matmul_dim=64,
-            )
-            if nc or nm:
-                changed = True
+        # Keep TATR strictly FP32 on both CPU and CUDA: on CPU dyn-INT8 shifts
+        # dense table coordinates, and on CUDA TF32 FP32 runs ~6x faster than
+        # Cast-wrapped mixed-FP16 (3.2ms vs 19.2ms/table) with bit-exact parity.
         return changed
 
     if kind == "mfr_encoder":

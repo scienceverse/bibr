@@ -18,7 +18,6 @@ from __future__ import annotations
 import gc
 import html as html_lib
 import logging
-import math
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -249,39 +248,47 @@ def assign_words_to_boxes(
     assigned: list[list[tuple[str, float, float, float, float]]] = [[] for _ in boxes]
     if not boxes or not words:
         return assigned, len(words), 0
+
+    n_words = len(words)
+    w_arr = np.fromiter(
+        (v for w in words for v in (w[1], w[2], w[3], w[4])),
+        dtype=np.float64,
+        count=n_words * 4,
+    ).reshape(n_words, 4)
+    b_arr = np.asarray(boxes, dtype=np.float64)
+
+    wx0 = w_arr[:, 0:1]
+    wy0 = w_arr[:, 1:2]
+    wx1 = w_arr[:, 2:3]
+    wy1 = w_arr[:, 3:4]
+    bx0 = b_arr[None, :, 0]
+    by0 = b_arr[None, :, 1]
+    bx1 = b_arr[None, :, 2]
+    by1 = b_arr[None, :, 3]
+
+    wa = np.maximum(1e-9, (wx1 - wx0) * (wy1 - wy0))
+    ix = np.maximum(0.0, np.minimum(wx1, bx1) - np.maximum(wx0, bx0))
+    iy = np.maximum(0.0, np.minimum(wy1, by1) - np.maximum(wy0, by0))
+    ioa = (ix * iy) / wa
+
+    n_sliced = int(np.count_nonzero(np.count_nonzero(ioa >= 0.25, axis=1) >= 2))
+    best_idx = np.argmax(ioa, axis=1)
+    best_ioa = ioa[np.arange(n_words), best_idx]
+    no_ov = np.flatnonzero(best_ioa <= 0.0)
+    if no_ov.size:
+        wcx = (w_arr[no_ov, 0] + w_arr[no_ov, 2]) * 0.5
+        wcy = (w_arr[no_ov, 1] + w_arr[no_ov, 3]) * 0.5
+        dx = np.maximum(0.0, np.maximum(bx0 - wcx[:, None], wcx[:, None] - bx1))
+        dy = np.maximum(0.0, np.maximum(by0 - wcy[:, None], wcy[:, None] - by1))
+        dist = np.hypot(dx, dy)
+        nearest = np.argmin(dist, axis=1)
+        min_d = dist[np.arange(no_ov.size), nearest]
+        best_idx[no_ov] = np.where(min_d <= 0.12, nearest, -1)
+
     n_unassigned = 0
-    n_sliced = 0
-    for w in words:
-        _, wx0, wy0, wx1, wy1 = w
-        wa = max(1e-9, (wx1 - wx0) * (wy1 - wy0))
-        wcx, wcy = (wx0 + wx1) / 2.0, (wy0 + wy1) / 2.0
-        best_idx = -1
-        best_ioa = 0.0
-        n_sig_overlaps = 0
-        for idx, (bx0, by0, bx1, by1) in enumerate(boxes):
-            ix = max(0.0, min(wx1, bx1) - max(wx0, bx0))
-            iy = max(0.0, min(wy1, by1) - max(wy0, by0))
-            ioa = (ix * iy) / wa
-            if ioa >= 0.25:
-                n_sig_overlaps += 1
-            if ioa > best_ioa:
-                best_ioa = ioa
-                best_idx = idx
-        if n_sig_overlaps >= 2:
-            n_sliced += 1
-        if best_idx < 0:
-            best_d = 1e9
-            for idx, (bx0, by0, bx1, by1) in enumerate(boxes):
-                dx = max(bx0 - wcx, 0.0, wcx - bx1)
-                dy = max(by0 - wcy, 0.0, wcy - by1)
-                d = math.hypot(dx, dy)
-                if d < best_d:
-                    best_d = d
-                    best_idx = idx
-            if best_d > 0.12:
-                best_idx = -1
-        if best_idx >= 0:
-            assigned[best_idx].append(w)
+    for w, bidx in zip(words, best_idx.tolist(), strict=True):
+        if bidx >= 0:
+            assigned[bidx].append(w)
         else:
             n_unassigned += 1
     return assigned, n_unassigned, n_sliced

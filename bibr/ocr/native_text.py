@@ -895,6 +895,7 @@ def _build_page_char_records(
     trace: PageCharTrace | None = None,
     *,
     raw_out: dict[str, object] | None = None,
+    has_legacy_math_font: bool | None = None,
 ) -> list[tuple[str, float, float, bool]]:
     """Precompute ``(char, center_x, center_y, is_newline)`` for every char on the page.
 
@@ -941,10 +942,20 @@ def _build_page_char_records(
     pdfium char indices) so callers can reuse them without re-walking pdfium.
     """
     records, spaces_misplaced = _page_char_records(
-        textpage, trace, spaces_at_glyph_end=False, raw_out=raw_out
+        textpage,
+        trace,
+        spaces_at_glyph_end=False,
+        raw_out=raw_out,
+        has_legacy_math_font=has_legacy_math_font,
     )
     if spaces_misplaced:
-        records, _ = _page_char_records(textpage, trace, spaces_at_glyph_end=True, raw_out=raw_out)
+        records, _ = _page_char_records(
+            textpage,
+            trace,
+            spaces_at_glyph_end=True,
+            raw_out=raw_out,
+            has_legacy_math_font=has_legacy_math_font,
+        )
     return _IndexedRecords(records)
 
 
@@ -954,6 +965,7 @@ def _page_char_records(
     *,
     spaces_at_glyph_end: bool,
     raw_out: dict[str, object] | None = None,
+    has_legacy_math_font: bool | None = None,
 ) -> tuple[list[tuple[str, float, float, bool]], bool]:
     """The page's char records and whether its generated spaces lie out of place.
 
@@ -979,9 +991,13 @@ def _page_char_records(
         except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
             return -1.0
 
-    math_repair = PageMathFontRepair(textpage)
-    repair_at = math_repair.repair_at
-    repairable_codes = REPAIRABLE_CODES
+    if has_legacy_math_font is False:
+        repair_at = None
+        repairable_codes: frozenset[int] = frozenset()
+    else:
+        math_repair = PageMathFontRepair(textpage, enabled=has_legacy_math_font)
+        repair_at = math_repair.repair_at if math_repair._enabled else None
+        repairable_codes = REPAIRABLE_CODES
 
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     if is_real_tp:
@@ -1063,11 +1079,17 @@ def _page_char_records(
 
     spacing_accents = _SPACING_ACCENTS
     ligature_chars = _LIGATURE_CHARS
+    ascii_chars = _ASCII_CHARS
+    ascii_ws_table = _ASCII_WS_TABLE
+    records_append = records.append
+    glyphs_append = glyphs.append
+    glyph_boxes_append = glyph_boxes.append
+    raised_append = raised.append
     has_spacing_accent = False
     i = 0
     while i < n_chars:
         code_unit = get_unicode(raw_handle, i)
-        if code_unit in repairable_codes:
+        if repair_at is not None and code_unit in repairable_codes:
             code_unit = repair_at(i, code_unit)
         consumed = 1
         unmapped_minus = False
@@ -1087,7 +1109,12 @@ def _page_char_records(
         # PDFium exposes non-BMP text as UTF-16 code units. Joining each unit
         # independently creates lone-surrogate Python strings that cannot be
         # UTF-8 encoded and crash Hugging Face tokenizers downstream.
-        if 0xD800 <= code_unit <= 0xDBFF and i + 1 < n_chars:
+        if code_unit < 128:
+            ch = ascii_chars[code_unit]
+            if code_unit < 0x20 and _is_unmapped_minus(code_unit, box0, _angle, i):
+                ch = UNMAPPED_MINUS
+                unmapped_minus = True
+        elif 0xD800 <= code_unit <= 0xDBFF and i + 1 < n_chars:
             low = get_unicode(raw_handle, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
                 scalar = 0x10000 + ((code_unit - 0xD800) << 10) + (low - 0xDC00)
@@ -1110,18 +1137,15 @@ def _page_char_records(
             ch = "\ufffd"
         else:
             ch = chr(code_unit)
-            if code_unit < 0x20 and _is_unmapped_minus(code_unit, box0, _angle, i):
-                ch = UNMAPPED_MINUS
-                unmapped_minus = True
 
-        if ch == "\n" or ch == "\r":
+        if code_unit == 10 or code_unit == 13:
             if raised:
                 _settle(None)
             if pending_underscores:
                 pending_underscores.clear()
             if is_generated_fn(raw_handle, i) == 1:
                 generated_breaks.add(len(records))
-            records.append((ch, 0.0, 0.0, True))
+            records_append((ch, 0.0, 0.0, True))
             if meta is not None:
                 meta.append((i, 0))
             line_glyph = None
@@ -1152,15 +1176,15 @@ def _page_char_records(
             i += 2
             continue
 
-        generated_space = ch == " " and is_generated_fn(raw_handle, i) == 1
+        generated_space = code_unit == 32 and is_generated_fn(raw_handle, i) == 1
         if generated_space and line_glyph is not None:
             spaces_waiting.append((box, line_glyph[1]))
             if spaces_at_glyph_end:
                 cl = cr = line_glyph[1][2]
                 box = (cl, cb, cr, ct)
-        center_y = (cb + ct) / 2.0
-        if code_unit < 128 and consumed == 1:
-            is_space = code_unit == 32 or code_unit in _ASCII_WHITESPACE_CODES
+        center_y = (cb + ct) * 0.5
+        if code_unit < 128 and consumed == 1 and not unmapped_minus:
+            is_space = ascii_ws_table[code_unit]
         else:
             is_space = ch == " " or ch.isspace()
         if not is_space:
@@ -1178,7 +1202,7 @@ def _page_char_records(
             # layout box bottom drops it from DOIs and URLs. Raise it to the adjacent
             # full-height glyph's vertical center, matching the flat-whitespace raise below.
             flat_underscore = False
-            if ch == "_":
+            if code_unit == 95:
                 if line_glyph is not None:
                     gl, gb, _gr, gt = line_glyph[1]
                     gh = gt - gb
@@ -1188,7 +1212,7 @@ def _page_char_records(
                         and (ct - cb) < 0.25 * gh
                         and gb - 0.5 * gh <= cb <= gb + 0.25 * gh
                     ):
-                        center_y = (gb + gt) / 2.0
+                        center_y = (gb + gt) * 0.5
                         flat_underscore = True
                 elif (ct - cb) < 1.5:
                     pending_underscores.append((len(records), cl, cb, ct))
@@ -1203,7 +1227,7 @@ def _page_char_records(
                             and cb - 0.5 * gh <= u_cb <= cb + 0.25 * gh
                         ):
                             u_ch, u_x, _u_y, u_nl = records[u_idx]
-                            records[u_idx] = (u_ch, u_x, (cb + ct) / 2.0, u_nl)
+                            records[u_idx] = (u_ch, u_x, (cb + ct) * 0.5, u_nl)
                 pending_underscores.clear()
             is_ligature = ch in ligature_chars or (line_glyph is not None and line_glyph[1] == box)
             if not flat_underscore:
@@ -1216,8 +1240,8 @@ def _page_char_records(
                 )
             else:
                 loose_box = _loose(i)
-            glyphs.append((len(records), ch, loose_box))
-            glyph_boxes.append((ch, box))
+            glyphs_append((len(records), ch, loose_box))
+            glyph_boxes_append((ch, box))
             if ch in spacing_accents:
                 has_spacing_accent = True
         elif line_glyph is not None:
@@ -1233,10 +1257,10 @@ def _page_char_records(
                 and ct - cb < _FLAT_WHITESPACE_HEIGHT_RATIO * (gt - gb)
                 and gb <= cb + _BASELINE_TOLERANCE_RATIO * (gt - gb)
             ):
-                raised.append((len(records), center_y, (gb + gt) / 2.0))
+                raised_append((len(records), center_y, (gb + gt) * 0.5))
         if generated_space:
             generated_spaces.add(len(records))
-        records.append((ch, (cl + cr) / 2.0, center_y, False))
+        records_append((ch, (cl + cr) * 0.5, center_y, False))
         if meta is not None:
             flags = REC_SURROGATE_PAIR if consumed == 2 else 0
             meta.append((i, flags | (REC_UNMAPPED_MINUS if unmapped_minus else 0)))
@@ -2049,18 +2073,29 @@ def _prepare_page_fill_cache(
     ``_fill_page_regions_from_textpage(None, ..., records=records, page=None,
     page_cache=page_cache)`` executes 100% pure-Python work outside the lock.
     """
+    has_legacy = page_cache.get("has_legacy_math_font")
     if records is None:
         raw_records: dict[str, object] = {}
-        records = _build_page_char_records(textpage, raw_out=raw_records)
+        records = _build_page_char_records(
+            textpage,
+            raw_out=raw_records,
+            has_legacy_math_font=has_legacy if isinstance(has_legacy, bool) else None,
+        )
         if "codes" in raw_records:
             page_cache.setdefault("codes", raw_records["codes"])
             page_cache.setdefault("boxes", raw_records["boxes"])
+            page_cache["codes_repaired"] = True
     elif "codes" not in page_cache or "boxes" not in page_cache:
         raw_records = {}
-        _build_page_char_records(textpage, raw_out=raw_records)
+        _build_page_char_records(
+            textpage,
+            raw_out=raw_records,
+            has_legacy_math_font=has_legacy if isinstance(has_legacy, bool) else None,
+        )
         if "codes" in raw_records:
             page_cache.setdefault("codes", raw_records["codes"])
             page_cache.setdefault("boxes", raw_records["boxes"])
+            page_cache["codes_repaired"] = True
 
     active_labels = {
         region.get("label")
@@ -2509,11 +2544,26 @@ def _transform_box(
 ) -> tuple[float, float, float, float]:
     a, b, c, d, e, f = matrix
     left, bottom, right, top = box
-    xs, ys = [], []
-    for x, y in ((left, bottom), (right, bottom), (left, top), (right, top)):
-        xs.append(a * x + c * y + e)
-        ys.append(b * x + d * y + f)
-    return (min(xs), min(ys), max(xs), max(ys))
+    if b == 0.0 and c == 0.0:
+        x0 = a * left + e
+        x1 = a * right + e
+        y0 = d * bottom + f
+        y1 = d * top + f
+        return (
+            x0 if x0 <= x1 else x1,
+            y0 if y0 <= y1 else y1,
+            x1 if x1 >= x0 else x0,
+            y1 if y1 >= y0 else y0,
+        )
+    x0 = a * left + c * bottom + e
+    x1 = a * right + c * bottom + e
+    x2 = a * left + c * top + e
+    x3 = a * right + c * top + e
+    y0 = b * left + d * bottom + f
+    y1 = b * right + d * bottom + f
+    y2 = b * left + d * top + f
+    y3 = b * right + d * top + f
+    return (min(x0, x1, x2, x3), min(y0, y1, y2, y3), max(x0, x1, x2, x3), max(y0, y1, y2, y3))
 
 
 def _collect_image_boxes(pdfium_c, objects, matrix, depth: int, boxes: list) -> None:
@@ -2604,10 +2654,14 @@ class _PageObjectScan:
     invisible_text_addrs: list[int] = field(default_factory=list)
     has_deep_form: bool = False
     render_mode_checked: bool = False
+    has_legacy_math_font: bool = False
+    legacy_math_font_checked: bool = False
 
 
 def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     """Walk *page*'s object tree once, collecting everything needed by furniture, hidden-text, and scan checks."""
+    from bibr.ocr.math_font_repair import font_repair_map
+
     scan = _PageObjectScan()
     get_type = pdfium_c.FPDFPageObj_GetType
     type_text = pdfium_c.FPDF_PAGEOBJ_TEXT
@@ -2617,7 +2671,11 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     form_get = pdfium_c.FPDFFormObj_GetObject
     get_render_mode = getattr(pdfium_c, "FPDFTextObj_GetTextRenderMode", None)
     get_clip_path = getattr(pdfium_c, "FPDFPageObj_GetClipPath", None)
+    get_obj_font = getattr(pdfium_c, "FPDFTextObj_GetFont", None)
+    get_base_font_name = getattr(pdfium_c, "FPDFFont_GetBaseFontName", None)
+    check_legacy_fonts = get_obj_font is not None and get_base_font_name is not None
     scan.render_mode_checked = get_render_mode is not None
+    scan.legacy_math_font_checked = check_legacy_fonts
     invisible_modes = _INVISIBLE_TEXT_RENDER_MODES
     max_depth = _SCAN_PAGE_MAX_FORM_DEPTH
 
@@ -2627,6 +2685,8 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     clips = scan.clips
     inv_addrs = scan.invisible_text_addrs
     clip_budget = [_HIDDEN_TEXT_MAX_CLIP_POINTS]
+    seen_fonts: set[int] = set()
+    font_name_buf = ctypes.create_string_buffer(256) if check_legacy_fonts else None
 
     def _visit(objects, parent, matrix, inherited_clip, depth: int) -> None:
         for obj in objects:
@@ -2634,6 +2694,21 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
             if kind == type_text:
                 text_objects.append((parent, obj, matrix))
                 paint_order.append((obj, kind, None, None))
+                if check_legacy_fonts and not scan.has_legacy_math_font:
+                    font = get_obj_font(obj)
+                    if font:
+                        faddr = _object_address(font)
+                        if faddr and faddr not in seen_fonts:
+                            seen_fonts.add(faddr)
+                            nlen = get_base_font_name(font, font_name_buf, 256)
+                            if (
+                                0 < nlen <= 256
+                                and font_repair_map(
+                                    font_name_buf.value.decode("latin-1", "replace")
+                                )
+                                is not None
+                            ):
+                                scan.has_legacy_math_font = True
                 if get_clip_path is not None:
                     own_c, shaped = _clip_box(pdfium_c, obj, clip_budget)
                     if own_c is not None and matrix:
@@ -3798,6 +3873,11 @@ def _under_later_objects(
             is_image = kind == type_image
             oid = n_later
             n_later += 1
+            if pairs + n_later > max_pairs:
+                # Every remaining candidate text object (including first_cand) will
+                # push pairs > max_pairs without consulting band_buckets/tall_later.
+                exceeded = True
+                continue
             b0 = int(math.floor(oy0 * band_inv))
             b1 = int(math.floor(oy1 * band_inv))
             if b1 - b0 <= 8:
@@ -3817,6 +3897,9 @@ def _under_later_objects(
         if item is None:
             continue
         entry, box = item
+        if exceeded:
+            found.append((entry, box, False))
+            continue
         pairs += n_later
         if pairs > max_pairs:
             exceeded = True
@@ -4508,6 +4591,10 @@ def strip_furniture_objects(
             page_cache["image_coverage"] = _image_coverage_from_boxes(
                 scan.image_boxes, _page_crop_box(page)
             )
+        if scan.legacy_math_font_checked and "has_legacy_math_font" not in page_cache:
+            page_cache["has_legacy_math_font"] = bool(
+                scan.has_legacy_math_font or scan.has_deep_form
+            )
         if scan.render_mode_checked and "has_invisible_text" not in page_cache:
             if scan.has_deep_form:
                 page_cache["has_invisible_text"] = True
@@ -4657,6 +4744,8 @@ def _coverage_qualifies(coverage: float) -> bool:
 
 
 _ASCII_WHITESPACE_CODES = frozenset((9, 10, 11, 12, 13, 28, 29, 30, 31, 32))
+_ASCII_CHARS = tuple(chr(c) for c in range(128))
+_ASCII_WS_TABLE = tuple(c in _ASCII_WHITESPACE_CODES for c in range(128))
 
 
 def _page_has_invisible_text_objects(page) -> bool | None:

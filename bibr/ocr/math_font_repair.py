@@ -118,11 +118,14 @@ class PageMathFontRepair:
     candidate glyph.
     """
 
-    def __init__(self, textpage: Any) -> None:
+    def __init__(self, textpage: Any, *, enabled: bool | None = None) -> None:
         import pypdfium2 as pdfium
 
         from bibr.ocr.char_styles import text_obj_addr_fn
 
+        if enabled is False:
+            self._enabled = False
+            return
         self._enabled = isinstance(textpage, pdfium.PdfTextPage)
         if not self._enabled:
             return

@@ -89,11 +89,16 @@ def group_chars_into_lines(
     return lines
 
 
+_ASCII_CHARS: tuple[str, ...] = tuple(chr(c) for c in range(128))
+
+
 def _extract_page_chars(
     textpage,
     *,
     codes: list[int] | None = None,
     char_boxes: list[tuple[float, float, float, float] | None] | None = None,
+    codes_repaired: bool = False,
+    has_legacy_math_font: bool | None = None,
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     import pypdfium2 as pdfium
 
@@ -104,10 +109,13 @@ def _extract_page_chars(
     if not n_chars:
         return []
 
-    math_repair = PageMathFontRepair(textpage)
+    need_repair = has_legacy_math_font is not False
+    math_repair = PageMathFontRepair(textpage, enabled=need_repair)
     repair_at = math_repair.repair_at
+    repair_active = math_repair._enabled
     repairable_codes = REPAIRABLE_CODES
     spacing_accents = _SPACING_ACCENTS
+    ascii_chars = _ASCII_CHARS
 
     pdfium_c = pdfium.raw
     raw = textpage.raw
@@ -207,8 +215,12 @@ def _extract_page_chars(
             continue
         if bulk_arr is not None:
             if bulk_direct_1to1 and bulk_arr[i] == code and not (0xD800 <= code <= 0xDFFF):
-                u = repair_at(i, code) if code in repairable_codes else code
-                ch = chr(u)
+                u = (
+                    code
+                    if codes_repaired or not repair_active or code not in repairable_codes
+                    else repair_at(i, code)
+                )
+                ch = ascii_chars[u] if u < 128 else chr(u)
                 if ch in spacing_accents:
                     has_spacing_accent = True
                 if use_boxes:
@@ -224,9 +236,9 @@ def _extract_page_chars(
                     if 0 <= pos < bulk_len:
                         u = bulk_arr[pos]
                         if not (0xD800 <= u <= 0xDFFF):
-                            if u in repairable_codes:
+                            if repair_active and u in repairable_codes:
                                 u = repair_at(i, u)
-                            ch = chr(u)
+                            ch = ascii_chars[u] if u < 128 else chr(u)
                             if ch in spacing_accents:
                                 has_spacing_accent = True
                             if use_boxes:
@@ -240,7 +252,7 @@ def _extract_page_chars(
             if ch:
                 if len(ch) == 1:
                     o = ord(ch)
-                    if o in repairable_codes:
+                    if repair_active and o in repairable_codes:
                         ch = chr(repair_at(i, o))
                 if ch in spacing_accents:
                     has_spacing_accent = True

@@ -749,7 +749,8 @@ def test_cuda_session_keeps_ort_thread_defaults():
         _, device = onnx_providers.create_session("model.onnx", device="cuda", model_name="layout")
     assert device == "cuda"
     assert "intra_op_num_threads" not in recorded
-    assert not any(key.startswith("config:") for key in recorded)
+    assert "config:session.intra_op.allow_spinning" not in recorded
+    assert {k for k in recorded if k.startswith("config:")} <= {"config:session.use_env_allocators"}
 
 
 def test_cpu_ort_session_options_carry_the_thread_settings(monkeypatch):

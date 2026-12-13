@@ -178,6 +178,9 @@ def _apply_contributions(
     return added
 
 
+_NON_WORD_RE = re.compile(r"[\W_]+")
+
+
 def affiliation_key(text: str) -> str:
     """Comparison form of an affiliation string.
 
@@ -186,9 +189,13 @@ def affiliation_key(text: str) -> str:
     its line breaks ("...London,\r\nLondonUK") or cleaned ("...London, UK").
     Word characters of every script are kept.
     """
-    folded = unicodedata.normalize("NFKD", text or "")
-    folded = "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
-    return re.sub(r"[\W_]+", "", folded.replace("&", " and "))
+    raw = text or ""
+    if raw.isascii():
+        folded = raw.lower()
+    else:
+        folded = unicodedata.normalize("NFKD", raw)
+        folded = "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
+    return _NON_WORD_RE.sub("", folded.replace("&", " and "))
 
 
 def _separator_count(text: str) -> int:

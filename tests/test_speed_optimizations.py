@@ -201,7 +201,7 @@ def test_onnx_graph_opt_zero_dep_fusions_fp16_dyn_int8_and_dequant(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_cuda_provider_uses_tf32_and_exhaustive_for_fixed_cnns():
+def test_cuda_provider_uses_tf32_and_heuristic_conv_search():
     mock_ort = MagicMock()
     mock_ort.get_available_providers.return_value = [
         "CUDAExecutionProvider",
@@ -211,11 +211,11 @@ def test_cuda_provider_uses_tf32_and_exhaustive_for_fixed_cnns():
     with patch.dict(sys.modules, {"onnxruntime": mock_ort}):
         from bibr.utils.onnx_providers import get_ort_providers
 
-        layout_p = get_ort_providers(enable_cuda=True, model_name="PP-DocLayoutV3")
+        layout_p = get_ort_providers(enable_cuda=True, model_name="PP-DocLayoutV4")
         tatr_p = get_ort_providers(enable_cuda=True, model_name="table_tsr")
 
     assert layout_p[0][1]["use_tf32"] == 1
-    assert layout_p[0][1]["cudnn_conv_algo_search"] == "EXHAUSTIVE"
+    assert layout_p[0][1]["cudnn_conv_algo_search"] == "HEURISTIC"
     assert tatr_p[0][1]["use_tf32"] == 1
     assert tatr_p[0][1]["cudnn_conv_algo_search"] == "HEURISTIC"
 
@@ -257,10 +257,14 @@ def test_cuda_arena_shrinkage_throttling_and_mem_limit(monkeypatch):
     wrapped.run_with_iobinding("iob")
     assert fake.calls[-1] == ("iob", "SHRINK")
 
-    # Explicit gpu_mem_limit forces strict per-run shrinkage (interval=0)
+    # Explicit gpu_mem_limit or non-shared arena forces strict per-run shrinkage (interval=0);
+    # shared kNextPowerOfTwo CUDA env arena uses a periodic 30s shrink to bound peak VRAM.
     monkeypatch.delenv("BIBR_CUDA_ARENA_SHRINK_INTERVAL", raising=False)
     assert onnx_providers._cuda_arena_shrink_interval(gpu_mem_limit=1024) == 0.0
-    assert onnx_providers._cuda_arena_shrink_interval(gpu_mem_limit=None) == 15.0
+    assert onnx_providers._cuda_arena_shrink_interval(gpu_mem_limit=None) == 0.0
+    assert onnx_providers._cuda_arena_shrink_interval(gpu_mem_limit=None, shared_arena=True) == 30.0
+    monkeypatch.setenv("BIBR_CUDA_ARENA_SHRINK_INTERVAL", "2.5")
+    assert onnx_providers._cuda_arena_shrink_interval(gpu_mem_limit=None, shared_arena=True) == 2.5
 
 
 # ---------------------------------------------------------------------------
@@ -540,11 +544,12 @@ def test_mfr_split_cuda_iobinding_keeps_kv_on_gpu():
             return self._arr
 
     class _FakeIOB:
-        def __init__(self, out_map):
+        def __init__(self, outputs_seq):
             self.cpu_in = {}
             self.ort_in = {}
             self.out_dev = {}
-            self._out_map = out_map
+            self._seq = outputs_seq
+            self._cur_out = None
 
         def bind_cpu_input(self, name, arr):
             self.cpu_in[name] = arr.copy()
@@ -556,7 +561,7 @@ def test_mfr_split_cuda_iobinding_keeps_kv_on_gpu():
             self.out_dev[name] = (device_type, device_id)
 
         def get_outputs(self):
-            return [self._out_map[k] for k in self.out_dev]
+            return [self._cur_out[k] for k in self.out_dev]
 
     recorded_iobs = []
 
@@ -565,10 +570,11 @@ def test_mfr_split_cuda_iobinding_keeps_kv_on_gpu():
             self._seq = list(outputs_seq)
 
         def io_binding(self):
-            return _FakeIOB(self._seq.pop(0))
+            return _FakeIOB(self._seq)
 
         def run_with_iobinding(self, iob):
-            recorded_iobs.append(iob)
+            iob._cur_out = iob._seq.pop(0)
+            recorded_iobs.append((dict(iob.cpu_in), dict(iob.ort_in), dict(iob.out_dev)))
 
     rec = object.__new__(Pix2TextMfrRecognizer)
     rec._device = "cuda"
@@ -620,12 +626,12 @@ def test_mfr_split_cuda_iobinding_keeps_kv_on_gpu():
     assert [p.raw_latex for p in preds] == ["10", "20 30"]
     assert all(p.hit_eos for p in preds)
     # Encoder output and all KV outputs bound strictly on cuda:0; ONLY next_tokens bound to cpu!
-    assert recorded_iobs[0].out_dev["last_hidden_state"] == ("cuda", 0)
-    assert recorded_iobs[1].out_dev["next_tokens"] == ("cpu", 0)
-    assert recorded_iobs[1].out_dev["present.0.decoder.key"] == ("cuda", 0)
-    assert recorded_iobs[1].out_dev["present.0.encoder.key"] == ("cuda", 0)
-    assert recorded_iobs[2].ort_in["past_key_values.0.decoder.key"] is kv_dec0
-    assert recorded_iobs[3].ort_in["past_key_values.0.decoder.key"] is kv_dec1
+    assert recorded_iobs[0][2]["last_hidden_state"] == ("cuda", 0)
+    assert recorded_iobs[1][2]["next_tokens"] == ("cpu", 0)
+    assert recorded_iobs[1][2]["present.0.decoder.key"] == ("cuda", 0)
+    assert recorded_iobs[1][2]["present.0.encoder.key"] == ("cuda", 0)
+    assert recorded_iobs[2][1]["past_key_values.0.decoder.key"] is kv_dec0
+    assert recorded_iobs[3][1]["past_key_values.0.decoder.key"] is kv_dec1
 
 
 # ---------------------------------------------------------------------------
@@ -755,3 +761,200 @@ def test_pdfium_pool_lifecycle_and_render():
     finally:
         shutdown_pdfium_pool()
         assert not pdfium_pool_active()
+
+
+# ---------------------------------------------------------------------------
+# Sprint 1 & 2 helpers: True-FP16 chain propagation, GPU Resize preprocessor,
+# fixed-batch tail padding, vectorized token_to_char_probs, legacy math skip
+# ---------------------------------------------------------------------------
+
+
+def test_propagate_fp16_chains_cancels_casts_and_runs_in_ort():
+    """True-FP16 chain propagation folds Cast(FP16->FP32)->Relu->Add->Cast(FP32->FP16) into FP16."""
+    import onnxruntime as ort
+
+    from bibr.utils.onnx_graph_opt import (
+        _enc_attr_ints,
+        _enc_ld,
+        _enc_str,
+        _enc_tag,
+        _enc_tensor,
+        _enc_varint,
+        _make_tensor_value_info,
+        _parse_model,
+        convert_mixed_fp16_for_cuda,
+        propagate_fp16_chains,
+    )
+
+    def _node(op_type: str, inputs: list[str], outputs: list[str], name: str, attrs=()) -> bytes:
+        parts = [_enc_str(1, x) for x in inputs] + [_enc_str(2, x) for x in outputs]
+        parts += [_enc_str(3, name), _enc_str(4, op_type)]
+        parts += [_enc_ld(5, a) for a in attrs]
+        return b"".join(parts)
+
+    rng = np.random.default_rng(7)
+    w1 = rng.standard_normal((8, 4, 3, 3)).astype(np.float32) * 0.25
+    b1 = rng.standard_normal((8,)).astype(np.float32) * 0.1
+    w2 = rng.standard_normal((8, 8, 1, 1)).astype(np.float32) * 0.25
+    b2 = rng.standard_normal((8,)).astype(np.float32) * 0.1
+
+    nodes = [
+        _node(
+            "Conv",
+            ["x", "w1", "b1"],
+            ["c1"],
+            "backbone/conv1",
+            [_enc_attr_ints("pads", [1, 1, 1, 1])],
+        ),
+        _node("Relu", ["c1"], ["r1"], "backbone/relu1"),
+        _node("Add", ["r1", "c1"], ["a1"], "backbone/add1"),
+        _node(
+            "Conv",
+            ["a1", "w2", "b2"],
+            ["y"],
+            "backbone/conv2",
+            [_enc_attr_ints("pads", [0, 0, 0, 0])],
+        ),
+    ]
+    inits = [
+        _enc_tensor("w1", w1),
+        _enc_tensor("b1", b1),
+        _enc_tensor("w2", w2),
+        _enc_tensor("b2", b2),
+    ]
+    graph = b"".join(
+        [_enc_ld(1, n) for n in nodes]
+        + [_enc_str(2, "fp16_chain_test")]
+        + [_enc_ld(5, init) for init in inits]
+        + [_enc_ld(11, _make_tensor_value_info("x", 1, [1, 4, 8, 8]).raw_bytes)]
+        + [_enc_ld(12, _make_tensor_value_info("y", 1, [1, 8, 8, 8]).raw_bytes)]
+    )
+    opset = _enc_str(1, "") + _enc_tag(2, 0) + _enc_varint(17)
+    raw_bytes = _enc_tag(1, 0) + _enc_varint(9) + _enc_ld(7, graph) + _enc_ld(8, opset)
+
+    model = _parse_model(raw_bytes)
+    n_conv, _n_mm = convert_mixed_fp16_for_cuda(
+        model.graph, include_conv=True, include_matmul=True, min_matmul_dim=0
+    )
+    n_prop, n_cancel = propagate_fp16_chains(model.graph)
+    assert n_conv == 2
+    assert n_prop == 2
+    assert n_cancel >= 1
+    assert sum(1 for n in model.graph.nodes if n.op_type == "Cast") == 2
+    opt_bytes = model.encode()
+
+    x = rng.standard_normal((1, 4, 8, 8)).astype(np.float32)
+    ref = ort.InferenceSession(raw_bytes, providers=["CPUExecutionProvider"]).run(None, {"x": x})[0]
+    got = ort.InferenceSession(opt_bytes, providers=["CPUExecutionProvider"]).run(None, {"x": x})[0]
+    np.testing.assert_allclose(got, ref, rtol=1e-2, atol=1e-2)
+
+
+def test_v4_gpu_preprocessor_matches_pil_bicubic():
+    """ONNX uint8->NCHW float32 bicubic Resize matches PIL Image.BICUBIC within ~1px."""
+    import onnxruntime as ort
+    from PIL import Image
+
+    from bibr.layout_onnx import _build_v4_gpu_preprocessor_bytes
+
+    pre_bytes = _build_v4_gpu_preprocessor_bytes(64, 64, 1.0 / 255.0)
+    sess = ort.InferenceSession(pre_bytes, providers=["CPUExecutionProvider"])
+    rng = np.random.default_rng(42)
+    img_u8 = rng.integers(0, 256, size=(120, 90, 3), dtype=np.uint8)
+    out = sess.run(None, {"img_u8": img_u8[None, ...]})[0]
+    assert out.shape == (1, 3, 64, 64)
+    assert out.dtype == np.float32
+    assert out.min() >= 0.0 and out.max() <= 1.0
+
+    yy, xx = np.mgrid[0:120, 0:90]
+    grad = np.stack([xx * 2, yy * 2, (xx + yy)], axis=-1).astype(np.uint8)
+    out_grad = sess.run(None, {"img_u8": grad[None, ...]})[0][0]
+    pil_ref = (
+        np.asarray(
+            Image.fromarray(grad).resize((64, 64), Image.Resampling.BICUBIC), dtype=np.float32
+        )
+        / 255.0
+    ).transpose(2, 0, 1)
+    assert float(np.abs(out_grad - pil_ref).max()) < 0.03
+
+
+def test_fast_token_to_char_probs_matches_reference():
+    """Vectorized token_to_char_probs matches wtpsplit_lite's loop bit-closely."""
+    import wtpsplit_lite._utils as utils_mod
+
+    from bibr.segmenter_base import _install_fast_token_to_char_probs
+
+    ref_fn = utils_mod.token_to_char_probs
+    tok = MagicMock(
+        cls_token="<s>",  # noqa: S106
+        sep_token="</s>",  # noqa: S106
+        pad_token="<pad>",  # noqa: S106
+    )
+    text = "Hello world. Dr. Smith ran p < 0.05! Café naïve."
+    tokens = [
+        "<s>",
+        "Hello",
+        " world",
+        ".",
+        " Dr",
+        ".",
+        " Smith",
+        " ran",
+        " p",
+        " <",
+        " 0.05",
+        "!",
+        " Café",
+        " naïve",
+        ".",
+        "</s>",
+    ]
+    offsets = [(0, 0)]
+    pos = 0
+    for chunk in tokens[1:-1]:
+        offsets.append((pos, pos + len(chunk)))
+        pos += len(chunk)
+    offsets.append((0, 0))
+    rng = np.random.default_rng(123)
+    token_logits = rng.standard_normal((len(offsets), 3)).astype(np.float32)
+
+    ref = ref_fn(text, tokens, token_logits, tok, offsets)
+    _install_fast_token_to_char_probs()
+    got = utils_mod.token_to_char_probs(text, tokens, token_logits, tok, offsets)
+    assert got.shape == ref.shape
+    np.testing.assert_allclose(got, ref, rtol=1e-6, atol=1e-6)
+
+
+def test_layout_fixed_batch_tail_padding_slices_outputs():
+    """Fixed-batch padding pads partial batches to fixed_batch and slices results back."""
+    from bibr.layout_onnx import PP_DOCLAYOUT_V4, OnnxLayoutBackend
+
+    backend = object.__new__(OnnxLayoutBackend)
+    backend.architecture = PP_DOCLAYOUT_V4
+    backend.device = "cuda"
+    backend._input_name = "image"
+    backend.output_names = ("logits", "pred_boxes")
+    backend.size = (8, 8)
+    backend.rescale_factor = 1.0 / 255.0
+    backend.image_mean = [0.0, 0.0, 0.0]
+    backend.image_std = [1.0, 1.0, 1.0]
+    backend.rescale_before_resize = True
+    backend.threshold = 0.5
+    backend._gpu_pre_session = None
+
+    seen_shapes: list[tuple[int, ...]] = []
+
+    class _FakeSess:
+        def run(self, _out, feed):
+            b = feed["image"].shape[0]
+            seen_shapes.append(feed["image"].shape)
+            logits = np.arange(b * 6, dtype=np.float32).reshape(b, 6)
+            boxes = np.arange(b * 4, dtype=np.float32).reshape(b, 4)
+            return [logits, boxes]
+
+    backend.session = _FakeSess()
+    pv = np.zeros((2, 3, 8, 8), dtype=np.float32)
+    outs = backend.forward(pv, fixed_batch=4)
+    assert seen_shapes == [(4, 3, 8, 8)]
+    assert outs[0].shape == (2, 6)
+    assert outs[1].shape == (2, 4)
+    assert outs[0][1, 0] == 6.0

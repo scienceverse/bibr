@@ -78,6 +78,16 @@ class _PreprocessedPage:
     orig_w: int
 
 
+@dataclass(slots=True)
+class _GpuU8Page:
+    """One uint8 RGB page queued for zero-copy GPU ONNX resize + V4 forward."""
+
+    image: Any
+    u8: np.ndarray
+    orig_h: int
+    orig_w: int
+
+
 class LayoutDetector(BaseLayoutDetector):
     """PP-DocLayoutV3 layout detection model wrapper (serve variant)."""
 
@@ -160,11 +170,67 @@ class LayoutDetector(BaseLayoutDetector):
                 items[half:]
             )
 
+    def _run_u8_gpu(self, items: list[_GpuU8Page]) -> list[dict]:
+        """Run zero-copy GPU ONNX resize + V4 forward on uint8 pages, grouping by size."""
+        from bibr.layout_base import _is_oom_error
+
+        if not items:
+            return []
+        fixed_b = getattr(self._batcher, "_max_batch_size", 0)
+        fixed_b = fixed_b if isinstance(fixed_b, int) and fixed_b > 1 else 0
+        try:
+            first_sz = (items[0].orig_h, items[0].orig_w)
+            if all((it.orig_h, it.orig_w) == first_sz for it in items):
+                batch_u8 = (
+                    items[0].u8[None, ...]
+                    if len(items) == 1
+                    else np.stack([it.u8 for it in items], axis=0)
+                )
+                return self._model.run_u8_batch(
+                    batch_u8, [(it.orig_h, it.orig_w) for it in items], fixed_batch=fixed_b
+                )
+            # Rare mixed-size batch across concurrent requests: group by (H, W)
+            out: list[dict | None] = [None] * len(items)
+            groups: dict[tuple[int, int], list[int]] = {}
+            for idx, it in enumerate(items):
+                groups.setdefault((it.orig_h, it.orig_w), []).append(idx)
+            for sz, idxs in groups.items():
+                sub_u8 = (
+                    items[idxs[0]].u8[None, ...]
+                    if len(idxs) == 1
+                    else np.stack([items[i].u8 for i in idxs], axis=0)
+                )
+                sub_res = self._model.run_u8_batch(sub_u8, [sz] * len(idxs), fixed_batch=fixed_b)
+                for i, r in zip(idxs, sub_res, strict=True):
+                    out[i] = r
+            return [r for r in out if r is not None]
+        except Exception as exc:
+            on_gpu = self._runs_on_gpu()
+            if not _is_oom_error(exc, on_gpu=on_gpu):
+                raise
+            if len(items) <= 1:
+                if not (on_gpu and self._can_detect_on_cpu()):
+                    raise
+                logger.warning("Layout OOM on a single page; running it on the CPU")
+                return self._model.run_on_cpu([items[0].image])
+            half = max(1, len(items) // 2)
+            logger.warning(
+                "Layout OOM with batch size %d, retrying as %d + %d",
+                len(items),
+                half,
+                len(items) - half,
+            )
+            return self._run_u8_gpu(items[:half]) + self._run_u8_gpu(items[half:])
+
     def _detect_images(self, images: list, *, pixel_values=None) -> list:
-        """GpuBatcher callback: accepts pre-resized ONNX pages or raw PIL images."""
+        """GpuBatcher callback: accepts GPU uint8 pages, pre-resized pages, or raw PIL images."""
+        if images and all(isinstance(it, _GpuU8Page) for it in images):
+            return self._run_u8_gpu(images)
         if images and all(isinstance(it, _PreprocessedPage) for it in images):
             return self._run_preprocessed_gpu(images)
-        raw_imgs = [it.image if isinstance(it, _PreprocessedPage) else it for it in images]
+        raw_imgs = [
+            it.image if isinstance(it, (_PreprocessedPage, _GpuU8Page)) else it for it in images
+        ]
         return super()._detect_images(raw_imgs, pixel_values=pixel_values)
 
     async def aclose(self) -> None:
@@ -298,6 +364,26 @@ class LayoutDetector(BaseLayoutDetector):
         model = getattr(self, "_model", None)
         preprocess_fn = getattr(model, "preprocess", None)
         batcher_fn = getattr(self._batcher, "_fn", None)
+        if (
+            getattr(self, "_runtime", "torch") == "onnx"
+            and getattr(model, "supports_gpu_preprocess", False)
+            and hasattr(model, "run_u8_batch")
+            and getattr(batcher_fn, "__func__", None) is LayoutDetector._detect_images
+        ):
+            # Lightweight uint8 extraction outside the GPU thread; GPU ONNX
+            # handles bicubic resize + normalize zero-copy via IOBinding.
+            loop = asyncio.get_running_loop()
+
+            def _to_u8(img):
+                rgb = img if img.mode == "RGB" else img.convert("RGB")
+                return _GpuU8Page(img, np.asarray(rgb, dtype=np.uint8), img.height, img.width)
+
+            u8_pages = await loop.run_in_executor(None, lambda: [_to_u8(im) for im in images])
+            raw_results = await asyncio.gather(*(self._batcher.submit(p) for p in u8_pages))
+            return [
+                self._postprocess(res, img.width, img.height)
+                for res, img in zip(raw_results, images, strict=True)
+            ]
         if (
             getattr(self, "_runtime", "torch") == "onnx"
             and callable(preprocess_fn)

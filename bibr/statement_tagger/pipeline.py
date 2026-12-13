@@ -636,7 +636,17 @@ def predict_statement_tags(
     if not blocks:
         return None
     try:
-        statements = tagger.tag([block.text for block in blocks])
+        if getattr(tagger, "_inference_lock_fn", None) is not None:
+            statements = tagger.tag([block.text for block in blocks])
+        else:
+            from bibr.utils.locks import inference_lock_for
+
+            session = getattr(tagger, "_session", None)
+            if session is None:
+                statements = tagger.tag([block.text for block in blocks])
+            else:
+                with inference_lock_for(session):
+                    statements = tagger.tag([block.text for block in blocks])
     except Exception as exc:
         return StatementTagRun(blocks=blocks, statements=None, error=exc)
     return StatementTagRun(blocks=blocks, statements=statements)

@@ -631,8 +631,8 @@ def test_segmenter_cpu_session_disables_the_cpu_arena(monkeypatch):
 
 
 def test_segmenter_cuda_session_keeps_default_session_options(monkeypatch):
-    """CUDA sessions keep wtpsplit's default: the CUDA EP manages its own
-    arena and the CPU-arena opt-out is unverified there."""
+    """CUDA sessions keep the CPU arena default (never disabling it) and at most
+    opt into the shared CUDA env allocator."""
     _, _, init = _build_segmenter(
         monkeypatch,
         model_name="sat-6l-sm",
@@ -640,7 +640,10 @@ def test_segmenter_cuda_session_keeps_default_session_options(monkeypatch):
         session_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
 
-    assert "ort_kwargs" not in init["kwargs"]
+    if "ort_kwargs" in init["kwargs"]:
+        sess_options = init["kwargs"]["ort_kwargs"]["sess_options"]
+        assert sess_options.enable_cpu_mem_arena is True
+        assert sess_options.get_session_config_entry("session.use_env_allocators") == "1"
 
 
 @pytest.mark.parametrize(

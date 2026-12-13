@@ -286,6 +286,60 @@ def _coreml_cache_dir() -> Path:
     return path
 
 
+_REGISTERED_CUDA_ARENAS: set[int] = set()
+_CUDA_ARENA_LOCK = threading.Lock()
+
+
+def _cuda_shared_arena_enabled(gpu_mem_limit: int | None) -> bool:
+    """Whether to register a shared ``kNextPowerOfTwo`` CUDA env arena.
+
+    Opt-in via ``BIBR_CUDA_SHARED_ARENA=1``. Default off: per-session
+    ``kSameAsRequested`` arenas with per-run shrinkage keep peak VRAM rock-flat
+    (~3.8–4.0 GB per worker across unlimited papers, enabling multi-worker GPU
+    sharing) at equal or better end-to-end throughput once layout uses fixed
+    batches and MFR uses amortized step shrinkage.
+    """
+    if gpu_mem_limit is not None:
+        return False
+    raw = os.environ.get("BIBR_CUDA_SHARED_ARENA", "0").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _ensure_shared_cuda_arena(ort, device_id: int) -> bool:
+    """Idempotently register a shared ``kNextPowerOfTwo`` CUDA arena on *device_id*."""
+    if device_id in _REGISTERED_CUDA_ARENAS:
+        return True
+    create_v2 = getattr(ort, "create_and_register_allocator_v2", None)
+    mem_info_cls = getattr(ort, "OrtMemoryInfo", None)
+    alloc_type = getattr(ort, "OrtAllocatorType", None)
+    mem_type = getattr(ort, "OrtMemType", None)
+    arena_cfg_cls = getattr(ort, "OrtArenaCfg", None)
+    if not all((create_v2, mem_info_cls, alloc_type, mem_type, arena_cfg_cls)):
+        return False
+    with _CUDA_ARENA_LOCK:
+        if device_id in _REGISTERED_CUDA_ARENAS:
+            return True
+        try:
+            mi = mem_info_cls(
+                "Cuda", alloc_type.ORT_ARENA_ALLOCATOR, int(device_id), mem_type.DEFAULT
+            )
+            cfg = arena_cfg_cls(
+                {
+                    "arena_extend_strategy": 0,
+                    "max_dead_bytes_per_chunk": 128 * 1024 * 1024,
+                }
+            )
+            create_v2("CUDAExecutionProvider", mi, {}, cfg)
+            _REGISTERED_CUDA_ARENAS.add(device_id)
+            return True
+        except Exception as exc:  # noqa: BLE001 — fail closed to per-session arena
+            if "already registered" in str(exc).lower():
+                _REGISTERED_CUDA_ARENAS.add(device_id)
+                return True
+            logger.debug("Shared CUDA env arena registration skipped: %s", exc)
+            return False
+
+
 def get_ort_providers(
     *,
     enable_cuda: bool = True,
@@ -322,15 +376,24 @@ def get_ort_providers(
 
     if enable_cuda and "CUDAExecutionProvider" in available:
         _preload_cuda_libraries(ort)
-        low_name = (model_name or "").lower()
-        default_algo = (
-            "EXHAUSTIVE"
-            if ("layout" in low_name or "formula_mfr_encoder" in low_name)
-            else "HEURISTIC"
+        # Always default to HEURISTIC: ORT's EXHAUSTIVE cuDNN search only
+        # caches a single input shape per Conv node, so variable batch sizes
+        # (e.g. layout chunks 4 -> 1 -> 4 or MFR chunks 16 -> 3 -> 16) evict
+        # the cache and trigger multi-second re-benchmarking + GB workspace
+        # spikes on every batch-size transition.
+        algo = os.environ.get("BIBR_CUDNN_CONV_ALGO_SEARCH", "").strip().upper() or "HEURISTIC"
+        # Note: sessions opened via create_session()/cuda_ort_session_options()
+        # bind the shared kNextPowerOfTwo env arena (session.use_env_allocators=1)
+        # when BIBR_CUDA_SHARED_ARENA=1. Autoregressive decoder_step sessions grow
+        # tiny KV caches by +1 token per step (hundreds of calls per formula), so
+        # kNextPowerOfTwo avoids per-step cudaMalloc stalls (~1.4x faster MFR).
+        arena_strategy = (
+            "kNextPowerOfTwo"
+            if gpu_mem_limit is None and "decoder_step" in model_name.lower()
+            else "kSameAsRequested"
         )
-        algo = os.environ.get("BIBR_CUDNN_CONV_ALGO_SEARCH", "").strip().upper() or default_algo
         cuda_opts: dict[str, str | int | bool] = {
-            "arena_extend_strategy": "kSameAsRequested",
+            "arena_extend_strategy": arena_strategy,
             "do_copy_in_default_stream": True,
             "cudnn_conv_algo_search": algo,
             "use_tf32": 1,
@@ -405,29 +468,35 @@ def session_device(
 
 
 _ARENA_SHRINKAGE = "memory.enable_memory_arena_shrinkage"
+_DEFAULT_SHARED_CUDA_SHRINK_INTERVAL_S = 30.0
 
 
-_DEFAULT_CUDA_SHRINK_INTERVAL_S = 15.0
+def _cuda_arena_shrink_interval(
+    gpu_mem_limit: int | None, *, shared_arena: bool = False
+) -> float | None:
+    """Seconds between CUDA arena shrinkages (0 = every non-deferred run, None = disabled).
 
-
-def _cuda_arena_shrink_interval(gpu_mem_limit: int | None) -> float:
-    """Seconds between CUDA arena shrinkages (0 = every non-deferred run).
-
-    When an explicit ``gpu_mem_limit`` is configured, keep per-run shrinkage
-    (``0.0``) to stay strictly under tight VRAM caps. Otherwise throttle to
-    15 s (override with ``BIBR_CUDA_ARENA_SHRINK_INTERVAL``) so consecutive
-    batches skip redundant ``cudaFree``/``cudaMalloc`` stalls while long-run
-    VRAM stays bounded.
+    When ``BIBR_CUDA_ARENA_SHRINK_INTERVAL`` is set explicitly, honor it
+    (``off``/``none``/``-1`` disables per-run shrinkage). Otherwise:
+    - Under a shared ``kNextPowerOfTwo`` CUDA env arena with no explicit
+      ``gpu_mem_limit``, return 30.0 s so consecutive batches run with zero
+      ``cudaFree``/``cudaMalloc`` stalls while long-run VRAM stays bounded.
+    - Under ``kSameAsRequested`` or an explicit ``gpu_mem_limit``, return ``0.0``
+      so unused exact-size blocks are freed after every non-deferred run and
+      cannot accumulate across variable sequence lengths.
     """
     raw = os.environ.get("BIBR_CUDA_ARENA_SHRINK_INTERVAL", "").strip().lower()
     if raw:
+        if raw in {"off", "none", "false", "disabled", "-1"}:
+            return None
         try:
-            return max(0.0, float(raw))
+            val = float(raw)
+            return None if val < 0 else val
         except ValueError:
             pass
-    if gpu_mem_limit is not None:
+    if gpu_mem_limit is not None or not shared_arena:
         return 0.0
-    return _DEFAULT_CUDA_SHRINK_INTERVAL_S
+    return _DEFAULT_SHARED_CUDA_SHRINK_INTERVAL_S
 
 
 class _ArenaShrinkingSession:
@@ -509,18 +578,21 @@ def defer_arena_shrink(session):
 
 
 def shrink_arena_after_runs(
-    session, *, shrink_cpu_arena: bool = False, gpu_mem_limit: int | None = None
+    session,
+    *,
+    shrink_cpu_arena: bool = False,
+    gpu_mem_limit: int | None = None,
+    shared_cuda_arena: bool = False,
 ):
     """Make runs of a CUDA or arena-enabled CPU ``session`` give unused memory back.
 
-    ORT's CUDA arena keeps every block it allocates, and bibr grows it by
-    exactly the size a run asks for (``kSameAsRequested``). Input shapes change
-    from call to call (page batches, reference and header lengths), so new
-    shapes keep asking for blocks that no free one fits, and over a batch of
-    papers the arenas grow until the GPU is full. With
-    ``memory.enable_memory_arena_shrinkage`` the arena periodically frees
-    regions nothing uses any more, so it holds the weights and active working
-    set without stalling every consecutive GPU batch on ``cudaFree``/``cudaMalloc``.
+    ORT's per-session ``kSameAsRequested`` CUDA arena keeps every exact-size
+    block it allocates across variable shapes, so without per-run shrinkage it
+    fragments until VRAM is exhausted. When a shared ``kNextPowerOfTwo`` CUDA
+    environment arena is active (``shared_cuda_arena=True``, no ``gpu_mem_limit``),
+    power-of-2 blocks are reused across all sessions and shapes, so per-run
+    shrinkage is skipped by default unless ``BIBR_CUDA_ARENA_SHRINK_INTERVAL``
+    opts back in.
 
     For CPU sessions, pass ``shrink_cpu_arena=True`` only when the session was
     opened with ``enable_cpu_mem_arena=True`` (ORT rejects shrinkage on a
@@ -529,6 +601,9 @@ def shrink_arena_after_runs(
     """
     device = selected_device(session.get_providers())
     if device == "cuda":
+        interval = _cuda_arena_shrink_interval(gpu_mem_limit, shared_arena=shared_cuda_arena)
+        if interval is None:
+            return session
         import onnxruntime as ort
 
         cuda_options = session.get_provider_options().get("CUDAExecutionProvider", {})
@@ -536,7 +611,6 @@ def shrink_arena_after_runs(
         run_options.add_run_config_entry(
             _ARENA_SHRINKAGE, f"gpu:{cuda_options.get('device_id', '0')}"
         )
-        interval = _cuda_arena_shrink_interval(gpu_mem_limit)
         return _ArenaShrinkingSession(session, run_options, shrink_interval_s=interval)
     if shrink_cpu_arena:
         import onnxruntime as ort
@@ -905,6 +979,32 @@ def cpu_ort_session_options():
     return options
 
 
+def cuda_ort_session_options(
+    *, gpu_mem_limit: int | None = None, device_id: int = 0
+) -> tuple[object | None, bool]:
+    """``(SessionOptions, shared_arena)`` configured to use the shared CUDA env arena.
+
+    Used by callers like ``wtpsplit_lite.SaT`` that open their own
+    ``InferenceSession`` rather than going through :func:`create_session`.
+    Returns ``(None, False)`` when the shared arena is disabled or unavailable.
+    """
+    if not _cuda_shared_arena_enabled(gpu_mem_limit):
+        return None, False
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return None, False
+    if not _ensure_shared_cuda_arena(ort, device_id):
+        return None, False
+    options = ort.SessionOptions()
+    options.log_severity_level = 3
+    try:
+        options.add_session_config_entry("session.use_env_allocators", "1")
+    except Exception:  # noqa: BLE001 — older ORT without env allocator config
+        return None, False
+    return options, True
+
+
 def _ort_graph_cache_dir() -> Path | None:
     """Directory for cached ORT pre-optimized CPU graphs, or ``None`` when disabled."""
     raw = os.environ.get("BIBR_ORT_GRAPH_CACHE", "").strip().lower()
@@ -1206,8 +1306,16 @@ def create_session(
     options = ort.SessionOptions()
     options.log_severity_level = 3  # errors only; ORT's warnings are noisy at load
     cpu_arena_enabled = False
+    shared_cuda_arena = False
     onnx_ml_settings: tuple[int, bool, bool, bool] | None = None
-    if selected_device(providers) != "cuda":
+    if selected_device(providers) == "cuda":
+        cuda_dev_id = cuda_device_id_for(device)
+        eff_dev_id = int(cuda_dev_id) if cuda_dev_id is not None else 0
+        if _cuda_shared_arena_enabled(gpu_mem_limit) and eff_dev_id in _REGISTERED_CUDA_ARENAS:
+            with contextlib.suppress(Exception):
+                options.add_session_config_entry("session.use_env_allocators", "1")
+                shared_cuda_arena = True
+    else:
         onnx_ml_settings = _read_onnx_ml_settings()
         req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
         eff_threads = req_threads if req_threads > 0 else (cpu_intra_threads or 0)
@@ -1287,7 +1395,12 @@ def create_session(
     )
     shrink_cpu = device == "cpu" and cpu_arena_enabled and shrink_opt
     return (
-        shrink_arena_after_runs(session, shrink_cpu_arena=shrink_cpu, gpu_mem_limit=gpu_mem_limit),
+        shrink_arena_after_runs(
+            session,
+            shrink_cpu_arena=shrink_cpu,
+            gpu_mem_limit=gpu_mem_limit,
+            shared_cuda_arena=shared_cuda_arena,
+        ),
         device,
     )
 

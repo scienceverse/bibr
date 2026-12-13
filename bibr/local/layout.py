@@ -135,11 +135,14 @@ class LayoutDetector(BaseLayoutDetector):
         # On GPU ONNX (CUDA or Apple Metal MLX), double-buffer CPU bicubic
         # preprocessing for chunk k+1 while the GPU executes chunk k (~13.5 ms
         # CPU resize hidden under GPU forward, +7.7 MB peak RAM, bit-exact).
+        # Skip CPU double-buffering when CUDA GPU ONNX resize is active (the
+        # GPU resizes uint8 frames in ~0.25 ms/page via zero-copy IOBinding).
         preprocess_fn = getattr(model, "preprocess", None)
         if (
             len(chunks) > 1
             and getattr(self, "_runtime", "torch") == "onnx"
             and (self._runs_on_gpu() or is_mlx_session)
+            and not getattr(model, "supports_gpu_preprocess", False)
             and callable(preprocess_fn)
             and hasattr(model, "run_preprocessed")
         ):
@@ -163,6 +166,18 @@ class LayoutDetector(BaseLayoutDetector):
             return all_results
 
         all_results = []
+        pad_batch = (
+            batch_size
+            if (
+                batch_size > 1
+                and getattr(self, "_runtime", "torch") == "onnx"
+                and self._runs_on_gpu()
+            )
+            else 0
+        )
         for chunk in chunks:
-            all_results.extend(self._detect_images(chunk))
+            if pad_batch > 1:
+                all_results.extend(self._detect_images(chunk, fixed_batch=pad_batch))
+            else:
+                all_results.extend(self._detect_images(chunk))
         return all_results
