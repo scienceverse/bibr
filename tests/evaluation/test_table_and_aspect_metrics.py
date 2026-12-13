@@ -316,7 +316,7 @@ class TestAspectMetrics:
             "html": two_hdr_html,
             "header_rows": 2,
             "contents": [
-                ["Group", "Treatment A | Mean", "Treatment A | SD"],
+                ["Group", "Treatment A / Mean", "Treatment A / SD"],
                 ["Control", "12.4", "1.2"],
                 ["Treated", "18.1", "2.3"],
             ],

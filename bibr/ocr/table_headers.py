@@ -4,7 +4,7 @@ Used by both table HTML emitters (:mod:`bibr.ocr.text_layer_tables` and
 :mod:`bibr.ocr.otsl`) so ``<thead>`` / ``<th>`` semantics stay uniform across
 lite text-layer and OCR paths, and by :mod:`bibr.paper_contents` /
 :mod:`bibr.structure.parse_media` so multi-row headers flatten consistently
-into ``"Parent | Child"`` column labels instead of pandas ``MultiIndex`` tuple
+into ``"Parent / Child"`` column labels instead of pandas ``MultiIndex`` tuple
 strings.
 """
 
@@ -155,22 +155,35 @@ def detect_header_rows(
             break
 
     # Safety: never split a rowspan across the <thead>/<tbody> boundary.
-    if rowspan_crosses_after and len(rowspan_crosses_after) >= n_rows:
-        while hdr > 0 and rowspan_crosses_after[hdr - 1]:
-            if (
-                hdr < cap
-                and not _is_numeric_data_row(grid[hdr])
-                and _is_concise_header_row(grid[hdr])
-            ):
-                hdr += 1
-            else:
+    if (
+        rowspan_crosses_after
+        and len(rowspan_crosses_after) >= n_rows
+        and hdr > 0
+        and rowspan_crosses_after[hdr - 1]
+    ):
+        # Try extending forward monotonically through concise non-numeric
+        # rows; only accept the extension if it clears the rowspan within
+        # cap, otherwise shrink backward monotonically so we never
+        # oscillate between rows.
+        ext = hdr
+        while (
+            ext < cap
+            and rowspan_crosses_after[ext - 1]
+            and not _is_numeric_data_row(grid[ext])
+            and _is_concise_header_row(grid[ext])
+        ):
+            ext += 1
+        if not rowspan_crosses_after[ext - 1]:
+            hdr = ext
+        else:
+            while hdr > 0 and rowspan_crosses_after[hdr - 1]:
                 hdr -= 1
 
     return max(0, min(hdr, n_rows - 1))
 
 
 def _flatten_column_levels(levels: Sequence[Any]) -> str:
-    """Flatten one column's vertical header levels into ``'Parent | Child'``."""
+    """Flatten one column's vertical header levels into ``'Parent / Child'``."""
     parts: list[str] = []
     for raw in levels:
         text = str(raw).strip()
@@ -179,14 +192,15 @@ def _flatten_column_levels(levels: Sequence[Any]) -> str:
         if parts and parts[-1] == text:
             continue
         parts.append(text)
-    return " | ".join(parts)
+    return " / ".join(parts)
 
 
 def flatten_header_levels(header_rows: Sequence[Sequence[str]]) -> list[str]:
     """Flatten one or more header rows of equal width into single-row column labels.
 
     Single-row headers are returned verbatim as strings. Multi-row headers join
-    distinct non-empty vertical levels with ``" | "`` (deduplicating repeated
+    distinct non-empty vertical levels with ``" / "`` (matching the JATS/GROBID
+    and metacheck multi-row header convention, deduplicating repeated
     consecutive labels from ``rowspan`` cells and dropping pandas ``Unnamed:``
     placeholder levels).
     """

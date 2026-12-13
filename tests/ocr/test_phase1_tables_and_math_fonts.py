@@ -123,6 +123,89 @@ class TestSharedTableHeadersAndFlattening:
             "<tr><th>Mean</th><th>SD</th></tr></thead><tbody>"
         )
 
+    def test_detect_header_rows_terminates_when_rowspan_crosses_into_body_or_cap(self):
+        # Regression: a multi-row rowspan crossing concise non-numeric rows into
+        # either a numeric body row or max_header_rows used to oscillate
+        # indefinitely (hdr += 1 then hdr -= 1) inside detect_header_rows.
+        grid_into_numeric = [
+            ["Category", "Subgroup", "Value"],
+            ["Category", "Sub A", "Label"],
+            ["Category", "Sub B", "12.3"],
+            ["Other", "Sub C", "45.6"],
+        ]
+        assert (
+            detect_header_rows(
+                grid_into_numeric,
+                rowspan_crosses_after=[True, True, False, False],
+            )
+            == 0
+        )
+
+        # Rowspan crossing past cap (default max_header_rows=4) across concise rows.
+        grid_past_cap = [
+            ["Stub", "Col A", "Col B"],
+            ["Stub", "Sub 1", "Sub 2"],
+            ["Stub", "Sub 3", "Sub 4"],
+            ["Stub", "Sub 5", "Sub 6"],
+            ["Stub", "Sub 7", "Sub 8"],
+            ["Body", "1.0", "2.0"],
+        ]
+        assert (
+            detect_header_rows(
+                grid_past_cap,
+                rowspan_crosses_after=[True, True, True, True, False, False],
+            )
+            == 0
+        )
+
+        # Rowspan starting on row 1 (leaving row 0 unspanned) and crossing into
+        # numeric row 3 must shrink back to row 1 (header_rows=1), not hang.
+        grid_after_row0 = [
+            ["Header", "Col A", "Col B"],
+            ["Block", "Sub A", "Label"],
+            ["Block", "Sub B", "Note"],
+            ["Block", "Sub C", "9.8"],
+            ["Next", "Sub D", "7.6"],
+        ]
+        assert (
+            detect_header_rows(
+                grid_after_row0,
+                row_has_span=[True, False, False, False, False],
+                rowspan_crosses_after=[False, True, True, False, False],
+            )
+            == 1
+        )
+
+        # OTSL end-to-end with a 3-row <ucel> spanning from row 0 into numeric body.
+        otsl_hang_repro = (
+            "<fcel>Group<fcel>Metric<fcel>Note<nl>"
+            "<ucel><fcel>Subgroup<fcel>Text<nl>"
+            "<ucel><fcel>Score<fcel>42.5<nl>"
+            "<fcel>Control<fcel>Score<fcel>38.1<nl>"
+        )
+        res = decode_otsl(otsl_hang_repro)
+        assert "<thead>" not in res.html
+        assert 'rowspan="3"' in res.html
+
+        # Exhaustive combinatorial termination & invariant check across all
+        # 5-row rowspan/numeric/span patterns.
+        import itertools
+
+        text_row = ["Stub", "Label A", "Label B"]
+        num_row = ["Item", "1.23", "4.56"]
+        for num_mask in itertools.product((False, True), repeat=5):
+            grid = [num_row if is_num else text_row for is_num in num_mask]
+            for cross_mask in itertools.product((False, True), repeat=5):
+                hdr = detect_header_rows(
+                    grid,
+                    row_has_span=[True, False, False, False, False],
+                    rowspan_crosses_after=list(cross_mask),
+                    max_header_rows=3,
+                )
+                assert 0 <= hdr <= 3
+                if hdr > 0:
+                    assert not cross_mask[hdr - 1]
+
     def test_flatten_header_levels_and_multiindex_paper_table_contents(self):
         hdrs = [
             ["Group", "Treatment A", "Treatment A", "Unnamed: 3_level_0"],
@@ -130,8 +213,8 @@ class TestSharedTableHeadersAndFlattening:
         ]
         assert flatten_header_levels(hdrs) == [
             "Group",
-            "Treatment A | Mean",
-            "Treatment A | SD",
+            "Treatment A / Mean",
+            "Treatment A / SD",
             "p-value",
         ]
 
@@ -152,7 +235,7 @@ class TestSharedTableHeadersAndFlattening:
             header_rows=2,
         )
         assert tbl.contents == [
-            ["Group", "Treatment A | Mean", "Treatment A | SD", "p-value"],
+            ["Group", "Treatment A / Mean", "Treatment A / SD", "p-value"],
             ["Control", "12.4", "1.2", "0.03"],
         ]
         assert flatten_dataframe_columns(mi) == tbl.contents[0]
@@ -515,7 +598,7 @@ class TestB9AndB10AndSchema127:
         t = h.tables[0]
         assert t.header_rows == 2
         assert t.contents == [
-            ["Metric", "Treatment A | Mean", "Treatment A | SD"],
+            ["Metric", "Treatment A / Mean", "Treatment A / SD"],
             ["Acc", "0.92", "0.04"],
         ]
         chk = check_html_contents_consistency(

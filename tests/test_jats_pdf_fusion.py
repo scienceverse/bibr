@@ -636,9 +636,9 @@ class TestFusionEndToEnd:
         assert tbl.header_rows == 2
         assert tbl.contents[0] == [
             "Metric",
-            "Treatment A | Mean",
-            "Treatment A | SD",
-            "Treatment B | Mean",
-            "Treatment B | SD",
+            "Treatment A / Mean",
+            "Treatment A / SD",
+            "Treatment B / Mean",
+            "Treatment B / SD",
         ]
         assert tbl.contents[1] == ["Accuracy", "0.92", "0.04", "0.85", "0.06"]
