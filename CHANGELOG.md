@@ -6,6 +6,69 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-13
+
+### Added — Schema 13.0, furniture URLs, Zstd Parquet/serve transport, and specialists
+
+- **Schema 13.0 (`bibr-export-v13{,-reader,-core}.schema.json`):** Promoted the
+  canonical export contract to Schema 13.0 with lossless Zstd Parquet as the
+  default corpus/table archive encoding (`bibr tables`, `bibr batch`), native
+  Zstd response compression and bulk extraction support in `bibr serve`, and
+  uniform `url[].where` provenance (`"body"`, `"references"`, `"table"`,
+  `"furniture"`).
+- **Running header/footer (`furniture`) URLs:** Added `add_furniture_links()` in
+  `bibr/structure/annotation_links.py` to emit deduplicated explicit-scheme and
+  `www.` URLs from detected page headers and footers (journal homepages, CC
+  licenses, publisher links, clickable PDF `/URI` targets) tagged with
+  `where="furniture"`, while skipping URLs already owned by body, reference, or
+  table rows and never synthesizing links from bare DOIs. On the 120-paper
+  diverse validation cohort (`val120`), macro `url_exact_f1` jumped from
+  `0.7585` to `0.8857` (+12.72 pp; `url_norm_f1` `0.7866` → `0.9176`).
+- **Text-layer math and table specialists:** Added auto-downloaded ONNX
+  specialists for `--ocr text-layer` standard mode — Pix2Text MFR 1.5
+  (`strangelab/pix2text-mfr-1.5-onnx-cache@876b9db2`) for display equations and
+  TATR v1.1 (`Xenova/table-transformer-structure-recognition-v1.1-all@76c3afa1`)
+  for table structure, alongside zero-ML PDF ruling-line table structure,
+  multi-row spanner header flattening (`" / "`), math-font glyph repair, and
+  JATS+PDF multimodal fusion.
+- **Reusable Colab & Drive validation workflow:** Added
+  `scripts/colab_validate.py` and `scripts/check_model_contracts.py` for
+  IPv4-safe multi-worker GPU extraction over Colab SSH, Drive artifact sync,
+  resumable isolated runs, and offline/online ONNX manifest contract checking.
+
+### Changed — PP-DocLayoutV4, front-matter tagger v3.1, and GPU/ONNX acceleration
+
+- **Front-matter tagger v3.1 (`scienceverse/bibr-front-tagger@3af857ad`):**
+  Retrained from scratch on a sealed-clean balanced corpus (31,008 items, zero
+  holdout overlap) with exact `O(log T)` partial-field marginal CRF at
+  `max_length=4096` followed by low-LR multilingual + English replay polish
+  (268.7 MB row-wise INT8-embedding ONNX bundle, contract v2), paired with
+  `assemble.py` guards for bilingual CJK/Latin title splits, conference
+  category/presenter title-tail bleed, overlapping `doc_title` byline
+  deduplication, and zero-author Cyrillic/Japanese presenter recovery.
+  Validated across 5 cohorts (506 PDFs, offline text-layer standard mode; 5/5
+  pass `--fail-on-regression`): `jats_bs_v1` pass rate `99.5%` (+2.0 pp),
+  `keywords_f1` `0.9884` (+1.41 pp), `affiliation_sim` `0.9516` (+1.51 pp);
+  `jats_other_v1` pass rate `99.0%`, `abstract_rouge_l` `0.9854` (+1.38 pp),
+  `affiliation_exact_rate` `0.9350` (+4.40 pp); `psych48` `100%`
+  (`first_author` `1.0000`); `dgmdpi38` `100%`; `val120`
+  `authors_fullname_f1` `0.9979`, `affiliation_exact_f1` `0.7752` (+2.72 pp),
+  `author_affil_pair_f1` `0.7158` (+3.10 pp).
+- **PP-DocLayoutV4 default & Tranche 3 v2/v2.2 ONNX/GBM models:** Switched
+  default layout detection to `PP-DocLayoutV4` (`scienceverse/bibr-layout-onnx@4b2f0ed6`)
+  with V4-specific front-matter, sidebar, and margin-rescue guards; promoted the
+  verified Tranche 3 v2/v2.2 ONNX/GBM model pins (`section-classifier-v6`,
+  `parser-v8`, `ref-line-tagger-v2`, `ref-text-segmenter-v2`,
+  `statement-tagger-v2`); and bumped vLLM to `0.35.0` with
+  `scienceverse/bibr-extract-qwen35-4b-dflash` (`k=11`).
+- **GPU/CPU throughput (`bibr/speed`):** Added zero-copy GPU uint8→NCHW bicubic
+  layout resize via ORT IOBinding, True-FP16 chain propagation and fixed-batch
+  tail padding for `PP-DocLayoutV4`, reused CUDA IOBinding in MFR decoding,
+  background-compiled ORT C++ `TreeEnsemble` GBM acceleration, native Apple
+  Silicon MLX backend and opt-in OpenVINO, PDFium worker pooling, and
+  vectorized NumPy table/segmenter hot paths (reaching ~3.0 papers/s per GPU
+  worker and ~4.8 papers/s with 3 workers on RTX 5090).
+
 ### Changed — make local standard mode the default and introduce XL mode
 
 - Promoted the local, no-LLM pipeline (previously `fast` / `lite`) to the
