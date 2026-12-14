@@ -73,7 +73,7 @@ def utf16_text(function, *args) -> str | None:
     # and those that type it as ushort*.
     buffer = (ctypes.c_ushort * ((size + 1) // 2))()
     function(*args, buffer, size)
-    return bytes(buffer)[: max(size - 2, 0)].decode("utf-16-le", "replace")
+    return bytes(buffer)[: max(size - 2, 0)].decode("utf-16-le", "replace").split("\x00", 1)[0]
 
 
 class NamedDests:

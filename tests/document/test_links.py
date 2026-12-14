@@ -836,3 +836,14 @@ def test_a_destination_at_infinity_is_open_and_a_finite_one_is_not():
     assert destinations.finite(72.0) == 72.0 and destinations.finite(0.0) == 0.0
     for value in (float("inf"), float("-inf"), float("nan")):
         assert destinations.finite(value) is None
+
+
+def test_decode_pdfium_bytes_handles_embedded_nuls_and_utf16_boms():
+    assert links._decode_pdfium_bytes(b"https://doi.org/10.1/a\x00\x00") == "https://doi.org/10.1/a"
+    assert (
+        links._decode_pdfium_bytes(b"https://doi.org/10.1/a\x00garbage") == "https://doi.org/10.1/a"
+    )
+    utf16be = b"\xfe\xff" + "https://doi.org/10.1/b\x00junk".encode("utf-16-be")
+    assert links._decode_pdfium_bytes(utf16be) == "https://doi.org/10.1/b"
+    utf16le = b"\xff\xfe" + "https://doi.org/10.1/c\x00".encode("utf-16-le")
+    assert links._decode_pdfium_bytes(utf16le) == "https://doi.org/10.1/c"

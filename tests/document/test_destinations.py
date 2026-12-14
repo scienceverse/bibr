@@ -90,6 +90,8 @@ def test_utf16_text_tells_an_absent_string_from_an_empty_one():
     assert destinations.utf16_text(getter(None), "doc") is None
     assert destinations.utf16_text(getter(""), "doc") == ""
     assert destinations.utf16_text(getter("Anhang é"), "doc") == "Anhang é"
+    assert destinations.utf16_text(getter("Bookmark\x00extra"), "doc") == "Bookmark"
+    assert destinations.utf16_text(getter("Trailing\x00"), "doc") == "Trailing"
 
 
 # --- Named destinations -----------------------------------------------------------

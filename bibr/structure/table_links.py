@@ -57,18 +57,21 @@ _MIN_SQUEEZED = 12
 # one ("/wiki/Michelson%E2%80%93Morley_experiment").
 _TYPESET_HYPHEN_RE = re.compile(r"[\u2010\u2011]|%E2%80%9[01]", re.IGNORECASE)
 _SOFT_HYPHEN_RE = re.compile(r"\u00ad|%C2%AD", re.IGNORECASE)
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _target(uri: object) -> str | None:
     """An http(s) link annotation's target, or None for any other annotation.
 
-    A typeset hyphen in it is read as "-" and a soft hyphen dropped (see
-    ``_TYPESET_HYPHEN_RE``), so the target is the address the link means.
+    Trailing NUL padding from PDF link annotations is stripped; any remaining
+    control character rejects the target. A typeset hyphen in it is read as "-"
+    and a soft hyphen dropped (see ``_TYPESET_HYPHEN_RE``), so the target is
+    the address the link means.
     """
     if not isinstance(uri, str):
         return None
-    text = html.unescape(uri.strip())
-    if not _HTTP_RE.match(text) or any(ch.isspace() for ch in text):
+    text = html.unescape(uri.strip().rstrip("\x00")).strip()
+    if not _HTTP_RE.match(text) or any(ch.isspace() for ch in text) or _CONTROL_RE.search(text):
         return None
     return _TYPESET_HYPHEN_RE.sub("-", _SOFT_HYPHEN_RE.sub("", text))
 

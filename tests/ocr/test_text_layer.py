@@ -1242,3 +1242,56 @@ def test_recover_unmapped_ligatures_uses_document_vocabulary_and_skips_tables():
     assert "0\ufffd6" in text_out
     assert "Ume\ufffda" in text_out
     assert "e\ufffdect" in result.layout_results[0][1]["content"]
+
+
+def test_table_cells_render_pdfium_hyphen_without_changing_math_minus():
+    from bibr.ocr.text_layer_tables import build_table_grid
+
+    chars = _glyphs("well\ufffe", 0, 0) + _glyphs("−2", 150, 0)
+    assert build_table_grid(chars) == (
+        "<table><tr><td>well-</td><td>−2</td></tr></table>",
+        [["well-", "−2"]],
+    )
+
+
+def test_table_words_replace_pdfium_hyphen_inside_multi_char_tokens():
+    from bibr.ocr.text_layer_tables import _words
+
+    chars = [("p\ufffevalue", 10.0, 10.0, 40.0, 20.0)]
+    assert [w.text for w in _words(chars, height=10.0, width=10.0)] == ["p-value"]
+
+
+def test_table_words_keep_baseline_punctuation_attached_to_tall_glyphs():
+    from bibr.ocr.text_layer_tables import _words
+
+    # Lowercase x-height is 5.9, while digits are ~7.6 tall and '.' is 1.1 tall at the baseline:
+    # the centre delta (~3.2) exceeds 0.5 * 5.9, but '.' vertically overlaps the adjacent digits.
+    chars = [
+        ("0", 10.0, 100.0, 16.0, 107.6),
+        (".", 17.8, 106.4, 19.0, 107.6),
+        ("1", 20.5, 100.0, 26.0, 107.6),
+        ("9", 27.0, 100.0, 33.0, 107.6),
+        (" ", 33.5, 107.5, 34.0, 107.6),
+        (".", 40.0, 106.4, 41.2, 107.6),
+        ("0", 43.0, 100.0, 49.0, 107.6),
+        ("5", 50.0, 100.0, 56.0, 107.6),
+    ]
+    assert [w.text for w in _words(chars, height=5.9, width=5.4)] == ["0.19", ".05"]
+
+
+def test_detached_decimal_point_only_joins_in_numeric_cells():
+    from bibr.ocr.text_layer_tables import _cell_text
+
+    assert _cell_text([". 69"]) == ".69"
+    assert _cell_text([". 002"]) == ".002"
+    assert _cell_text([". 05*"]) == ".05*"
+    assert _cell_text(["< . 001"]) == "< .001"
+    assert _cell_text(["p = . 16"]) == "p = .16"
+    assert _cell_text(["−. 05"]) == "−.05"
+    assert _cell_text(["(. 69)"]) == "(.69)"
+    assert _cell_text([". 05", "(. 02)"]) == ".05 (.02)"
+    assert _cell_text(["Note. 69"]) == "Note. 69"
+    assert _cell_text([". 69 patients"]) == ". 69 patients"
+    assert _cell_text([".", "69"]) == ". 69"
+    assert _cell_text(["2 . 36-month child behavior"]) == "2 . 36-month child behavior"
+    assert _cell_text(["(Martin et al . 2020)"]) == "(Martin et al . 2020)"

@@ -138,11 +138,22 @@ def _words(chars: Sequence[Glyph], height: float, width: float) -> list[_Word]:
     words: list[_Word] = []
     current: _Word | None = None
     for ch, x0, y0, x1, y1 in chars:
+        # PDFium marks line-end hyphens with U+FFFE, which breaks R text matching.
+        # Collapsed rotated headers can carry U+FFFE inside a multi-char token.
+        if "\ufffe" in ch:
+            ch = ch.replace("\ufffe", "-")
         if not ch or ch.isspace() or x1 <= x0 or y1 <= y0:
             current = None
             continue
         if current is not None:
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
+            if not same_line and (
+                (y1 - y0) < 0.5 * height or (current.y1 - current.y0) < 0.5 * height
+            ):
+                # Small punctuation (a decimal point, comma, dash) sits at the baseline
+                # or cap height rather than the line centre; keep it attached when its
+                # vertical span still overlaps the adjacent glyph.
+                same_line = min(y1, current.y1) > max(y0, current.y0)
             gap = x0 - current.x1
             if not same_line or gap > _WORD_GAP * width or gap < -_WORD_GAP * width:
                 current = None
@@ -1126,13 +1137,29 @@ def _detect_row_colspans(
     return accepted
 
 
+_DETACHED_DECIMAL_AFTER_OP_RE = re.compile(r"(?P<prefix>[=<>≤≥±−–—\-(\[]\s*)\. (?=\d)")
+_DETACHED_DECIMAL_LEADING_RE = re.compile(r"^\. (?=\d)")
+_PROSE_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+
+
+def _repair_detached_decimals(line: str) -> str:
+    """Rejoin a decimal point split from its digits by a literal space in a numeric cell."""
+    if ". " not in line:
+        return line
+    out = _DETACHED_DECIMAL_AFTER_OP_RE.sub(r"\g<prefix>.", line)
+    if out.startswith(". ") and not _PROSE_WORD_RE.search(out):
+        out = _DETACHED_DECIMAL_LEADING_RE.sub(".", out)
+    return out
+
+
 def _cell_text(lines: list[str]) -> str:
     """One cell's text from its lines, with words broken at a line end joined again."""
-    if len(lines) == 1:
-        return lines[0]
+    repaired = [_repair_detached_decimals(line) for line in lines]
+    if len(repaired) == 1:
+        return repaired[0]
     from bibr.input.consolidate_text import _dehyphenate_word_linewraps, _resolve_stx_marks
 
-    return _dehyphenate_word_linewraps(_resolve_stx_marks("\n".join(lines))).replace("\n", " ")
+    return _dehyphenate_word_linewraps(_resolve_stx_marks("\n".join(repaired))).replace("\n", " ")
 
 
 def _collapse_vertical_header_runs(
