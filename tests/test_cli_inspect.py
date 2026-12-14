@@ -465,7 +465,7 @@ def test_inspecting_a_directory_is_a_one_line_error(tmp_path, capsys):
 def test_inspect_escapes_rich_markup_in_title_and_path(tmp_path, capsys):
     from bibr.local.inspect import run_inspect
 
-    bracket_dir = tmp_path / "study_[/bold]_dir"
+    bracket_dir = tmp_path / "study_[bold]_dir"
     bracket_dir.mkdir(parents=True)
     path = _write_export(
         bracket_dir,
@@ -475,5 +475,5 @@ def test_inspect_escapes_rich_markup_in_title_and_path(tmp_path, capsys):
     captured = capsys.readouterr()
     unwrapped = "".join(line.strip() for line in captured.out.splitlines())
     assert "Study of [/i] and [red] brackets" in captured.out
-    assert "study_[/bold]_dir" in unwrapped
+    assert "study_[bold]_dir" in unwrapped
     assert captured.err == ""
