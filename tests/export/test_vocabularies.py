@@ -16,7 +16,9 @@ def test_section_types_match_canonical_section():
     from bibr.paper_contents import CanonicalSection
 
     exported = list(
-        dict.fromkeys(json_export._EXPORT_SECTION_TYPES.get(m.value, m.value) for m in CanonicalSection)
+        dict.fromkeys(
+            json_export._EXPORT_SECTION_TYPES.get(m.value, m.value) for m in CanonicalSection
+        )
     )
     assert list(get_args(models.SectionTypeLiteral)) == exported
 
@@ -64,7 +66,7 @@ def test_xref_tiers_match_the_citation_linker():
     import bibr.structure.citation_linker as linker
 
     # A bib xref's tier is its candidate's ``style`` (or ``llm``).
-    source = Path(linker.__file__).read_text()
+    source = Path(linker.__file__).read_text(encoding="utf-8")
     tiers = set(re.findall(r'(?:style|tier)="([a-z-]+)"', source))
     assert {"numeric", "paren-numeric", "flattened-superscript", "llm"} <= tiers
     assert {json_export._snake(t) for t in tiers} <= set(get_args(models.XrefTierLiteral))

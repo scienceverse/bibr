@@ -11,7 +11,6 @@ import asyncio
 import logging
 import sys
 import time
-import zlib
 
 import pytest
 
@@ -62,7 +61,10 @@ async def test_result_is_stored_zlib_compressed_under_its_own_key(harness):
     raw = await store._redis.get(store.result_key(job.job_id))
     assert raw != encoded
     assert len(raw) < len(encoded)
-    assert zlib.decompress(raw) == encoded
+    from bibr.utils.compression import is_zstd, zstd_decompress
+
+    assert is_zstd(raw)
+    assert zstd_decompress(raw) == encoded
     fields = await store._redis.hgetall(store.job_key(job.job_id))
     assert fields[b"status"] == b"succeeded"
     assert fields[b"replica"] == b"replica-a"

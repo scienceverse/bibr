@@ -1014,7 +1014,13 @@ def _ort_graph_cache_dir() -> Path | None:
     if override:
         return Path(override)
     xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-    base = Path(xdg) if xdg else Path.home() / ".cache"
+    if xdg:
+        base = Path(xdg)
+    else:
+        try:
+            base = Path.home() / ".cache"
+        except RuntimeError:
+            return None
     return base / "bibr" / "ort_opt"
 
 

@@ -334,14 +334,14 @@ class VllmOcrServer:
         try:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError, OSError):
+            except (AttributeError, ProcessLookupError, PermissionError, OSError):
                 process.terminate()
             try:
                 process.wait(timeout=_TERM_GRACE_S)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
+                except (AttributeError, ProcessLookupError, PermissionError, OSError):
                     process.kill()
                 process.wait(timeout=5)
         finally:

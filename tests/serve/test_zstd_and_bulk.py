@@ -97,6 +97,8 @@ async def test_worker_pipe_uses_ok_zstd_for_large_payloads():
             return desc
 
         def predict(self, req):
+            if isinstance(req, dict):
+                return {k: v for k, v in req.items() if k != "_release_content"}
             return req
 
         def encode_response(self, res):
@@ -142,10 +144,12 @@ async def test_worker_pipe_uses_ok_zstd_for_large_payloads():
 
 async def test_bz1_cache_envelope_zero_parse_worker_hit_and_filename_rewrite():
     pytest.importorskip("fastapi")
+    from bibr.config import GlobalSettings
     from bibr.serve.deployments.pipeline import BibrPipelineAPI
 
     api = BibrPipelineAPI.__new__(BibrPipelineAPI)
     api._cache = MagicMock()
+    api._settings = GlobalSettings()
 
     payload = _export_paper_payload(_demo_paper(with_refs=True))
     payload["source"]["file_name"] = "orig.pdf"
@@ -154,77 +158,84 @@ async def test_bz1_cache_envelope_zero_parse_worker_hit_and_filename_rewrite():
     header = json.dumps(["orig.pdf", len(raw)], separators=(",", ":")).encode("utf-8")
     envelope = b"".join((b"BZ1\n", header, b"\n", zbytes))
 
-    # 1. Worker path (wants_encoded=True) with matching filename: zero decompress!
+    # 1. Worker path (allow_raw_hit=True) with matching filename: zero decompress!
     hit = await api._decode_cached_response(
+        "k",
         envelope,
-        cache_key="k",
+        file_hash="deadbeef",
         filename="orig.pdf",
-        wants_encoded=True,
+        started_at=0.0,
+        allow_raw_hit=True,
     )
-    assert isinstance(hit, PreEncodedJson)
-    assert hit._data is None
-    assert hit.zstd == zbytes
-    assert hit.raw_size == len(raw)
+    assert hit is not None
+    assert hit["success"] is True
+    assert hit["paper_json"] is None
+    assert hit["_encoded_zstd"] == zbytes
+    assert hit["_encoded_size"] == len(raw)
 
-    # 2. Direct Python caller (wants_encoded=False): returns decoded dict.
+    # 2. Direct Python caller (allow_raw_hit=False): returns decoded dict.
     hit_dict = await api._decode_cached_response(
+        "k",
         envelope,
-        cache_key="k",
+        file_hash="deadbeef",
         filename="orig.pdf",
-        wants_encoded=False,
+        started_at=0.0,
+        allow_raw_hit=False,
     )
-    assert hit_dict == payload
+    assert hit_dict is not None
+    assert hit_dict["paper_json"] == payload
 
     # 3. Different filename rewrites source.file_name cleanly.
     hit_renamed = await api._decode_cached_response(
+        "k",
         envelope,
-        cache_key="k",
+        file_hash="deadbeef",
         filename="renamed.pdf",
-        wants_encoded=True,
+        started_at=0.0,
+        allow_raw_hit=True,
     )
-    assert isinstance(hit_renamed, PreEncodedJson)
-    assert json.loads(hit_renamed.data)["source"]["file_name"] == "renamed.pdf"
+    assert hit_renamed is not None
+    assert hit_renamed["paper_json"]["source"]["file_name"] == "renamed.pdf"
+    assert json.loads(zstd_decompress(hit_renamed["_encoded_zstd"]))["source"]["file_name"] == (
+        "renamed.pdf"
+    )
 
     # 4. Legacy gzip cache entry still decodes transparently.
     legacy_gz = gzip_compress(raw)
     hit_legacy = await api._decode_cached_response(
+        "k",
         legacy_gz,
-        cache_key="k",
+        file_hash="deadbeef",
         filename="orig.pdf",
-        wants_encoded=False,
+        started_at=0.0,
+        allow_raw_hit=False,
     )
-    assert hit_legacy == payload
+    assert hit_legacy is not None
+    assert hit_legacy["paper_json"] == payload
 
 
 def test_cache_key_isolates_include_diagnostics():
     pytest.importorskip("fastapi")
     from bibr.serve.deployments.pipeline import BibrPipelineAPI
 
-    api = BibrPipelineAPI.__new__(BibrPipelineAPI)
-    api._settings = MagicMock()
-    api._settings.crossref.enrich = False
-    api._settings.crossref.consolidate = "off"
-    api._settings.crossref.verify = False
-    api._settings.resolver.enrich = False
-    api._settings.ror.enrich = False
-    api._settings.pipeline.mode = "standard"
-    api._settings.ocr.backend = "auto"
-    api._settings.ocr.profile = None
-    api._settings.ocr.model = None
-    api._settings.llm.backend = "cloud"
-    api._settings.llm.provider = "google"
-    api._settings.llm.model = "gemini"
-
-    base_req = {
-        "file_hash": "deadbeef",
-        "filename": "a.pdf",
-        "include_figures": False,
-        "include_regions": False,
-        "include_region_meta": False,
-        "include_diagnostics": False,
-    }
-    k_default = api._cache_key(base_req)
-    k_diag = api._cache_key({**base_req, "include_diagnostics": True})
+    k_default = BibrPipelineAPI._cache_key(
+        "deadbeef",
+        None,
+        None,
+        False,
+        False,
+        None,
+        include_diagnostics=False,
+    )
+    k_diag = BibrPipelineAPI._cache_key(
+        "deadbeef",
+        None,
+        None,
+        False,
+        False,
+        None,
+        include_diagnostics=True,
+    )
     assert k_default != k_diag
     assert k_diag.endswith(":diag")
 
@@ -345,12 +356,16 @@ async def test_serve_routes_zstd_projection_parquet_and_bulk():
         assert tbl.num_rows == 1
 
         # 4. POST /papers/jobs/status returns both jobs in one call.
-        r_st = client.post("/papers/jobs/status", json={"job_ids": [j1.job_id, j2.job_id, "missing"]})
+        r_st = client.post(
+            "/papers/jobs/status", json={"job_ids": [j1.job_id, j2.job_id, "missing"]}
+        )
         assert r_st.status_code == 200
-        jobs_map = r_st.json()["jobs"]
+        body_st = r_st.json()
+        jobs_map = body_st["jobs"]
         assert jobs_map[j1.job_id]["status"] == "succeeded"
         assert jobs_map[j2.job_id]["status"] == "succeeded"
-        assert jobs_map["missing"] is None
+        assert "missing" not in jobs_map
+        assert body_st["missing"] == ["missing"]
 
         # 5. POST /papers/jobs/results returns jsonl-zst bundle.
         r_bulk = client.post(

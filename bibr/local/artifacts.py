@@ -43,6 +43,20 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
     """
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    fast_keys = {"separators", "ensure_ascii", "allow_nan"}
+    use_fast = (
+        set(json_kwargs).issubset(fast_keys)
+        and json_kwargs.get("ensure_ascii", False) is False
+        and json_kwargs.get("allow_nan", False) is False
+        and json_kwargs.get("separators", (",", ":")) == (",", ":")
+    )
+    encoded: bytes | None = None
+    if use_fast:
+        from bibr.utils.json_fast import dumps_bytes
+
+        # Encode before creating the temp file so non-serializable / NaN payloads
+        # never leave an open descriptor or orphan temp file (especially on Windows).
+        encoded = dumps_bytes(payload)
     # A short random name: one derived from the destination's would exceed
     # NAME_MAX (255 bytes) for long, legal destination names. Created with the
     # process umask applied, as any file the user writes is: ``mkstemp`` makes
@@ -51,18 +65,10 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(temp_path, flags, 0o666)
-    fast_keys = {"separators", "ensure_ascii", "allow_nan"}
-    use_fast = (
-        set(json_kwargs).issubset(fast_keys)
-        and json_kwargs.get("ensure_ascii", False) is False
-        and json_kwargs.get("allow_nan", False) is False
-        and json_kwargs.get("separators", (",", ":")) == (",", ":")
-    )
+    fd_owned = True
     try:
-        if use_fast:
-            from bibr.utils.json_fast import dumps_bytes
-
-            encoded = dumps_bytes(payload)
+        if encoded is not None:
+            fd_owned = False
             with os.fdopen(fd, "wb") as handle:
                 handle.write(encoded)
                 handle.flush()
@@ -70,6 +76,7 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
                     os.fsync(handle.fileno())
         else:
             options = {"ensure_ascii": False, "allow_nan": False, **json_kwargs}
+            fd_owned = False
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, **options)
                 handle.flush()
@@ -79,6 +86,8 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
         if fsync:
             _fsync_directory(destination.parent)
     except BaseException:
+        if fd_owned:
+            os.close(fd)
         temp_path.unlink(missing_ok=True)
         raise
 

@@ -448,6 +448,7 @@ _EVERY_OPTION = {
     "include_figures": "true",
     "include_regions": "false",
     "include_region_meta": "true",
+    "include_diagnostics": "false",
     "crossref": "false",
     "consolidate": "fill",
     "refs": "ner",

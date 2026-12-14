@@ -95,6 +95,7 @@ async def test_load_paper_returns_inspect_style_summary():
             "figures": 1,
             "footnotes": 0,
             "equations": 1,
+            "stats": 1,
         }
         assert summary["authors"].startswith("4 (")
         assert "references cited" in summary["in_text_citations"]

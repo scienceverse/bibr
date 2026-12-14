@@ -52,7 +52,7 @@ def test_vllm_llm_server_sleep_and_wake_lifecycle(monkeypatch):
     monkeypatch.setattr(mod.VllmLlmServer, "_wait_until_healthy", lambda self: None)
     monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(mod, "request_bytes", fake_request)
-    monkeypatch.setattr(mod.os, "killpg", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod.os, "killpg", lambda *_a, **_k: None, raising=False)
 
     server = mod.VllmLlmServer(
         model="Qwen/Qwen2.5-3B-Instruct",
@@ -88,7 +88,7 @@ def test_vllm_ocr_server_sleep_handles_http_failure(monkeypatch):
         mod.VllmOcrServer, "_resolve_launch_cmd", staticmethod(lambda m: ["vllm", m])
     )
     monkeypatch.setattr(mod.VllmOcrServer, "_wait_until_ready", lambda self: None)
-    monkeypatch.setattr(mod.os, "killpg", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod.os, "killpg", lambda *_a, **_k: None, raising=False)
 
     captured: dict[str, object] = {}
 

@@ -473,6 +473,7 @@ def test_inspect_escapes_rich_markup_in_title_and_path(tmp_path, capsys):
     )
     assert run_inspect(str(path)) == 0
     captured = capsys.readouterr()
+    unwrapped = "".join(line.strip() for line in captured.out.splitlines())
     assert "Study of [/i] and [red] brackets" in captured.out
-    assert "study_[/bold]_dir" in captured.out
+    assert "study_[/bold]_dir" in unwrapped
     assert captured.err == ""
