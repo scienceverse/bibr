@@ -368,14 +368,22 @@ def _annotation_dest(api: _Api, page, link) -> tuple[str | None, bool]:
     return (name or None), has_entry
 
 
+def _decode_pdfium_bytes(raw: bytes) -> str:
+    """Decode a pdfium C-string buffer, handling UTF-16 BOMs and embedded NUL bytes."""
+    if raw.startswith((b"\xfe\xff", b"\xff\xfe")):
+        return raw.decode("utf-16", "replace").split("\x00", 1)[0]
+    return raw.split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
 def _action_uri(api: _Api, doc, action) -> str | None:
-    # The URI is 7-bit ASCII with a terminating NUL; the first call sizes it.
+    # The URI is 7-bit ASCII with a terminating NUL; some PDFs store an extra
+    # trailing or embedded NUL (or a UTF-16 string) inside /URI.
     size = api.FPDFAction_GetURIPath(doc.raw, action, None, 0)
     if size <= 1 or size > destinations.MAX_TEXT:
         return None
     buffer = ctypes.create_string_buffer(size)
     api.FPDFAction_GetURIPath(doc.raw, action, buffer, size)
-    return buffer.raw[: size - 1].decode("utf-8", "replace").strip() or None
+    return _decode_pdfium_bytes(buffer.raw[: size - 1]).strip() or None
 
 
 def _action_file(api: _Api, action) -> str | None:
@@ -385,7 +393,7 @@ def _action_file(api: _Api, action) -> str | None:
         return None
     buffer = ctypes.create_string_buffer(size)
     api.FPDFAction_GetFilePath(action, buffer, size)
-    return buffer.raw[: size - 1].decode("utf-8", "replace") or None
+    return _decode_pdfium_bytes(buffer.raw[: size - 1]) or None
 
 
 # --- What a link points at ----------------------------------------------------------

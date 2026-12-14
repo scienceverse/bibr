@@ -327,3 +327,16 @@ def test_table_links_and_documents_without_targets_are_left_alone():
     plain = _contents(links=[_link("https://example.org/data-set-one")])
     repair_links_from_targets(plain)
     assert plain.links[0].url == "https://example.org/data-set-one"
+
+
+def test_table_link_targets_strip_trailing_nul_and_reject_embedded_controls():
+    table = _table(1, [["Strain"], ["Reference"]], page=1, bbox=(0.0, 0.0, 500.0, 500.0))
+    uri_links = [
+        {"page": 1, "bbox": [10, 10, 90, 20], "uri": "http://dx.doi.org/10.1601/nm.3874\x00"},
+        {"page": 1, "bbox": [10, 30, 90, 40], "uri": "http://dx.doi.org/10.1601/\x00nm.9999"},
+    ]
+    contents = _contents(tables=[table], uri_links=uri_links)
+
+    add_table_links(contents)
+
+    assert _table_links(contents) == [(1, "http://dx.doi.org/10.1601/nm.3874")]
