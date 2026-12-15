@@ -306,3 +306,56 @@ def test_inspect_pdf_holds_lock_once_for_doc_lifetime_and_defers_native_fill(mon
     assert len(break_saw_lock) == n_pages
     assert not any(break_saw_lock)
     assert any(r.get("_native_text_used") for page in insp.layout_results for r in page)
+
+
+@pytest.mark.parametrize("rotation,has_table", [(0, False), (0, True), (90, False), (270, True)])
+def test_deferred_page_coverage_matches_full_projection(rotation, has_table):
+    import numpy as np
+
+    crop = (12.5, 23.75, 612.5, 823.75)
+    chars = [
+        ("a", (12.5, 820.25, 16.4, 823.75)),
+        ("b", (16.4, 820.25, 20.25, 823.75)),
+        ("\n", (0.0, 0.0, 0.0, 0.0)),
+        ("x\u0302", (25.1, 765.0, 20.25, 760.25)),
+        (" ", (18.2, 810.0, 21.3, 812.3)),
+        ("", (30.1, 738.0, 32.5, 744.0)),
+        ("x", (12.4999999999, 100.0, 15.0, 120.0)),
+        ("y", (612.5, 200.0, 622.5, 220.0)),
+        ("z", (612.5000000001, 200.0, 622.5, 220.0)),
+        ("c", (20.3, 100.0, 20.3, 120.0)),
+    ]
+    full, lines = tl._build_layout_chars_and_lines(chars, 0, crop, rotation)
+    page = tl._PageText(0, crop, rotation, len(chars), False, [], [], [], _raw_chars=chars)
+    page._materialize(need_chars=has_table)
+    assert page.lines == lines
+    assert page._raw_chars is None
+    if rotation or has_table:
+        assert page.chars == full
+        assert page._coverage_boxes is None
+        return
+    assert not page.chars
+    expected = [
+        b
+        for c, b in full
+        if c
+        and not c.isspace()
+        and b[2] > b[0]
+        and b[3] > b[1]
+        and 0 <= b[0] <= 1000
+        and 0 <= b[1] <= 1000
+    ]
+    assert len(expected) == 4
+    # Probe exactly at the float32 centre as well as either side of it.
+    boxes = np.asarray(expected, dtype=np.float32)
+    centres = ((boxes[:, 0] + boxes[:, 2]) / 2.0).tolist()
+    regions = [(0.0, 0.0, x + d, 1000.0) for x in centres for d in (-1e-4, 0, 1e-4)]
+    assert tlq.covered_regions(regions, page._coverage_boxes) == tlq.covered_regions(
+        regions, expected
+    )
+
+
+def test_empty_coverage_after_filtering():
+    crop = (0.0, 0.0, 0.0, 0.0)
+    for chars in ([], [(" ", crop)], [("x", crop)]):
+        assert tlq.covered_regions([crop], tlq._coverage_boxes(chars, crop)) == [False]

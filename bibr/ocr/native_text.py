@@ -33,6 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
+from bibr.ocr import _pdfium_bulk
 from bibr.ocr.char_styles import page_char_styles, styled_text_in_box
 from bibr.ocr.utils import pdfium_lock
 
@@ -79,6 +80,7 @@ _CITATION_CRITICAL_NATIVE_LABELS = frozenset(
     {"text", "content", "vertical_text", "reference", "reference_content"}
 )
 _PRIVATE_USE_REJECTION_REASON = "private_use"
+_PRIVATE_USE_RE = re.compile(r"[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]")
 # Layout labels of reference entries and lists, whose text gets the line-break repairs
 # written for a printed reference (see ``fix_ocr_artifacts``).
 _REFERENCE_LABELS = frozenset({"reference", "reference_content"})
@@ -307,6 +309,8 @@ def _loose_charbox(textpage, index: int) -> tuple[float, float, float, float] | 
         return None
 
 
+_CharBox = tuple[float, float, float, float]
+
 # Word-boundary repair. Two glyphs are on one line when their loose
 # (font ascent/descent) boxes start and end within this fraction of the line
 # height of each other: same font size, same baseline. Superscript markers and
@@ -443,9 +447,7 @@ def _printable_glyph(ch: str) -> bool:
     return ch != "\ufffd" and unicodedata.category(ch)[0] in "LNPS"
 
 
-def _same_line_gap(
-    a: tuple[float, float, float, float] | None, b: tuple[float, float, float, float] | None
-) -> float | None:
+def _same_line_gap(a: _CharBox | None, b: _CharBox | None) -> float | None:
     """The gap from glyph *a* to glyph *b* in line heights, or None when not on one line."""
     if a is None or b is None:
         return None
@@ -453,10 +455,23 @@ def _same_line_gap(
     if height <= 0:
         return None
     tolerance = _SAME_LINE_TOLERANCE * height
-    if abs(a[1] - b[1]) > tolerance or abs(a[3] - b[3]) > tolerance:
+    if not (abs(a[1] - b[1]) <= tolerance and abs(a[3] - b[3]) <= tolerance):
         return None
     gap = (b[0] - a[2]) / height
     return gap if _LINE_GAP_RANGE[0] <= gap <= _LINE_GAP_RANGE[1] else None
+
+
+def _rising_script(a: _CharBox, b: _CharBox) -> bool:
+    ha = a[3] - a[1]
+    hb = b[3] - b[1]
+    height = max(ha, hb)
+    return (
+        height > 0
+        and b[1] > a[1] + _SAME_LINE_TOLERANCE * height
+        and min(a[3], b[3]) > max(a[1], b[1])
+        and 0.35 * ha <= hb <= 1.25 * ha
+        and -0.25 <= (b[0] - a[2]) / height < _WORD_GAP_MIN
+    )
 
 
 def _repair_word_boundaries(
@@ -486,170 +501,110 @@ def _repair_word_boundaries(
     to *records* and is rebuilt in place with the same drops and inserts
     (``(-1, REC_SYNTH_SPACE)`` for an inserted space).
     """
-    n_glyphs = len(glyphs)
-    pairs: list[tuple[str | None, float]] = []
-    # Keep track of whether each glyph pair had a valid line-gap measurement so
-    # ``connected`` (only needed when ``insert`` is non-empty) can be computed
-    # lazily on the rare pages that actually synthesize missing spaces.
-    pair_has_gap: list[bool] = []
+    n_pairs = len(glyphs) - 1
+    if n_pairs <= 0:
+        return records
     drop: set[int] = set()
-    if n_glyphs > 1:
-        printable = [_printable_glyph(c) for _, c, _ in glyphs]
-        same_line_tol = _SAME_LINE_TOLERANCE
-        gap_lo, gap_hi = _LINE_GAP_RANGE
-        word_gap_min_local = _WORD_GAP_MIN
-        has_blank = bool(blank)
-        pairs_append = pairs.append
-        has_gap_append = pair_has_gap.append
-
-        ra, ca, la = glyphs[0]
-        pa = printable[0]
-        for idx in range(1, n_glyphs):
-            rb, cb, lb = glyphs[idx]
-            pb = printable[idx]
-            gap: float | None = None
-            script_break = False
-            if pa and pb and la is not None and lb is not None:
-                ha = la[3] - la[1]
-                hb = lb[3] - lb[1]
-                height = ha if ha >= hb else hb
-                if height > 0.0:
-                    tol = same_line_tol * height
-                    if abs(la[1] - lb[1]) <= tol and abs(la[3] - lb[3]) <= tol:
-                        g = (lb[0] - la[2]) / height
-                        if gap_lo <= g <= gap_hi:
-                            gap = g
-                    elif (
-                        # A rising superscript immediately following its base or
-                        # subscript (e.g. "ηp\r\n2", "η\r\n2", "χ\r\n2", "R\r\n2"):
-                        # pdfium emits a synthetic generated line break when the
-                        # baseline jumps up, which downstream line-joining turned
-                        # into a space ("ηp 2"). Drop strictly generated breaks
-                        # here without enabling synthetic space insertion.
-                        lb[1] > la[1] + tol
-                        and min(la[3], lb[3]) > max(la[1], lb[1])
-                        and 0.35 * ha <= hb <= 1.25 * ha
-                    ):
-                        g = (lb[0] - la[2]) / height
-                        if -0.25 <= g < word_gap_min_local:
-                            script_break = True
-
-            has_gap_append(gap is not None)
-            diff = rb - ra
-            if diff == 1:
-                # Common case: adjacent glyphs with no records in between.
-                pairs_append(("adjacent" if gap is not None else None, gap or 0.0))
-            elif diff == 2:
-                mid = ra + 1
-                in_blank = has_blank and mid in blank
-                in_gen_break = mid in generated_breaks
-                if gap is not None and (in_blank or in_gen_break):
-                    pairs_append(("adjacent" if in_blank else "break", gap))
-                else:
-                    if script_break and in_gen_break:
-                        drop.add(mid)
-                    pairs_append((None, gap or 0.0))
-            else:
-                between = range(ra + 1, rb)
-                after_accent = has_blank and any(index in blank for index in between)
-                joined = all(
-                    index in generated_breaks
-                    or (has_blank and index in blank)
-                    or (after_accent and index in generated_spaces)
-                    for index in between
-                )
-                kind = None
-                if gap is not None and joined:
-                    kind = (
-                        "adjacent"
-                        if (has_blank and all(index in blank for index in between))
-                        else "break"
-                    )
-                elif script_break and all(index in generated_breaks for index in between):
-                    drop.update(between)
-                pairs_append((kind, gap or 0.0))
-
-            ra, ca, la, pa = rb, cb, lb, pb
     insert: dict[int, tuple[float, float]] = {}
     spaces: dict[int, int] = {}
-    # Word gaps pdfium marked with a line break, or with a space after a merged
-    # accent, between two letters or digits: they stay spaces next to an e-mail
-    # address, whose pattern reaches left over a glued word ("mail jane@uni.edu",
-    # "José jose@uni.es"). A URL or DOI span starts exactly at the link, so the
-    # span check alone keeps the space before it, and a marked gap inside the
-    # link still joins ("10.0000/abc00001|23").
+    # A generated break before an e-mail can separate a glued word
+    # ("mail jane@uni.edu"). Preserve that space inside the matched run.
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
-    n_pairs = len(pairs)
-    for k, (kind, gap) in enumerate(pairs):
-        if kind is None:
+    for k in range(n_pairs):
+        ra, ca, la = glyphs[k]
+        rb, cb, lb = glyphs[k + 1]
+        if la is None or lb is None:
             continue
-        if kind == "break":
-            (ra, ca, la), (rb, cb, lb) = glyphs[k], glyphs[k + 1]
-            if la is None or lb is None:
+        adjacent = rb == ra + 1
+        if not adjacent:
+            between = range(ra + 1, rb)
+            if rb == ra + 2:
+                adjacent = ra + 1 in blank
+                if not adjacent and ra + 1 not in generated_breaks:
+                    continue
+            else:
+                adjacent = bool(blank) and all(i in blank for i in between)
+                if not adjacent:
+                    after_accent = bool(blank) and any(i in blank for i in between)
+                    if not all(
+                        i in generated_breaks
+                        or i in blank
+                        or (after_accent and i in generated_spaces)
+                        for i in between
+                    ):
+                        continue
+        if adjacent:
+            # Only a positive, word-sized advance can insert a space.
+            # Measure the in-word gaps on either side only for those candidates.
+            if lb[0] <= la[2]:
                 continue
-            drop.update(
-                index
-                for index in range(ra + 1, rb)
-                if index in generated_breaks or index in generated_spaces
-            )
-            if gap >= word_gap_min and _may_split(ca, cb, line_break=True):
-                insert[ra] = (
-                    (la[2] + lb[0]) / 2.0,
-                    (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
-                )
-                spaces[ra] = k
-                if ca.isalnum() and cb.isalnum():
-                    marked.add(k)
-        elif gap >= word_gap_min:
-            (ra, ca, la), (rb, cb, lb) = glyphs[k], glyphs[k + 1]
-            if la is None or lb is None:
+            ha = la[3] - la[1]
+            hb = lb[3] - lb[1]
+            height = ha if ha >= hb else hb
+            if height <= 0.0 or (lb[0] - la[2]) / height < word_gap_min:
                 continue
-            if _may_split(ca, cb):
-                in_word = [
-                    pairs[j][1]
-                    for j in (k - 1, k + 1)
-                    if 0 <= j < n_pairs and pairs[j][0] == "adjacent" and pairs[j][1] < word_gap_min
-                ]
-                if in_word and gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
-                    insert[ra] = (
-                        (la[2] + lb[0]) / 2.0,
-                        (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
-                    )
-                    spaces[ra] = k
+        if not (_printable_glyph(ca) and _printable_glyph(cb)):
+            continue
+        gap = _same_line_gap(la, lb)
+        if not adjacent:
+            if gap is None:
+                # A rising superscript after its base or subscript ("ηp\r\n2")
+                # can have a generated break. Drop it without inserting a space.
+                if _rising_script(la, lb) and all(i in generated_breaks for i in between):
+                    drop.update(between)
+                continue
+            drop.update(i for i in between if i in generated_breaks or i in generated_spaces)
+            if gap < word_gap_min or not _may_split(ca, cb, line_break=True):
+                continue
+            if ca.isalnum() and cb.isalnum():
+                marked.add(k)
+        else:
+            if gap is None or gap < word_gap_min or not _may_split(ca, cb):
+                continue
+            in_word = []
+            for j in (k - 1, k + 1):
+                if not 0 <= j < n_pairs:
+                    continue
+                ri, ci, li = glyphs[j]
+                rj, cj, lj = glyphs[j + 1]
+                if rj != ri + 1 and not (blank and all(i in blank for i in range(ri + 1, rj))):
+                    continue
+                if _printable_glyph(ci) and _printable_glyph(cj):
+                    neighbour = _same_line_gap(li, lj)
+                    if neighbour is not None and neighbour < word_gap_min:
+                        in_word.append(neighbour)
+            if not in_word or gap < _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
+                continue
+        insert[ra] = (
+            (la[2] + lb[0]) / 2.0,
+            (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
+        )
+        spaces[ra] = k
     if insert:
         # Build ``connected`` lazily only when at least one synthetic space is
         # being considered (skips ~35k bools on pages with no insertions).
         link_joiners = _LINK_JOINERS
-        has_blank = bool(blank)
-        connected: list[bool] = []
-        connected_append = connected.append
+        connected = [True] * n_pairs
         for k in range(n_pairs):
-            ra, ca, _ = glyphs[k]
-            rb, cb, _ = glyphs[k + 1]
-            diff = rb - ra
-            if diff == 1:
-                connected_append(True)
-            elif diff == 2:
-                mid = ra + 1
-                in_blank = has_blank and mid in blank
-                connected_append(
-                    in_blank
-                    or (pair_has_gap[k] and mid in generated_breaks)
-                    or (mid in generated_spaces and (ca in link_joiners or cb in link_joiners))
-                )
-            else:
-                between = range(ra + 1, rb)
-                is_link_joiner = ca in link_joiners or cb in link_joiners
-                has_g = pair_has_gap[k]
-                connected_append(
-                    all(
-                        (has_blank and index in blank)
-                        or (has_g and index in generated_breaks)
-                        or (is_link_joiner and index in generated_spaces)
-                        for index in between
-                    )
-                )
+            ra, ca, la = glyphs[k]
+            rb, cb, lb = glyphs[k + 1]
+            if rb == ra + 1:
+                continue
+            for i in range(ra + 1, rb):
+                if i in blank or (
+                    i in generated_spaces and (ca in link_joiners or cb in link_joiners)
+                ):
+                    continue
+                if (
+                    i in generated_breaks
+                    and _printable_glyph(ca)
+                    and _printable_glyph(cb)
+                    and _same_line_gap(la, lb) is not None
+                ):
+                    continue
+                connected[k] = False
+                break
         word_gaps = {
             k for k in spaces.values() if glyphs[k][1].isalnum() and glyphs[k + 1][1].isalnum()
         }
@@ -749,8 +704,6 @@ _DOTLESS = {"\u0131": "i", "\u0237": "j"}
 
 _ACCENT_MIN_OVERLAP = 0.5
 
-_CharBox = tuple[float, float, float, float]
-
 
 def _spacing_accent_targets(glyphs: list[tuple[str, _CharBox | None]]) -> dict[int, int]:
     """Map the index of each spacing accent set on a neighbouring letter to that letter."""
@@ -814,6 +767,10 @@ def compose_spacing_accents(
     ]
 
 
+_CharRecord = tuple[str, float, float, bool]
+_LineRun = tuple[float, float, float, float, str, list[_CharRecord]]
+
+
 class _IndexedRecords(list):
     """List of ``(char, center_x, center_y, is_newline)`` with a lazy line-run bbox index.
 
@@ -826,21 +783,18 @@ class _IndexedRecords(list):
 
     def __init__(self, iterable=()):
         super().__init__(iterable)
-        self._line_runs: (
-            list[tuple[float, float, float, float, str, list[tuple[str, float, float]]]] | None
-        ) = None
+        self._line_runs: list[_LineRun] | None = None
 
-    def _get_line_runs(
-        self,
-    ) -> list[tuple[float, float, float, float, str, list[tuple[str, float, float]]]]:
+    def _get_line_runs(self) -> list[_LineRun]:
         runs = self._line_runs
         if runs is not None:
             return runs
         runs = []
-        run_items: list[tuple[str, float, float]] = []
+        run_items: list[_CharRecord] = []
         min_x = min_y = float("inf")
         max_x = max_y = float("-inf")
-        for ch, cx, cy, is_newline in self:
+        for record in self:
+            ch, cx, cy, is_newline = record
             if is_newline:
                 if run_items:
                     runs.append(
@@ -849,7 +803,7 @@ class _IndexedRecords(list):
                             max_x,
                             min_y,
                             max_y,
-                            "".join(c for c, _, _ in run_items),
+                            "".join([item[0] for item in run_items]),
                             run_items,
                         )
                     )
@@ -857,7 +811,7 @@ class _IndexedRecords(list):
                     min_x = min_y = float("inf")
                     max_x = max_y = float("-inf")
                 continue
-            run_items.append((ch, cx, cy))
+            run_items.append(record)
             if cx < min_x:
                 min_x = cx
             if cx > max_x:
@@ -868,7 +822,7 @@ class _IndexedRecords(list):
                 max_y = cy
         if run_items:
             runs.append(
-                (min_x, max_x, min_y, max_y, "".join(c for c, _, _ in run_items), run_items)
+                (min_x, max_x, min_y, max_y, "".join([item[0] for item in run_items]), run_items)
             )
         self._line_runs = runs
         return runs
@@ -1000,6 +954,10 @@ def _page_char_records(
         repairable_codes = REPAIRABLE_CODES
 
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
+    n_chars = textpage.count_chars()
+    bulk = None
+    if is_real_tp and _pdfium_bulk.reader is not None:
+        bulk = _pdfium_bulk.reader.read_chars(textpage, n_chars)
     if is_real_tp:
         _c_l = ctypes.c_double()
         _c_r = ctypes.c_double()
@@ -1024,16 +982,18 @@ def _page_char_records(
         def _loose(index: int) -> tuple[float, float, float, float] | None:
             return _loose_charbox(textpage, index)
 
-    n_chars = textpage.count_chars()
     records: list[tuple[str, float, float, bool]] = []
     # (pdfium index, REC_* flags) of each record, parallel to *records*, when
     # tracing for the document layer.
     meta: list[tuple[int, int]] | None = None
     record_raw = trace is not None or raw_out is not None
-    codes: list[int] = [0] * n_chars if record_raw else []
-    char_boxes: list[tuple[float, float, float, float] | None] = (
-        [None] * n_chars if record_raw else []
-    )
+    codes: list[int]
+    char_boxes: list[tuple[float, float, float, float] | None]
+    if bulk is not None:
+        codes, char_boxes, loose_boxes, generated = bulk
+    else:
+        codes = [0] * n_chars if record_raw else []
+        char_boxes = [None] * n_chars if record_raw else []
     if trace is not None:
         meta = []
         trace.codes = codes
@@ -1088,12 +1048,14 @@ def _page_char_records(
     has_spacing_accent = False
     i = 0
     while i < n_chars:
-        code_unit = get_unicode(raw_handle, i)
+        code_unit = codes[i] if bulk is not None else get_unicode(raw_handle, i)
         if repair_at is not None and code_unit in repairable_codes:
             code_unit = repair_at(i, code_unit)
         consumed = 1
         unmapped_minus = False
-        if is_real_tp:
+        if bulk is not None:
+            box0 = char_boxes[i]
+        elif is_real_tp:
             box0 = (
                 (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
                 if _get_box(raw_handle, i, _b_l, _b_r, _b_b, _b_t)
@@ -1115,12 +1077,14 @@ def _page_char_records(
                 ch = UNMAPPED_MINUS
                 unmapped_minus = True
         elif 0xD800 <= code_unit <= 0xDBFF and i + 1 < n_chars:
-            low = get_unicode(raw_handle, i + 1)
+            low = codes[i + 1] if bulk is not None else get_unicode(raw_handle, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
                 scalar = 0x10000 + ((code_unit - 0xD800) << 10) + (low - 0xDC00)
                 ch = chr(scalar)
                 consumed = 2
-                if is_real_tp:
+                if bulk is not None:
+                    box1 = char_boxes[i + 1]
+                elif is_real_tp:
                     box1 = (
                         (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
                         if _get_box(raw_handle, i + 1, _b_l, _b_r, _b_b, _b_t)
@@ -1143,7 +1107,7 @@ def _page_char_records(
                 _settle(None)
             if pending_underscores:
                 pending_underscores.clear()
-            if is_generated_fn(raw_handle, i) == 1:
+            if (generated[i] if bulk is not None else is_generated_fn(raw_handle, i)) == 1:
                 generated_breaks.add(len(records))
             records_append((ch, 0.0, 0.0, True))
             if meta is not None:
@@ -1176,7 +1140,10 @@ def _page_char_records(
             i += 2
             continue
 
-        generated_space = code_unit == 32 and is_generated_fn(raw_handle, i) == 1
+        generated_space = (
+            code_unit == 32
+            and (generated[i] if bulk is not None else is_generated_fn(raw_handle, i)) == 1
+        )
         if generated_space and line_glyph is not None:
             spaces_waiting.append((box, line_glyph[1]))
             if spaces_at_glyph_end:
@@ -1232,7 +1199,9 @@ def _page_char_records(
             is_ligature = ch in ligature_chars or (line_glyph is not None and line_glyph[1] == box)
             if not flat_underscore:
                 line_glyph = (i, box, is_ligature)
-            if is_real_tp:
+            if bulk is not None:
+                loose_box = loose_boxes[i]
+            elif is_real_tp:
                 loose_box = (
                     (_loose_rect.left, _loose_rect.bottom, _loose_rect.right, _loose_rect.top)
                     if _get_loose_box(raw_handle, i, _b_loose)
@@ -1336,7 +1305,7 @@ def _reconstruct_text_from_records(
                 parts.append(run_text)
                 continue
             matched = [
-                ch for ch, cx, cy in run_items if left <= cx <= right and bottom <= cy <= top
+                ch for ch, cx, cy, _ in run_items if left <= cx <= right and bottom <= cy <= top
             ]
             if matched:
                 if parts:
@@ -2246,9 +2215,7 @@ def _fill_page_regions_from_textpage(
             native_text = fix_ocr_artifacts(
                 native_text, reference=label in _REFERENCE_LABELS, links=links
             )
-        if label in _CITATION_CRITICAL_NATIVE_LABELS and any(
-            unicodedata.category(ch) == "Co" for ch in native_text
-        ):
+        if label in _CITATION_CRITICAL_NATIVE_LABELS and _PRIVATE_USE_RE.search(native_text):
             region["_native_text_candidate"] = native_text
             region["_native_text_rejection_reason"] = _PRIVATE_USE_REJECTION_REASON
             # The gate that set the text layer aside, for page triage
@@ -2407,6 +2374,11 @@ def fill_font_metadata(
 _REASONABLE_CATEGORY_PREFIXES = ("L", "M", "N", "P", "Z")
 _REASONABLE_EXTRA_CATEGORIES = frozenset({"Sm"})
 _REASONABLE_WHITESPACE_CONTROLS = frozenset({"\t", "\n", "\r", "\f", "\v"})
+# Unicode Cc consists of C0 and C1 plus DEL. Allow TAB through CR.
+_DISALLOWED_CONTROL_RE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
+# Of the printable ASCII characters, only dollar (Sc), caret and grave
+# accent (Sk) need to go through the category check below.
+_CHECK_CATEGORY_RE = re.compile(r"[^\x20-\x7e]|[$^`]")
 
 # A run of "(cid:123)" tokens is an unambiguous artifact of pypdfium2 falling
 # back to raw glyph IDs because the font's CID-to-Unicode map is broken or
@@ -2435,7 +2407,7 @@ def _has_disallowed_control_char(text: str) -> bool:
     never contains raw control bytes, so any occurrence is disqualifying.
     Known STX soft-hyphen markers are resolved before this function is called.
     """
-    return any(_is_disallowed_control_char(ch) for ch in text)
+    return _DISALLOWED_CONTROL_RE.search(text) is not None
 
 
 def _printable_ratio(text: str) -> float:
@@ -2446,14 +2418,16 @@ def _printable_ratio(text: str) -> float:
     """
     if not text:
         return 1.0
-    reasonable = 0
-    for ch in text:
+    reasonable = len(text)
+    for ch in _CHECK_CATEGORY_RE.findall(text):
         if ch in _REASONABLE_WHITESPACE_CONTROLS:
-            reasonable += 1
             continue
         category = unicodedata.category(ch)
-        if category[0] in _REASONABLE_CATEGORY_PREFIXES or category in _REASONABLE_EXTRA_CATEGORIES:
-            reasonable += 1
+        if (
+            category[0] not in _REASONABLE_CATEGORY_PREFIXES
+            and category not in _REASONABLE_EXTRA_CATEGORIES
+        ):
+            reasonable -= 1
     return reasonable / len(text)
 
 
@@ -2756,7 +2730,7 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
                 n_ch = form_count(obj)
                 if n_ch > 0:
                     children = [form_get(obj, idx) for idx in range(n_ch)]
-                    _visit(children, obj, child_m, child_clip, depth + 1)
+                    _visit(children, obj, child_m, child_clip, depth + 1)  # noqa: F821 - cycle broken below
             else:
                 # Defer _object_bounds for paths/shadings until _under_later_objects needs it.
                 paint_order.append((obj, kind, matrix, None))
@@ -2766,6 +2740,9 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
         get_top = pdfium_c.FPDFPage_GetObject
         top_level = [get_top(page.raw, idx) for idx in range(n_top)]
         _visit(top_level, None, None, (None, False), 0)
+    # Break the recursive closure's reference to itself so it does not
+    # retain the page's entire object tree until a cyclic collection.
+    del _visit
     return scan
 
 
@@ -3832,7 +3809,10 @@ def _under_later_objects(
     """
     if not items:
         return []
-    entries = {_object_address(entry[1]): (entry, box) for entry, box in items}
+    # The shared tree walk puts the same Python object in both lists. A
+    # fresh PDFium walk creates new wrappers for the same underlying handles.
+    key = id if paint_order is not None else _object_address
+    entries = {key(entry[1]): (entry, box) for entry, box in items}
     type_text = pdfium_c.FPDF_PAGEOBJ_TEXT
     type_image = pdfium_c.FPDF_PAGEOBJ_IMAGE
     min_share = _HIDDEN_TEXT_MIN_COVER_SHARE
@@ -3848,7 +3828,7 @@ def _under_later_objects(
     # any candidate text object, so stop reversed iteration right at that index.
     first_cand = len(raw_order)
     for idx, (obj, kind, _mat, _box) in enumerate(raw_order):
-        if kind == type_text and _object_address(obj) in entries:
+        if kind == type_text and key(obj) in entries:
             first_cand = idx
             break
     if first_cand == len(raw_order):
@@ -3897,7 +3877,7 @@ def _under_later_objects(
             continue
         if n_later == 0:
             continue
-        item = entries.get(_object_address(obj))
+        item = entries.get(key(obj))
         if item is None:
             continue
         entry, box = item

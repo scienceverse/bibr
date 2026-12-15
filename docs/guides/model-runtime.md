@@ -369,15 +369,15 @@ keep the previous one.
 
 ### Execution providers
 
-Execution providers come from the same chain the sentence segmenter uses
-(CUDA → CPU), so with `bibr[gpu]` these models can run on the GPU too, not
-just segmentation. `--device cpu` runs these models on the CPU provider alone, and
-`device="cuda:1"` in the Python API puts them on that GPU.
+With `bibr[gpu]`, these models use the same CUDA → CPU provider order as
+the sentence segmenter. `--device cpu` disables CUDA. In the Python API,
+`device="cuda:1"` selects the second GPU.
 
-On a Mac these models run on the CPU provider. CoreML is opt-in, because it may
-compute in FP16: set a model's own device to `mps`, such as `NER_DEVICE=mps` or
-`ML_SECTION_CLASSIFIER_DEVICE=mps`. The layout model stays on the CPU provider
-even then, because it fails on CoreML.
+On [Apple Silicon](#apple-silicon), supported models can use MLX on Metal
+even when routed to the CPU. To compare with the CPU provider alone, set
+`BIBR_MLX=0` and use the default ONNX Runtime backend. Core ML is opt-in
+because it can compute in FP16. Select it for a model with `NER_DEVICE=mps`
+or `ML_SECTION_CLASSIFIER_DEVICE=mps`. Layout skips Core ML.
 
 ### The serve image
 
@@ -582,32 +582,114 @@ one batch size or one length is refused there. An error on one paper leaves that
 and, for an override, a `MODEL_OVERRIDE_INFERENCE_FAILED` warning; errors of an
 override on three papers in a row stop the run.
 
+## Optional native acceleration
+
+From a bibr source checkout, build the optional Cython extensions with a
+C compiler and Python development headers. The following command builds the
+extensions in a temporary environment and runs Standard with them enabled.
+
+```bash
+uv run --extra serve --with ./native bibr serve --standard --ocr text-layer
+```
+
+Add `--extra metal` on Apple Silicon or `--extra openvino` to try the CPU
+layout backend below. For an existing environment, run
+`python -m pip install ./native` from the checkout. The regular bibr wheel
+works without the extensions. They are a separate build from source.
+
+The extensions read character boxes and font object identities in bulk
+through the current PDFium library, run the two bicubic resize passes and
+normalization for the V4 CPU preprocessor, and decode Viterbi paths for the
+front-matter and reference models. They use the existing models, thresholds,
+and text repair rules. Unsupported PDFium bindings use the Python reader.
+CUDA preprocessing stays on the GPU. These steps can be a small fraction
+of a complete extraction, so measure whole papers on your target machine.
+
+PDF inspection still runs on the CPU when the models use CUDA or Metal.
+In an existing CUDA environment, install `./native` into the same environment
+as the GPU runtime and restart the server. Each `bibr serve` process has its
+own PDFium worker pool. If several servers share one machine, try
+`BIBR_PDFIUM_POOL_WORKERS=2` per server and check memory use under load.
+For example, three servers with that setting run six PDFium workers.
+The workers collect cyclic garbage less often during extraction. This
+leaves the main application's garbage collection settings unchanged.
+
+## Apple Silicon
+
+Install the `metal` extra with a native arm64 Python to run Standard on the
+Mac GPU. The locked MLX wheels require macOS 14 or later. The following
+commands start a server for PDFs with a text layer.
+
+```bash
+uv tool install --python 3.13 'bibr[metal,serve]'
+bibr serve --standard --ocr text-layer
+```
+
+With the default ONNX model bundles, bibr automatically uses MLX for supported
+layout, ModernBERT and sentence segmentation models. Look for MLX in the
+startup log. The first run converts and caches weights locally. Set
+`BIBR_MLX=0` before startup to compare with ONNX Runtime. The `local-mlx`
+extra is for serving generative models and is optional for Standard.
+
+Long ModernBERT inputs use overlapping windows for local attention. Global
+layers still attend to the whole sequence. The layout decoder uses a Metal
+kernel for bilinear sampling with zero padding. Both paths keep float32
+arithmetic. For an 8 GB Mac, try `BIBR_PDFIUM_POOL_WORKERS=1` and two
+concurrent requests per server. The MLX buffer cache defaults to 64 MiB on
+these machines. If memory pressure stays low, compare with
+`BIBR_MLX_CACHE_LIMIT_MB=256` to allow more buffer reuse.
+
+## CPU layout inference
+
+For CPU inference, leave `LAYOUT_BATCH_SIZE` unset or set it to `1`. This lets
+bibr work on independent pages in parallel. Carrying over a larger CUDA
+batch size can slow CPU inference. On a machine with a CUDA wheel, set
+`CUDA_VISIBLE_DEVICES=""` before startup to select CPU execution and CPU
+thread settings from the start. If you previously relied on the CUDA
+provider failing over to CPU, recheck sentence boundaries and extracted
+fields. Selecting CPU up front also selects the CPU graph optimizations.
+
+ONNX Runtime is the default CPU engine. To try OpenVINO for layout alone,
+install the `openvino` extra and set `BIBR_OPENVINO_LAYOUT` in the environment.
+
+```bash
+uv tool install --python 3.13 'bibr[openvino,serve]'
+CUDA_VISIBLE_DEVICES="" BIBR_OPENVINO_LAYOUT=fp32 bibr serve --standard --ocr text-layer
+```
+
+| `BIBR_OPENVINO_LAYOUT` | Behavior |
+|---|---|
+| Unset or `off` | Use the usual backend selection. |
+| `fp32` | Compile the original layout graph for one page in float32. |
+| `bf16` | Experimental reduced precision. Requires OpenVINO CPU support for BF16. |
+
+The two explicit modes take precedence over MLX and prebuilt INT8 layout
+graphs on the CPU path. They leave CUDA and language model selection alone.
+OpenVINO uses up to two independently compiled single-stream detectors,
+each with the CPU thread budget below. This isolates concurrent requests
+at the cost of extra startup time and memory.
+An unavailable runtime or unsupported precision raises an error at startup.
+
+Test on the target CPU first. The same static layout graph ran faster on
+a Ryzen 7 9800X3D and slower on a Core i7-13700H in local tests.
+Compare representative extractions before switching engines. Even float32
+can move a box across a detection threshold. BF16 can change reading order,
+text, tables and metadata. Compare throughput at the same request concurrency
+and exclude model loading and warmup from steady-state measurements.
+
 ## CPU threads
 
-On the CPU provider every ONNX model (layout, sentence segmenter, reference
-parser, line tagger, text segmenter, statement tagger, section and paper
-classifiers, front-matter tagger) opens its own
-onnxruntime session with its own thread pool. onnxruntime sizes each pool from
-the machine's CPU count and ignores a CPU affinity mask (`taskset`, Slurm, a
-cpuset container) and a container CPU quota (`docker --cpus`, Kubernetes
-limits), so a process pinned to four CPUs on a 16-thread machine still runs
-sixteen workers per session. Its idle workers also spin-wait for the next
-operator, which keeps cores busy between calls. bibr sizes each CPU session to
-the CPUs the process may use and lets idle workers block:
+bibr sizes CPU thread pools using the available logical CPUs, accounting for
+affinity masks and cgroup quotas. Idle ONNX Runtime workers block by default.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `ML_ONNX_THREADS` | `0` | Intra-op threads per CPU session. `0` uses the CPUs this process may run on: the machine's CPU count cut by the affinity mask and by any cgroup CPU quota (rounded up). |
-| `ML_ONNX_SPINNING` | `false` | `true` restores onnxruntime's spin-wait. |
+| `ML_ONNX_THREADS` | `0` | Intra-op threads per CPU session. Automatic mode uses up to four threads for most models and up to six for a large single pass such as the front-matter tagger. |
+| `ML_ONNX_SPINNING` | `false` | `true` restores ONNX Runtime's spin-wait. |
 
-Each session gets the whole CPU budget, and sessions can overlap: papers are
-parsed and post-processed concurrently, and with a hosted LLM one window's back
-half can run beside the next window's layout. Overlaps can briefly oversubscribe
-the budget. To run several `bibr batch` processes side by side, pin each one
-(`taskset -c 0-3 bibr batch …`) or set `ML_ONNX_THREADS` to its share of the
-machine. Neither setting
-changes a result: thread count and spinning only change how the same operators
-are scheduled. CUDA sessions are not touched.
+Sessions can overlap while bibr works on multiple pages or papers. When
+running several `bibr batch` processes, pin each one to its share of the
+machine with `taskset` or set `ML_ONNX_THREADS` explicitly.
 
 ## CPU memory arenas
 
@@ -652,6 +734,12 @@ holds on CUDA, where the texts stay grouped. For the same reason `SEGMENTER_CPU_
 speed setting: a value above `1` can move such a break. On the 20 papers one text per call
 returned the same sentences as groups of 32 for every paragraph, and groups of 8 moved two
 breaks.
+
+On an RTX 5090, reducing the CUDA batch size from 32 to 24 saved about 7%
+of the token positions but changed sentence boundaries in six of 8,437
+paragraphs reconstructed from 60 papers. Groups of 16 changed five and
+needed 554 model calls, up from 299. When tuning this setting, compare
+the actual sentence boundaries as well as the runtime.
 
 ## Layout model generation
 

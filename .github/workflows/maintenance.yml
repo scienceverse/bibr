@@ -14,10 +14,11 @@ concurrency:
 
 env:
   UV_VERSION: "0.13.13"
+  PYTHON_VERSION: "3.13"
 
 jobs:
   cross-platform-core:
-    name: Core suite (${{ matrix.os }}, Python 3.12)
+    name: Core suite (${{ matrix.os }}, Python 3.13)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -34,7 +35,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -67,7 +68,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -119,7 +120,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
 

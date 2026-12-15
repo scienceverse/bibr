@@ -49,7 +49,7 @@ env:
   CHANNEL: ${{ inputs.channel }}
   CI_BUILDX_CACHE: ${{ vars.CI_BUILDX_CACHE || '/mnt/data/ci/buildx-cache' }}
   UV_VERSION: "0.13.13"
-  PYTHON_VERSION: "3.12"
+  PYTHON_VERSION: "3.13"
 
 jobs:
   publish:

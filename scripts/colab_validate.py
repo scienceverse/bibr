@@ -516,7 +516,7 @@ def build_bootstrap_script(
             if not uv:
                 run([sys.executable, "-m", "pip", "install", "-q", "uv"])
                 uv = shutil.which("uv") or "uv"
-            run([uv, "venv", "--python", "3.12", str(VENV)])
+            run([uv, "venv", "--python", "3.13", str(VENV)])
             run([uv, "pip", "install", "--python", str(PY), "-e", f"{{SRC}}[local,serve]"])
             # Ensure GPU onnxruntime wins over CPU onnxruntime (Colab/pip dependency gotcha).
             run([uv, "pip", "uninstall", "--python", str(PY), "onnxruntime"], check=False)

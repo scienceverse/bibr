@@ -39,7 +39,7 @@ its CPU/ONNX models. Allow several GB of GPU memory and a first-run base-model
 download. Adjust memory allocation to fit your other running models.
 
 ```bash
-uv venv --python 3.12 .ref-model-venv
+uv venv --python 3.13 .ref-model-venv
 uv pip install --python .ref-model-venv/bin/python 'vllm==0.31.0'
 VLLM_USE_FLASHINFER_SAMPLER=0 .ref-model-venv/bin/vllm serve Qwen/Qwen3.5-0.8B \
   --revision 2fc06364715b967f1860aea9cf38778875588b17 \

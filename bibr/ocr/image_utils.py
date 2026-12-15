@@ -117,6 +117,7 @@ def iter_pdf_pages_with_index(
     *,
     min_dpi: int | None = None,
     on_reduced_dpi: Callable[[int, int], None] | None = None,
+    _map_bitmap: Callable | None = None,
 ):
     """Yield ``(page_index, PIL.Image)`` one page at a time.
 
@@ -125,6 +126,9 @@ def iter_pdf_pages_with_index(
     that is at least *min_dpi*, and ``on_reduced_dpi(page_index, dpi)`` is
     called. Only the pixel density changes; every box downstream is in page
     coordinates normalized by the image's own size, so it stays in place.
+
+    The process pool can supply a bitmap encoder to avoid converting pixels
+    to PIL and back. Its result must own its data before the bitmap closes.
 
     Holds :data:`bibr.ocr.utils.pdfium_lock` for the full document lifetime.
     PDFium maintains global mutable C state, so concurrent operations on
@@ -186,7 +190,7 @@ def iter_pdf_pages_with_index(
                     # without a pixel-by-pixel BGR->RGB channel swap (bit-identical).
                     bitmap = page.render(scale=page_dpi / 72, rev_byteorder=True)
                     try:
-                        pil_img = bitmap.to_pil()
+                        rendered = bitmap.to_pil() if _map_bitmap is None else _map_bitmap(bitmap)
                     finally:
                         try:
                             bitmap.close()
@@ -194,7 +198,7 @@ def iter_pdf_pages_with_index(
                             pass
                 finally:
                     page.close()
-                yield page_idx, pil_img
+                yield page_idx, rendered
         finally:
             doc.close()
 

@@ -1069,6 +1069,48 @@ def _load_or_build_mlx_cache(onnx_path: Path) -> tuple[dict[str, Any], dict[str,
     return spec, mx_tensors
 
 
+def _local_windows(mask: np.ndarray, half_window: int) -> tuple[np.ndarray, np.ndarray]:
+    """Gather indices and additive masks for overlapping ModernBERT key windows.
+
+    Each block of W queries attends to keys in the previous, current and next
+    block. Clipping is only for safe indexing. Mask out off-page, out-of-band
+    and padded keys so the first and last tokens are never counted twice.
+    """
+    batch, length = mask.shape
+    blocks = (length + half_window - 1) // half_window
+    offsets = np.arange(-half_window, 2 * half_window, dtype=np.int32)
+    keys = np.arange(blocks, dtype=np.int32)[:, None] * half_window + offsets
+    indices = keys.clip(0, length - 1)
+    valid = (keys >= 0) & (keys < length) & mask[:, indices].astype(bool)
+    band = np.abs(np.arange(half_window)[:, None] - offsets) <= half_window
+    allowed = valid[:, :, None, :] & band
+    bias = np.where(allowed, np.float32(0), np.float32(-np.inf))
+    return indices, bias.reshape(batch * blocks, 1, half_window, 3 * half_window)
+
+
+def _local_attention(mx, q, k, v, indices, bias, scale):
+    """Compute only the local attention band, leaving global layers unchanged."""
+    batch, heads, length, dim = q.shape
+    blocks, width = indices.shape
+    block = width // 3
+    if length < blocks * block:
+        q = mx.pad(q, [(0, 0), (0, 0), (0, blocks * block - length), (0, 0)])
+
+    def pack(x, size):
+        x = x.reshape(batch, heads, blocks, size, dim)
+        return x.transpose(0, 2, 1, 3, 4).reshape(batch * blocks, heads, size, dim)
+
+    out = mx.fast.scaled_dot_product_attention(
+        pack(q, block),
+        pack(mx.take(k, indices, axis=2), width),
+        pack(mx.take(v, indices, axis=2), width),
+        scale=scale,
+        mask=bias,
+    )
+    out = out.reshape(batch, blocks, heads, block, dim).transpose(0, 2, 1, 3, 4)
+    return out.reshape(batch, heads, blocks * block, dim)[:, :, :length, :]
+
+
 class MlxModernBertSession:
     """ORT-compatible native MLX float32 session for bibr's ModernBERT ONNX models."""
 
@@ -1170,14 +1212,21 @@ class MlxModernBertSession:
         x = mx.fast.layer_norm(self._embed(ids_mx), w["emb.norm"], None, 1e-5)
 
         pad_valid = mask_b[:, None, None, :]
-        pos = mx.arange(seq_len)
-        dist = mx.abs(pos[:, None] - pos[None, :])
-        local_valid = (dist <= self._half_win)[None, None, :, :] & pad_valid
-
         neg_inf = mx.array(-math.inf, dtype=mx.float32)
         zero = mx.array(0.0, dtype=mx.float32)
         g_mask = mx.where(pad_valid, zero, neg_inf)
-        l_mask = mx.where(local_valid, zero, neg_inf)
+        # Long front-matter sequences can reach 4096 tokens. Share one plan
+        # across all local layers. Short sequences cost less on dense SDPA.
+        windows = None
+        l_mask = None
+        if seq_len >= 1024:
+            indices, bias = _local_windows(mask_np, self._half_win)
+            windows = (mx.array(indices), mx.array(bias))
+        else:
+            pos = mx.arange(seq_len)
+            dist = mx.abs(pos[:, None] - pos[None, :])
+            local_valid = (dist <= self._half_win)[None, None, :, :] & pad_valid
+            l_mask = mx.where(local_valid, zero, neg_inf)
 
         capture_last4 = self._head_kind == "paper_cls"
         last_hidden: list[Any] = []
@@ -1196,9 +1245,12 @@ class MlxModernBertSession:
                 k, self._head_dim, traditional=False, base=self._rope_theta, scale=1.0, offset=0
             )
             is_global = (idx % self._global_every) == 0
-            attn_out = mx.fast.scaled_dot_product_attention(
-                q, k, v, scale=self._scale, mask=g_mask if is_global else l_mask
-            )
+            if not is_global and windows is not None:
+                attn_out = _local_attention(mx, q, k, v, *windows, self._scale)
+            else:
+                attn_out = mx.fast.scaled_dot_product_attention(
+                    q, k, v, scale=self._scale, mask=g_mask if is_global else l_mask
+                )
             # Match ModernBERT's IsNaN->0 guard: padded query rows >half_win past the
             # last real token have all -inf keys in local attention, which makes softmax
             # produce NaN that would otherwise poison downstream layers and mean pooling.

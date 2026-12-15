@@ -14,7 +14,7 @@ or to show bibr to someone. For many papers, use `bibr chew` on a folder or
 The demo needs Gradio, which comes with the `demo` extra:
 
 ```bash
-uv tool install --python 3.12 'bibr[demo]'  # bibr installed as a tool
+uv tool install --python 3.13 'bibr[demo]'  # bibr installed as a tool
 uv add 'bibr[demo]'                         # in a uv project
 python -m pip install 'bibr[demo]'          # in a pip environment
 ```

@@ -9,7 +9,7 @@ Python: run it in a terminal or from R, then read what it writes with
 ## Before you start
 
 Install bibr once, as in the [quickstart](../getting-started/quickstart.md)
-(`uv tool install --python 3.12 bibr`, which puts `bibr` directly on your
+(`uv tool install --python 3.13 bibr`, which puts `bibr` directly on your
 `PATH`; if you instead added bibr inside a uv project folder with `uv add bibr`,
 prefix the commands below with `uv run`). By default, bibr runs in
 standard mode: local models only, no LLM and no API key.
@@ -158,7 +158,7 @@ Zotero imports all three formats. Values are as the paper printed them; see
 ## Call a bibr server from R
 
 `bibr serve` runs bibr as an HTTP API (install with the `serve` extra, e.g.
-`uv tool install --python 3.12 'bibr[serve]'`), which R can call with
+`uv tool install --python 3.13 'bibr[serve]'`), which R can call with
 [httr2](https://cran.r-project.org/package=httr2). Start it in a terminal:
 
 ```bash

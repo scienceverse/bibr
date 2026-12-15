@@ -392,6 +392,9 @@ local-mlx = [
 mcp = [
     { name = "mcp" },
 ]
+metal = [
+    { name = "mlx", marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
+]
 ml = [
     { name = "opencv-python-headless" },
     { name = "pytorch-crf" },
@@ -474,6 +477,7 @@ requires-dist = [
     { name = "jsonref", marker = "extra == 'google'", specifier = ">=1.1.0" },
     { name = "lxml", specifier = ">=5.0.0" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.2.0,<3" },
+    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'metal'", specifier = ">=0.32.4" },
     { name = "nncf", marker = "extra == 'openvino'", specifier = ">=2.14.0" },
     { name = "numind", marker = "extra == 'nuextract'", specifier = ">=0.3,<0.3.1" },
     { name = "onnxruntime", specifier = ">=1.19.0" },
@@ -508,7 +512,7 @@ requires-dist = [
     { name = "wordfreq", specifier = ">=3.0.0" },
     { name = "wtpsplit-lite", specifier = ">=0.2.0" },
 ]
-provides-extras = ["cache", "nuextract", "vllm", "torch", "ml", "demo", "serve", "google", "anthropic", "batch", "gpu", "openvino", "local-mlx", "local", "mcp", "all"]
+provides-extras = ["cache", "nuextract", "vllm", "torch", "ml", "demo", "serve", "google", "anthropic", "batch", "gpu", "metal", "openvino", "local-mlx", "local", "mcp", "all"]
 
 [package.metadata.requires-dev]
 dev = [

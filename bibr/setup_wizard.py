@@ -1954,7 +1954,7 @@ class SetupWizard:
                 lines.append(
                     "  [dim]bibr is not on PATH here: prefix commands with[/dim]"
                     " [cyan]uv run[/cyan][dim], or install globally with[/dim]"
-                    " [cyan]uv tool install --python 3.12 bibr[/cyan][dim].[/dim]"
+                    " [cyan]uv tool install --python 3.13 bibr[/cyan][dim].[/dim]"
                 )
         self.console.print("\n".join(lines))
 

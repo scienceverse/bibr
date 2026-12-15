@@ -11,29 +11,29 @@ KleidiAI CPU plugin instead of ONNX Runtime CPU:
   with ``INT8_SYM``), cached on disk as OpenVINO IR + weightless compiled blob.
   Activations stay FP32 (unlike ORT dynamic INT8), delivering 1.8x-2.74x
   speedups, ~50% lower RAM, ~200 ms warm load, and 99.5%-100.0% parity.
-- **PP-DocLayoutV4 layout detector**: runs OpenVINO FP32 multi-stream
-  (1.45x faster than ORT FP32, bit-accurate) out of the box, or loads a
-  pre-quantized hybrid INT8 IR (backbone+encoder INT8, decoder+heads FP32 —
-  3.5x faster with 100% F1@0.5 / 99.5% label accuracy / 100% reading order)
-  when ``model_ov_int8.xml`` sits beside ``model.onnx`` or
-  ``BIBR_LAYOUT_OV_INT8_IR`` points to one.
+- **PP-DocLayoutV4 layout detector**: can use a static single-page graph
+  with bounded CPU streams. The existing dynamic backend also accepts a
+  pre-quantized hybrid INT8 IR when ``model_ov_int8.xml`` sits beside
+  ``model.onnx`` or ``BIBR_LAYOUT_OV_INT8_IR`` points to one. Even float32
+  detections near a threshold can differ between runtimes.
 - **Already ORT-quantized models** (``statement_tagger-v2`` containing
   ``DynamicQuantizeLinear`` / ``MatMulInteger``): stay on ONNX Runtime, where
   native ORT INT8 kernels are ~2x faster and exact.
 
 Controlled by environment variables:
 
-- ``BIBR_ONNX_BACKEND``: ``"ort"`` (default — always ONNX Runtime),
+- ``BIBR_ONNX_BACKEND``: ``"ort"`` (default CPU backend),
   ``"auto"`` (opt-in — use OpenVINO on CPU when installed and profitable for
   the architecture), or ``"openvino"`` (require OpenVINO on CPU).
-- ``BIBR_OPENVINO_INT8``: ``"0"`` (default — pure FP32 OpenVINO, exact parity
-  with ORT FP32) or ``"1"``/``"true"`` (opt-in zero-calibration NNCF
+- ``BIBR_OPENVINO_INT8``: ``"0"`` (default) or ``"1"``/``"true"`` (opt-in zero-calibration NNCF
   ``WC-INT8_SYM`` on float transformer/SaT models for ~2x CPU speedup & ~50%
   lower model RAM).
 - ``BIBR_OPENVINO_CACHE_DIR``: cache root for compressed IRs and compiled blobs
   (default ``$XDG_CACHE_HOME/bibr/ov_cache`` or ``~/.cache/bibr/ov_cache``).
 - ``BIBR_LAYOUT_OV_INT8_IR``: optional path to a pre-quantized PP-DocLayoutV4
   OpenVINO hybrid INT8 ``.xml`` IR file.
+- ``BIBR_OPENVINO_LAYOUT``: explicitly compile the original layout graph for
+  single pages in ``fp32`` or experimental ``bf16``. Leaves NLP routing alone.
 """
 
 from __future__ import annotations
@@ -53,6 +53,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from bibr.exceptions import ConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,18 @@ def openvino_int8_enabled() -> bool:
 def openvino_available() -> bool:
     """Cheap check (no heavy import) that the ``openvino`` package is installed."""
     return importlib.util.find_spec("openvino") is not None
+
+
+def openvino_layout_precision(model_name: str) -> str | None:
+    """Explicit, layout-only override for CPU jobs, independent of the NLP backend."""
+    if not _is_layout_model(model_name):
+        return None
+    raw = os.environ.get("BIBR_OPENVINO_LAYOUT", "").strip().lower()
+    if raw in {"", "0", "off", "false"}:
+        return None
+    if raw not in {"fp32", "bf16"}:
+        raise ConfigurationError("BIBR_OPENVINO_LAYOUT must be fp32, bf16 or off")
+    return "f32" if raw == "fp32" else raw
 
 
 def nncf_available() -> bool:
@@ -337,7 +351,7 @@ class _NodeArg:
 class OpenVinoSession:
     """Thread-safe drop-in replacement for ``onnxruntime.InferenceSession`` on CPU.
 
-    Uses a lock-free ``queue.SimpleQueue`` pool of OpenVINO ``InferRequest``s so
+    Uses a bounded pool of OpenVINO ``InferRequest``s so
     concurrent worker threads (layout CPU DP, NER DP, SaT DP, concurrent serve
     requests) execute safely in parallel across OpenVINO's TBB streams.
     """
@@ -442,6 +456,86 @@ class OpenVinoSession:
             except queue.Empty:
                 break
         self._compiled = None
+
+
+class _StaticLayoutSession(OpenVinoSession):
+    """The detector has a single image input and a leading page axis on every output."""
+
+    def __init__(self, compiled_model: Any, *additional_models: Any) -> None:
+        super().__init__(compiled_model, optimal_requests=1 + len(additional_models))
+        # Keep each compiled model alive for the lifetime of its request.
+        self._additional_models = additional_models
+
+    def close(self) -> None:
+        super().close()
+        self._additional_models = ()
+
+    def run(
+        self,
+        output_names: list[str] | None,
+        input_feed: dict[str, np.ndarray],
+        run_options: Any = None,
+    ) -> list[np.ndarray]:
+        name = self._inputs[0].name
+        pages = input_feed[name]
+        run = super().run
+        if len(pages) <= 1:
+            return run(output_names, input_feed, run_options)
+        # An explicit LAYOUT_BATCH_SIZE or a direct backend call can supply
+        # several pages. Keep the public batch contract and the compiled shape.
+        outputs = [run(output_names, {name: page[None]}, run_options) for page in pages]
+        return [np.concatenate(parts, axis=0) for parts in zip(*outputs, strict=True)]
+
+
+def create_static_layout_session(model_path: str | Path, precision: str) -> OpenVinoSession:
+    """Specialize only the layout detector's batch axis and use bounded CPU streams."""
+    from bibr.utils.onnx_providers import (
+        _onnx_thread_settings,
+        available_cpu_count,
+        cpu_session_threads,
+    )
+
+    if not openvino_available():
+        raise ConfigurationError("BIBR_OPENVINO_LAYOUT requires OpenVINO. Install bibr[openvino].")
+    core = _get_ov_core()
+    if precision == "bf16" and "BF16" not in core.get_property("CPU", "OPTIMIZATION_CAPABILITIES"):
+        raise ConfigurationError("OpenVINO CPU has no BF16 support. Use BIBR_OPENVINO_LAYOUT=fp32.")
+    model = core.read_model(str(model_path))
+    shape = model.input().get_partial_shape()
+    shape[0] = 1
+    model.reshape(shape)
+
+    # Keep two independent pages in flight when the CPU budget permits.
+    # Parallel requests on the same compiled V4 graph produced inconsistent
+    # detections on cold starts, even after warming a single request.
+    cores = available_cpu_count()
+    requested, _ = _onnx_thread_settings()
+    threads = min(cores, cpu_session_threads(requested))
+    streams = min(2, cores // threads)
+    config = {
+        "INFERENCE_PRECISION_HINT": precision,
+        "NUM_STREAMS": "1",
+        "INFERENCE_NUM_THREADS": str(threads),
+        "ENABLE_CPU_PINNING": False,
+    }
+    graphs = [core.compile_model(model, "CPU", config) for _ in range(streams)]
+    session = _StaticLayoutSession(*graphs)
+    port = session.get_inputs()[0]
+    warmup = None
+    if streams > 1 and all(isinstance(d, int) for d in port.shape):
+        warmup = np.zeros(tuple(map(int, port.shape)), dtype=session._input_dtypes[port.name])
+    for graph in graphs:
+        request = graph.create_infer_request()
+        if warmup is not None:
+            request.infer({port.name: warmup})
+        session._pool.put(request)
+    logger.info(
+        "Opened single-page OpenVINO layout on CPU (%s, %d streams, %d threads per stream)",
+        precision,
+        streams,
+        threads,
+    )
+    return session
 
 
 def _compressed_ir_path(model_path: Path, ov_version: str) -> Path:

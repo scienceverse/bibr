@@ -894,7 +894,7 @@ def test_print_done_path_hint_when_bibr_not_on_path(tmp_path, monkeypatch):
     proj_wiz = _recording_wizard()
     proj_wiz._print_done()
     proj_text = " ".join(proj_wiz.console.export_text().split())
-    assert "uv tool install --python 3.12 bibr" in proj_text
+    assert "uv tool install --python 3.13 bibr" in proj_text
     assert "uv run" in proj_text
 
     # Case 3: bibr already on PATH -> no PATH tip.

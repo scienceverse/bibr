@@ -20,7 +20,7 @@ concurrency:
 
 env:
   UV_VERSION: "0.13.13"
-  PRIMARY_PYTHON: "3.12"
+  PRIMARY_PYTHON: "3.13"
   CI_BUILDX_CACHE: ${{ vars.CI_BUILDX_CACHE || '/mnt/data/ci/buildx-cache' }}
 
 jobs:
@@ -144,7 +144,7 @@ jobs:
         run: uv cache prune --ci
 
   test-primary:
-    name: Primary suite (Linux, Python 3.12)
+    name: Primary suite (Linux, Python 3.13)
     needs: changes
     if: >-
       needs.changes.outputs.python == 'true' ||
@@ -166,7 +166,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-          python-version: "3.12"
+          python-version: ${{ env.PRIMARY_PYTHON }}
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -239,6 +239,9 @@ jobs:
 
       - name: Run core-compatible tests
         run: uv run --locked pytest -m "not slow" -q
+
+      - name: Compare optional native extensions with the Python paths
+        run: uv run --locked --with ./native python -m pytest -q tests/test_native_accelerators.py
 
       - name: Prune uv cache
         if: always()

@@ -51,40 +51,39 @@ def group_chars_into_lines(
     ``font_size`` is the median glyph height.
     """
     lines: list[LineRecord] = []
-    buf: list[tuple[str, tuple[float, float, float, float]]] = []
+    buf: list[str] = []
+    heights: list[float] = []
+    x0 = y_bottom = float("inf")
+    x1 = y_top = float("-inf")
 
     def flush() -> None:
+        nonlocal x0, y_bottom, x1, y_top
         if not buf:
             return
-        text = "".join(c for c, _ in buf).strip()
-        if text:
-            x0 = float("inf")
-            x1 = float("-inf")
-            y_bottom = float("inf")
-            y_top = float("-inf")
-            heights: list[float] = []
-            for c, b in buf:
-                if b[0] < x0:
-                    x0 = b[0]
-                if not c.isspace():
-                    if b[2] > x1:
-                        x1 = b[2]
-                    if b[1] < y_bottom:
-                        y_bottom = b[1]
-                    if b[3] > y_top:
-                        y_top = b[3]
-                    heights.append(b[3] - b[1])
-            if heights:
-                heights.sort()
-                fs = heights[len(heights) // 2]
-                lines.append(LineRecord(text, page, x0, y_top, x1, y_bottom, fs))
+        if heights:
+            heights.sort()
+            fs = heights[len(heights) // 2]
+            lines.append(LineRecord("".join(buf).strip(), page, x0, y_top, x1, y_bottom, fs))
+            heights.clear()
         buf.clear()
+        x0 = y_bottom = float("inf")
+        x1 = y_top = float("-inf")
 
     for ch, box in chars:
         if ch in ("\n", "\r"):
             flush()
         elif ch:
-            buf.append((ch, box))
+            buf.append(ch)
+            if box[0] < x0:
+                x0 = box[0]
+            if not ch.isspace():
+                if box[2] > x1:
+                    x1 = box[2]
+                if box[1] < y_bottom:
+                    y_bottom = box[1]
+                if box[3] > y_top:
+                    y_top = box[3]
+                heights.append(box[3] - box[1])
     flush()
     return lines
 

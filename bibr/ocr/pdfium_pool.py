@@ -6,9 +6,8 @@ lock (``pdfium_lock``), which otherwise serializes page rasterization and
 ``inspect_pdf`` across concurrent HTTP requests even when the GPU has plenty
 of headroom.
 
-This pool spawns 2–4 tiny worker processes (importing only ``pypdfium2``,
-``PIL``, and ``bibr.ocr.*`` — no ``onnxruntime`` or ``torch``), giving each
-concurrent request an isolated PDFium C context with zero GPU memory cost.
+Each worker has an isolated PDFium context and uses PyArrow's LZ4 codec
+for large rendered pages. Workers do not load inference models.
 
 Disabled by default for single-document CLI calls (``bibr chew``); activated by
 ``bibr serve`` worker startup via :func:`start_pdfium_pool` (override worker
@@ -21,11 +20,13 @@ import asyncio
 import atexit
 import concurrent.futures
 import contextlib
+import gc
 import logging
 import multiprocessing
 import os
 import threading
-from typing import Any
+from functools import lru_cache
+from typing import Any, NamedTuple
 
 from PIL import Image
 
@@ -52,6 +53,15 @@ def _default_serve_pool_workers() -> int:
     return min(4, max(2, cpus // 4))
 
 
+def _initialize_worker() -> None:
+    # Each page allocates thousands of short-lived glyph tuples. Let
+    # reference counting retire them before scanning for cycles. Only
+    # change the spawned PDF worker, never the application process.
+    young, middle, old = gc.get_threshold()
+    if 0 < young < 35_000:
+        gc.set_threshold(35_000, middle, old)
+
+
 def start_pdfium_pool(workers: int | None = None) -> int:
     """Start (or reuse) the process-wide PDFium helper pool. Returns active worker count."""
     global _POOL, _POOL_WORKERS, _ATEXIT_REGISTERED
@@ -63,7 +73,9 @@ def start_pdfium_pool(workers: int | None = None) -> int:
             return _POOL_WORKERS
         try:
             ctx = multiprocessing.get_context("spawn")
-            _POOL = concurrent.futures.ProcessPoolExecutor(max_workers=n, mp_context=ctx)
+            _POOL = concurrent.futures.ProcessPoolExecutor(
+                max_workers=n, mp_context=ctx, initializer=_initialize_worker
+            )
             _POOL_WORKERS = n
             if not _ATEXIT_REGISTERED:
                 atexit.register(shutdown_pdfium_pool)
@@ -100,6 +112,45 @@ def _get_pool() -> concurrent.futures.ProcessPoolExecutor | None:
     return _POOL
 
 
+class _PagePixels(NamedTuple):
+    width: int
+    height: int
+    data: bytes
+    compressed: bool
+
+
+@lru_cache(maxsize=1)
+def _page_codec():
+    import pyarrow as pa
+
+    return pa.Codec("lz4_raw") if pa.Codec.is_available("lz4_raw") else None
+
+
+def _pack_bitmap(bitmap) -> _PagePixels:
+    """Encode the packed PDFium RGB buffer while the page is still open."""
+    w, h = bitmap.width, bitmap.height
+    if bitmap.mode == "RGB" and bitmap.stride == w * 3:
+        pixels = memoryview(bitmap.buffer).cast("B")[: w * h * 3]
+    else:
+        pixels = bitmap.to_pil().convert("RGB").tobytes()
+    # Avoid sending megabytes of white space through the process pool pipe.
+    # Keep raw bytes for small pages and incompressible scans.
+    if len(pixels) >= 64 * 1024 and (codec := _page_codec()) is not None:
+        packed = codec.compress(pixels, asbytes=True)
+        if len(packed) < len(pixels):
+            return _PagePixels(w, h, packed, True)
+    return _PagePixels(w, h, bytes(pixels), False)
+
+
+def _unpack_pages(raw_pages: list[tuple[int, _PagePixels]]) -> list[tuple[int, Image.Image]]:
+    pages = []
+    for index, (width, height, data, compressed) in raw_pages:
+        if compressed:
+            data = _page_codec().decompress(data, width * height * 3)
+        pages.append((index, Image.frombytes("RGB", (width, height), data)))
+    return pages
+
+
 def _worker_render_pages(
     pdf_bytes: bytes,
     dpi: int,
@@ -108,13 +159,12 @@ def _worker_render_pages(
     max_render_pixels: int,
     max_render_dimension: int,
     min_dpi: int,
-) -> tuple[list[tuple[int, int, int, str, bytes]], list[tuple[int, int]]]:
-    """Render PDF pages inside a PDFium helper worker and return raw pixel payloads."""
+) -> tuple[list[tuple[int, _PagePixels]], list[tuple[int, int]]]:
+    """Render PDF pages inside a PDFium helper worker and return lossless RGB payloads."""
     from bibr.ocr.image_utils import iter_pdf_pages_with_index
 
     reduced: list[tuple[int, int]] = []
-    out: list[tuple[int, int, int, str, bytes]] = []
-    for page_idx, img in iter_pdf_pages_with_index(
+    pages = iter_pdf_pages_with_index(
         pdf_bytes,
         dpi,
         start_page,
@@ -123,11 +173,9 @@ def _worker_render_pages(
         max_render_dimension,
         min_dpi=min_dpi,
         on_reduced_dpi=lambda p, d: reduced.append((p, d)),
-    ):
-        rgb = img if img.mode == "RGB" else img.convert("RGB")
-        w, h = rgb.size
-        out.append((page_idx, w, h, rgb.mode, rgb.tobytes()))
-    return out, reduced
+        _map_bitmap=_pack_bitmap,
+    )
+    return list(pages), reduced
 
 
 def _worker_inspect_pdf(
@@ -187,9 +235,8 @@ async def render_pdf_pages_in_pool(
         logger.warning("PDFium worker pool broke during render; falling back to in-process PDFium")
         shutdown_pdfium_pool()
         return None
-    pages = [
-        (page_idx, Image.frombytes(mode, (w, h), data)) for page_idx, w, h, mode, data in raw_pages
-    ]
+    # Decoding a whole paper on the event loop stalls other requests' GPU submissions.
+    pages = await asyncio.to_thread(_unpack_pages, raw_pages)
     return pages, reduced
 
 

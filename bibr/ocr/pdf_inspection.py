@@ -519,6 +519,7 @@ def inspect_pdf(
 
     # Pure-Python post-processing runs after releasing the process-wide
     # pdfium_lock so C++ PDFium renders on other threads can overlap it.
+    pending_pages.reverse()
     while pending_pages:
         (
             layout_slot,
@@ -535,7 +536,7 @@ def inspect_pdf(
             page_chars,
             capture_ref,
             page_links_raw,
-        ) = pending_pages.pop(0)
+        ) = pending_pages.pop()
         regions = layouts[layout_slot] if layout_slot < len(layouts) else []
         page_w_rounded = round(float(width), 2)
         page_h_rounded = round(float(height), 2)
@@ -749,21 +750,24 @@ def _break_wrapped_lines(
     """
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     previous: tuple[float, float, float, float] | None = None
-    changed = False
-    for char, box in chars:
+    start = 0
+    for index, (char, box) in enumerate(chars):
         if char in ("\n", "\r"):
             previous = None
-        else:
-            if char == "\ufffe":
-                char = "-"
-                changed = True
-            if not char.isspace():
-                if previous is not None and box[3] <= previous[1] and box[0] < previous[0]:
+        elif not char.isspace():
+            wrap = previous is not None and box[3] <= previous[1] and box[0] < previous[0]
+            if wrap or char == "\ufffe":
+                # Most pages need few edits. Share the untouched tuples.
+                out.extend(chars[start:index])
+                if wrap:
                     out.append(("\n", box))
-                    changed = True
-                previous = box
-        out.append((char, box))
-    return out if changed else chars
+                out.append(("-", box) if char == "\ufffe" else chars[index])
+                start = index + 1
+            previous = box
+    if not start:
+        return chars
+    out.extend(chars[start:])
+    return out
 
 
 def _layout_box(

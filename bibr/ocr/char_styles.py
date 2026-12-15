@@ -26,6 +26,7 @@ import math
 import re
 from collections.abc import Iterable
 
+from bibr.ocr import _pdfium_bulk
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,9 @@ def _page_char_styles(
     get_text_obj_addr = (
         text_obj_addr_fn(get_text_obj) if isinstance(textpage, pdfium.PdfTextPage) else None
     )
+    object_ids = None
+    if get_text_obj_addr is not None and _pdfium_bulk.reader is not None:
+        object_ids = _pdfium_bulk.reader.object_ids(textpage, n_chars)
     get_font_size = raw.FPDFText_GetFontSize
     get_obj_font = raw.FPDFTextObj_GetFont
     get_obj_matrix = getattr(raw, "FPDFPageObj_GetMatrix", None)
@@ -249,7 +253,7 @@ def _page_char_styles(
         style = 0
         size = 0.0
         if get_text_obj_addr is not None:
-            address = get_text_obj_addr(handle, i) or 0
+            address = object_ids[i] if object_ids is not None else get_text_obj_addr(handle, i) or 0
             if address:
                 cached_obj = obj_get(address)
                 if cached_obj is None:
@@ -422,6 +426,8 @@ def styled_text_in_box(
     ]
     if not region_styled_keys:
         return None
+    # A PDF record can be empty (a merged accent) or contain several
+    # code points. StyledText.add assigns a style to each actual character.
     builder = StyledText()
     pending_break = False
     any_style = False
@@ -445,7 +451,7 @@ def styled_text_in_box(
                 if builder:
                     pending_break = True
                 continue
-            for ch, cx, cy in run_items:
+            for ch, cx, cy, _ in run_items:
                 if full_inside or (left <= cx <= right and bottom <= cy <= top):
                     if pending_break:
                         builder.add_char("\n", 0)
@@ -457,7 +463,7 @@ def styled_text_in_box(
                     )
                     if style:
                         any_style = True
-                    builder.add_char(ch, style)
+                    builder.add(ch, style)
             if builder:
                 pending_break = True
     else:
@@ -477,7 +483,7 @@ def styled_text_in_box(
                 )
                 if style:
                     any_style = True
-                builder.add_char(ch, style)
+                builder.add(ch, style)
     if not any_style:
         return None
     return builder.markup()

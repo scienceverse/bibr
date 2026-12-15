@@ -203,13 +203,37 @@ def test_ci_exposes_one_stable_required_aggregator() -> None:
     assert set(required["needs"]) == expected_needs
 
 
+@pytest.mark.parametrize(
+    ("filename", "key"),
+    [
+        ("ci.yml", "PRIMARY_PYTHON"),
+        ("maintenance.yml", "PYTHON_VERSION"),
+        ("release.yml", "PYTHON_VERSION"),
+        ("docker.yml", "PYTHON_VERSION"),
+    ],
+)
+def test_workflow_python_follows_checkout(filename: str, key: str) -> None:
+    default = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    assert default == "3.13"
+    config = workflow(filename)
+    assert config["env"][key] == default
+    for job_id, job in config["jobs"].items():
+        for step in job.get("steps", []):
+            if not step.get("uses", "").startswith("astral-sh/setup-uv@"):
+                continue
+            expected = "${{ env." + key + " }}"
+            if job_id == "core-compat":
+                expected = "${{ matrix.python-version }}"
+            assert step["with"]["python-version"] == expected, job_id
+
+
 def test_ci_runs_one_full_primary_and_boundary_compatibility() -> None:
     jobs = workflow("ci.yml")["jobs"]
     primary = jobs["test-primary"]
     compatibility = jobs["core-compat"]
     primary_text = yaml.dump(primary)
 
-    assert "3.12" in primary_text
+    assert "Python 3.13" in primary["name"]
     assert "--extra all" in primary_text
     assert set(compatibility["strategy"]["matrix"]["python-version"]) == {"3.11", "3.14"}
 
@@ -249,7 +273,7 @@ def test_maintenance_runs_cross_platform_core_coverage_weekly() -> None:
         "macos-15",
         "windows-latest",
     }
-    assert "3.12" in yaml.dump(compatibility)
+    assert "Python 3.13" in compatibility["name"]
 
 
 def test_secret_scan_covers_the_tree_and_the_event_commit_range() -> None:

@@ -15,7 +15,7 @@ concurrency:
 
 env:
   UV_VERSION: "0.13.13"
-  PYTHON_VERSION: "3.12"
+  PYTHON_VERSION: "3.13"
 
 jobs:
   validate:
@@ -82,7 +82,7 @@ jobs:
         run: uv lock --check
 
   linux-tests:
-    name: Release suite (Ubuntu, Python 3.12)
+    name: Release suite (Ubuntu, Python 3.13)
     needs: validate
     runs-on: >-
       ${{ github.event.repository.private &&
@@ -117,7 +117,7 @@ jobs:
         run: uv cache prune --ci
 
   cross-platform-core:
-    name: Release core suite (${{ matrix.os }}, Python 3.12)
+    name: Release core suite (${{ matrix.os }}, Python 3.13)
     needs: validate
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

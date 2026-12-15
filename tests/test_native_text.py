@@ -10,6 +10,7 @@ import pytest
 
 from bibr.ocr.native_text import (
     _build_page_char_records,
+    _has_disallowed_control_char,
     _is_native_text_usable,
     _normalized_bbox_to_pdf_points,
     _printable_ratio,
@@ -978,6 +979,23 @@ def test_fill_is_idempotent_on_scanned_pdf():
     )
     assert filled[0][0].get("_native_text_used", False) is False
     assert filled[0][0]["content"] == ""
+
+
+def test_text_fast_paths_preserve_unicode_categories():
+    from bibr.ocr.text_layer import _drop_private_use
+
+    chars = [chr(i) for i in range(256)]
+    chars.extend("中Δя\u0301∞�\u200d\ud800")
+    for boundary in (0xE000, 0xF8FF, 0xF0000, 0xFFFFD, 0x100000, 0x10FFFD):
+        chars.extend(chr(boundary + offset) for offset in (-1, 0, 1))
+    for ch in chars:
+        category = unicodedata.category(ch)
+        allowed = ch in "\t\n\r\f\v"
+        assert _has_disallowed_control_char(ch) == (category == "Cc" and not allowed)
+        reasonable = allowed or category[0] in "LMNPZ" or category == "Sm"
+        assert _printable_ratio("x" + ch) == (1.0 if reasonable else 0.5)
+        expected = ("x", 1, 1) if category == "Co" else (ch + "x", 0, 0)
+        assert _drop_private_use(ch + "x") == expected
 
 
 def test_printable_ratio_clean_ascii_text_is_high():

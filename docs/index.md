@@ -18,7 +18,7 @@ To run it on your machine, install [uv](https://docs.astral.sh/uv/getting-starte
 and run:
 
 ```bash
-uv tool install --python 3.12 bibr
+uv tool install --python 3.13 bibr
 bibr chew --sample -o sample.json   # the sample paper that ships with bibr
 bibr inspect sample.json
 ```

@@ -32,6 +32,10 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 #: A glyph box ``(x0, y0, x1, y1)`` in the 0..1000 layout space, y down.
 Box = tuple[float, float, float, float]
@@ -121,11 +125,37 @@ def _area(box: Box) -> float:
     return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
 
 
-def covered_regions(region_boxes: Sequence[Box], glyph_boxes: Sequence[Box]) -> list[bool]:
+def _coverage_boxes(chars: list[tuple[str, Box]], crop_box: Box) -> np.ndarray:
+    """Project unrotated PDF glyphs for coverage without building layout char tuples.
+
+    Match the scalar path's double precision projection and visibility checks.
+    Only the surviving boxes are rounded to float32 for centre containment.
+    """
+    import numpy as np
+
+    boxes = np.asarray([box for ch, box in chars if ch and not ch.isspace()], dtype=np.float64)
+    if not boxes.size:
+        return np.empty((0, 4), dtype=np.float32)
+    cx0, cy0, cx1, cy1 = crop_box
+    left, bottom, right, top = boxes.T
+    u1 = (left - cx0) / ((cx1 - cx0) or 1.0) * 1000.0
+    u2 = (right - cx0) / ((cx1 - cx0) or 1.0) * 1000.0
+    v1 = (cy1 - top) / ((cy1 - cy0) or 1.0) * 1000.0
+    v2 = (cy1 - bottom) / ((cy1 - cy0) or 1.0) * 1000.0
+    x = np.minimum(u1, u2)
+    y = np.minimum(v1, v2)
+    keep = (x >= 0) & (x <= 1000) & (y >= 0) & (y <= 1000) & (u1 != u2) & (v1 != v2)
+    # The centre calculation is symmetric in the two endpoints.
+    return np.column_stack((u1[keep], v1[keep], u2[keep], v2[keep])).astype(np.float32)
+
+
+def covered_regions(
+    region_boxes: Sequence[Box], glyph_boxes: Sequence[Box] | np.ndarray
+) -> list[bool]:
     """Per region of *region_boxes*, whether it holds text-layer glyph centres."""
     import numpy as np
 
-    if glyph_boxes:
+    if len(glyph_boxes):
         glyphs = np.asarray(glyph_boxes, dtype=np.float32)
         cx = (glyphs[:, 0] + glyphs[:, 2]) / 2.0
         cy = (glyphs[:, 1] + glyphs[:, 3]) / 2.0
