@@ -57,6 +57,61 @@ def test_a_long_name_printed_whole_is_left_alone():
     assert transforms == []
 
 
+SEPARATED_LIST_WRAP = (
+    "Ada Kell1\n"
+    ", Ivo Marn1\n"
+    ", Eddy Seong \n"
+    "Guan Cheah2\n"
+    ", Stu C. Clarke2,3,*\n"
+    " and Tea Roth1\n"
+    "1 Example University"
+)
+
+
+def test_a_name_wrapped_inside_a_separated_list_is_not_split():
+    # Commas set the names apart, so the line break inside the third name is a
+    # wrap: the tagged four-word name is one person.
+    authors = [
+        _author(1, "Ada", "Kell"),
+        _author(2, "Ivo", "Marn"),
+        _author(3, "Eddy Seong Guan", "Cheah"),
+        _author(4, "Stu C.", "Clarke"),
+        _author(5, "Tea", "Roth"),
+    ]
+
+    kept, transforms = _extractor()._sanitize_authors(authors, SEPARATED_LIST_WRAP)
+
+    assert [(a.given, a.family) for a in kept][2] == ("Eddy Seong Guan", "Cheah")
+    assert len(kept) == 5
+    assert "line_merged_authors_split" not in transforms
+
+
+def test_a_first_name_wrapped_before_a_separator_led_line_is_not_split():
+    context = "Eddy Seong \nGuan Cheah2\n, Ivo Marn1\n1 Example University"
+    authors = [_author(1, "Eddy Seong Guan", "Cheah"), _author(2, "Ivo", "Marn")]
+
+    kept, transforms = _extractor()._sanitize_authors(authors, context)
+
+    assert [(a.given, a.family) for a in kept] == [("Eddy Seong Guan", "Cheah"), ("Ivo", "Marn")]
+    assert transforms == []
+
+
+def test_two_names_on_lines_each_closed_by_a_separator_are_still_split():
+    # Each line ends its own item: the separator after the first half says the
+    # two lines are two names.
+    context = "Ana Maria Lopes,\nBea Kowalski,\nCarl Ode\nExample Institute"
+    authors = [_author(1, "Ana Maria Lopes Bea", "Kowalski"), _author(2, "Carl", "Ode")]
+
+    kept, transforms = _extractor()._sanitize_authors(authors, context)
+
+    assert [(a.given, a.family) for a in kept] == [
+        ("Ana Maria", "Lopes"),
+        ("Bea", "Kowalski"),
+        ("Carl", "Ode"),
+    ]
+    assert "line_merged_authors_split" in transforms
+
+
 WRAPPED_GROUP = (
     "Ann Lee1 , MD, PhD; Bo Chen2 , PhD; Cy Pham1,2 , PhD; ZChart\n"
     "Study Panel3\n"

@@ -963,6 +963,46 @@ def _rewrite_consortium_authors(authors: list[PaperAuthor], context: str) -> lis
     return kept
 
 
+# A list separator at the edge of a printed byline line: ", Bea Moss" or "Ada Kell1,".
+_LINE_OPENS_WITH_SEPARATOR_RE = re.compile(r"^\s*(?:[,;&]|and\b)", re.IGNORECASE)
+_LINE_CLOSES_WITH_SEPARATOR_RE = re.compile(r"(?:[,;&]|\band)\s*$", re.IGNORECASE)
+
+
+def _wraps_inside_separated_list(
+    raw_lines: list[str],
+    lines: list[tuple[str, ...]],
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+) -> bool:
+    """Whether two name halves on consecutive lines are one item of a separated list.
+
+    A byline whose names are set apart by commas, semicolons or "and" says where
+    each name ends: ", Ada Mae" / "Kell Dora2" / ", Bea Moss3" breaks the second
+    name at the line end with no separator, so the two lines print one name. A
+    byline with one name per line and no separators gives no such evidence.
+    Only the separators right around the two lines count: the line before the
+    pair closing with one, the first half opening with one, the second half
+    closing with one, or the line after the pair opening with one.
+    """
+
+    for index in range(len(lines) - 1):
+        if lines[index] != first or lines[index + 1] != second:
+            continue
+        if _LINE_CLOSES_WITH_SEPARATOR_RE.search(raw_lines[index]):
+            # "Ada Kell," / "Bea Moss": the first line ends its own item.
+            continue
+        if (
+            _LINE_OPENS_WITH_SEPARATOR_RE.match(raw_lines[index])
+            or (index > 0 and _LINE_CLOSES_WITH_SEPARATOR_RE.search(raw_lines[index - 1]))
+            or _LINE_CLOSES_WITH_SEPARATOR_RE.search(raw_lines[index + 1])
+            or (
+                index + 2 < len(lines) and _LINE_OPENS_WITH_SEPARATOR_RE.match(raw_lines[index + 2])
+            )
+        ):
+            return True
+    return False
+
+
 def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list[PaperAuthor]:
     """Split a person the model built from two names printed on separate lines.
 
@@ -974,7 +1014,8 @@ def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list
     the corresponding flag were attached to someone who does not exist, so
     they are cleared for the printed contact lines to fill in again.
     """
-    lines = [tokens for tokens in map(_name_tokens, context.splitlines()) if tokens]
+    raw_lines = [line for line in context.splitlines() if _name_tokens(line)]
+    lines = [_name_tokens(line) for line in raw_lines]
     printed = set(lines)
     kept: list[PaperAuthor] = []
     changed = False
@@ -1002,6 +1043,7 @@ def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list
                     # where the first half's last token would become a 1-letter initial surname.
                     and len(tokens[k - 1]) >= 2
                     and not words[k - 1].endswith(".")
+                    and not _wraps_inside_separated_list(raw_lines, lines, tokens[:k], tokens[k:])
                 ),
                 None,
             )
