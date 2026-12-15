@@ -2008,7 +2008,9 @@ def test_child_of_a_printed_introduction_counts_as_printed():
     child = PaperSection(
         3, "Earlier studies", 2, 2, CanonicalSection.INTRODUCTION, 0.9, "parent_context"
     )
-    topical = PaperSection(4, "Related work", 1, 0, CanonicalSection.INTRODUCTION, 0.9, "model")
+    topical = PaperSection(
+        4, "Related work", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"
+    )
     orphan = PaperSection(
         5, "Earlier studies", 2, 4, CanonicalSection.INTRODUCTION, 0.9, "parent_context"
     )
@@ -2024,6 +2026,34 @@ def test_child_of_a_printed_introduction_counts_as_printed():
     assert not has([topical, orphan], 4)
     assert not has([topical, orphan], 5)
     assert not has([printed, child], 9)  # neither holds text
+
+
+def test_an_introduction_of_a_later_study_is_not_the_articles_opening():
+    """Experiment 2's "Introduction" comes after Method text; the opening under
+    the Keywords is still split off. An "Overview" part-heading before the
+    Method does not stand for the opening either."""
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    sections = [
+        PaperSection(1, "Keywords", 1, 0, CanonicalSection.KEYWORDS, 1.0, "exact_alias"),
+        PaperSection(2, "Overview", 2, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+        PaperSection(3, "Method", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+        PaperSection(4, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        PaperSentence(1, "moral choice, harm aversion, trade-offs", 1, 1),
+        *(PaperSentence(i + 2, _prose(i, "harm aversion"), 1, 2) for i in range(3)),
+        PaperSentence(5, "Four studies test the account.", 2, 3),
+        PaperSentence(6, "Participants read one dilemma.", 3, 4),
+        PaperSentence(7, "The second experiment varies the stakes.", 4, 5),
+    ]
+    contents = _make_contents(sections, sentences)
+
+    _apply_positional_intro_fallback(contents)
+
+    synthetic = next(s for s in contents.sections if s.header_is_synthetic)
+    assert synthetic.section_type == CanonicalSection.INTRODUCTION
+    assert [s.section_id for s in sentences] == [1, *[synthetic.section_id] * 3, 2, 3, 4]
 
 
 def test_a_section_that_does_not_print_the_abstract_has_no_abstract_tail():

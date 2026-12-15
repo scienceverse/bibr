@@ -1060,6 +1060,17 @@ _OPENING_HEADING_RE = re.compile(
     r"|background|hintergrund|contexte|antecedentes)\b",
     re.IGNORECASE,
 )
+# Introduction aliases that head a part of the introduction, after its opening
+# paragraphs: an "Overview" or "Related work" does not say where those went.
+_TOPICAL_INTRO_HEADING_RE = re.compile(
+    r"^[\W\d_]*(?:[ivx]+[.)]\s+)?"
+    r"(?:overview|motivation|context|related works?|literature review|state of the art"
+    r"|prior work|preliminaries)\b",
+    re.IGNORECASE,
+)
+_LATER_BODY_TYPES = frozenset(
+    {CanonicalSection.METHODS, CanonicalSection.RESULTS, CanonicalSection.DISCUSSION}
+)
 
 
 def _has_opening_introduction(contents: PaperContents) -> bool:
@@ -1069,16 +1080,32 @@ def _has_opening_introduction(contents: PaperContents) -> bool:
     still under the Abstract or the Keywords is something else: an author
     summary, a significance statement. A topical heading the model read as
     introductory ("Literature review and hypotheses", "Theoretical background")
-    comes after the opening paragraphs and says nothing about where they went.
+    or a part-heading ("Overview") comes after the opening paragraphs and says
+    nothing about where they went. Nor does an "Introduction" that starts after
+    the first Methods, Results or Discussion text: it opens a later study.
     """
     sections = contents.sections
     by_id = {section.section_id: section for section in sections}
-    populated = {sent.section_id for sent in contents.sentences if sent.text.strip()}
+    first_row: dict[int, int] = {}
+    for sent in contents.sentences:
+        if sent.text.strip() and sent.section_id not in first_row:
+            first_row[sent.section_id] = sent.text_id
+    body_start = min(
+        (
+            first_row[section.section_id]
+            for section in sections
+            if section.section_type in _LATER_BODY_TYPES and section.section_id in first_row
+        ),
+        default=None,
+    )
 
     def _is_opening(section: PaperSection, depth: int = 0) -> bool:
-        if _OPENING_HEADING_RE.match(section.header or ""):
+        header = section.header or ""
+        if _OPENING_HEADING_RE.match(header):
             return True
         if section.classification_source in _TOPICAL_INTRO_SOURCES:
+            return False
+        if _TOPICAL_INTRO_HEADING_RE.match(header) and not section.header_is_synthetic:
             return False
         if section.classification_source == "parent_context" and depth < 8:
             parent = by_id.get(section.parent_section_id or 0)
@@ -1088,7 +1115,8 @@ def _has_opening_introduction(contents: PaperContents) -> bool:
 
     return any(
         section.section_type == CanonicalSection.INTRODUCTION
-        and section.section_id in populated
+        and section.section_id in first_row
+        and (body_start is None or first_row[section.section_id] < body_start)
         and _is_opening(section)
         for section in sections
     )
