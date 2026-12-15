@@ -2357,6 +2357,12 @@ async def post_parse(
                         precomputed=precomputed,
                     )
 
+            # Statements printed as end-matter paragraphs under a run-in label get
+            # the section their label names; the fields above are already read.
+            from bibr.structure.statement_sections import section_labelled_statements
+
+            section_labelled_statements(contents)
+
             if cite_issues:
                 metadata_issues.extend(cite_issues)
 
