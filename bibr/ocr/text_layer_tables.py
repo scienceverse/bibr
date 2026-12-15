@@ -366,6 +366,11 @@ def _spans_columns(phrases: list[list[_Word]], bounds: list[float]) -> bool:
 def _rotation(visible: Sequence[Glyph]) -> int:
     """+1 when the table is printed turned a quarter anticlockwise (its text runs up the page),
     -1 when turned clockwise (text runs down), 0 when upright."""
+    # A mark (a decimal point, a comma) sits at the foot of its line: the step to it
+    # and from it is as much across the line as along it, whichever way the line runs,
+    # and a table of decimals turned a quarter would be voted upright by its points.
+    typical = _median([max(g[3] - g[1], g[4] - g[2]) for g in visible])
+    visible = [g for g in visible if max(g[3] - g[1], g[4] - g[2]) >= 0.5 * typical]
     up = down = across = 0
     for a, b in zip(visible, visible[1:], strict=False):
         dx = (b[1] + b[3]) / 2.0 - (a[1] + a[3]) / 2.0

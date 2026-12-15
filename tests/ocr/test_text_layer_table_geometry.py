@@ -132,3 +132,19 @@ def test_a_line_starting_right_under_the_end_of_a_word_is_not_joined_to_it():
 
     assert grid[0] == ["dog", "12"]
     assert grid[1] == ["yak", "34"]
+
+
+_NUMBER_ROWS = [
+    [("Dose", 60), ("Low", 140), ("Mid", 220), ("High", 300)],
+    *[[(f"d{k}", 60), (f"0.{k}1", 140), (f"1.{k}2", 220), (f"2.{k}3", 300)] for k in range(1, 8)],
+]
+
+
+def test_a_turned_table_of_decimals_is_read_upright():
+    chars = _table(_NUMBER_ROWS)
+    # Every number has a point at the foot of its line: a step across the line to it
+    # and one back. Turned, those are most of the steps the table has.
+    upright, turned = _grid(_upright(chars)), _grid(_turned(chars))
+
+    assert upright[1] == ["d1", "0.11", "1.12", "2.13"]
+    assert turned == upright
