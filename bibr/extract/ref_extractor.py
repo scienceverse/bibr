@@ -52,7 +52,11 @@ from bibr.extract.footnote_citations import (
     year_led_title,
 )
 from bibr.extract.merge_split import _onset_finder_for_bibliography, split_merged_refs
-from bibr.extract.ref_field_repair import _IN_PRESS_RE, repair_ner_reference_fields
+from bibr.extract.ref_field_repair import (
+    _IN_PRESS_RE,
+    lone_container_as_title,
+    repair_ner_reference_fields,
+)
 from bibr.extract.ref_line_stream import (
     StreamSegmentation,
     _match_key,
@@ -3980,6 +3984,11 @@ class ReferenceExtractor:
                 },
                 ref_text,
             )
+            if lone_container_as_title(ref_fields):
+                # The type was inferred from a container the entry does not have.
+                ref_fields["bib_type"] = migrate_bib_type(
+                    _infer_bibtype(None, None, ref_text or ref_fields["title"])
+                )
             aligned.append(PaperReference.model_validate(ref_fields))
             parsed_count += 1
         return aligned

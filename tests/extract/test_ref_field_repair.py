@@ -9,7 +9,7 @@ import pytest
 
 from bibr.config import GlobalSettings
 from bibr.extract import ref_extractor as ex
-from bibr.extract.ref_field_repair import repair_ner_reference_fields
+from bibr.extract.ref_field_repair import lone_container_as_title, repair_ner_reference_fields
 
 
 def _repair(fields: dict, text: str) -> tuple[dict, list[str]]:
@@ -990,3 +990,75 @@ def test_container_arxiv_and_in_venue_and_quote_or_vol_recovered():
     )
     assert f5["title"] == "Low Cost Strategies for employee retention"
     assert f5["container"] == "Compensation and Benefits Review"
+
+
+# --- lone_container_as_title -----------------------------------------------------
+
+
+def test_lone_container_of_an_untitled_entry_is_its_title():
+    """A dossier, database record or web page names one work and no serial."""
+    fields = {
+        "authors": "Agency for Example Substances",
+        "title": "",
+        "container": "Substance X (CAS Number 1-2-3). Registration dossier",
+        "year": 2021,
+        "url": "https://example.org/dossier/1",
+    }
+    assert lone_container_as_title(fields)
+    assert fields["title"] == "Substance X (CAS Number 1-2-3). Registration dossier"
+    assert fields["container"] is None
+
+
+@pytest.mark.parametrize("locator", ["volume", "issue", "first_page", "last_page"])
+def test_untitled_journal_citation_keeps_its_container(locator):
+    """With a volume, issue or page the container is a serial, not the work."""
+    fields = {"authors": "Smith J", "title": None, "container": "J Chem Phys", locator: "110"}
+    assert not lone_container_as_title(fields)
+    assert fields["container"] == "J Chem Phys"
+    assert not fields["title"]
+
+
+def test_titled_entry_and_wordless_container_are_left_alone():
+    titled = {"title": "A study", "container": "Report series"}
+    assert not lone_container_as_title(titled)
+    assert titled == {"title": "A study", "container": "Report series"}
+    assert not lone_container_as_title({"title": "", "container": "12 (3)"})
+    assert not lone_container_as_title({"title": "", "container": None})
+
+
+def test_ner_path_exports_the_lone_container_as_title():
+    """End to end on the NER path: the entry is titled and no longer typed by a container."""
+    from unittest import mock
+
+    from bibr.paper_contents import PaperContents
+
+    segment = (
+        "Agency for Example Substances (2021) Substance X. Registration dossier. "
+        "https://example.org/dossier/1, accessed 31 Jan 2023"
+    )
+    parsed = {
+        "authors": "Agency for Example Substances",
+        "title": "",
+        "container": "Substance X. Registration dossier",
+        "year": 2021,
+    }
+
+    class _Parser:
+        @staticmethod
+        def parse_batch(segments):
+            return [dict(parsed) for _ in segments]
+
+    contents = mock.Mock(spec=PaperContents)
+    contents.processing_warnings = []
+    extractor = ex.ReferenceExtractor(contents, llm_client=mock.Mock())
+    with mock.patch("bibr.extract.ref_extractor._get_ner_parser", return_value=_Parser()):
+        (ref,) = extractor._parse_references_ner([segment])
+    assert ref.title == "Substance X. Registration dossier"
+    assert ref.container is None
+    assert ref.bib_type != "journal_article"
+
+    journal = dict(parsed, container="J Chem Phys", volume="110", first_page="1234")
+    _Parser.parse_batch = staticmethod(lambda segments: [dict(journal) for _ in segments])
+    with mock.patch("bibr.extract.ref_extractor._get_ner_parser", return_value=_Parser()):
+        (ref,) = extractor._parse_references_ner(["Smith J (1999) J Chem Phys 110:1234"])
+    assert ref.container == "J Chem Phys"

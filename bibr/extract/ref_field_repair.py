@@ -1352,6 +1352,30 @@ def _rule_container_after_quote_or_before_vol(fields: dict[str, Any], text: str)
     return False
 
 
+def lone_container_as_title(fields: dict[str, Any]) -> bool:
+    """Read the lone ``container`` of a reference that has no title as its title.
+
+    An entry for a database record, a registration dossier, a report or a web
+    page ("Agency (2021) Substance X. Registration dossier. https://…") names
+    one work and no serial it appeared in; the tagger sometimes labels that
+    name ``container`` and leaves the title empty, so the entry exports with no
+    title at all. Runs on finalized fields, after the segment-anchored
+    backfills, and fires only when nothing locates the work inside a serial:
+    no volume, no issue and no page. An untitled journal citation ("Smith J
+    (1999) J Chem Phys 110:1234") keeps its container.
+    """
+    if (fields.get("title") or "").strip():
+        return False
+    container = fields.get("container")
+    if not isinstance(container, str) or not _has_word(container, 2):
+        return False
+    if any(fields.get(key) for key in ("volume", "issue", "first_page", "last_page")):
+        return False
+    fields["title"] = container.strip()
+    fields["container"] = None
+    return True
+
+
 _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("author_final_initial", _rule_author_final_initial),
     ("author_trailing_colon", _rule_author_trailing_colon),
