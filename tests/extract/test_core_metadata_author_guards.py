@@ -949,3 +949,36 @@ async def test_same_script_names_that_fail_to_ground_are_kept():
 
     assert [author.family for author in metadata.authors] == ["Петров", "Смирнова"]
     assert "VAL_AUTHOR_FABRICATED" not in [issue.code for issue in ext.validation_issues]
+
+
+@pytest.mark.parametrize(
+    ("front_page", "tagged", "keep"),
+    [
+        # The tagger read the byline in the paper's own script on the front
+        # page; the selected block is the translated presentation at the end.
+        ("Нина ПЕТРОВА доктор наук, профессор", True, True),
+        # A model's answer earns no such trust: it can write any script.
+        ("Нина ПЕТРОВА доктор наук, профессор", False, False),
+        # Not printed on the front page either: not a copied name.
+        ("Исследование Чего-То", True, False),
+    ],
+)
+def test_a_tagged_name_printed_on_the_front_page_is_no_romanisation(front_page, tagged, keep):
+    title = _candidate("c1", "A Study Of Something", roles=frozenset({"title"}), text_ids=(5,))
+    byline = _candidate("c2", "Nina PETROVA", roles=frozenset({"byline"}), text_ids=(6,))
+    resolution = _resolution(title, byline)
+    contents = _contents(
+        sentences=[
+            PaperSentence(1, front_page, 1, 1),
+            PaperSentence(5, "A Study Of Something", 1, 2),
+            PaperSentence(6, "Nina PETROVA", 1, 3),
+        ]
+    )
+    ext = _extractor(resolution, None, contents=contents)
+    authors = [_author(1, "Нина", "ПЕТРОВА")]
+
+    retained = ext._drop_transliterated_authors(
+        authors, "A Study Of Something\nNina PETROVA", resolution, tagged=tagged
+    )
+
+    assert retained == (authors if keep else [])

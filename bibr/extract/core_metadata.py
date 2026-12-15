@@ -2993,7 +2993,9 @@ class CoreMetadataExtractor:
                 )
                 if authors and not kept:
                     veto = "fabricated: absent from the extraction context"
-                elif authors and not self._drop_transliterated_authors(kept, full_text, resolution):
+                elif authors and not self._drop_transliterated_authors(
+                    kept, full_text, resolution, tagged="authors" in tagger_parts
+                ):
                     veto = "romanised: written in a script the byline does not print"
             author_source = "front_tagger" if "authors" in tagger_parts else "llm"
             author_trail = [_AuthorProposal(author_source, authors, transforms, veto)]
@@ -3417,11 +3419,22 @@ class CoreMetadataExtractor:
         )
         return []
 
+    def _front_page_text(self) -> str:
+        """The text of the paper's front page, whichever block was selected."""
+
+        frame = self.sentences_df
+        if frame.empty or not {"text", "page_number"}.issubset(frame.columns):
+            return ""
+        rows = frame.loc[frame["page_number"] == _front_page(frame), "text"]
+        return "\n".join(rows.dropna().astype(str))
+
     def _drop_transliterated_authors(
         self,
         authors: list[PaperAuthor],
         context: str,
         resolution: FrontMatterResolution,
+        *,
+        tagged: bool = False,
     ) -> list[PaperAuthor]:
         """Delete an author list the model romanised instead of copying.
 
@@ -3452,6 +3465,13 @@ class CoreMetadataExtractor:
         grounded, _ = grounded_authors_in_context(authors, context)
         if grounded:
             return authors
+        # The tagger copies the words it labels. Names it read on the front
+        # page are printed there in that script: no one romanised them, and the
+        # selected block is the record presented again in another language.
+        if tagged:
+            printed, missing = grounded_authors_in_context(authors, self._front_page_text())
+            if printed and not missing:
+                return authors
         self.validation_issues.append(
             ValidationIssue(
                 code="VAL_AUTHOR_FABRICATED",
