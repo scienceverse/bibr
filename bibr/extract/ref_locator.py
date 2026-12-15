@@ -174,6 +174,24 @@ _REFERENCE_REGION_LABELS = frozenset({"reference", "reference_content"})
 # An entry that breaks off mid-title ("… used by the Codex") does not.
 _FINISHED_ENTRY_END_RE = re.compile(r"[.\d)\]]\s*$")
 
+# The heading of a part appended after the article with a list of its own: an
+# appendix or supplement, or a reference list named as the supplement's.
+_APPENDED_PART_HEADING_RE = re.compile(
+    r"^\s*(?:(?:online|electronic)\s+)?"
+    r"(?:supplement(?:ary|al)?\b|supporting\s+(?:information|material)|appendi(?:x|ces)\b"
+    r"|annex(?:e|es)?\b|SI\s+(?:references|bibliography|appendix)\b)",
+    re.IGNORECASE,
+)
+
+
+def _later_page(page: object, than: object) -> bool:
+    """Whether *page* is a later page than *than* (False when either is unknown)."""
+    try:
+        return int(page) > int(than)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return False
+
+
 # A four-digit year, compared entry by entry between two printings of a list.
 _LIST_YEAR_RE = re.compile(r"\b(?:1[6-9]|20)\d{2}\b")
 
@@ -913,7 +931,82 @@ class RefLocator:
             if "terminal_boundary_trimmed" not in flags:
                 flags.append("terminal_boundary_trimmed")
             return ref_df.iloc[:position].copy()
-        return self._trim_after_complete_numbered_list(ref_df)
+        return self._trim_after_complete_numbered_list(self._trim_appended_numbered_list(ref_df))
+
+    def _appended_part_follows(self, ref_df: pd.DataFrame) -> bool:
+        """Whether a section headed as an appendix or supplement follows the reference section."""
+        if "section_id" not in ref_df.columns:
+            return False
+        section_ids = ref_df["section_id"].dropna()
+        if section_ids.empty:
+            return False
+        last_reference_section = section_ids.max()
+        for section in self.contents.sections:
+            if section.section_id is None or section.section_id <= last_reference_section:
+                continue
+            if section.section_type == CanonicalSection.APPENDIX or _APPENDED_PART_HEADING_RE.match(
+                str(section.header or "")
+            ):
+                return True
+        return False
+
+    def _trim_appended_numbered_list(self, ref_df: pd.DataFrame) -> pd.DataFrame:
+        """Drop the numbered list an appendix or supplement prints after the article's own.
+
+        A review lists the publications it screened under "Appendix 1", and a
+        preprint carries its supplement with "SI References"; both number
+        their entries from 1 again. The layout model reads those entries as
+        references too, so their rows arrive in the reference section behind
+        the article's list. They are cut when the printed numbers open at 1
+        and reach at least 5, a row on a later page is numbered 1 again and
+        the next numbered rows count on (2, 3), and a section headed as an
+        appendix or supplement follows the references heading. Without that
+        heading a restart is kept: a bibliography printed in two scripts
+        (the original and its transliteration) or in numbered parts is one
+        list. The cut starts at the first row on a later page than the last
+        entry of the article's list, so that entry keeps its own tail and the
+        appended part's title rows go with its list.
+        """
+        if len(ref_df) < 8 or not {"text", "page_number"} <= set(ref_df.columns):
+            return ref_df
+        texts = ref_df["text"].astype(str).tolist()
+        pages = ref_df["page_number"].tolist()
+        numbered = [
+            (position, number)
+            for position, number in enumerate(_printed_entry_number(text) for text in texts)
+            if number is not None
+        ]
+        if len(numbered) < 8 or numbered[0][1] != 1:
+            return ref_df
+        highest = 1
+        for index in range(1, len(numbered) - 2):
+            position, number = numbered[index]
+            last_position = numbered[index - 1][0]
+            if (
+                number == 1
+                and highest >= 5
+                and [n for _, n in numbered[index + 1 : index + 3]] == [2, 3]
+                and _later_page(pages[position], pages[last_position])
+            ):
+                break
+            highest = max(highest, number)
+        else:
+            return ref_df
+        if not self._appended_part_follows(ref_df):
+            return ref_df
+        cut = next(
+            row
+            for row in range(last_position + 1, position + 1)
+            if _later_page(pages[row], pages[last_position])
+        )
+        logger.info(
+            "Trimmed %d row(s) of a numbered list appended after entry %d: %s",
+            len(texts) - cut,
+            highest,
+            texts[cut][:80],
+        )
+        self._add_boundary_flag("appended_numbered_list_trimmed")
+        return ref_df.iloc[:cut].copy()
 
     def _row_regions(self, ref_df: pd.DataFrame) -> list[tuple[object, object, object] | None]:
         """The layout region (page, index, label) each row was read from, when known."""

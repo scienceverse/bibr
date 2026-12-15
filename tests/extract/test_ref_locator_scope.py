@@ -539,3 +539,85 @@ def test_last_entrys_tail_opening_in_a_capital_is_kept(rows):
 
     assert _texts(ref_df) == [row[0] for row in rows]
     assert "numbered_list_end_trimmed" not in contents.reference_boundary_reason_flags
+
+
+# --- a numbered list appended by an appendix or supplement ---------------------------
+
+
+def _own_list(count: int = 6, page: int = 4) -> list[tuple[int, int, str]]:
+    return [
+        (1, page, f"{n}. Author{n} A. Study number {n}. J Exampl. 20{10 + n};{n}:1–9.")
+        for n in range(1, count + 1)
+    ]
+
+
+def _appended_list(count: int = 4, page: int = 5) -> list[tuple[int, int, str]]:
+    return [
+        (1, page, f"{n}. Writer{n} B. Screened publication {n}. Exampl Rev. 2019;{n}:10–19.")
+        for n in range(1, count + 1)
+    ]
+
+
+def _appended_contents(rows, appendix=("Appendix 1: Screened publications", "appendix")):
+    sections = [("References", CanonicalSection.REFERENCES)]
+    if appendix is not None:
+        header, kind = appendix
+        sections.append(
+            (header, CanonicalSection.APPENDIX if kind == "appendix" else CanonicalSection.UNKNOWN)
+        )
+    return _contents(sections, rows)
+
+
+def test_numbered_list_of_an_appendix_is_cut_from_the_references():
+    tail = (1, 4, "Unnumbered last entry C. Its number was lost. J Exampl. 2020;7:70–79.")
+    title = (1, 5, "Screened publications of the review")
+    contents = _appended_contents([*_own_list(), tail, title, *_appended_list()])
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [row[2] for row in [*_own_list(), tail]]
+    assert "appended_numbered_list_trimmed" in contents.reference_boundary_reason_flags
+
+
+def test_supplement_reference_list_is_cut_by_its_heading():
+    contents = _appended_contents(
+        [*_own_list(), *_appended_list(page=9)], appendix=("SI References", "unknown")
+    )
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [row[2] for row in _own_list()]
+
+
+@pytest.mark.parametrize(
+    "rows, appendix",
+    [
+        # No appendix or supplement heading: a list printed twice (two scripts) is one list.
+        ([*_own_list(), *_appended_list()], None),
+        # The numbering restarts on the same page: numbered parts of one bibliography.
+        ([*_own_list(), *_appended_list(page=4)], ("Appendix A", "appendix")),
+        # The restart does not count on to 3.
+        ([*_own_list(), *_appended_list(count=2)], ("Appendix A", "appendix")),
+        # A short first list is no evidence of a finished bibliography.
+        ([*_own_list(count=4), *_appended_list(count=4)], ("Appendix A", "appendix")),
+    ],
+)
+def test_restarted_numbering_without_an_appended_part_is_kept(rows, appendix):
+    contents = _appended_contents(rows, appendix=appendix)
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [row[2] for row in rows]
+    assert "appended_numbered_list_trimmed" not in contents.reference_boundary_reason_flags
+
+
+def test_appendix_heading_before_the_references_does_not_cut():
+    rows = [(2, page, text) for _, page, text in [*_own_list(), *_appended_list()]]
+    contents = _contents(
+        [("Appendix A", CanonicalSection.APPENDIX), ("References", CanonicalSection.REFERENCES)],
+        rows,
+    )
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert len(ref_df) == len(rows)
