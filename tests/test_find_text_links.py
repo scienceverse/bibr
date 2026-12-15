@@ -11,6 +11,45 @@ def _found(text, **kwargs):
 
 
 @pytest.mark.parametrize(
+    "first,second",
+    [
+        ("https://example.net/folder/", "https://doi.org/10.4321/abcd"),
+        ("http://example.org/study/", "www.example.net/data"),
+        ("https://example.org/data-", "https://archives.example.com/results"),
+    ],
+)
+def test_adjacent_urls_stay_separate_even_after_a_wrap_character(first, second):
+    text = first + " " + second
+    assert [link.url for link in find_text_links(text)] == [first, second]
+    assert join_link_across_sentences(first, find_text_links(first)[0], second) is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://example.org/source;origin=https://example.com/a;rev=B;path=/src;branch=main",
+        "https://web.archive.org/web/20250111012345/ https://example.com/data",
+        "https://example.org/redirect?url= https://example.com/datasets",
+    ],
+)
+def test_nested_addresses_have_a_single_outer_span(address):
+    (link,) = find_text_links(address + ".")
+    assert link.url == address.replace(" ", "")
+    assert (link.start, link.end) == (0, len(address))
+
+
+@pytest.mark.parametrize(
+    "target", ["https://data.example.org/asset", "https://doi.org/10.4321/test"]
+)
+def test_a_formatter_can_prepend_the_doi_resolver_to_an_absolute_url(target):
+    shown = "https://dx.doi.org/" + target
+    text = "See " + shown + "."
+    (link,) = find_text_links(text)
+    assert link.url == target
+    assert link.link_text == text[link.start : link.end] == shown
+
+
+@pytest.mark.parametrize(
     "text,expected",
     [
         # a repository host papers print without a scheme
@@ -621,3 +660,54 @@ def test_sici_doi_url_keeps_angle_bracket_segment():
     assert [link.url for link in find_text_links("See https://example.org/a<sup>1</sup>")] == [
         "https://example.org/a"
     ]
+
+
+@pytest.mark.parametrize(
+    ("printed", "url"),
+    [
+        ("https:// archive.example.org/doc", "https://archive.example.org/doc"),
+        ("www. data.example.org/report", "www.data.example.org/report"),
+        ("http://example.org/cite?id =701393", "http://example.org/cite?id=701393"),
+        (
+            "https://host.org/tiles?x=y&view=0,0,1800,2400",
+            "https://host.org/tiles?x=y&view=0,0,1800,2400",
+        ),
+        ("https://host.org/path;key=part?a=b", "https://host.org/path;key=part?a=b"),
+        (
+            "https://dx.doi.org/10.5678/001(2000)02[345:DATA]2.0.CO;2",
+            "https://dx.doi.org/10.5678/001(2000)02[345:DATA]2.0.CO;2",
+        ),
+    ],
+)
+def test_structured_url_continuations_keep_source_offsets(printed, url):
+    text = f"Read <{printed}>."
+    (link,) = find_text_links(text, bare=False)
+    assert link.url == url
+    assert text[link.start : link.end] == printed
+
+
+@pytest.mark.parametrize(
+    ("text", "urls"),
+    [
+        ("Visit https:// once.", []),
+        ("The label www. was used.", []),
+        ("https://example.org/stats =42", ["https://example.org/stats"]),
+        ("https://example.org/map,1,2,3", ["https://example.org/map"]),
+        ("https://example.org/data; see also", ["https://example.org/data"]),
+        (
+            "https://example.org/x;https://example.net/y",
+            ["https://example.org/x", "https://example.net/y"],
+        ),
+    ],
+)
+def test_prose_separators_still_end_urls(text, urls):
+    assert [link.url for link in find_text_links(text)] == urls
+
+
+def test_doi_url_before_an_issn_and_copyright_notice():
+    doi = "https://doi.org/10.5678/example.3456"
+    text = f"Read {doi}1234-5678/© 2025 Journal."
+    (link,) = find_text_links(text)
+    assert link.url == text[link.start : link.end] == doi
+    for suffix in ("1234-5678/1", "1234-5678/", "-5678/©"):
+        assert [x.url for x in find_text_links(doi + suffix)] == [doi + suffix]

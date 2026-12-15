@@ -150,6 +150,50 @@ def _letters(value: str) -> str:
     return "".join(char for char in _fold(value) if char.isalpha())
 
 
+def refine_creator_given_names(authors: list[PaperAuthor], creators: tuple[str, ...]) -> bool:
+    """Expand initials or restore accents only for a complete ordered match.
+
+    Every printed personal surname and every given-name token must agree
+    with the PDF creator sequence. Duplicate surname/initial combinations
+    make the assignment ambiguous even if the order appears to be right.
+    """
+    if len(authors) != len(creators) or len(authors) < 2:
+        return False
+    changes: list[tuple[PaperAuthor, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for author, creator in zip(authors, creators, strict=True):
+        if not author.given or not author.family or not creator.endswith(" " + author.family):
+            return False
+        given = creator[: -len(author.family) - 1]
+        candidate, printed = given.split(), author.given.split()
+        if len(candidate) != len(printed) or not printed:
+            return False
+        signature = (_fold(author.family), "".join(_fold(token[0]) for token in printed))
+        if signature in seen:
+            return False
+        seen.add(signature)
+        refined = []
+        for word, original in zip(candidate, printed, strict=True):
+            if _fold(word) == _fold(original):
+                refined.append(word if original.isascii() and not word.isascii() else original)
+            elif (
+                len(original.rstrip(".")) == 1
+                and original[0].isupper()
+                and word[0].isupper()
+                and _fold(word[0]) == _fold(original[0])
+                and re.fullmatch(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*", word)
+                and len(word) > 1
+            ):
+                refined.append(word)
+            else:
+                return False
+        if refined != printed:
+            changes.append((author, " ".join(refined)))
+    for author, given in changes:
+        author.given = given
+    return bool(changes)
+
+
 def _email_supports(
     given: str, family: str, email: str, *, require_all_initials: bool = False
 ) -> bool:

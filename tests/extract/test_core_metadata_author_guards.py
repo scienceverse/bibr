@@ -148,6 +148,28 @@ def test_authors_are_reported_unchecked_when_no_byline_was_printed():
     assert "author:1" in issues[0].evidence_ids
 
 
+@pytest.mark.parametrize(
+    ("tagged", "second", "keep"),
+    [(True, "Bo Yang", True), (False, "Bo Yang", False), (True, "Bo Young", False)],
+)
+def test_only_the_same_ordered_credit_list_confirms_a_tagger_byline(tagged, second, keep):
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    contents = _contents(
+        sentences=[
+            PaperSentence(2, "Nia Jones: Conceptualization.", 1, 1),
+            PaperSentence(3, f"{second}: Writing.", 1, 2),
+        ],
+        sections=[PaperSection(1, "Contributions", 1, None, CanonicalSection.AUTHOR_CONTRIBUTIONS)],
+    )
+    ext = _extractor(resolution, None, contents=contents)
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    retained = ext._drop_fabricated_authors(
+        authors, "Nia Jonesa, Bo Yangb", resolution, tagged=tagged
+    )
+    assert retained == (authors if keep else [])
+
+
 def test_no_byline_and_no_authors_still_reports_a_code():
     from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from bibr.config import GlobalSettings
@@ -72,6 +73,54 @@ def test_two_blocks_with_bylines_keep_abstaining_in_standard_mode():
     assert "several_bylines" in resolution.reason_flags
     assert "multiple_plausible_blocks" in resolution.reason_flags
     assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
+def test_disclosure_cover_requires_one_title_one_doi_and_one_complete_printed_byline():
+    from bibr.extract.front_matter import (
+        _select_tagger_record,
+        collect_front_matter_candidates,
+        group_front_matter_blocks,
+    )
+
+    contents = _tagged(
+        _contents(
+            [
+                _row(1, "Published in final form. doi:10.1234/own", y=10.0),
+                _row(2, "Bill Poole, Mira Moss", y=60.0),
+                _row(
+                    3,
+                    f"Disclosures of competing interest {FIRST_TITLE} readers@example.org",
+                    y=100.0,
+                ),
+                _row(4, FIRST_TITLE, y=10.0, label="doc_title", page=2),
+                _row(5, "Ana Ruiz, Zoe Lin", y=10.0, page=3),
+                _row(6, "Abstract", y=60.0, label="abstract", page=3),
+            ]
+        ),
+        authors=("Lin", "Ruiz"),
+    )
+    candidates = tuple(
+        replace(row, roles=frozenset({"title", "affiliation", "byline"}))
+        if row.raw_text.startswith("Disclosures")
+        else row
+        for row in collect_front_matter_candidates(contents)
+    )
+    blocks = group_front_matter_blocks(candidates)
+
+    def select(index=None, text=""):
+        by_id = {
+            row.candidate_id: replace(row, raw_text=text) if i == index else row
+            for i, row in enumerate(candidates)
+        }
+        return _select_tagger_record(blocks, by_id, contents=contents, settings=_standard())
+
+    abstain = (None, ("several_bylines",))
+    assert select() == abstain
+    contents.front_tagger_result.disclosure_cover = True
+    assert select() == (blocks[1], ("tagger_record:front-matter-block-2", "disclosure_cover"))
+    assert select(0, "doi:10.1234/own doi:10.1234/another") == abstain
+    assert select(2, f"Disclosures for {SECOND_TITLE} readers@example.org") == abstain
+    assert select(4, "Mira Moss, Zoe Lin") == abstain
 
 
 def test_a_title_beside_another_blocks_byline_keeps_abstaining():

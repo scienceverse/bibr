@@ -752,7 +752,15 @@ class TestCompleteValues:
             ),
             ("It held (r = 0·10–0·20).", [("r", "", "=", "0·10–0·20")]),
             ("It held, P < 0·001.", [("P", "", "<", "0·001")]),
+            (
+                "The estimate (F(2, 60) = 3⋅41, p = 0⋅040, R² = 0⋅102).",
+                [("F", "2, 60", "=", "3⋅41"), ("p", "", "=", "0⋅040"), ("R²", "", "=", "0⋅102")],
+            ),
+            ("It held, P < 0∙001.", [("P", "", "<", "0∙001")]),
+            ("It held (r = 0⋅10–0⋅20).", [("r", "", "=", "0⋅10–0⋅20")]),
             # The dot multiplies a power of ten
+            ("It held (p = 6⋅10−6).", [("p", "", "=", "6⋅10−6")]),
+            ("It held (p = 6∙10⁻⁶).", [("p", "", "=", "6∙10⁻⁶")]),
             ("It held (p = 6·10−6).", [("p", "", "=", "6·10−6")]),
             ("It held (p = 6·10⁻⁶).", [("p", "", "=", "6·10⁻⁶")]),
         ],
@@ -760,6 +768,14 @@ class TestCompleteValues:
     def test_mid_dot_decimals(self, text, expected):
         # Lancet and Oxford journals print "0·008": it was cut to "p = 0"
         assert _components(_extract(text)) == expected
+
+    def test_missing_multiplication_sign_before_a_negative_power(self):
+        text = "The difference held (p = 4.7 10−5, q = 6.1 10^-5)."
+        assert _components(_extract(text)) == [
+            ("p", "", "=", "4.7 10−5"),
+            ("q", "", "=", "6.1 10^-5"),
+        ]
+        assert _components(_extract("The values (M = 1.5 10–14).")) == [("M", "", "=", "1.5")]
 
     @pytest.mark.parametrize(
         ("text", "expected"),

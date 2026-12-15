@@ -102,6 +102,16 @@ _REF_HEADER_RE = re.compile(
     rf"(?:{'|'.join(_REF_HEADER_WORDS)}){_REF_HEADER_SUFFIX}$"
 )
 
+# Bibliographic locators that distinguish dated sources from ordinary
+# numbered notes. A year by itself is common in both.
+SOURCE_LOCATOR_RE = re.compile(
+    r"\b10\.\d{4,9}/\S"  # DOI
+    r"|\b(?:19|20)\d{2}\s*;\s*\d+(?:\(\d+\))?\s*:"  # year;volume(issue):pages
+    r"|\b\d+,\s*[a-z]?\d+(?:[–-]\d+)?\s*\((?:19|20)\d{2}\)"  # volume, pages (year)
+    r"|\baccessed\b.{0,48}https?://",
+    re.IGNORECASE,
+)
+
 # A line that starts like "Surname," — the classic author-date reference opener.
 _AUTHOR_DATE_START = re.compile(r"^[\"'(]?[A-Z][A-Za-z'’.\-]+,")
 

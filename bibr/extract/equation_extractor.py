@@ -185,7 +185,7 @@ _EXPONENT = (
 )
 
 # A whole number: not continued by a digit or a decimal fraction
-_WHOLE = r"\d+(?!\d|[.,·]\d)"
+_WHOLE = r"\d+(?!\d|[.,·⋅∙]\d)"
 
 # A power of ten ahead, whose "10" a "·" before it multiplies ("6·10−6" is
 # 6 × 10⁻⁶): its exponent is a whole number, so "0·10–0·20" is a range
@@ -204,15 +204,20 @@ _NUMBER = (
     # no decimal comma at all (_count_value).
     r"|\d+,\d+(?!\d|,[\d.…−–-])"
     r"|\d+\{,\}\d+"  # decimal comma in OCR LaTeX: "0{,}05"
-    # Mid-dot decimal, as the Lancet and Oxford journals print it: "p=0·008"
-    # was "p = 0"
-    r"|\d+·(?!" + _POWER_OF_TEN_AHEAD + r")\d+"
+    # Mid-dot decimal. PDF fonts map the raised decimal in "p=0·008" to
+    # a middle dot, dot operator or bullet operator. Keep the printed glyph.
+    r"|\d+[·⋅∙](?!" + _POWER_OF_TEN_AHEAD + r")\d+"
     r"|\d+(?:\.\d+)?"
     r"|\.\d+"
 )
 
+# A decimal coefficient followed by a negative power of ten can lose its
+# multiplication sign in the text layer. Require a real minus or a caret:
+# "1.5 10–14" could be two columns, the second a range.
+_IMPLICIT_PRODUCT = r"[1-9]\.\d+\s+10(?:\^[−–-]|−)" + _WHOLE
+
 # One printed value: a power of ten, or a number with an optional exponent
-_VALUE = r"(?:10" + _POWER + r"|(?:" + _NUMBER + r")" + _EXPONENT + r"?)"
+_VALUE = r"(?:10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|(?:" + _NUMBER + r")" + _EXPONENT + r"?)"
 
 # A dash spaced on one side only, then a whole number: a power of ten a text
 # layer flattened, "p < 10 −9" and "P < 10− 3" from 10⁻⁹ and 10⁻³, and
@@ -304,9 +309,9 @@ _BROAD_EQUATION_RE = re.compile(
     r"([" + _BROAD_OP_CHARS + r"]{1,2})"  # group 2: comp
     r"\s*"
     r"("  # group 3: rhs
-    r"[−–-]?10" + _POWER + r"|"  #   power of ten: 10⁻⁵, 10^{-5}
+    r"[−–-]?10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|"  #   power of ten
     #   number, e-5, × 10−5, 10 −9; a mid-dot decimal, 0·008
-    r"[0-9.,·+\-\u2212\u2013]*[0-9](?:" + _EXPONENT + r"|" + _FLATTENED_EXPONENT + r")?"
+    r"[0-9.,·⋅∙+\-\u2212\u2013]*[0-9](?:" + _EXPONENT + r"|" + _FLATTENED_EXPONENT + r")?"
     r"|\[[^\]]+\]"  #   or bracketed range
     r")",
     re.UNICODE,

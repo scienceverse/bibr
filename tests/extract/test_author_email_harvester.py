@@ -1513,6 +1513,234 @@ def test_nature_communications_back_matter_correspondence_flags_recipients_and_s
     assert _flags(authors) == [False, True, True]
 
 
+def _late_contacts(authors, lines, *, header="", section_type="endnote"):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    doc = _contents_by_section([("title", ["Study of tides"]), (section_type, lines)])
+    doc.sections[1].header = header
+    for row in doc.sentences[1:]:
+        row.page_number = 8
+    scoped = _contents_by_section([("title", ["Study of tides"])])
+    AuthorEmailHarvester(scoped, document=doc).harvest(authors)
+
+
+def test_dotted_recipients_must_each_identify_one_author():
+    authors = _authors(("Jia-Hui", "Li"), ("Mei", "Li"), ("Şule", "Yılmaz"))
+    _late_contacts(authors, ["Correspondence should be addressed to J.-H.L. or S.Y."])
+    assert _flags(authors) == [True, False, True]
+
+    authors = _authors(("Jia-Hui", "Li"), ("Jin", "Liu"), ("Şule", "Yılmaz"))
+    _late_contacts(authors, ["Correspondence should be addressed to J.L. or S.Y."])
+    assert _flags(authors) == [False, False, False]
+
+
+def test_degree_is_not_a_dotted_recipient_list():
+    authors = _authors(("Min", "Deng"), ("Mina", "Reed"))
+    _late_contacts(authors, ["Address correspondence to Mina Reed, M.D., Ph.D."])
+    assert _flags(authors) == [False, True]
+
+
+def test_late_correspondence_header_associates_each_full_name_with_its_own_entry():
+    authors = _authors(("Jia-Hui", "Li"), ("Mei", "Li"), ("Márta", "Kovács"))
+    _late_contacts(
+        authors,
+        [
+            "Mei Li − Polar Institute, Lagos; E-mail: office@ polar.example",
+            "Marta Kovacs − Lunar Institute, Oslo;",
+            "Email: mk@lunar.example",
+        ],
+        header="Corresponding Authors",
+    )
+    assert _flags(authors) == [False, True, True]
+    assert [a.email for a in authors] == [None, "office@polar.example", "mk@lunar.example"]
+
+
+def test_selected_late_biography_does_not_hide_the_correspondence_section_on_that_page():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    doc = _contents_by_section(
+        [
+            ("title", [_TRIO_BYLINE, "Correspondence: Alice Lee, wrong@outside.example"]),
+            ("footnote", ["Hui-Kai Tan − West College; Email: contact@west.example"]),
+            ("footnote", ["Omar Reyes − North University"]),
+        ]
+    )
+    doc.sections[1].header = "Corresponding author"
+    doc.sections[2].header = "Authors"
+    doc.sentences[2].page_number = doc.sentences[3].page_number = 9
+    scoped = SimpleNamespace(sections=doc.sections, sentences=[doc.sentences[0], doc.sentences[3]])
+    authors = _trio()
+    AuthorEmailHarvester(scoped, document=doc).harvest(authors)
+    assert _flags(authors) == [False, True, False]
+    assert [a.email for a in authors] == [None, "contact@west.example", None]
+
+
+def test_merged_correspondence_note_keeps_earlier_addresses_without_promoting_them():
+    authors = _trio()
+    _harvest(
+        [
+            (
+                "title",
+                [
+                    _TRIO_BYLINE,
+                    "West University; lee@west.org * Correspondence: tan@east.org",
+                ],
+            ),
+        ],
+        authors,
+    )
+    assert [a.email for a in authors] == ["lee@west.org", "tan@east.org", None]
+    assert _flags(authors) == [False, True, False]
+
+
+def test_distinct_labelled_notes_can_share_a_sentence():
+    authors = _trio()
+    _harvest(
+        [("title", [_TRIO_BYLINE, "CONTACT lee@west.org * Correspondence: tan@east.org"])],
+        authors,
+    )
+    assert _flags(authors) == [True, True, False]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "* Correspondence: desk@east.org",
+        "*CORRESPONDENCE\nHui-Kai Tan\ndesk@east.org †Present address: Alice Lee, West University",
+    ],
+)
+def test_correspondence_star_takes_precedence_over_a_nearby_surname(note):
+    authors = _trio()
+    authors[1].corresponding = True
+    _harvest(
+        [("title", ["Alice Lee, Hui-Kai Tan*, Omar Reyes", note])],
+        authors,
+    )
+    assert [a.email for a in authors] == [None, "desk@east.org", None]
+    assert _flags(authors) == [False, True, False]
+
+
+def test_one_unclaimed_address_remains_for_two_starred_recipients():
+    authors = _trio()
+    authors[2].corresponding = True
+    authors[2].email = "oreyes@north.org"
+    _harvest(
+        [
+            (
+                "title",
+                [
+                    "Alice Lee, Hui-Kai Tan*, Omar Reyes*",
+                    "* Correspondence: Desk@east.org or oreyes@north.org",
+                ],
+            ),
+        ],
+        authors,
+    )
+    assert [a.email for a in authors] == [None, "Desk@east.org", "oreyes@north.org"]
+    assert _flags(authors) == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "desk@east.org (A.L.)",
+        "desk@east.org (A. Lee)",
+        "alice.lee@west.org",
+        "desk@east.org or b@east.org",
+    ],
+)
+def test_star_pairing_rejects_another_named_contact_or_ambiguous_directory(address):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    authors = _trio()
+    authors[1].corresponding = True
+    lines = ["Alice Lee, Hui-Kai Tan*, Omar Reyes", "* Correspondence: " + address]
+    AuthorEmailHarvester._match_starred_contact(
+        authors, _contents_by_section([("title", lines)]).sentences
+    )
+    assert all(not a.email for a in authors)
+
+
+@pytest.mark.parametrize("separator", ["\n", None])
+def test_single_corresponding_star_distinguishes_named_email_directory(separator):
+    authors = _trio()
+    lines = [
+        "* Corresponding author.",
+        "E-mail addresses: opaque@west.org (A. Lee), desk@east.org (H.-K. Tan), "
+        "oreyes@north.org (O. Reyes).",
+    ]
+    if separator:
+        lines = [separator.join(lines)]
+    _harvest([("title", ["Alice Lee a, Hui-Kai Tan a,b,* and Omar Reyes c", *lines])], authors)
+    assert [a.email for a in authors] == ["opaque@west.org", "desk@east.org", "oreyes@north.org"]
+    assert _flags(authors) == [False, True, False]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["* Corresponding authors.", "* Corresponding author. ** Corresponding author."],
+)
+def test_plural_or_repeated_correspondence_cues_cover_multiple_named_addresses(heading):
+    authors = _trio()
+    _harvest(
+        [
+            (
+                "title",
+                [
+                    _TRIO_BYLINE,
+                    heading + " E-mail addresses: lee@west.org (A. Lee), tan@east.org (H.-K. Tan).",
+                ],
+            ),
+        ],
+        authors,
+    )
+    assert _flags(authors) == [True, True, False]
+
+
+@pytest.mark.parametrize(
+    ("text", "email"),
+    [
+        ("Dr Hui-Kai Tan, East College; E-mail: hktan@college. edu.", "hktan@college.edu"),
+        ("Hui-Kai Tan, School of Arts. Email: hui. tan@uni.example.", "hui.tan@uni.example"),
+    ],
+)
+def test_late_address_for_correspondence_can_restore_line_wrapped_addresses(text, email):
+    authors = _trio()
+    _late_contacts(authors, ["ADDRESS FOR CORRESPONDENCE: " + text], section_type="coi")
+    assert _flags(authors) == [False, True, False]
+    assert authors[1].email == email
+
+
+@pytest.mark.parametrize(
+    ("text", "header", "section_type"),
+    [
+        ("Alice Lee − West College. Email: contact@college.org", "Authors", "endnote"),
+        (
+            "Alice Lee − West College. Email: contact@college.org",
+            "Corresponding author",
+            "references",
+        ),
+        ("Address for correspondence: Alice Lee, Email: a@univ.org and b@univ.org", "", "body"),
+        ("Correspondence: Alice Lee, Email: omar.reyes@univ.org", "", "endnote"),
+        ("Correspondence: Alice Lee, Omar Reyes, Email: desk@univ.org", "", "endnote"),
+        ("Correspondence: Alice Lee, Email: editorial office a@univ.org", "", "endnote"),
+        ("Some correspondence: Alice Lee, Email: contact@college.org", "", "body"),
+        ("Address for correspondence: A. Lee, Email: contact@college.org", "", "body"),
+    ],
+)
+def test_late_contact_requires_unambiguous_name_and_address(text, header, section_type):
+    authors = _trio()
+    _late_contacts(authors, [text], header=header, section_type=section_type)
+    assert all(not a.email and not a.corresponding for a in authors)
+
+
+def test_no_space_repair_across_a_title_or_sentence_break():
+    from bibr.extract.author_email_harvester import _repair_wrapped_emails
+
+    text = "Email: Dr. lee@uni.fr. in this document, contact J. zhou@uni.org"
+    assert _repair_wrapped_emails(text) == text
+
+
 def test_repairs_soft_hyphen_and_newline_wrapped_emails():
     from bibr.extract.author_email_harvester import AuthorEmailHarvester
 

@@ -343,6 +343,35 @@ def test_near_contact_bonus_disambiguates_stacked_tables_while_preserving_equidi
     assert eq_assigned.ambiguous is True
 
 
+def test_complete_alternating_table_stack_resolves_only_strictly_preferred_edges():
+    from dataclasses import replace
+
+    captions = [
+        _caption(f"c{i}", f"Table S{i + 2}. Results", "table", 4, (60, y, 560, y + 15), 2 * i)
+        for i, y in enumerate((80, 320, 560))
+    ]
+    targets = [
+        _target(f"table:{i + 9}", "table", 4, (55, y, 930, y + 200), 2 * i + 1)
+        for i, y in enumerate((102, 342, 582))
+    ]
+    assignments = _assigned(captions, targets)
+    assert [assignments[c.caption_id].object_id for c in captions] == [t.object_id for t in targets]
+    assert "stacked_table_sequence" in assignments["c1"].reasons
+
+    # Genuine ties and incomplete, gapped or differently numbered sequences
+    # retain the geometry abstention, even with one clear endpoint.
+    for changed in (
+        replace(captions[1], bbox=(60, 314.5, 560, 329.5)),
+        replace(captions[1], source_index=1),
+        replace(captions[1], text="Table S4. Repeated"),
+        replace(captions[1], text="Table A3. Other family"),
+        replace(captions[1], text="Table S3.2. Different subtable"),
+    ):
+        assigned = _assigned([captions[0], changed, captions[2]], targets)
+        assert assigned["c1"].ambiguous and assigned["c1"].object_id is None
+    assert _assigned(captions[:2], targets)["c1"].ambiguous
+
+
 def test_near_contact_bonus_triggers_offset_vote_past_continuation_table():
     """When a multi-page continuation table shifts provisional ids ahead of printed
     numbers, a caption directly abutting its own table votes the page offset rather

@@ -16,7 +16,11 @@ import pandas as pd
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.extract.author_email_harvester import _CORRESPONDING_MARKER_RE
-from bibr.ocr.ref_patterns import _AUTHOR_DATE_COMMA_LEAD, _looks_like_author_date_start
+from bibr.ocr.ref_patterns import (
+    _AUTHOR_DATE_COMMA_LEAD,
+    SOURCE_LOCATOR_RE,
+    _looks_like_author_date_start,
+)
 from bibr.ocr.ref_patterns import _REF_HEADER_RE as _WHOLE_REF_HEADER_RE
 from bibr.paper_contents import CanonicalSection, PaperContents
 from bibr.structure.reference_boundaries import TERMINAL_REFERENCE_BOUNDARY_RE
@@ -83,6 +87,28 @@ def _printed_entry_number(text: str) -> int | None:
         return None
     digits = re.search(r"\d{1,3}", match.group(0))
     return int(digits.group(0)) if digits else None
+
+
+def _numbered_bibliography(texts: list[str]) -> bool:
+    """Some journals print the entire bibliography under 'Notes'.
+
+    Require a continuous list from 1, nearly all entries dated and at
+    least half with a source locator. Ordinary prose notes and short-form
+    citations still go through the separate footnote-citation path.
+    """
+    entries: list[str] = []
+    for text in texts:
+        number = _printed_entry_number(text)
+        if number is not None:
+            if number != len(entries) + 1:
+                return False
+            entries.append(text)
+    if len(entries) < 5 or len(entries) * 4 < len(texts) * 3:
+        return False
+    dated = [entry for entry in entries if YEARISH_RE.search(entry)]
+    return len(dated) * 5 >= len(entries) * 4 and (
+        sum(bool(SOURCE_LOCATOR_RE.search(entry)) for entry in dated) * 2 >= len(entries)
+    )
 
 
 # Boundary-only evidence that a row opens an unnumbered author/byline entry.
@@ -458,6 +484,17 @@ class RefLocator:
             for name in section_names
             if str(name) not in printed and _is_printed_reference_heading(str(name))
         ]
+        if not printed:
+            for name in section_names:
+                if str(name).strip().casefold() not in {"notes", "endnotes"}:
+                    continue
+                rows = self.sentences_df.loc[self.sentences_df["section_name"] == name, "text"]
+                if _numbered_bibliography(rows.astype(str).tolist()) and not any(
+                    _is_reference_heading(str(other)) for other in section_names
+                ):
+                    printed.append(str(name))
+                    self._add_boundary_flag("numbered_bibliography_in_notes")
+                    break
         if has_section_col:
             for section_name in printed:
                 mask = self.sentences_df["section_name"] == section_name
@@ -488,9 +525,7 @@ class RefLocator:
             model_header = self._model_reference_header()
             if model_header is not None:
                 mask = self.sentences_df["section_name"] == model_header
-                header_df: pd.DataFrame = self._drop_preceding_article_rows(
-                    self.sentences_df[mask].copy()
-                )
+                header_df = self._drop_preceding_article_rows(self.sentences_df[mask].copy())
                 if (
                     not header_df.empty
                     and not header_df["text"].astype(str).str.contains(YEARISH_RE).any()

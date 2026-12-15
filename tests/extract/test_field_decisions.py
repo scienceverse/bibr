@@ -10,6 +10,7 @@ import copy
 import pickle
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_origin
@@ -868,7 +869,7 @@ def _resolution(*candidates, selected=True):
 _PRINTED = "Effects of Quiet Rooms on Reading Speed"
 
 
-def _title(incumbent="", **kwargs):
+def _title(incumbent="", *, source="llm", **kwargs):
     options = {
         "resolution": _resolution(_candidate("t", _PRINTED, {"title"})),
         "detected_title": None,
@@ -881,7 +882,297 @@ def _title(incumbent="", **kwargs):
         "doc_info": None,
     }
     options.update(kwargs)
-    return decide_title(FieldCandidate("title", "llm", incumbent), **options)
+    return decide_title(FieldCandidate("title", source, incumbent), **options)
+
+
+@pytest.mark.parametrize(
+    ("span", "printed", "verified", "transform"),
+    [
+        ("QUIET ROOMS " + _PRINTED, _PRINTED, _PRINTED, "repeated_title_prefix"),
+        ("Reading " + _PRINTED, _PRINTED, _PRINTED, "repeated_title_prefix"),
+        ("Effects of QuietRooms on Reading Speed", None, _PRINTED, "pdf_title_boundary"),
+        (
+            "Effects of Highspeed Trains on Reading",
+            None,
+            "Effects of High-speed Trains on Reading",
+            "pdf_title_boundary",
+        ),
+        (
+            "Using Tool3 for Measuring Reading",
+            None,
+            "Using Tool 3 for Measuring Reading",
+            "pdf_title_boundary",
+        ),
+        (
+            "Using 2 H in Water Measurements",
+            None,
+            "Using 2H in Water Measurements",
+            "pdf_title_boundary",
+        ),
+    ],
+)
+def test_title_alignment_requires_both_printed_heading_and_verified_doc_info(
+    span, printed, verified, transform
+):
+    row = replace(_candidate("t", printed or span, {"title"}), region_label="doc_title")
+    options = {
+        "source": "front_tagger",
+        "resolution": _resolution(row),
+        "verified_pdf_title": verified,
+    }
+    decision = _title(span, **options)
+    assert decision.value == verified
+    assert decision.rule == "aligned_title"
+    assert decision.selected.evidence_ids == ("t",)
+    assert decision.selected.transforms == (transform,)
+    assert [v.accepted for v in decision.considered] == [False, True]
+    for changed in (
+        {"source": "llm"},
+        {"scoped": False},
+        {"abstained": True},
+        {"verified_pdf_title": None},
+        {"resolution": _resolution(row, selected=False)},
+        {"resolution": _resolution(replace(row, page=2))},
+        {"resolution": _resolution(replace(row, raw_text="Other title"))},
+        {"resolution": _resolution(replace(row, roles=frozenset({"title", "byline"})))},
+    ):
+        assert _title(span, **(options | changed)).value == span
+
+
+@pytest.mark.parametrize(
+    ("span", "verified"),
+    [
+        ("Correction: " + _PRINTED, _PRINTED),
+        ("Retraction " + _PRINTED, _PRINTED),
+        (
+            "Correction Methods of correction for multiple comparisons",
+            "Methods of correction for multiple comparisons",
+        ),
+        (
+            "Retraction Methods of efficient tissue retraction for microsurgery",
+            "Methods of efficient tissue retraction for microsurgery",
+        ),
+        (
+            "Response Observed response after treatment in depression",
+            "Observed response after treatment in depression",
+        ),
+        ("How we measure reading speed", "How we measured reading speed"),
+        ("How we measure reading speed", "How we measurereading speed"),
+        ("How we measure reading speed", "How we measure reading speed: A review"),
+        ("How we measure pain in 24 hours", "How we measure pain in 2-4 hours"),
+        ("How we measure pain in 24 hours", "How we measure pain in 2 4 hours"),
+        ("How we measure pain in A-1", "How we measure pain in A1"),
+        ("How we measure pain in A1", "How we measure pain in A-1"),
+    ],
+)
+def test_title_alignment_rejects_changes_to_meaning(span, verified):
+    rows = [
+        replace(_candidate(str(i), text, {"title"}), region_label="doc_title")
+        for i, text in enumerate((span, verified))
+    ]
+    assert (
+        _title(
+            span,
+            source="front_tagger",
+            resolution=_resolution(*rows),
+            verified_pdf_title=verified,
+        ).value
+        == span
+    )
+
+
+@pytest.mark.parametrize(
+    ("span", "verified", "expect"),
+    [
+        ("The role of IL-1a in cell signalling", "The role of IL-1α in cell signalling", True),
+        ("The role of IL-1a in cell signalling", "The role of IL-1β in cell signalling", False),
+        ("Following Muuller on the road to Berlin", "Following Müller on the road to Berlin", True),
+        (
+            "The cityís libraries are open for reading",
+            "The city's libraries are open for reading",
+            False,
+        ),
+        (
+            "THE CITYíS LIBRARIES ARE OPEN FOR READING",
+            "THE CITY'S LIBRARIES ARE OPEN FOR READING",
+            True,
+        ),
+        (
+            "Impact of confict on the afected children",
+            "Impact of conflict on the affected children",
+            True,
+        ),
+        (
+            "Impact of confict on the local children",
+            "Impact of conflict on the local children",
+            False,
+        ),
+    ],
+)
+def test_title_glyph_repair_checks_the_whole_selected_row(span, verified, expect):
+    row = replace(_candidate("t", span, {"title"}), region_label="doc_title")
+    decision = _title(
+        span, source="front_tagger", resolution=_resolution(row), verified_pdf_title=verified
+    )
+    assert decision.value == (verified if expect else span)
+
+
+def test_a_repeated_title_needs_the_entire_selected_heading():
+    row = replace(_candidate("t", _PRINTED, {"title"}), region_label="doc_title", page=2)
+    span = _PRINTED + " " + _PRINTED
+    assert _title(span, source="front_tagger", resolution=_resolution(row)).value == _PRINTED
+    assert (
+        _title(
+            span, source="front_tagger", resolution=_resolution(replace(row, raw_text=span))
+        ).value
+        == span
+    )
+
+
+@pytest.mark.parametrize(
+    ("citation", "expect"),
+    [
+        ("How to cite: An Analysis of Machine-Read Data. doi:10.1234/own", True),
+        (
+            "How to cite this article\nA. Author (August 12, 2024) An Analysis of Machine-Read "
+            "Data. Journal. DOI 10.1234/own",
+            True,
+        ),
+        ("While doing this, An Analysis of Machine-Read Data collection ...", False),
+        ("A response to An Analysis of Machine-Read Data Sharing. doi:10.1234/other", False),
+        ("A response to An Analysis of Machine-Read Data. doi:10.1234/other", False),
+        ("How to cite: An Analysis of Machine-Read Data Sharing. doi:10.1234/other", False),
+        ("How to cite: A response to An Analysis of Machine-Read Data. doi:10.1234/other", False),
+        ("How to cite: An Analysis of Machine-Read Data. doi: pending", False),
+        ("Analysis of Machine-Read Data. doi:10.1234/other", False),
+        ("An Analysis of Machine-Read Data in the body", False),
+        ("An Analysis of Machine-Read Facts. doi:10.1234/other", False),
+    ],
+)
+def test_lost_hyphen_requires_the_whole_title_repeated_in_the_citation(citation, expect):
+    span = "An Analysis of MachineRead Data"
+    row = replace(_candidate("t", span, {"title"}), region_label="doc_title")
+    contents = SimpleNamespace(detected_footers=[citation], sentences=[])
+    decision = _title(span, source="front_tagger", resolution=_resolution(row), contents=contents)
+    assert decision.value == ("An Analysis of Machine-Read Data" if expect else span)
+
+
+@pytest.mark.parametrize(
+    ("header", "section_type", "expect"),
+    [
+        ("CITATION", "unknown", True),
+        ("Methods", "unknown", False),
+        ("CITATION", "references", False),
+    ],
+)
+def test_title_hyphen_can_use_a_citation_heading_outside_the_bibliography(
+    header, section_type, expect
+):
+    span = "An Analysis of MachineRead Data"
+    row = replace(_candidate("t", span, {"title"}), region_label="doc_title")
+    text = "Doe J (2023) An Analysis of Machine-Read Data. Journal. https://doi.org/10.1234/a"
+    contents = SimpleNamespace(
+        sections=[SimpleNamespace(section_id=2, header=header, section_type=section_type)],
+        sentences=[SimpleNamespace(page_number=1, section_id=2, text=text)],
+    )
+    decision = _title(span, source="front_tagger", resolution=_resolution(row), contents=contents)
+    assert decision.value == ("An Analysis of Machine-Read Data" if expect else span)
+
+
+def test_a_null_model_title_recovered_from_the_printed_heading_also_drops_note_markers():
+    title = _PRINTED + " Measurements"
+    row = replace(_candidate("t", title + "1", {"title"}), region_label="doc_title")
+    note = SimpleNamespace(page=1, label="footnote", content="1 First presented at a conference.")
+    decision = _title(
+        "",
+        source="front_tagger",
+        resolution=_resolution(row),
+        contents=SimpleNamespace(region_summaries=[note]),
+    )
+    assert decision.value == title
+    assert decision.selected.transforms == ("title_note_marker",)
+
+
+_CYRILLIC = "Вплив тиші на швидкість читання"
+
+
+def _body_pages(*samples):
+    return SimpleNamespace(
+        detected_footers=[],
+        sentences=[
+            SimpleNamespace(page_number=i, text=(s + " ") * 20) for i, s in enumerate(samples, 2)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("pages", "expected"),
+    [
+        ((_CYRILLIC, _CYRILLIC), _CYRILLIC),
+        ((_PRINTED, _PRINTED), _PRINTED),
+        ((_CYRILLIC,), ""),
+        ((_CYRILLIC, _PRINTED, _CYRILLIC), ""),
+    ],
+)
+def test_parallel_headings_need_consistent_language_in_the_paper(pages, expected):
+    left = replace(
+        _candidate("l", _CYRILLIC, {"heading", "title"}),
+        region_label="paragraph_title",
+        font_size=12,
+        bbox=(0, 100, 200, 125),
+    )
+    right = replace(
+        _candidate("r", _PRINTED, {"heading", "title"}, reading_order=1),
+        region_label="paragraph_title",
+        font_size=12,
+        bbox=(220, 100, 420, 125),
+    )
+
+    def choose(second):
+        return _title(
+            "",
+            source="front_tagger",
+            resolution=_resolution(left, second),
+            contents=_body_pages(*pages),
+        ).value
+
+    assert choose(right) == expected
+    assert choose(replace(right, bbox=(220, 135, 420, 160))) == ""
+    assert choose(replace(right, font_size=7)) == ""
+
+
+def test_a_translation_below_the_document_title_requires_independent_evidence():
+    heading = replace(
+        _candidate("h", _CYRILLIC, {"heading", "title"}),
+        region_label="doc_title",
+        font_size=16,
+    )
+    secondary = replace(_candidate("s", _PRINTED, set(), reading_order=1), font_size=10)
+
+    def choose(second, *, title=_PRINTED, **kwargs):
+        options = {
+            "source": "front_tagger",
+            "resolution": _resolution(heading, second),
+            "detected_title": _CYRILLIC,
+            "contents": _body_pages(_CYRILLIC, _CYRILLIC),
+        }
+        return _title(title, **(options | kwargs)).value
+
+    assert choose(secondary) == _CYRILLIC
+    assert choose(secondary, source="llm") == _PRINTED
+    assert choose(secondary, detected_title=None) == _PRINTED
+    assert choose(secondary, contents=_body_pages(_PRINTED, _PRINTED)) == _PRINTED
+    for kind, header in [("REFERENCES", ""), ("unknown", "Bibliography")]:
+        contents = _body_pages(_CYRILLIC, _CYRILLIC)
+        contents.sections = [SimpleNamespace(section_id=2, section_type=kind, header=header)]
+        for sentence in contents.sentences:
+            sentence.section_id = 2
+        assert choose(secondary, contents=contents) == _PRINTED
+    assert choose(replace(secondary, raw_text="Another paper")) == _PRINTED
+    assert choose(replace(secondary, font_size=16)) == _PRINTED
+    assert choose(replace(secondary, roles=frozenset({"byline"}))) == _PRINTED
+    title = _PRINTED + " in 2024"
+    assert choose(replace(secondary, raw_text=title), title=title) == title
 
 
 def _heading(header):

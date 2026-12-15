@@ -59,6 +59,15 @@ class TestExtractFamilies:
     def test_hyphenated(self):
         assert extract_families("Fei-Fei, L.") == ["Fei-Fei"]
 
+    @pytest.mark.parametrize("initials", ["J-K", "J.-K.", "J‐K", "J‑K"])
+    def test_hyphenated_initials_keep_vancouver_and_apa_families(self, initials):
+        assert extract_families(f"Li J, Su {initials}, Rowe-Hill PD") == [
+            "Li",
+            "Su",
+            "Rowe-Hill",
+        ]
+        assert extract_families(f"Su, {initials}, & Rowe-Hill, P.") == ["Su", "Rowe-Hill"]
+
     def test_all_caps_surname_is_not_initials(self):
         assert extract_families("NGUYEN, T., & BERGSTROM, K.", rules=True) == [
             "NGUYEN",
@@ -597,6 +606,33 @@ class TestAndOthersMarkers:
         sents = [_sent(0, "As Okafor (2016) showed, this holds.")]
         assert [x.xref_id for x in _rule_xrefs(sents, self._REFS)] == [1]
 
+    @pytest.mark.parametrize("name", ["Park J.", "J. Park", "Park J.-S.", "J. S. Park"])
+    def test_printed_first_author_initials_can_settle_an_et_al_tie(self, name):
+        refs = [
+            _ref(1, "Park, D., Cole, C., & Brandt, H.", title="A"),
+            _ref(2, "Park, J.-S., Chen, K., & Ford, H.", title="B"),
+        ]
+        sents = [_sent(0, f"As shown ({name} et al., 2020) here.")]
+        assert [x.xref_id for x in _rule_xrefs(sents, refs)] == [2]
+        assert detect_author_year_xrefs(sents, refs) == []
+
+    @pytest.mark.parametrize("first", ["Park, J.", "Park, J. L.", "Park"])
+    def test_shared_or_missing_initials_leave_et_al_ambiguous(self, first):
+        refs = [
+            _ref(1, f"{first}, Cole, C., & Brandt, H.", title="A"),
+            _ref(2, "Park, J.-S., Chen, K., & Ford, H.", title="B"),
+        ]
+        sents = [_sent(0, "As shown (Park J. et al., 2020) here.")]
+        assert _rule_xrefs(sents, refs) == []
+
+    def test_duplicate_surnames_on_a_long_team_do_not_add_author_matches(self):
+        refs = [
+            _ref(1, "Hill J, Park S, Lee M, Lee J, Lee A", title="A"),
+            _ref(2, "Lee J, Hill D", title="B"),
+        ]
+        sents = [_sent(0, "As shown (Lee & Hill, 2020) here.")]
+        assert [x.xref_id for x in _rule_xrefs(sents, refs)] == [2]
+
     def test_words_after_the_name_that_are_no_marker_decline_the_single_author_win(self):
         # "Okafor, C." might be a reference to the three-author work or to the
         # one-author work: the initial after the name settles nothing.
@@ -854,6 +890,86 @@ class TestYearSuffix:
 
 
 class TestMultiYearCite:
+    def test_long_group_keeps_all_short_works(self):
+        refs = [_ref(i, "Reynolds, J.", year=1990 + i) for i in range(1, 34)]
+        works = "; ".join(f"Reynolds, {r.year}" for r in refs)
+        assert len(works) > 500
+        out = detect_author_year_xrefs([_sent(0, f"Reported elsewhere ({works}).")], refs)
+        assert [x.xref_id for x in out] == [r.bib_id for r in refs]
+
+    def test_group_across_column_break_anchors_complete_works_locally(self):
+        refs = [
+            _ref(1, "Grant, B.", year=2009),
+            _ref(2, "Lee, L., & Hale, C.", year=2011),
+            _ref(3, "Moser, H.", year=2015),
+        ]
+        left = _sent(3, "As seen (Grant, 2009; Lee &")
+        right = _sent(7, "Hale, 2011; Moser, 2015), this holds.")
+        xrefs, _, candidates = match_with_candidates([left, right], refs)
+        assert [(x.text_id, x.xref_id) for x in xrefs] == [(3, 1), (7, 3)]
+        texts = {3: left.text, 7: right.text}
+        assert all(texts[c.text_id][c.start : c.end] == c.raw for c in candidates)
+
+    def test_unrelated_open_and_close_are_not_grouped(self):
+        refs = [_ref(1, "Grant, B.", year=2009), _ref(2, "Moser, H.", year=2015)]
+        left = _sent(0, "As seen (Grant, 2009;")
+        right = _sent(1, "Moser, 2015).")
+        right.section_id = 2
+        assert detect_author_year_xrefs([left, right], refs) == []
+        right.section_id = 1
+        assert detect_author_year_xrefs([left, right], refs)[1].contents == "Moser, 2015"
+        assert detect_author_year_xrefs([left, _sent(1, "Moser, 2015.")], refs) == []
+
+    @pytest.mark.parametrize("rules", [False, True])
+    def test_comma_separated_works_link_their_own_names_and_years(self, rules):
+        refs = [
+            _ref(1, "Grant, B., Park, K., & Brown, N.", year=2009),
+            _ref(2, "Grant, B., Park, K., & Brown, N.", year=2011),
+            _ref(3, "Lee, L., & Hale, C.", year=2011),
+            _ref(4, "Moser, H.", year=2015),
+        ]
+        sent = _sent(0, "As seen (Grant et al. 2009, Lee and Hale 2011, and Moser, 2015).")
+        xrefs, _, candidates = match_with_candidates([sent], refs, rules=rules)
+        assert {x.xref_id: x.contents for x in xrefs} == {
+            1: "Grant et al. 2009",
+            3: "Lee and Hale 2011",
+            4: "Moser, 2015",
+        }
+        assert all(sent.text[c.start : c.end] == c.raw for c in candidates)
+
+    def test_year_lists_suffixes_and_coauthors_stay_together_before_new_work(self):
+        refs = [
+            _ref(1, "Grant, B.", year=2009),
+            _ref(2, "Grant, B.", year=2011, year_suffix="a"),
+            _ref(3, "Grant, B.", year=2011, year_suffix="b"),
+            _ref(4, "Lee, J., Park, K., & Hill, T.", year=2014),
+        ]
+        sent = _sent(0, "As seen (Grant, 2009, 2011a, b, Lee, Park, & Hill, 2014, p. 21).")
+        xrefs = detect_author_year_xrefs([sent], refs)
+        assert {x.xref_id: x.contents for x in xrefs} == {
+            1: "Grant, 2009, 2011a, b",
+            2: "Grant, 2009, 2011a, b",
+            3: "Grant, 2009, 2011a, b",
+            4: "Lee, Park, & Hill, 2014, p. 21",
+        }
+
+    def test_comparisons_keep_names_with_the_right_year(self):
+        refs = [
+            _ref(1, "Grant, B.", year=2009),
+            _ref(2, "Lee, L., & Hale, C.", year=2011),
+            _ref(3, "Moser, H.", year=2015),
+            _ref(4, "Grant, B.", year=2015),
+        ]
+        sent = _sent(
+            0, "Several trials (Grant 2009 with children, Lee & Hale 2011, but see Moser 2015)."
+        )
+        xrefs = detect_author_year_xrefs([sent], refs)
+        assert [(x.xref_id, x.contents) for x in xrefs] == [
+            (1, "Grant 2009"),
+            (2, "Lee & Hale 2011"),
+            (3, "Moser 2015"),
+        ]
+
     def test_potter_1975_1976(self):
         refs = [
             _ref(1, "Potter, M.", year=1975),

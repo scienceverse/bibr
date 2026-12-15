@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -246,13 +247,95 @@ class TestTatrDecodingAndGuards:
 class TestArbitrationGateAndRetag:
     def _tl(self, rows: int = 4, cols: int = 3, hdr: int = 1) -> RebuiltTable:
         grid = [[f"r{r}c{c}" for c in range(cols)] for r in range(rows)]
+        return self._grid(grid, hdr)
+
+    @staticmethod
+    def _grid(grid: list[list[str]], hdr: int = 1) -> RebuiltTable:
         head = "".join(
-            "<tr>" + "".join(f"<th>{c}</th>" for c in row) + "</tr>" for row in grid[:hdr]
+            "<tr>" + "".join(f"<th>{escape(c)}</th>" for c in row) + "</tr>" for row in grid[:hdr]
         )
         body = "".join(
-            "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in grid[hdr:]
+            "<tr>" + "".join(f"<td>{escape(c)}</td>" for c in row) + "</tr>" for row in grid[hdr:]
         )
         return RebuiltTable(f"<table><thead>{head}</thead><tbody>{body}</tbody></table>", grid, hdr)
+
+    def test_only_overlapping_empty_boxes_are_removed_and_header_span_survives(self):
+        tl = self._grid(
+            [["", "Study", ""], ["Group", "n", "p"], ["A", "15", "0.02"], ["B", "18", "0.12"]],
+            hdr=2,
+        )
+        words = [
+            (cell, col / 3 + 0.02, y, col / 3 + 0.20, y + 0.05)
+            for row, y in zip(tl.grid, [0.05, 0.25, 0.48, 0.86], strict=True)
+            for col, cell in enumerate(row)
+            if cell
+        ]
+        for overlap in (False, True):
+            bounds = [(0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1)]
+            if overlap:
+                bounds[2:] = [(0.4, 0.69), (0.56, 0.82), (0.69, 1)]
+            dets = [(1, 0.99, (i / 3, 0, (i + 1) / 3, 1)) for i in range(3)]
+            dets.extend((2, 0.99, (0, lo, 1, hi)) for lo, hi in bounds)
+            dets += [(3, 0.99, (0, 0, 1, 0.4)), (5, 0.99, (0.34, 0, 1, 0.2))]
+            pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+            assert pred.n_rows == 5 and pred.overlapping_empty_rows == overlap
+            chosen, _, used = arbitrate_table_structure(tl, pred, words_rel=words)
+            assert used and chosen.header_rows == 2 and 'colspan="2"' in chosen.html
+            assert chosen.html.count("<tr>") == len(chosen.grid) == (4 if overlap else 5)
+            assert chosen.grid[-1] == ["B", "18", "0.12"]
+            ruled, _, _ = arbitrate_table_structure(tl, pred, words_rel=words, n_h_rules=6)
+            assert ruled is pred.rebuilt
+
+    def test_merged_rows_restore_independent_p_values_and_keep_spanning_header(self):
+        head = [["", "Trial", ""], ["Group", "Mean", "p"]]
+        tl = self._grid(head + [["Alpha", "2.1", "<0.001"], ["Beta", "1.8", "0.040"]], hdr=2)
+        detected = self._grid(head + [["Alpha Beta", "2.1 1.8", "<0.001 0.040"]], hdr=2)
+        detected = detected._replace(
+            html=detected.html.replace("<th>Trial</th><th></th>", '<th colspan="2">Trial</th>'),
+            grid=[["", "Trial", "Trial"], *detected.grid[1:]],
+        )
+        pred = TatrPrediction(detected, 3, 3, 2, has_spans=True, char_coverage=1.0)
+        words = [("Alpha", 0.1, 0.5, 0.2, 0.6), ("Beta", 0.1, 0.7, 0.2, 0.8)]
+        chosen, _, used = arbitrate_table_structure(tl, pred, words_rel=words)
+        assert used and chosen.grid[:2] == detected.grid[:2] and chosen.grid[2:] == tl.grid[2:]
+        assert 'colspan="2"' in chosen.html and "&lt;0.001</td>" in chosen.html
+        # A scan without PDF words cannot provide the corroborating geometry.
+        assert arbitrate_table_structure(tl, pred, words_rel=[])[0] is detected
+
+    def test_wrapped_percentages_and_uncertainty_need_a_rule_to_split(self):
+        head = ["Variable", "A", "B"]
+        tl = self._grid([head, ["Response", "44", "31"], ["rate", "(55%)", "(62%)"]])
+        detected = self._grid([head, ["Response rate", "44 (55%)", "31 (62%)"]])
+        pred = TatrPrediction(detected, 2, 3, 1, char_coverage=1.0)
+        words = [("44", 0.4, 0.5, 0.5, 0.6), ("(55%)", 0.4, 0.7, 0.5, 0.8)]
+        for ruled in (False, True):
+            chosen, _, used = arbitrate_table_structure(
+                tl, pred, words_rel=words, h_rule_after_row=[True, ruled, False]
+            )
+            assert chosen is (tl if ruled else detected)
+            assert used != ruled
+
+    def test_multiline_labels_and_values_inside_a_ruled_cell_stay_together(self):
+        head = ["Measure", "A", "B"]
+        tl = self._grid([head, ["MSE", "4.5", "6.7"], ["MAE", "1.2", "2.3"], ["Other", "5", "8"]])
+        detected = self._grid([head, ["MSE MAE", "4.5 1.2", "6.7 2.3"], ["Other", "5", "8"]])
+        pred = TatrPrediction(detected, 3, 3, 1, char_coverage=1.0)
+        words = [("MSE", 0.1, 0.3, 0.2, 0.4), ("MAE", 0.1, 0.5, 0.2, 0.6)]
+        chosen, _, _ = arbitrate_table_structure(
+            tl, pred, words_rel=words, h_rule_after_row=[True, False, True, False]
+        )
+        assert chosen is detected
+
+    def test_preserve_complete_measurements_when_the_pdf_grid_splits_a_cell(self):
+        head = ["Group", "n (%)", "p"]
+        tl = self._grid([head, ["A", "20", "0.02"], ["", "(50%)", ""], ["B", "15", "0.04"]])
+        detected = self._grid(
+            [head, ["A", "20 (50%)", "0.02"], [""] * 3, [""] * 3, ["B", "15", "0.04"]]
+        )
+        pred = TatrPrediction(detected, 5, 3, 1, char_coverage=1.0, overlapping_empty_rows=True)
+        words = [(row[1], 0.4, i / 4, 0.5, i / 4 + 0.08) for i, row in enumerate(tl.grid)]
+        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
+        assert len(chosen.grid) == 3 and chosen.grid[1] == ["A", "20 (50%)", "0.02"]
 
     def test_gate_rejects_failed_saturated_coverage_drop_and_oversplit(self):
         tl = self._tl(rows=4, cols=3, hdr=1)

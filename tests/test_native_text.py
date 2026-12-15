@@ -14,6 +14,7 @@ from bibr.ocr.native_text import (
     _is_native_text_usable,
     _normalized_bbox_to_pdf_points,
     _printable_ratio,
+    _printed_capitals,
     _reconstruct_text_from_records,
     fill_font_metadata,
     fill_regions_from_native_text,
@@ -1115,6 +1116,81 @@ def test_fill_skips_region_with_corrupt_cid_native_text(monkeypatch):
     )
     assert filled[0][0].get("_native_text_used", False) is False
     assert filled[0][0]["content"] == ""
+
+
+@pytest.mark.parametrize(
+    ("elsewhere", "expected"),
+    [
+        ("In another paragraph: 10.4321/\r\nABC/ZTXYZQ.", "ZTXYZQ"),
+        ("The accession is ABC/ZT-XYZQ.", "ZT-XYZQ"),
+        ("Indeterminate ABC/ZTXYZQ or ABC/ZT-XYZQ.", "ZT-XYZQ"),
+        ("The other study used ABC/ZTXYZQR.", "ZT-XYZQ"),
+        ("In another paragraph: ABC/ZTXYZQ\x02MN.", "ZT-XYZQ"),
+        ("An unrelated abbreviation: ZTXYZQ.", "ZT-XYZQ"),
+        ("A different repository: DEF/ZTXYZQ.", "ZT-XYZQ"),
+    ],
+)
+def test_another_printing_can_resolve_a_wrapped_accession(elsewhere, expected):
+    from bibr.input.consolidate_text import fix_ocr_artifacts
+    from bibr.utils.link_targets import LinkTargets
+
+    prefix = "https://doi.org/10.4321/ABC/"
+    text = prefix + "ZT\x02XYZQ"
+    records = [(ch, 1.0, 1.0, False) for ch in text + "\n" + elsewhere]
+    spellings = _printed_capitals(text, records)
+    assert fix_ocr_artifacts(text, printed_capitals=spellings) == prefix + expected
+    # An explicit target wins over the page's other words.
+    links = LinkTargets([prefix + "ZT-XYZQ"])
+    assert fix_ocr_artifacts(text, printed_capitals=spellings, links=links) == prefix + "ZT-XYZQ"
+
+
+def test_a_repeated_acronym_preserves_a_compound_hyphen_even_without_a_link():
+    from bibr.input.consolidate_text import fix_ocr_artifacts
+
+    text = "The ZT\x02XYZQ protocol."
+    records = [(ch, 1.0, 1.0, False) for ch in "Code ZT‐XYZQ. " + text]
+    spellings = _printed_capitals(text, records)
+    assert fix_ocr_artifacts(text, printed_capitals=spellings) == "The ZT-XYZQ protocol."
+    assert not _printed_capitals(text, None)
+    assert not _printed_capitals("off\x02line", records)
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "ORCID: https://orcid.org/0000-0001-2345-678X",
+        "www.example.org/page and data.example.org/archive",
+        "doi:10.1234/ijbs.12345",
+        "See https://doi.org/10.4321/\nijbs.12345",
+    ],
+)
+def test_extraction_keeps_low_dots_and_descenders_of_a_printed_address(printed):
+    records = [(ch, i, 9.0 if ch in ".pg" else 12.0, ch == "\n") for i, ch in enumerate(printed)]
+    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_urls=True) == (
+        printed.replace("\n", "\r\n")
+    )
+    assert "." not in _reconstruct_text_from_records(records, 0, 10, 100, 20)
+
+
+@pytest.mark.parametrize(
+    "text,low,right",
+    [
+        ("In another line.", ".", 100),  # ordinary prose
+        ("https://example.org", "example.org", 100),  # too little inside
+        ("https://example.org", ".", 13),  # column edge
+    ],
+)
+def test_address_completion_does_not_widen_a_region(text, low, right):
+    records = [(ch, i, 9 if ch in low else 12, False) for i, ch in enumerate(text)]
+    strict = _reconstruct_text_from_records(records, 0, 10, right, 20)
+    assert _reconstruct_text_from_records(records, 0, 10, right, 20, complete_urls=True) == strict
+
+
+def test_address_completion_does_not_take_a_mark_from_another_line():
+    records = [(ch, i, 5 if ch == "." else 12, False) for i, ch in enumerate("https://example.org")]
+    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_urls=True) == (
+        "https://exampleorg"
+    )
 
 
 def test_fill_resolves_stx_soft_hyphens_before_corruption_gate(monkeypatch):

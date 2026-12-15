@@ -49,6 +49,76 @@ def _abstract_contents(abstract_sentences: list[str]) -> PaperContents:
 
 
 class TestAbstractFinalize:
+    @pytest.mark.parametrize(
+        "source,native,blocks,matches,completed",
+        [
+            ("front_tagger", False, 1, True, True),
+            ("front_tagger", False, 1, False, True),
+            ("front_tagger", False, 2, True, False),
+            ("front_tagger", False, 0, True, False),
+            ("front_tagger", True, 1, True, False),
+            ("llm", False, 1, True, False),
+        ],
+    )
+    def test_only_complete_the_single_record_pdf_tagger_proposal(
+        self, source, native, blocks, matches, completed
+    ):
+        from dataclasses import replace
+
+        from bibr.extract.field_decisions import FieldCandidate
+
+        text = (
+            "Crews sampled fresh water every week from three lakes over two summers near the "
+            "water intake. The effects of rainfall varied across the three sites when "
+            "the temperature rose sharply. We found consistent evidence that fish "
+            "populations were larger in"
+        )
+        selected = f"Study overview. {text} Other text in the selected region."
+        if not matches:
+            selected = selected.replace("three lakes", "seven lakes")
+        contents = _abstract_contents([selected])
+        if not matches:
+            contents.sentences.append(
+                PaperSentence(
+                    text_id=2,
+                    section_id=0,
+                    paragraph_id=2,
+                    text="Crews sampled fresh water every week from three lakes",
+                )
+            )
+        contents.ref_page_lines = [
+            {"page": 1, "bbox": [50, y, 520, y + 10], "text": line}
+            for y, line in (
+                (600, "We found consistent evidence that fish populations were larger in"),
+                (612, "shallow lakes."),
+                (628, "Introduction"),
+            )
+        ]
+        meta = PaperMetadata(doi="", title="Survey", abstract=text)
+        meta._field_decisions.propose(FieldCandidate("abstract", source, text))
+        resolution = _selected_resolution(
+            _candidate("abstract", 1, (1,), selected, roles={"abstract"}), allowed_text_ids={1}
+        )
+        if blocks == 2:
+            block = resolution.blocks[0]
+            resolution = replace(resolution, blocks=(block, replace(block, block_id="other")))
+        issues = []
+        _finalize_abstract_and_keywords(
+            contents,
+            meta,
+            resolution=resolution if blocks else None,
+            native=native,
+            validation_issue_sink=issues,
+        )
+        assert meta.abstract == (f"{text} shallow lakes." if completed else text)
+        decision = meta._field_decisions.get("abstract")
+        assert ("printed_abstract_completed" in decision.selected.transforms) == completed
+        if completed:
+            warning = next(issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT")
+            assert ("ungrounded" in warning.message) == (not matches)
+            assert ("cross_boundary" in warning.message) == (not matches)
+            assert "non_reference_share_gt_20pct" in warning.message
+
     def test_llm_abstract_kept_and_stripped(self):
         meta = PaperMetadata(doi="10.1/x", title="T", abstract="  The clean LLM abstract. ")
         _finalize_abstract_and_keywords(_abstract_contents(["Section noise."]), meta)
@@ -136,10 +206,95 @@ class TestKeywordFinalize:
         _finalize_abstract_and_keywords(self._kw_contents("memory, aging, cognition."), meta)
         assert meta.keywords == ["memory", "aging", "cognition"]
 
+    def test_explicit_heading_in_a_typed_list(self):
+        meta = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(
+            self._kw_contents("KEY WORDS Optical fibers, lasers, quantum optics"), meta
+        )
+        assert meta.keywords == ["Optical fibers", "lasers", "quantum optics"]
+        meta = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(self._kw_contents("keywords, metadata"), meta)
+        assert meta.keywords == ["keywords", "metadata"]
+
+    def test_printed_list_in_abstract_preserves_first_language(self):
+        meta = PaperMetadata(doi="", title="T")
+        contents = _abstract_contents(
+            [
+                "Summary.",
+                "Palabras clave: ciclo; clima; océano.",
+                "Keywords: cycle, climate, ocean.",
+            ]
+        )
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == ["ciclo", "clima", "océano"]
+
+    def test_untyped_list_is_only_a_fallback_on_pdf_input(self):
+        contents = _abstract_contents(["Keywords Energy drinks, Health implications, Students"])
+        native = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(contents, native, native=True)
+        assert not native.keywords
+        pdf = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(contents, pdf)
+        assert pdf.keywords == ["Energy drinks", "Health implications", "Students"]
+
+    def test_search_terms_and_keyword_discussion_are_not_metadata(self):
+        meta = PaperMetadata(doi="", title="T")
+        contents = _abstract_contents(
+            ["Keywords such as therapy, control, and treatment appear frequently."]
+        )
+        _finalize_abstract_and_keywords(contents, meta)
+        assert not meta.keywords
+        contents = _abstract_contents(["Keywords: treatment, placebo, controls."])
+        contents.sections[-1].section_type = CanonicalSection.METHODS
+        _finalize_abstract_and_keywords(contents, meta)
+        assert not meta.keywords
+
     def test_llm_keywords_win(self):
         meta = PaperMetadata(doi="10.1/x", title="T", keywords=["from-llm"])
         _finalize_abstract_and_keywords(self._kw_contents("memory, aging"), meta)
         assert meta.keywords == ["from-llm"]
+
+    def test_sidebar_omitted_from_layout_uses_aligned_pdf_lines(self):
+        contents = _abstract_contents(["Summary."])
+        contents.ref_page_lines = [
+            {"page": 1, "bbox": [50, y, 250, y + 10], "text": text}
+            for y, text in zip(
+                [100, 114, 128, 142, 200],
+                ["Keywords:", "Heart rate", "Exercise", "Adults", "Author information"],
+                strict=True,
+            )
+        ]
+        meta = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == ["Heart rate", "Exercise", "Adults"]
+        native = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(contents, native, native=True)
+        assert native.keywords == []
+
+    def test_wrapped_list_above_a_graphical_abstract_is_not_cut_mid_phrase(self):
+        contents = _abstract_contents(["Summary."])
+        contents.ref_page_lines = [
+            {"page": 2, "bbox": [60, 110, 882, 120], "text": "Keywords Bees, Pollination, Honey"},
+            {"page": 2, "bbox": [60, 123, 241, 134], "text": "production"},
+            {"page": 2, "bbox": [60, 140, 212, 150], "text": "Graphical abstract"},
+        ]
+        meta = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == ["Bees", "Pollination", "Honey production"]
+
+    def test_ambiguous_or_late_pdf_lines_are_not_keywords(self):
+        from bibr.structure.keyword_lists import page_keywords
+
+        one = {"page": 1, "bbox": [50, 100, 400, 114], "text": "Keywords: spring, summer, fall"}
+        two = {**one, "text": "Keywords: dog, cat, horse"}
+        assert not page_keywords([one, two])
+        assert not page_keywords([{**one, "page": 5}])
+        contents = _abstract_contents([one["text"]])
+        contents.sections[-1].section_type = CanonicalSection.METHODS
+        contents.ref_page_lines = [one]
+        meta = PaperMetadata(doi="", title="T")
+        _finalize_abstract_and_keywords(contents, meta)
+        assert not meta.keywords
 
     def test_sentence_like_candidates_rejected(self):
         meta = PaperMetadata(doi="10.1/x", title="T")

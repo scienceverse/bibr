@@ -60,6 +60,57 @@ def _texts(ref_df: pd.DataFrame) -> list[str]:
     return ref_df["text"].tolist()
 
 
+def _numbered_sources():
+    return [
+        "1. Lewis C. New techniques. J Phys. 2022;7(2):112–119.",
+        "2. City survey. Accessed May 3, 2021. https://example.org/stats",
+        "3. Pineda J. Regression. 2020. https://doi.org/10.1234/abc",
+        "4. Kong S. Measurement. London Press. 2003.",
+        "5. Watts P. Screening. J Health. 2019;77:25.",
+    ]
+
+
+@pytest.mark.parametrize("heading", ["Notes", "ENDNOTES"])
+def test_numbered_bibliography_under_notes_supersedes_misclassified_body(heading):
+    rows = _numbered_sources()
+    contents = _contents(
+        [("Key points", CanonicalSection.REFERENCES), (heading, CanonicalSection.ENDNOTE)],
+        [(1, 1, "Early detection improves prognosis.")] + [(2, 6, row) for row in rows],
+    )
+    assert _texts(RefLocator(contents).collect_reference_rows()) == rows
+    assert contents.sections[1].section_type != CanonicalSection.REFERENCES
+    assert contents.sections[2].section_type == CanonicalSection.REFERENCES
+    assert "numbered_bibliography_in_notes" in contents.reference_boundary_reason_flags
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        _numbered_sources()[:3],
+        _numbered_sources() + ["7. Davis B. A letter. 1995."],
+        [f"{i}. The survey wave in 200{i} covered this point." for i in range(1, 8)],
+        [f"{i}. Follow the documentation at https://doi.org/10.1234/data{i}" for i in range(1, 8)],
+    ],
+)
+def test_notes_require_a_continuous_list_of_dated_sources(rows):
+    contents = _contents(
+        [("Notes", CanonicalSection.ENDNOTE)],
+        [(1, 2, row) for row in rows],
+    )
+    with pytest.raises(ValueError):
+        RefLocator(contents).collect_reference_rows()
+    assert contents.sections[1].section_type == CanonicalSection.ENDNOTE
+
+
+def test_explicit_bibliography_wins_over_notes():
+    contents = _contents(
+        [("Notes", CanonicalSection.ENDNOTE), ("Bibliography", CanonicalSection.REFERENCES)],
+        [(1, 2, row) for row in _numbered_sources()] + [(2, 3, "Wall A. Growth. 2005.")],
+    )
+    assert _texts(RefLocator(contents).collect_reference_rows()) == ["Wall A. Growth. 2005."]
+    assert contents.sections[1].section_type == CanonicalSection.ENDNOTE
+
+
 # --- the previous article's list above the title ---------------------------
 
 

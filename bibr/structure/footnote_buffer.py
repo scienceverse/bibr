@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
+from bibr.utils.text import doi_before_notice
+
 # The marker a footnote is printed with: a number, or one of the conventional
 # footnote symbols (optionally doubled, as in "††"; "∗" is the asterisk
 # operator many typesets print). Anchored at the start and required to be
@@ -71,6 +73,11 @@ class FootnoteBuffer:
         later footnote's number off by one. The same text on a *different*
         page is kept: repeating a note per page is a real convention.
         """
+        # A second box over the copyright notice may also contain the
+        # preceding DOI line. Retain the notice without repeating the DOI.
+        doi = doi_before_notice(text)
+        if doi and (doi, page_number) in self._seen:
+            text = text[len(doi) :].lstrip()
         key = (" ".join(text.split()), page_number)
         if key in self._seen:
             return

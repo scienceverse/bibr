@@ -2,6 +2,7 @@
 split its paragraph) cut where a line wrap broke it on a "." is joined with its
 rest at the start of the next sentence."""
 
+from bibr.export.spans import SpanLocator, url_span
 from bibr.paper_contents import PaperSentence
 from bibr.structure.pdf_parser import PDFParser
 
@@ -21,6 +22,17 @@ def _sent(text_id, text, paragraph_id=0, page_number=1, section_id=0):
         paragraph_id=paragraph_id,
         page_number=page_number,
     )
+
+
+def test_shorter_address_printed_separately_gets_its_own_span():
+    short = "https://example.org/project/"
+    text = f"Version 1 ({short}1.0/) and current ({short})."
+    parser = PDFParser(json_result=[])
+    parser._detect_urls(_sent(1, text))
+    first, second = parser.links
+    locator = SpanLocator({1: text}, shared=False)
+    assert url_span(locator, first, first.url) == (text.index(short), text.index(")"))
+    assert url_span(locator, second, second.url) == (text.rindex(short), text.rindex(")"))
 
 
 def test_the_rest_of_a_url_in_the_next_sentence_is_joined():

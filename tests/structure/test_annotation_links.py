@@ -79,6 +79,28 @@ def test_a_printed_target_no_link_covers_is_added():
     )
 
 
+@pytest.mark.parametrize(
+    ("printed", "target"),
+    [
+        ("https://doi.org/10.1234/XYZ", "http://dx.doi.org/10.1234/xyz"),
+        ("https://doi.org/10.17605/OSF.IO/AB12C", "https://osf.io/ab12c"),
+        ("https://example.org/preprints/10.1234/XYZ", "https://doi.org/10.1234/XYZ"),
+    ],
+)
+def test_link_inside_a_printed_url_is_not_another_mention(printed, target):
+    links = [_link(printed)]
+    assert add_annotated_links(links, [_sent(0, printed)], [target], _not_refs) == 0
+    assert [link.url for link in links] == [printed]
+
+
+def test_link_also_printed_independently_is_recovered():
+    url = "https://doi.org/10.17605/OSF.IO/AB12C"
+    links = [_link(url)]
+    sentences = [_sent(0, url), _sent(1, "See osf.io/ab12c.")]
+    assert add_annotated_links(links, sentences, ["https://osf.io/ab12c"], _not_refs) == 1
+    assert links[-1].text_id == 1
+
+
 def test_a_link_cut_short_of_a_target_its_sentence_prints_whole_is_completed():
     target = "https://osf.io/uak97/?view_only=80b0fdb3859545dd9760d4f60f257878"
     links = [_link("https://osf.io/uak97/?view_only=80b0fdb3859545")]
@@ -120,6 +142,10 @@ def test_nothing_is_added_for_a_target_not_printed_or_covered(sentences, links):
         ("https://doi.org/10.1234/abc.def\x00", "https://doi.org/10.1234/abc.def"),
         ("http://10.17605/OSF.IO/ABCDE", "https://doi.org/10.17605/OSF.IO/ABCDE"),
         ("http://doi.org/https://doi.org/10.1234/xyz.12", "https://doi.org/10.1234/xyz.12"),
+        (
+            "https://archive.example.org/https://example.org/path",
+            "https://archive.example.org/https://example.org/path",
+        ),
         ("https://example.org/a%2Db%2Ec%26d", "https://example.org/a-b.c%26d"),
         ("mailto:someone@example.org", None),
         ("https://a.co", None),

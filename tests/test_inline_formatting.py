@@ -29,6 +29,7 @@ from bibr.structure.pdf_parser import PDFParser
 from bibr.utils.inline_markup import (
     BOLD,
     ITALIC,
+    SUB,
     SUP,
     StyleAligner,
     StyledText,
@@ -161,6 +162,16 @@ def _page_styles(pdf_bytes: bytes):
         textpage.close()
         page.close()
         document.close()
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_styling_a_composed_glyph_preserves_the_paragraph(indexed):
+    from bibr.ocr.native_text import _IndexedRecords
+
+    glyphs = [("V\u0307", 1.0, 1.0, False), ("O", 2.0, 1.0, False), ("2", 3.0, 1.0, False)]
+    records = _IndexedRecords(glyphs) if indexed else glyphs
+    styles = {(1.0, 1.0): ITALIC, (3.0, 1.0): SUB}
+    assert styled_text_in_box(records, styles, 0, 0, 4, 2) == "<i>V\u0307</i>O<sub>2</sub>"
 
 
 def test_text_layer_fonts_and_baselines_give_the_styles():

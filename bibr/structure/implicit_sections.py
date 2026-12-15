@@ -915,6 +915,38 @@ _MIN_INTRO_TAIL_SENTS = 3
 _MIN_INTRO_TAIL_CHARS = 250
 
 
+def title_prose_ids(sentences: list[PaperSentence], sections: list[PaperSection]) -> set[int]:
+    """Find sustained prose below a title when the article has no opening heading.
+
+    Letters and editorials can run to the bibliography under their title.
+    Keep the section tree intact, but let the linkers read complete narrative
+    sentences. Names, affiliations and addresses must stay out of the scan.
+    """
+    grouped: dict[int, list[int]] = {
+        s.section_id: []
+        for s in sections
+        if s.section_type == CanonicalSection.TITLE and s.level > 0
+    }
+    if not grouped:
+        return set()
+    for sent in sentences:
+        if sent.section_id not in grouped or sent.is_display_formula:
+            continue
+        text = sent.text.strip()
+        if (
+            len(text) < 40
+            or "@" in text
+            or _INTRO_META_LINE_RE.match(text)
+            or re.match(r"\W*(?:author\b|corresponding\b|\d+\s+[A-Z])", text, re.I)
+            or not re.search(r"[.?!)\]][\d,–-]*$", text)
+        ):
+            continue
+        words = _INTRO_WORD_RE.findall(text)
+        if len(words) >= 6 and 3 * sum(w[0].isupper() for w in words) <= len(words):
+            grouped[sent.section_id].append(sent.text_id)
+    return {tid for ids in grouped.values() if len(ids) >= _MIN_INTRO_TAIL_SENTS for tid in ids}
+
+
 def _intro_tokens(text: str) -> list[str]:
     return [m.group(0).casefold() for m in _INTRO_WORD_RE.finditer(text)]
 

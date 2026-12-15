@@ -25,7 +25,6 @@ the printed form as its ``link_text``.
 
 from __future__ import annotations
 
-import html
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
@@ -33,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from bibr.paper_contents import PaperURLLink
-from bibr.utils.text import find_text_links
+from bibr.utils.text import find_text_links, strip_spurious_doi_resolver, unescape_uri
 
 if TYPE_CHECKING:
     from bibr.paper_contents import PaperContents, PaperTable
@@ -60,7 +59,7 @@ _SOFT_HYPHEN_RE = re.compile(r"\u00ad|%C2%AD", re.IGNORECASE)
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _target(uri: object) -> str | None:
+def web_target(uri: object) -> str | None:
     """An http(s) link annotation's target, or None for any other annotation.
 
     Trailing NUL padding from PDF link annotations is stripped; any remaining
@@ -70,9 +69,10 @@ def _target(uri: object) -> str | None:
     """
     if not isinstance(uri, str):
         return None
-    text = html.unescape(uri.strip().rstrip("\x00")).strip()
+    text = unescape_uri(uri.strip().rstrip("\x00")).strip()
     if not _HTTP_RE.match(text) or any(ch.isspace() for ch in text) or _CONTROL_RE.search(text):
         return None
+    text = strip_spurious_doi_resolver(text)
     return _TYPESET_HYPHEN_RE.sub("-", _SOFT_HYPHEN_RE.sub("", text))
 
 
@@ -111,7 +111,7 @@ def _targets_on(table: PaperTable, uri_links: Iterable[Mapping[str, Any]]) -> li
         return []
     found: list[tuple[int, float, float, str]] = []
     for link in uri_links:
-        target = _target(link.get("uri"))
+        target = web_target(link.get("uri"))
         bbox = link.get("bbox")
         if target is None or not bbox or len(bbox) != 4:
             continue
@@ -171,7 +171,7 @@ def repair_links_from_targets(contents: PaperContents) -> None:
     by_squeezed: dict[str, set[str]] = defaultdict(set)
     by_key: dict[str, str] = {}
     for link in contents.pdf_uri_links or []:
-        target = _target(link.get("uri"))
+        target = web_target(link.get("uri"))
         if target is None:
             continue
         key = _key(target)
@@ -208,6 +208,13 @@ def repair_links_from_targets(contents: PaperContents) -> None:
                 sentences = {s.text_id: _squeeze(s.text).casefold() for s in contents.sentences}
             printed = sentences.get(link.text_id, "")
             target_key = next(iter(longer))
+            # A PDF authoring tool may have included the access date in
+            # the clickable rectangle, complete with encoded spaces. Its
+            # words after a sentence stop do not complete a broken URL.
+            if re.match(
+                r"\.\s+(?:last\s+)?(?:accessed|retrieved|visited)\b", target_key[len(key) :]
+            ):
+                continue
             whole = _squeeze(target_key)
             # Every place the sentence prints the link, it prints the rest of
             # the target after it.

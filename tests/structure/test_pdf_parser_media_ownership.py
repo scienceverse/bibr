@@ -193,6 +193,60 @@ def test_ord121_containment_caption_variants_are_evidence_not_next_ownership():
     }
 
 
+@pytest.mark.parametrize("conflict", [False, True])
+def test_owned_caption_keeps_a_unique_printed_permalink_without_an_inline_span(conflict):
+    from bibr.structure.pdf_parser import PDFParser
+
+    caption = "Figure 1. Mean reaction times by condition."
+    doi = "https://doi.org/10.1234/Results.F1"
+    other = "https://doi.org/10.1234/Results.F2" if conflict else doi
+    parser = PDFParser(
+        [
+            [
+                _region(0, "chart", bbox=[100, 100, 900, 400], image_b64="fig"),
+                _region(1, "figure_title", caption, bbox=[100, 410, 900, 440]),
+                _region(2, "figure_title", caption + "\n" + doi, bbox=[100, 410, 900, 468]),
+                _region(3, "figure_title", caption + "\n" + other, bbox=[100, 410, 900, 469]),
+                _region(4, "figure_title", doi, bbox=[100, 444, 410, 468]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [])
+    parser.create_content_sections(contents)
+    assert contents.figures[0].caption == caption
+    assert [s.text for s in contents.sentences] == [caption]
+    assert [link.url for link in contents.links] == ([] if conflict else [doi])
+    for link in contents.links:
+        assert link.text_id == contents.sentences[0].text_id
+        assert link.link_text is link.start is link.end is None
+
+
+@pytest.mark.parametrize(
+    ("left", "top", "keep"),
+    [(100, 449, True), (100, 700, False), (615, 449, False)],
+)
+def test_standalone_permalink_requires_adjacent_aligned_caption(left, top, keep):
+    from bibr.structure.pdf_parser import PDFParser
+
+    caption = "Fig 2. Temperature measurements."
+    doi = "https://doi.org/10.1234/Results.F2"
+    parser = PDFParser(
+        [
+            [
+                _region(0, "chart", bbox=[100, 100, 500, 400], image_b64="fig"),
+                _region(1, "figure_title", caption, bbox=[100, 410, 500, 440]),
+                _region(2, "figure_title", doi, bbox=[left, top, left + 300, top + 16]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [])
+    parser.create_content_sections(contents)
+    assert [s.text for s in contents.sentences] == [caption]
+    assert [link.url for link in contents.links] == ([doi] if keep else [])
+
+
 def test_doi_only_caption_does_not_bridge_different_explicit_figure_numbers():
     doi = "https://doi.org/10.1000/shared"
     contents = _parse(

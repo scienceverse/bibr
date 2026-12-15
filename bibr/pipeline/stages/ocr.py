@@ -1668,6 +1668,7 @@ class OcrStage:
                     pred,
                     words_rel=words_rel,
                     n_h_rules=int(tsr_meta.get("n_h_rules") or 0),
+                    h_rule_after_row=tsr_meta.get("h_rule_after_row") or (),
                     tl_has_spans=bool(tsr_meta.get("tl_has_spans")),
                 )
                 region["_tsr_gate"] = reason

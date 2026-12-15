@@ -3809,8 +3809,9 @@ def _select_tagger_record(
     wrong block means another paper's metadata. Standard mode's tagger reads the
     page and has already answered: a second title on its own (a translation, a
     journal masthead, a running head) costs nothing there. Two blocks that each
-    print a byline can be two papers (an abstract book, a proceedings page), so
-    those still abstain, as does a tagger answer without a title or an author,
+    print a byline can be two papers (an abstract book, a proceedings page).
+    Except for a verified disclosure cover, those still abstain, as does a
+    tagger answer without a title or an author,
     or a title that no block prints as a record: a title in a block without one
     is the tail of the article before.
     """
@@ -3827,11 +3828,38 @@ def _select_tagger_record(
         for order, block in enumerate(blocks)
     ]
     bylined = [identity for identity in identities if identity.byline]
-    if len(bylined) > 1:
-        return None, ("several_bylines",)
     families = [
         key for author in tagged.byline.authors if (key := _identity_key(author.family or ""))
     ]
+    title_key = _identity_key(title)
+    if len(bylined) > 1:
+        # A disclosure statement can print a second list of names before
+        # the same article. Only the dedicated tagger window may set this
+        # flag. Require one actual title, no conflicting DOI, and the whole
+        # tagged byline printed together after the disclosures.
+        if len(identities) == 2 and getattr(tagged, "disclosure_cover", False) is True:
+            cover, paper = identities
+            printed_bylines = [
+                _identity_key(row.raw_text)
+                for row in _block_candidates(paper.block, by_id)
+                if "byline" in row.roles
+                and paper.block.pages
+                and row.page == paper.block.pages[0] + 1
+            ]
+            if (
+                not cover.titles
+                and paper.doc_title
+                and len(cover.dois | paper.dois) <= 1
+                and len(families) >= 2
+                and [_identity_key(t) for t in paper.titles] == [title_key]
+                and any(
+                    title_key in _identity_key(row.raw_text)
+                    for row in _block_candidates(cover.block, by_id)
+                )
+                and any(all(key in line for key in families) for line in printed_bylines)
+            ):
+                return paper.block, (f"tagger_record:{paper.block.block_id}", "disclosure_cover")
+        return None, ("several_bylines",)
     author_keys: set[str] = set()
     for author in tagged.byline.authors:
         family = author.family or ""
@@ -3843,7 +3871,6 @@ def _select_tagger_record(
             given = ""
         if key := _identity_key(f"{given} {family}"):
             author_keys.add(key)
-    title_key = _identity_key(title)
     for idx, identity in enumerate(identities):
         printed = "".join(
             _identity_key(row.raw_text) for row in _block_candidates(identity.block, by_id)

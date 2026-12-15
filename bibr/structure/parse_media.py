@@ -39,7 +39,11 @@ from bibr.structure.float_labels import (
     caption_label,
     normalize_label,
 )
-from bibr.structure.floats_normalize import _continuation_pieces, _header_key
+from bibr.structure.floats_normalize import (
+    _EDITORIAL_COLOPHON_TABLE_RE,
+    _continuation_pieces,
+    _header_key,
+)
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
 from bibr.structure.text_repair import bbox_to_tuple
 from bibr.validation import IssueSeverity, ValidationIssue
@@ -61,6 +65,72 @@ _TABLE_DATA_CELL_RE = re.compile(
 )
 _SPAN_INT_RE = re.compile(r"\s*\+?(\d+)")
 _MAX_SPANNER_HEADER_DEPTH = 4
+
+_CREDIT_HEADING = re.compile(r"authors?[’']? contributions?:?", re.I)
+_DECLARATION_HEADING = re.compile(
+    r"acknowledg(?:e)?ments?|funding|competing interests?|conflicts? of interest|"
+    r"data availability(?: statement)?|availability of data(?: and materials)?",
+    re.I,
+)
+
+
+def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, str]]]:
+    """Split a text-layer table into a retained grid and declarations in reading order.
+
+    A list of credit roles can be mistaken for a table. A real table (e.g.
+    abbreviations) can also extend into several declarations below it. A
+    spanning cell is repeated across columns by the table recognizer.
+    """
+    if len(grid) < 4:
+        return 0, []
+    # Wider grids qualify only if *every* row is a single piece of text
+    # repeated across a span or padded with empty cells.
+    wide = any(len(row) > 2 for row in grid)
+    cells = []
+    for row in grid:
+        values = list(dict.fromkeys(s.strip() for s in row if s.strip()))
+        if wide and len(values) > 1:
+            return 0, []
+        cells.append(values)
+    lines = [" ".join(row) for row in cells]
+    authors = next((i for i, line in enumerate(lines) if _CREDIT_HEADING.fullmatch(line)), None)
+    if authors is None or _EDITORIAL_COLOPHON_TABLE_RE.search(" ".join(lines)):
+        return 0, []
+    headings = {i for i, line in enumerate(lines) if _DECLARATION_HEADING.fullmatch(line)}
+    headings.add(authors)
+    if authors <= 1:
+        # A first sentence may belong to the preceding availability section.
+        if sum(len(row) == 2 for row in cells) * 2 >= len(grid):
+            return 0, []
+        roles = lines[authors + 1 :]
+        if sum(bool(re.match(r"^[A-Za-z][A-Za-z –—-]{2,44}:\s+\S", s)) for s in roles) < 3:
+            return 0, []
+        start = 0
+    else:
+        # Split an actual table only at a sequence of stand-alone headings
+        # followed by prose, with no tabular rows interspersed.
+        start = min(headings)
+        if (
+            start < 2
+            or len(headings) < 3
+            or not any("availability" in lines[i].lower() for i in headings)
+            or any(len(row) > 1 for row in cells[start:])
+            or any(i + 1 >= len(lines) or i + 1 in headings for i in headings)
+        ):
+            return 0, []
+    result = []
+    for i, line in enumerate(lines[start:], start):
+        if i in headings:
+            result.append((True, line.replace("’", "'").rstrip(":")))
+            continue
+        if match := re.match(r"^(conf\s*licts? of interest)\b[: ]*", line, re.I):
+            # A ligature sometimes leaves a spurious space inside "conflicts".
+            result.append((True, re.sub(r"(?i)(conf)\s+(licts?)", r"\1\2", match[1])))
+            line = line[match.end() :]
+        if line:
+            appendix = bool(re.fullmatch(r"(?:multimedia )?appendix \d+", line, re.I))
+            result.append((appendix, line))
+    return start, result
 
 
 def _parse_span_attr(raw: object) -> int:

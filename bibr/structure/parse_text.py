@@ -28,7 +28,7 @@ from bibr.paper_contents import (
     Provenance,
 )
 from bibr.structure.assembler import DeferredText
-from bibr.structure.reference_boundaries import is_publisher_note_boundary
+from bibr.structure.reference_boundaries import SUPPORTING_MATERIAL_RE, terminal_reference_header
 from bibr.structure.text_repair import bbox_to_tuple
 from bibr.structure.xref_utils import URL_RE
 from bibr.utils.text import find_text_links, join_link_across_sentences, normalize_text
@@ -68,6 +68,12 @@ _WRAP_CONTEXT_CHARS = 200
 
 class TextHandlersMixin:
     """Content, formula, footnote, URL, and continuity handlers for ``PDFParser``."""
+
+    # Section state shared with HeadingHandlersMixin on PDFParser.
+    sections: list[PaperSection]
+    _current_section_id: int
+    _section_counter: int
+    _terminal_reference_tail_section_id: int | None
 
     def _is_byline_zone(self, page_number: int, text: str = "") -> bool:
         """True when affiliation-marker stripping applies to *text*.
@@ -115,7 +121,7 @@ class TextHandlersMixin:
         if self._is_byline_zone(page_number, text):
             text = strip_affiliation_markers(text)
 
-        self._start_publisher_note_back_matter(text, page_number, bbox)
+        self._start_terminal_back_matter(text, page_number, bbox)
 
         # Detect table/figure captions that OCR labeled as plain content.
         # Route them through the caption handlers so they get attached to
@@ -153,39 +159,43 @@ class TextHandlersMixin:
             _already_cleaned=True,
         )
 
-    def _start_publisher_note_back_matter(
+    def _start_terminal_back_matter(
         self,
         text: str,
         page_number: int,
         bbox: list | None,
-    ) -> bool:
-        """End an active References section at unmistakable publisher boilerplate."""
-        if not is_publisher_note_boundary(text):
-            return False
-
-        current = next(
-            (
-                section
-                for section in reversed(self.sections)
-                if section.section_id == self._current_section_id
-            ),
-            None,
-        )
-        if current is None:
-            return False
-
-        from bibr.structure.section_classifier import _classify_lookup
-
-        current_type, _score = _classify_lookup(normalize_text(current.header))
-        if current_type != CanonicalSection.REFERENCES:
-            return False
+    ) -> None:
+        """Keep terminal notes and their files out of the bibliography."""
+        # A printed heading can already have opened the right section, but a
+        # reference-labelled file list would restore the bibliography below it.
+        if (
+            self.sections
+            and self.sections[-1].section_id == self._current_section_id
+            and SUPPORTING_MATERIAL_RE.match(text)
+            and normalize_text(self.sections[-1].header) == "supporting information"
+            and any(self._is_reference_list_section(s.section_id) for s in self.sections)
+        ):
+            self._terminal_reference_tail_section_id = self._current_section_id
+            return
+        header = terminal_reference_header(text)
+        if (
+            self._terminal_reference_tail_section_id == self._current_section_id
+            and self.sections
+            and self.sections[-1].header == "Keywords"
+            and re.match(r"^APPENDIX\b", text)
+        ):
+            # Keyword lists often have no final period. Keep the next
+            # appendix notice out of the last keyword.
+            header = "Appendix"
+        elif not header or not self._is_reference_list_section(self._current_section_id):
+            return
 
         self._flush_carry_over()
         self._section_counter += 1
         self.sections.append(
             PaperSection(
                 section_id=self._section_counter,
-                header="Publisher's Note",
+                header=header,
                 level=1,
                 parent_section_id=0,
                 provenance=[Provenance(page_no=page_number, bbox=bbox_to_tuple(bbox))],
@@ -193,8 +203,7 @@ class TextHandlersMixin:
         )
         self._current_section_id = self._section_counter
         self._terminal_reference_tail_section_id = self._current_section_id
-        logger.info("Opened Publisher's Note back matter after References on page %d", page_number)
-        return True
+        logger.info("Opened %s after References on page %d", header, page_number)
 
     def _emit_content_without_promotion(
         self,
@@ -205,6 +214,7 @@ class TextHandlersMixin:
         region_meta: dict | None = None,
         from_ocr: bool = True,
         _already_cleaned: bool = False,
+        _aligned_sidebar: bool = False,
     ) -> None:
         """Emit body text without allowing it to re-enter heading promotion."""
         text = content if _already_cleaned else clean_text_content(content.strip())
@@ -227,7 +237,7 @@ class TextHandlersMixin:
             cross_page_continuation = (
                 not same_page
                 and same_section
-                and (is_link_wrap or self._starts_with_lowercase(text))
+                and (is_link_wrap or _aligned_sidebar or self._starts_with_lowercase(text))
                 and (is_link_wrap or self._should_join(self._carry_over.text, text))
                 and crosses_barrier_ok
             )
@@ -422,6 +432,8 @@ class TextHandlersMixin:
                     # scheme-less URL or a bare DOI.
                     link_text=link.link_text,
                     completed=link.link_text is not None,
+                    start=link.start,
+                    end=link.end,
                 )
             )
             self._last_sentence_link = (sent, link, self.links[-1])
