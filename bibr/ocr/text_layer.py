@@ -517,6 +517,9 @@ def _page_text(
                 textpage,
                 codes=(raw_out or page_cache or {}).get("codes"),  # type: ignore[arg-type]
                 boxes=(raw_out or page_cache or {}).get("boxes"),  # type: ignore[arg-type]
+                parent_scales=(
+                    page_cache.get("text_parent_scales") if page_cache is not None else None
+                ),  # type: ignore[arg-type]
             )
             if page_cache is not None:
                 page_cache["char_styles"] = char_styles
@@ -925,9 +928,34 @@ def _fill_region(
         region_rules = (
             ruling_lines_in_box(page.ruling_lines, table_bbox) if page.ruling_lines else None
         )
+        table_script_styles: dict[tuple[float, float], int] | None = None
+        page_styles = getattr(page, "char_styles", None)
+        if page_styles:
+            from bibr.utils.inline_markup import SUB, SUP
+
+            script_mask = SUP | SUB
+            if any(st & script_mask for st in page_styles.values()):
+                mapped_scripts: dict[tuple[float, float], int] = {}
+                for g in chars:
+                    if not g[0] or g[0].isspace() or g[3] <= g[1] or g[4] <= g[2]:
+                        continue
+                    pl, pb, pr, pt = _normalized_bbox_to_pdf_points(
+                        [g[1], g[2], g[3], g[4]], page.crop_box, page.rotation
+                    )
+                    st = page_styles.get((round((pl + pr) * 0.5, 2), round((pb + pt) * 0.5, 2)), 0)
+                    if st & script_mask:
+                        mapped_scripts[
+                            (round((g[1] + g[3]) * 0.5, 2), round((g[2] + g[4]) * 0.5, 2))
+                        ] = st & script_mask
+                if mapped_scripts:
+                    table_script_styles = mapped_scripts
         tsr_meta: dict[str, Any] = {}
         rebuilt = build_table_structure(
-            chars, aspect=_page_aspect(page), rules=region_rules or None, tsr_meta=tsr_meta
+            chars,
+            aspect=_page_aspect(page),
+            rules=region_rules or None,
+            tsr_meta=tsr_meta,
+            script_styles=table_script_styles,
         )
         if rebuilt is None:
             return "empty"

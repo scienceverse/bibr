@@ -34,3 +34,15 @@ def test_a_function_value_keeps_its_argument_in_the_name(text, expected):
 )
 def test_a_numeric_parenthesis_is_still_split_off(text, expected):
     assert _equations(text)[0] == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "15: end for 16: if t (mod 10) == 0 then 17: Update cluster centers.",
+        "Step 4: when t (mod 10) = 0, recompute centroids.",
+        "if x == 0 then break",
+    ],
+)
+def test_pseudocode_double_equals_and_modular_arithmetic_are_rejected(text):
+    assert _equations(text) == []

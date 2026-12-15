@@ -298,6 +298,42 @@ def merge_figure_panels_with_remap(
     return merged, remap
 
 
+# Publisher end-matter boxes (editorial history / "Please cite as:" colophons and
+# combined back-matter declarations) are sometimes drawn inside bordered boxes that
+# layout detectors classify as captionless tables, leaking self-DOIs and broken
+# publisher stub URLs into ``table[]`` and ``url[]``.
+_EDITORIAL_COLOPHON_TABLE_RE = re.compile(
+    r"(?:"
+    r"\bplease\s+cite\s+as\s*:"
+    r"|\bedited\b[^.]{0,80}\b(?:submitted|peer[- ]reviewed|accepted|published)\b"
+    r"|\bsubmitted\b[^.]{0,120}\bpeer[- ]reviewed\b[^.]{0,120}\b(?:accepted|published)\b"
+    r")",
+    re.IGNORECASE,
+)
+_BACKMATTER_DECL_TABLE_RE = re.compile(
+    r"\bauthors?[’']?\s+contributions?\b.*\bconf\s*licts?\s+of\s+interest\b"
+    r"|\bconf\s*licts?\s+of\s+interest\b.*\bauthors?[’']?\s+contributions?\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _is_non_table_endmatter_box(table: PaperTable) -> bool:
+    """Return True when a captionless table is a publisher colophon or back-matter box."""
+    if (table.caption or "").strip():
+        return False
+    parts: list[str] = []
+    if table.df is not None:
+        parts.extend(str(c) for c in table.df.columns if c is not None)
+        for row in table.df.itertuples(index=False, name=None):
+            parts.extend(str(v) for v in row if v is not None)
+    elif table.tbl_html:
+        parts.append(re.sub(r"<[^>]+>", " ", table.tbl_html))
+    flat = " ".join(parts)
+    if not flat:
+        return False
+    return bool(_EDITORIAL_COLOPHON_TABLE_RE.search(flat) or _BACKMATTER_DECL_TABLE_RE.search(flat))
+
+
 def merge_table_continuations_with_remap(
     tables: list[PaperTable],
 ) -> tuple[list[PaperTable], dict[str, str]]:
@@ -332,7 +368,11 @@ def merge_table_continuations_with_remap(
     pending_frames: dict[int, list[pd.DataFrame]] = {}
     pending_html: dict[int, list[str]] = {}
     merges = 0
+    dropped = 0
     for table in tables:
+        if _is_non_table_endmatter_box(table):
+            dropped += 1
+            continue
         caption = (table.caption or "").strip()
         label = caption_label(caption, "table")
         if label is None:
@@ -363,7 +403,7 @@ def merge_table_continuations_with_remap(
             )
         by_label[norm_label] = table
         result.append(table)
-    if not merges:
+    if not merges and not dropped:
         return result, {}
     for table in result:
         frames = pending_frames.get(id(table))
@@ -371,10 +411,11 @@ def merge_table_continuations_with_remap(
             table.df = pd.concat(frames, ignore_index=True)
             table.tbl_html = "\n".join(pending_html[id(table)])
     logger.debug(
-        "merge_table_continuations: %d -> %d tables (%d continuation pages merged)",
+        "merge_table_continuations: %d -> %d tables (%d continuation pages merged, %d end-matter boxes dropped)",
         len(tables),
         len(result),
         merges,
+        dropped,
     )
     _renumber_honouring_printed_labels(result, "table_id", _TABLE_LABEL_RE)
     remap = {old_object_ids[id(table)]: f"table:{table.table_id}" for table in result}

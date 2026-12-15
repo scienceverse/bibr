@@ -1618,9 +1618,15 @@ class OcrStage:
             recognize_batch = getattr(recognizer, "recognize_batch", None)
             if len(prepared) > 1 and callable(recognize_batch):
                 try:
-                    preds = list(
-                        recognize_batch([(crop, words_rel) for _, crop, words_rel in prepared])
-                    )
+                    batch_items = [
+                        (
+                            (crop, words_rel, cand[4]["words_html"])
+                            if cand[4].get("words_html")
+                            else (crop, words_rel)
+                        )
+                        for cand, crop, words_rel in prepared
+                    ]
+                    preds = list(recognize_batch(batch_items))
                 except Exception:  # noqa: BLE001 — fall back per-table so one error never drops all
                     logger.debug(
                         "Batched table specialist failed; retrying per table",
@@ -1634,7 +1640,12 @@ class OcrStage:
                     pred = preds[idx]
                 else:
                     try:
-                        pred = recognizer.recognize(crop, words_rel)
+                        whtml = tsr_meta.get("words_html")
+                        pred = (
+                            recognizer.recognize(crop, words_rel, words_html=whtml)
+                            if whtml
+                            else recognizer.recognize(crop, words_rel)
+                        )
                     except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
                         logger.debug(
                             "Table structure specialist failed on %s page %d",

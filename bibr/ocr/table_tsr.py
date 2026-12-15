@@ -339,10 +339,54 @@ def compute_char_coverage(
     return round(matched / sum(pdf_chars.values()), 4)
 
 
+def join_cell_words_html(
+    plain_text: str,
+    words: Sequence[tuple[str, float, float, float, float]],
+    word_htmls: Sequence[str | None],
+) -> str:
+    """Join cell words into HTML preserving ``<sup>``/``<sub>`` while matching *plain_text*."""
+    if not plain_text:
+        return ""
+    if not words or not any(h is not None for h in word_htmls):
+        return html_lib.escape(plain_text)
+    from bibr.utils.inline_markup import transfer as transfer_inline_markup
+
+    indexed = list(zip(words, word_htmls, strict=True))
+    if len(indexed) == 1:
+        source = indexed[0][1] if indexed[0][1] is not None else html_lib.escape(indexed[0][0][0])
+    else:
+        med_h = _median([max(1e-4, w[4] - w[2]) for w in words]) or 0.01
+        sorted_items = sorted(
+            indexed, key=lambda item: ((item[0][2] + item[0][4]) / 2.0, item[0][1])
+        )
+        lines: list[list[tuple[tuple[str, float, float, float, float], str | None]]] = []
+        cur_yc = 0.0
+        for item in sorted_items:
+            w = item[0]
+            yc = (w[2] + w[4]) / 2.0
+            if lines and abs(yc - cur_yc) <= 0.55 * med_h:
+                lines[-1].append(item)
+                cur_yc = sum((x[0][2] + x[0][4]) / 2.0 for x in lines[-1]) / len(lines[-1])
+            else:
+                lines.append([item])
+                cur_yc = yc
+        source = "\n".join(
+            " ".join(
+                h if h is not None else html_lib.escape(w[0])
+                for w, h in sorted(ln, key=lambda x: x[0][1])
+            )
+            for ln in lines
+        )
+    transferred = transfer_inline_markup(plain_text, source)
+    return transferred if transferred is not None else html_lib.escape(plain_text)
+
+
 def decode_tatr_predictions(
     logits: np.ndarray,
     boxes: np.ndarray,
     words_rel: Sequence[tuple[str, float, float, float, float]],
+    *,
+    words_html: Sequence[str | None] | None = None,
 ) -> TatrPrediction:
     """Decode TATR v1.1 ``(logits, boxes)`` + PDF words into a canonical :class:`RebuiltTable`."""
     lg = logits[0] if logits.ndim == 3 else logits
@@ -528,6 +572,13 @@ def decode_tatr_predictions(
     cell_text_map = {
         rect: join_cell_words(ws) for rect, ws in zip(unique_cells, assigned, strict=True)
     }
+    cell_html_map: dict[tuple[int, int, int, int], str] = {}
+    if words_html is not None and len(words_html) == len(words_rel) and any(words_html):
+        html_by_word_id = {id(w): h for w, h in zip(words_rel, words_html, strict=True)}
+        for rect, ws in zip(unique_cells, assigned, strict=True):
+            cell_html_map[rect] = join_cell_words_html(
+                cell_text_map[rect], ws, [html_by_word_id.get(id(w)) for w in ws]
+            )
 
     # Build expanded rectangular grid (matches parse_table's span expansion 1:1).
     grid: list[list[str]] = [
@@ -554,7 +605,11 @@ def decode_tatr_predictions(
                     attrs += f' rowspan="{rspan}"'
                 if cspan > 1:
                     attrs += f' colspan="{cspan}"'
-                txt = html_lib.escape(cell_text_map.get(rect, ""))
+                txt = (
+                    cell_html_map[rect]
+                    if rect in cell_html_map
+                    else html_lib.escape(cell_text_map.get(rect, ""))
+                )
                 parts.append(f"<{tag}{attrs}>{txt}</{tag}>")
             parts.append("</tr>")
         return "".join(parts)
@@ -753,6 +808,7 @@ class TatrTableRecognizer:
         words_rel: Sequence[tuple[str, float, float, float, float]],
         *,
         defer_shrink: bool = False,
+        words_html: Sequence[str | None] | None = None,
     ) -> TatrPrediction:
         from contextlib import nullcontext
 
@@ -762,23 +818,25 @@ class TatrTableRecognizer:
         ctx = defer_arena_shrink(self._session) if defer_shrink else nullcontext()
         with ctx:
             logits, boxes = self._session.run(None, {self._input_name: inp})
-        return decode_tatr_predictions(logits, boxes, words_rel)
+        return decode_tatr_predictions(logits, boxes, words_rel, words_html=words_html)
 
     def recognize(
         self,
         crop: Image.Image,
         words_rel: Sequence[tuple[str, float, float, float, float]],
+        *,
+        words_html: Sequence[str | None] | None = None,
     ) -> TatrPrediction:
         """Predict table grid structure on *crop* and snap *words_rel* into cells."""
         if not self._loaded or self._session is None:
             raise RuntimeError("TatrTableRecognizer is not loaded")
-        return self._recognize_one(crop, words_rel, defer_shrink=False)
+        return self._recognize_one(crop, words_rel, defer_shrink=False, words_html=words_html)
 
     def recognize_batch(
         self,
-        items: Sequence[tuple[Image.Image, Sequence[tuple[str, float, float, float, float]]]],
+        items: Sequence[tuple[Any, ...]],
     ) -> list[TatrPrediction]:
-        """Predict table structures for multiple ``(crop, words_rel)`` pairs.
+        """Predict table structures for multiple ``(crop, words_rel[, words_html])`` tuples.
 
         On CPU, dispatches independent table passes across the shared bounded
         data-parallel inference pool in bounded waves (~1.75x faster on
@@ -789,10 +847,18 @@ class TatrTableRecognizer:
         n = len(items)
         if n == 0:
             return []
-        if n == 1:
-            return [self._recognize_one(items[0][0], items[0][1], defer_shrink=False)]
 
-        for crop, _words in items:
+        def _unpack(item: tuple[Any, ...]):
+            if len(item) >= 3:
+                return item[0], item[1], item[2]
+            return item[0], item[1], None
+
+        if n == 1:
+            crop, words, whtml = _unpack(items[0])
+            return [self._recognize_one(crop, words, defer_shrink=False, words_html=whtml)]
+
+        for item in items:
+            crop = item[0]
             if hasattr(crop, "load"):
                 crop.load()
 
@@ -806,11 +872,19 @@ class TatrTableRecognizer:
             if workers > 1:
                 return run_cpu_dp_bounded(
                     items,
-                    lambda item: self._recognize_one(item[0], item[1], defer_shrink=False),
+                    lambda item: self._recognize_one(
+                        item[0],
+                        item[1],
+                        defer_shrink=False,
+                        words_html=item[2] if len(item) >= 3 else None,
+                    ),
                     workers=workers,
                 )
 
-        return [
-            self._recognize_one(crop, words, defer_shrink=(idx < n - 1))
-            for idx, (crop, words) in enumerate(items)
-        ]
+        out: list[TatrPrediction] = []
+        for idx, item in enumerate(items):
+            crop, words, whtml = _unpack(item)
+            out.append(
+                self._recognize_one(crop, words, defer_shrink=(idx < n - 1), words_html=whtml)
+            )
+        return out

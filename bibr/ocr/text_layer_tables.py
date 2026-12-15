@@ -45,11 +45,13 @@ import ctypes
 import html
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
 from bibr.ocr.table_headers import detect_header_rows
+from bibr.utils.inline_markup import SUB, SUP
+from bibr.utils.inline_markup import transfer as transfer_inline_markup
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +118,7 @@ class _Word:
     y0: float
     x1: float
     y1: float
+    html_text: str | None = None
 
     @property
     def x_centre(self) -> float:
@@ -133,10 +136,57 @@ def _median(values: Sequence[float]) -> float:
     return ordered[len(ordered) // 2]
 
 
-def _words(chars: Sequence[Glyph], height: float, width: float) -> list[_Word]:
+def _render_script_runs(runs: list[tuple[str, int]]) -> str | None:
+    """Render glyph ``(text, style)`` runs with ``<sup>``/``<sub>`` tags, or None if unstyled."""
+    if not any(st for _, st in runs):
+        return None
+    parts: list[str] = []
+    cur_tag: str | None = None
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if not buf:
+            return
+        escaped = html.escape("".join(buf))
+        parts.append(f"<{cur_tag}>{escaped}</{cur_tag}>" if cur_tag else escaped)
+        buf.clear()
+
+    for ch, st in runs:
+        tag = "sup" if (st & SUP) else ("sub" if (st & SUB) else None)
+        if tag != cur_tag:
+            _flush()
+            cur_tag = tag
+        buf.append(ch)
+    _flush()
+    return "".join(parts)
+
+
+def _cell_html(plain_text: str, word_lines: list[list[_Word]]) -> str:
+    """HTML for a cell: preserves ``<sup>``/``<sub>`` while matching *plain_text* verbatim."""
+    if not plain_text:
+        return ""
+    if not any(w.html_text is not None for line in word_lines for w in line):
+        return html.escape(plain_text)
+    source = "\n".join(
+        " ".join(w.html_text if w.html_text is not None else html.escape(w.text) for w in line)
+        for line in word_lines
+    )
+    transferred = transfer_inline_markup(plain_text, source)
+    return transferred if transferred is not None else html.escape(plain_text)
+
+
+def _words(
+    chars: Sequence[Glyph],
+    height: float,
+    width: float,
+    *,
+    script_by_box: Mapping[tuple[float, float, float, float], int] | None = None,
+) -> list[_Word]:
     """Words in text-layer order: split at whitespace, line changes and wide gaps."""
     words: list[_Word] = []
+    word_runs: list[list[tuple[str, int]]] | None = [] if script_by_box else None
     current: _Word | None = None
+    current_runs: list[tuple[str, int]] | None = None
     for ch, x0, y0, x1, y1 in chars:
         # PDFium marks line-end hyphens with U+FFFE, which breaks R text matching.
         # Collapsed rotated headers can carry U+FFFE inside a multi-char token.
@@ -144,6 +194,7 @@ def _words(chars: Sequence[Glyph], height: float, width: float) -> list[_Word]:
             ch = ch.replace("\ufffe", "-")
         if not ch or ch.isspace() or x1 <= x0 or y1 <= y0:
             current = None
+            current_runs = None
             continue
         if current is not None:
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
@@ -157,14 +208,28 @@ def _words(chars: Sequence[Glyph], height: float, width: float) -> list[_Word]:
             gap = x0 - current.x1
             if not same_line or gap > _WORD_GAP * width or gap < -_WORD_GAP * width:
                 current = None
+                current_runs = None
+        script = (
+            script_by_box.get((round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)), 0)
+            if script_by_box
+            else 0
+        )
         if current is None:
             current = _Word(ch, x0, y0, x1, y1)
             words.append(current)
+            if word_runs is not None:
+                current_runs = [(ch, script)]
+                word_runs.append(current_runs)
         else:
             current.text += ch
             current.x1 = max(current.x1, x1)
             current.y0 = min(current.y0, y0)
             current.y1 = max(current.y1, y1)
+            if current_runs is not None:
+                current_runs.append((ch, script))
+    if word_runs is not None:
+        for word, runs in zip(words, word_runs, strict=True):
+            word.html_text = _render_script_runs(runs)
     return words
 
 
@@ -1267,12 +1332,27 @@ def build_table_structure(
     *,
     rules: Sequence[RulingLine] | None = None,
     tsr_meta: dict[str, Any] | None = None,
+    script_styles: Mapping[tuple[float, float], int] | None = None,
 ) -> RebuiltTable | None:
     """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
     visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
     if not visible:
         return None
     turn = _rotation(visible)
+    script_by_box: dict[tuple[float, float, float, float], int] | None = None
+    if script_styles:
+        mapped: dict[tuple[float, float, float, float], int] = {}
+        for g in chars:
+            if not g[0] or g[0].isspace() or g[3] <= g[1] or g[4] <= g[2]:
+                continue
+            st = script_styles.get((round((g[1] + g[3]) * 0.5, 2), round((g[2] + g[4]) * 0.5, 2)))
+            if st and (st & (SUP | SUB)):
+                tg = _turn(g, turn) if turn else g
+                mapped[(round(tg[1], 2), round(tg[2], 2), round(tg[3], 2), round(tg[4], 2))] = (
+                    st & (SUP | SUB)
+                )
+        if mapped:
+            script_by_box = mapped
     if turn:
         chars = [_turn(g, turn) for g in chars]
         visible = [_turn(g, turn) for g in visible]
@@ -1296,7 +1376,7 @@ def build_table_structure(
     else:
         chars = _collapse_vertical_header_runs(chars, height, width)
 
-    lines = _lines(_words(chars, height, width), height)
+    lines = _lines(_words(chars, height, width, script_by_box=script_by_box), height)
     if not lines:
         return None
     ws_bounds = _column_bounds(lines, width)
@@ -1349,42 +1429,54 @@ def build_table_structure(
                 c = sp[1] + 1
 
             slot_lines: dict[tuple[int, int], list[str]] = {sp: [] for sp in slot_order}
+            slot_word_lines: dict[tuple[int, int], list[list[_Word]]] = {
+                sp: [] for sp in slot_order
+            }
             for line in row_lines:
-                per_slot: dict[tuple[int, int], list[str]] = {}
+                per_slot: dict[tuple[int, int], list[_Word]] = {}
                 for word in line:
                     col = _column(word.x_centre, bounds)
                     sp = col_to_span.get(col, (col, col))
-                    per_slot.setdefault(sp, []).append(word.text)
+                    per_slot.setdefault(sp, []).append(word)
                 for sp, words in per_slot.items():
-                    slot_lines[sp].append(" ".join(words))
+                    slot_lines[sp].append(" ".join(w.text for w in words))
+                    slot_word_lines[sp].append(words)
 
             row_grid = [""] * ncols
             spec: list[tuple[int, str]] = []
             for sp in slot_order:
                 text = _cell_text(slot_lines[sp]) if slot_lines[sp] else ""
+                cell_markup = _cell_html(text, slot_word_lines[sp]) if text else ""
                 span_len = sp[1] - sp[0] + 1
                 for col in range(sp[0], sp[1] + 1):
                     row_grid[col] = text
-                spec.append((span_len, text))
+                spec.append((span_len, cell_markup))
             row_specs.append(spec)
             grid.append(row_grid)
             row_has_span.append(True)
             continue
 
         cells: list[list[str]] = [[] for _ in range(ncols)]
+        cell_word_lines: list[list[list[_Word]]] = [[] for _ in range(ncols)]
         for line in row_lines:
-            parts: dict[int, list[str]] = {}
+            parts: dict[int, list[_Word]] = {}
             if _spans_columns(_phrases(line, width), bounds):
                 # One cell, in the column the line starts in.
-                parts[_column(line[0].x_centre, bounds)] = [w.text for w in line]
+                parts[_column(line[0].x_centre, bounds)] = list(line)
             else:
                 for word in line:
-                    parts.setdefault(_column(word.x_centre, bounds), []).append(word.text)
+                    parts.setdefault(_column(word.x_centre, bounds), []).append(word)
             for column, words in parts.items():
-                cells[column].append(" ".join(words))
+                cells[column].append(" ".join(w.text for w in words))
+                cell_word_lines[column].append(words)
         row_texts = [_cell_text(cell) if cell else "" for cell in cells]
         grid.append(row_texts)
-        row_specs.append([(1, text) for text in row_texts])
+        row_specs.append(
+            [
+                (1, _cell_html(text, cell_word_lines[col]) if text else "")
+                for col, text in enumerate(row_texts)
+            ]
+        )
         row_has_span.append(False)
 
     # Second pass: shared header-row detection (booktabs midrule -> colspan -> numeric jump).
@@ -1402,11 +1494,11 @@ def build_table_structure(
 
     def _render_row(spec: list[tuple[int, str]], tag: str) -> str:
         parts = ["<tr>"]
-        for span_len, text in spec:
+        for span_len, cell_markup in spec:
             if span_len > 1:
-                parts.append(f'<{tag} colspan="{span_len}">{html.escape(text)}</{tag}>')
+                parts.append(f'<{tag} colspan="{span_len}">{cell_markup}</{tag}>')
             else:
-                parts.append(f"<{tag}>{html.escape(text)}</{tag}>")
+                parts.append(f"<{tag}>{cell_markup}</{tag}>")
         parts.append("</tr>")
         return "".join(parts)
 
@@ -1422,6 +1514,8 @@ def build_table_structure(
     out.append("</table>")
     if tsr_meta is not None:
         tsr_meta["words_turned"] = [(w.text, w.x0, w.y0, w.x1, w.y1) for w in all_words]
+        if any(w.html_text is not None for w in all_words):
+            tsr_meta["words_html"] = [w.html_text for w in all_words]
         tsr_meta["turn"] = turn
         tsr_meta["n_h_rules"] = len(h_rules)
         tsr_meta["tl_has_spans"] = any(row_has_span)

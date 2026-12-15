@@ -497,3 +497,96 @@ def test_style_aligner_local_window_keeps_reading_order_on_repeated_sentences():
     second = aligner.transfer("In Study 2, p < 0.05 was found.")
     assert first == "In Study 1, <i>p</i> &lt; 0.05 was found."
     assert second == "In Study 2, <b>p</b> &lt; 0.05 was found."
+
+
+def test_page_char_styles_applies_text_matrix_scale_when_tf_is_unit():
+    """PDFs encoding font size in Tm (with Tf=1.0) must still detect superscripts/subscripts."""
+    import pypdfium2 as pdfium
+
+    from bibr.utils.inline_markup import SUB
+
+    # Minimal valid 1-page PDF using Tf=1 with matrix scaling (9pt base, 5.3pt sup/sub).
+    stream = (
+        b"BT /F1 1 Tf "
+        b"9 0 0 9 72 700 Tm (R) Tj "
+        b"5.3 0 0 5.3 79 704 Tm (2) Tj "
+        b"9 0 0 9 85 700 Tm (= 0.42, H) Tj "
+        b"5.3 0 0 5.3 128 698 Tm (2) Tj "
+        b"9 0 0 9 133 700 Tm (O) Tj ET\n"
+    )
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        (
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n"
+        ),
+        b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        (f"5 0 obj << /Length {len(stream)} >> stream\n".encode() + stream + b"endstream endobj\n"),
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref = len(buf)
+    buf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode())
+    buf.extend(
+        f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+
+    doc = pdfium.PdfDocument(bytes(buf))
+    try:
+        tp = doc[0].get_textpage()
+        styles = page_char_styles(tp)
+        assert any(v & SUP for v in styles.values())
+        assert any(v & SUB for v in styles.values())
+    finally:
+        doc.close()
+
+
+def test_text_layer_table_preserves_superscripts_and_subscripts_in_html_only():
+    from bibr.ocr.text_layer_tables import build_table_structure
+    from bibr.utils.inline_markup import SUB
+
+    # 2x2 table: header "Metric | R2", data "A | <. 05*" (with detached decimal & sup *).
+    chars = [
+        # Row 1: "Metric" (x=10..70, y=10..22) and "R2" (x=200..222, y=10..22)
+        ("M", 10.0, 10.0, 20.0, 22.0),
+        ("e", 20.0, 10.0, 28.0, 22.0),
+        ("t", 28.0, 10.0, 34.0, 22.0),
+        ("r", 34.0, 10.0, 40.0, 22.0),
+        ("i", 40.0, 10.0, 44.0, 22.0),
+        ("c", 44.0, 10.0, 52.0, 22.0),
+        (" ", 52.0, 10.0, 60.0, 22.0),
+        ("η", 200.0, 10.0, 208.0, 22.0),
+        ("p", 208.0, 14.0, 213.0, 23.0),
+        ("2", 213.0, 8.0, 218.0, 16.0),
+        # Row 2: "A" (x=10..20, y=40..52) and "<. 05*" (x=200..246, y=40..52)
+        ("A", 10.0, 40.0, 20.0, 52.0),
+        (" ", 20.0, 40.0, 30.0, 52.0),
+        ("<", 200.0, 40.0, 208.0, 52.0),
+        (".", 208.0, 48.0, 211.0, 52.0),
+        (" ", 211.0, 40.0, 217.0, 52.0),
+        ("0", 217.0, 40.0, 224.0, 52.0),
+        ("5", 224.0, 40.0, 231.0, 52.0),
+        ("*", 231.0, 38.0, 236.0, 45.0),
+    ]
+    scripts = {
+        (round((208.0 + 213.0) * 0.5, 2), round((14.0 + 23.0) * 0.5, 2)): SUB,
+        (round((213.0 + 218.0) * 0.5, 2), round((8.0 + 16.0) * 0.5, 2)): SUP,
+        (round((231.0 + 236.0) * 0.5, 2), round((38.0 + 45.0) * 0.5, 2)): SUP,
+    }
+    tsr_meta: dict = {}
+    rebuilt = build_table_structure(chars, tsr_meta=tsr_meta, script_styles=scripts)
+    assert rebuilt is not None
+    # Grid stays plain text (detached decimal repaired, zero HTML tags).
+    assert rebuilt.grid == [["Metric", "ηp2"], ["A", "<.05*"]]
+    assert "<sup>" not in str(rebuilt.grid)
+    # HTML preserves exact sub/sup tags and matches plain text when stripped.
+    assert "η<sub>p</sub><sup>2</sup>" in rebuilt.html
+    assert "&lt;.05<sup>*</sup>" in rebuilt.html
+    assert "words_html" in tsr_meta
+    assert any(h and "<sup>" in h for h in tsr_meta["words_html"])
