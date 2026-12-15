@@ -74,7 +74,12 @@ from bibr.structure.parse_headings import (
     _hint_alias_key,
     is_short_declaration_answer,
 )
-from bibr.structure.parse_media import MediaHandlersMixin, declaration_box_rows
+from bibr.structure.parse_media import (
+    MediaHandlersMixin,
+    declaration_box_rows,
+    table_html_without_last_rows,
+    table_note_rows,
+)
 from bibr.structure.parse_text import TextHandlersMixin
 from bibr.structure.pdf_anchors import keep_link_labels_together
 from bibr.structure.peer_reviews import parse_peer_reviews, starts_peer_reviews
@@ -1618,6 +1623,44 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     self._flush_carry_over()
         return True
 
+    def _split_table_notes(
+        self, region: OcrRegionResult, content: str, regions: list[OcrRegionResult]
+    ) -> tuple[str, list[list[str]] | None, list[str]]:
+        """A table region's HTML and grid without the notes read as its last rows.
+
+        Also returns the notes that still have to be emitted: one that has a
+        region of its own on the page (a note set beside a turned table, inside
+        the table's box) is emitted from there.
+        """
+        grid = region.text_layer_table_rows
+        if not grid:
+            return content, grid, []
+        keep, notes = table_note_rows(grid)
+        if not notes:
+            return content, grid, []
+        html = table_html_without_last_rows(content, len(grid), keep)
+        if html is None:
+            return content, grid, []
+
+        def _letters(text: str) -> str:
+            return re.sub(r"\W+", "", text.casefold())
+
+        elsewhere = [
+            _letters(other.content or "")
+            for other in regions
+            if other is not region and other.label != "table"
+        ]
+        unowned = [
+            note
+            for note in notes
+            if len(_letters(note)) < 20
+            or not any(_letters(note)[:80] in printed for printed in elsewhere)
+        ]
+        # What is left can be the header row alone, which only the markup still
+        # tells from a one-row grid.
+        header_only = keep < 2 or (region.text_layer_table_header_rows or 0) >= keep
+        return html, (None if header_only else grid[:keep]), unowned
+
     def _finish_declaration_sidebar(self, page_idx: int, region_idx: int) -> None:
         """A narrow front-page column can continue beside the body on page two.
 
@@ -1932,13 +1975,20 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 # rows, so keep an unfinished prose carry-over alive across the
                 # table; the normal heading/section and continuation guards
                 # still prevent unrelated text from being joined.
+                table_html, table_rows, table_notes = self._split_table_notes(
+                    region, content, regions
+                )
                 self._handle_table(
-                    content,
+                    table_html,
                     page_number,
                     bbox,
-                    preparsed_rows=region.text_layer_table_rows,
+                    preparsed_rows=table_rows,
                     preparsed_header_rows=region.text_layer_table_header_rows,
                 )
+                # A note the table's box took in follows the table as any note
+                # under a table does.
+                for note in table_notes:
+                    self._handle_footnote(note, page_number, from_ocr=False)
 
             elif treatment == "table_caption":
                 self._handle_table_caption(content, bbox, page_number, from_ocr=from_ocr)

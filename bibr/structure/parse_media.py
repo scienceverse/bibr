@@ -133,6 +133,84 @@ def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, s
     return start, result
 
 
+# A table note says what it is with its first word ...
+_TABLE_NOTE_LABEL_RE = re.compile(r"(?:abbreviations?|notes?|nota|sources?)\s*[:.]\s*\S", re.I)
+# ... or opens with the mark the cells point to it with: a symbol, or one of the
+# first letters set before a sentence ("a At least two of ...").
+_TABLE_NOTE_MARK_RE = re.compile(
+    r"[*\u2020\u2021\u00a7\u00b6#]{1,3}\s*(?=[A-Za-z])|[a-h]\s+(?=[A-Z])"
+)
+_MIN_MARKED_NOTE_WORDS = 4
+
+
+def _opens_table_note(text: str) -> bool:
+    if _TABLE_NOTE_LABEL_RE.match(text):
+        return True
+    return bool(_TABLE_NOTE_MARK_RE.match(text)) and len(text.split()) >= _MIN_MARKED_NOTE_WORDS
+
+
+def table_note_rows(grid: list[list[str]]) -> tuple[int, list[str]]:
+    """Split the notes read as a table's last rows off its grid.
+
+    A note set right under its table, with nothing between them the layout
+    model takes for an edge, ends up inside the table's box. The recognizer
+    reads it as a last row that spans the table, so its text fills every column
+    it spans. Returns how many leading rows are the table, and the notes under
+    them in order; ``(len(grid), [])`` when the table ends in no note.
+
+    Only the rows at the foot of the table that hold a single text are looked
+    at, from the first of them that opens as a note does. A spanning row inside
+    the table is a group heading, and one at its foot that opens as no note (a
+    line of fit statistics, a total) is the table's own.
+    """
+    if len(grid) < 2 or max(len(row) for row in grid) < 2:
+        return len(grid), []
+    foot: dict[int, str] = {}
+    start = len(grid)
+    while start > 1:
+        values = list(dict.fromkeys(s.strip() for s in grid[start - 1] if s and s.strip()))
+        if len(values) != 1:
+            break
+        start -= 1
+        foot[start] = values[0]
+    first = next((i for i in range(start, len(grid)) if _opens_table_note(foot[i])), None)
+    if first is None:
+        return len(grid), []
+    notes: list[str] = []
+    for i in range(first, len(grid)):
+        if notes and not _opens_table_note(foot[i]):
+            # A note's own next line, read as a row of its own.
+            notes[-1] = f"{notes[-1]} {foot[i]}"
+        else:
+            notes.append(foot[i])
+    return first, notes
+
+
+def table_html_without_last_rows(html: str, rows: int, keep: int) -> str | None:
+    """A table's HTML cut down to its first *keep* of *rows* rows.
+
+    None when the markup has another number of rows than the grid it was read
+    with, when a cell of a kept row reaches down into the rows that go, or
+    when all that would be left is a single row of plain cells, which is no
+    table.
+    """
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    trs = soup.find_all("tr")
+    if len(trs) != rows or not 1 <= keep < rows:
+        return None
+    for at, tr in enumerate(trs[:keep]):
+        for cell in tr.find_all(["td", "th"]):
+            if at + _parse_span_attr(cell.get("rowspan")) > keep:
+                return None
+    if keep == 1 and trs[0].find("th") is None:
+        return None
+    for tr in trs[keep:]:
+        tr.decompose()
+    return str(soup)
+
+
 def _parse_span_attr(raw: object) -> int:
     if raw is None:
         return 1
