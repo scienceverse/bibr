@@ -6,7 +6,12 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
-from bibr.extract.ref_extractor import ReferenceExtractor, _distinct_count, _map_bib_text_ids
+from bibr.extract.ref_extractor import (
+    ReferenceExtractor,
+    _distinct_count,
+    _map_bib_text_ids,
+    _run_on_length,
+)
 from bibr.extract.ref_line_stream import LineStream, StreamLine
 from bibr.paper import PaperReference
 from bibr.paper_contents import (
@@ -180,3 +185,82 @@ def test_map_bib_text_ids_handles_duplicates_and_taken_rows() -> None:
     ]
     _map_bib_text_ids(refs, contents)
     assert [r.text_id for r in refs] == [10, 20, 30]
+
+
+# --- a tagger answer with a run of entries read as one segment -----------------------
+
+
+def _entry(n: int) -> str:
+    return f"Family{n} AB, Other{n} CD. {1990 + n}. Study number {n} of the series. J Exampl {n}:10-19."
+
+
+def test_run_on_length_reads_a_long_multi_year_segment_as_a_run() -> None:
+    singles = [_entry(n) for n in range(1, 7)]
+    run = " ".join(_entry(n) for n in range(7, 25))
+    assert _run_on_length([*singles, run]) == len(run)
+    # Ordinary lists, and lists too short to have a typical entry.
+    assert _run_on_length(singles) is None
+    assert _run_on_length([singles[0], run]) is None
+    # One long entry (a consortium's author list) prints one year.
+    consortium = "Family1 AB, " + ", ".join(f"Member{n} X" for n in range(150)) + ". 2020. Title."
+    assert len(consortium) > 900
+    assert _run_on_length([*singles, consortium]) is None
+    # Long, but not far beyond the list's typical entry.
+    long_entries = [" ".join(_entry(n) for n in range(m, m + 4)) for m in range(1, 30, 4)]
+    assert _run_on_length(long_entries) is None
+
+
+def _run_on_choice(stream_entries: list[str], cascade: list[str]):
+    ex = ReferenceExtractor(_dummy_contents(), llm_client=MagicMock())
+    ex._segmentation_attempts.append(
+        ReferenceSegmentationAttempt(
+            "geom_tagger", tuple((0, 1) for _ in cascade), len(cascade), True, ("final",)
+        )
+    )
+    segmentation = MagicMock()
+    segmentation.text = "\n".join(stream_entries)
+    segmentation.section_key = segmentation.text
+    segmentation.reason_flags = ()
+    stream = MagicMock()
+    stream.rotated = False
+    stream.lines = []
+    with (
+        patch("bibr.extract.ref_extractor.build_line_stream", return_value=stream),
+        patch("bibr.extract.ref_extractor.stream_probabilities", return_value=[]),
+        patch("bibr.extract.ref_extractor.segment_line_stream", return_value=segmentation),
+        patch("bibr.extract.ref_extractor.segmentation_quality", return_value=0.8),
+        patch("bibr.extract.ref_extractor.link_dois_for_segments", return_value=[None] * 99),
+        patch.object(
+            ex,
+            "_post_process_stream_entries",
+            return_value=(stream_entries, False, [None] * len(stream_entries), 0),
+        ),
+    ):
+        choice = ex._line_stream_choice(pd.DataFrame(), "\n".join(cascade), cascade)
+    return ex, choice
+
+
+def test_tagger_run_on_lets_the_line_stream_stand_in() -> None:
+    entries = [_entry(n) for n in range(1, 25)]
+    cascade = [*entries[:6], " ".join(entries[6:])]
+
+    ex, choice = _run_on_choice(entries, cascade)
+
+    assert choice is not None and choice.selected is True
+    assert choice.ref_strings == entries
+    assert ex._segmentation_attempts[-1].reason_flags[0] == "tagger_run_on"
+    assert ex._segmentation_attempts[-1].selected is True
+
+
+def test_tagger_run_on_keeps_the_tagger_when_the_stream_does_not_resolve_it() -> None:
+    entries = [_entry(n) for n in range(1, 25)]
+    run = " ".join(entries[6:])
+    cascade = [*entries[:6], run]
+    # More entries, but the run itself is still one entry of the stream.
+    unresolved = [*entries[:3], "A short stray line.", *entries[3:6], run]
+
+    ex, choice = _run_on_choice(unresolved, cascade)
+
+    assert choice is not None and choice.selected is False
+    assert choice.ref_strings == cascade
+    assert ex._segmentation_attempts[-1].reason_flags[0] == "tagger_run_on"

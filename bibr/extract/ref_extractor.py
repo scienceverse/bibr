@@ -162,6 +162,13 @@ _STREAM_OVERRIDE_MARGIN = 0.15
 # share of the section's credible entry starts.
 _STREAM_CREDIBLE_START_YIELD = 0.6
 _STREAM_MIN_EVIDENCE = 5
+# A tagger answer is final unless one of its segments reads as a run of
+# entries: far longer than the list's typical entry and holding several years.
+# The stream then stands in when it resolves the run into more entries.
+_RUN_ON_MIN_CHARS = 900
+_RUN_ON_MEDIAN_FACTOR = 4
+_RUN_ON_MIN_YEARS = 3
+_RUN_ON_YEAR_RE = re.compile(r"(?<!\d)(?:1[6-9]|20)\d{2}(?!\d)")
 # The cascade's segments outnumber its selected tier's spans by this factor
 # when the merged-reference splitter made most of them.
 _STREAM_SPLIT_REPAIR_RATIO = 1.5
@@ -2057,6 +2064,25 @@ REF_PARSE_STRATEGIES: dict[str, Any] = {
 # through OCR. Two editions of one work differ in their year.
 _REPEAT_MIN_RATIO = 97
 _YEAR_TOKEN = re.compile(r"(?<!\d)(?:1[6-9]|20)\d\d(?!\d)")
+
+
+def _run_on_length(segments: list[str]) -> int | None:
+    """Length of the longest segment when it reads as a run of entries, else None.
+
+    A run-on is at least ``_RUN_ON_MIN_CHARS`` long, at least
+    ``_RUN_ON_MEDIAN_FACTOR`` times the list's median segment, and prints at
+    least ``_RUN_ON_MIN_YEARS`` distinct years. One long entry (a consortium's
+    author list) has one year and is not a run.
+    """
+    lengths = sorted(len(segment) for segment in segments if segment.strip())
+    if len(lengths) < 3:
+        return None
+    longest = max(segments, key=len)
+    if len(longest) < max(_RUN_ON_MIN_CHARS, _RUN_ON_MEDIAN_FACTOR * lengths[len(lengths) // 2]):
+        return None
+    if len(set(_RUN_ON_YEAR_RE.findall(longest))) < _RUN_ON_MIN_YEARS:
+        return None
+    return len(longest)
 
 
 def _distinct_count(segments: list[str]) -> int:
@@ -4043,10 +4069,12 @@ class ReferenceExtractor:
         self, ref_df: pd.DataFrame, ref_text: str, ref_strings: list[str]
     ) -> _StreamChoice | None:
         tier, tier_spans = self._cascade_selected_tier()
-        if tier == "geom_tagger":
+        run_on = _run_on_length(ref_strings) if tier == "geom_tagger" else None
+        if tier == "geom_tagger" and run_on is None:
             # An accepted tagger answer is final: skip GBM probabilities, stream
             # segmentation, and shingle quality scoring, and only build the line
             # stream when the PDF actually carries DOI link annotations to borrow.
+            # It is not final when one of its segments is a run of entries.
             link_dois: list[str | None] = [None] * len(ref_strings)
             uri_links = getattr(self.contents, "pdf_uri_links", None)
             if uri_links:
@@ -4101,6 +4129,15 @@ class ReferenceExtractor:
             trigger, selected = "fewer_entries", False
         elif ref_strings and stream.rotated:
             trigger, selected = "rotated_page", False
+        elif run_on is not None:
+            # The tagger read a run of entries as one. The stream stands in
+            # when it yields more entries and none of its own is such a run.
+            trigger = "tagger_run_on"
+            selected = (
+                len(entries) > len(ref_strings)
+                and 2 * max(map(len, entries)) <= run_on
+                and stream_quality > 0
+            )
         elif tier is None or tier in _STREAM_FALLBACK_TIERS or not ref_strings:
             trigger = "cascade_fallback"
             selected = stream_quality >= cascade_quality and stream_quality > 0
