@@ -1763,6 +1763,71 @@ def test_implicit_intro_stops_at_a_printed_heading_section():
     assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        [
+            "Corresponding Author: A. Author, Department of Psychology, Some University",
+            "E-mail: a.author@example.org",
+        ],
+        [
+            "Corresponding",
+            "Author: A. Author, Department of Psychology, Some University",
+            "E-mail: a.author@example.org",
+        ],
+    ],
+    ids=["one_line_label", "label_broken_after_first_word"],
+)
+def test_author_note_between_the_opening_paragraphs_stays_out_of_the_introduction(note):
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    kw = PaperSection(2, "Keywords", 1, 0, CanonicalSection.KEYWORDS, 1.0, "exact_alias")
+    methods = PaperSection(3, "Method", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    opening = [_prose(n, "attention") for n in range(1, 4)]
+    texts = [
+        "attention, memory, open data",
+        *opening,
+        *note,
+        "of the earlier account.",
+        _prose(4, "memory"),
+    ]
+    pages = [1] * (1 + len(opening) + len(note)) + [2, 2]
+    sentences = [
+        PaperSentence(i + 1, text, 2, i + 1, page_number=page)
+        for i, (text, page) in enumerate(zip(texts, pages, strict=True))
+    ]
+    sentences.append(
+        PaperSentence(len(texts) + 1, "Participants were recruited online.", 3, 99, page_number=2)
+    )
+    contents = _make_contents([kw, methods], sentences)
+
+    _apply_positional_intro_fallback(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    by_text = {s.text: s.section_id for s in sentences}
+    assert [by_text[text] for text in note] == [2] * len(note)
+    assert [by_text[text] for text in opening] == [intro.section_id] * 3
+    # The page turn does not end the introduction: the sentence the note cut goes on.
+    assert by_text["of the earlier account."] == intro.section_id
+    assert by_text[_prose(4, "memory")] == intro.section_id
+
+
+def test_a_sentence_about_corresponding_authors_is_not_an_author_note():
+    from bibr.structure.implicit_sections import _author_note_rows
+
+    rows = [
+        PaperSentence(
+            1,
+            "Corresponding authors were contacted for the raw data of each study.",
+            2,
+            1,
+            page_number=1,
+        ),
+        PaperSentence(2, "E-mail reminders were sent after two weeks.", 2, 2, page_number=1),
+    ]
+    assert _author_note_rows(rows) == set()
+
+
 def test_positional_intro_fallback_splits_headingless_intro_from_abstract_and_keywords():
     """Standard mode splits headingless Introduction prose appended to ABSTRACT
     (when front_tagger already bounded the abstract) or KEYWORDS."""

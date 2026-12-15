@@ -1269,6 +1269,41 @@ def _has_opening_introduction(contents: PaperContents) -> bool:
     )
 
 
+# An author note set at the foot of the first page lands between the opening
+# paragraphs when no heading separates them: "Corresponding Author: …", then
+# the address and the e-mail. It is not part of the introduction.
+_NOTE_OPENER_RE = re.compile(r"^\s*corresponding(?:\s+authors?)?\s*(?:[:.]|$)", re.IGNORECASE)
+_NOTE_LINE_RE = re.compile(r"^\s*(?:authors?|address(?:es)?|correspondence)\s*:", re.IGNORECASE)
+_MAX_NOTE_ROWS = 6
+
+
+def _author_note_rows(rows: list[PaperSentence]) -> set[int]:
+    """text_ids of an author note printed inside a run of opening paragraphs.
+
+    The note opens with "Corresponding Author(s):", which a text layer can
+    break after its first word, and runs on the same page through the lines
+    that name the author or carry contact details.
+    """
+    note: set[int] = set()
+    idx = 0
+    while idx < len(rows):
+        opener = rows[idx]
+        if not _NOTE_OPENER_RE.match(opener.text):
+            idx += 1
+            continue
+        end = idx + 1
+        while (
+            end < len(rows)
+            and end - idx < _MAX_NOTE_ROWS
+            and rows[end].page_number == opener.page_number
+            and (_NOTE_LINE_RE.match(rows[end].text) or _NOTE_CONTACT_RE.search(rows[end].text))
+        ):
+            end += 1
+        note.update(row.text_id for row in rows[idx:end])
+        idx = end
+    return note
+
+
 def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     """Deterministic fallback: split a headingless Introduction off the tail of
     ABSTRACT or KEYWORDS when no section that holds text opens the article."""
@@ -1341,6 +1376,12 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
 
     if not intro_sents or source_section_id is None:
         return
+
+    note_ids = _author_note_rows(intro_sents)
+    if note_ids:
+        intro_sents = [sent for sent in intro_sents if sent.text_id not in note_ids]
+        if len(intro_sents) < _MIN_INTRO_TAIL_SENTS:
+            return
 
     max_id = max(s.section_id for s in contents.sections)
     intro_section = PaperSection(
