@@ -192,6 +192,68 @@ def _later_page(page: object, than: object) -> bool:
         return False
 
 
+# The head of a list filed outside the reference section. Between two entry
+# starts of a reclaimed head lie the other rows of one entry (its title, its
+# publisher) or the "——" repeats of its author: at most this many.
+_HEAD_MAX_CONTINUATION_ROWS = 4
+# Entry starts read at the top of the list for its order and name style, and
+# how many of them the list must show.
+_HEAD_LIST_SAMPLE = 8
+_HEAD_MIN_LIST_STARTS = 4
+_HEAD_LIST_SAMPLE_ROWS = 60
+
+
+# The initials after a family name: "A.", "A. B.", "J.-P.", or "AB" before a
+# separator.
+_INITIALS_RUN_RE = re.compile(r"(?:[A-ZÀ-ÖØ-Þ]{1,2}(?:\.|(?=[\s,;:(&]|$))[\s\-\u2010]*)+")
+_BYLINE_CONNECTORS = ("and ", "et ", "und ", "y ", "e ")
+
+
+def _family_lead(text: str) -> tuple[str, str] | None:
+    """The family name a row opens on, as a sort key, and how the name is written.
+
+    The style is "given" for a given name in full ("Chakraborty, Aishika. …")
+    and, for initials, says what follows them: "initials+byline" when the
+    byline goes on or closes on its year ("Bechtel, W., Abrahamsen, A. …",
+    "Bechtel, W. (2009). …"), "initials+colon" ("Adams, A. B.: …"),
+    "initials+end" for a bare name and "initials+text" otherwise. None when
+    the row does not open on "Family, Given".
+    """
+    collapsed = " ".join(text.split())
+    match = _AUTHOR_DATE_COMMA_LEAD.match(collapsed)
+    if match is None:
+        return None
+    family = unicodedata.normalize("NFKD", match.group("family")).casefold()
+    key = "".join(char for char in family if char.isalpha())
+    if not key:
+        return None
+    after_family = collapsed[match.end("family") :].lstrip(", ")
+    initials = _INITIALS_RUN_RE.match(after_family)
+    if initials is None:
+        return key, "given"
+    rest = after_family[initials.end() :].lstrip()
+    if not rest:
+        return key, "initials+end"
+    if rest[0] in ",;(&" or rest.startswith(_BYLINE_CONNECTORS):
+        return key, "initials+byline"
+    return key, "initials+colon" if rest[0] == ":" else "initials+text"
+
+
+def _number_shape(text: str) -> str | None:
+    """How a row prints its list number: "[#]", "#.", "(#)" or "#"."""
+    match = _ENTRY_NUMBERING_RE.match(text)
+    if match is None:
+        return None
+    return re.sub(r"\d+", "#", "".join(match.group(0).split()))
+
+
+def _page_index(page: object) -> int | None:
+    try:
+        return int(page)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+
+
 # A four-digit year, compared entry by entry between two printings of a list.
 _LIST_YEAR_RE = re.compile(r"\b(?:1[6-9]|20)\d{2}\b")
 
@@ -1149,6 +1211,10 @@ class RefLocator:
         if ref_df.empty or "page_number" not in self.sentences_df.columns:
             return ref_df
 
+        with_head = self._reclaim_list_head(ref_df)
+        if with_head is not None:
+            return with_head
+
         first_text = str(ref_df.iloc[0]["text"])
         if _looks_like_complete_entry_start(first_text) or _opens_first_numbered_entry(first_text):
             return ref_df
@@ -1180,6 +1246,158 @@ class RefLocator:
             orphan.iloc[0]["text"][:80],
         )
         return pd.concat([orphan, ref_df]).sort_values("text_id")
+
+    def _reclaim_list_head(self, ref_df: pd.DataFrame) -> pd.DataFrame | None:
+        """Put back the first entries of a list that were filed outside its section.
+
+        The reference section can open after the list does: the layout model
+        labels the list's first column (or its first page) as footnotes or as
+        body text, and the section starts where the labelled entries start.
+        Two structures show that the collected rows are a list without its
+        head, and where the head is:
+
+        * a numbered list whose first printed number is above 1, with every
+          lower number on a footnote of the same or the previous page;
+        * an alphabetical list ("Family, Given …" entries in order) with an
+          unbroken run of entries in the same order and name style directly
+          above its first row.
+
+        Returns None when neither holds.
+        """
+        if "text_id" not in ref_df.columns or "text_id" not in self.sentences_df.columns:
+            return None
+        first_text = str(ref_df.iloc[0]["text"])
+        if _printed_entry_number(first_text) is not None:
+            head = self._numbered_head_rows(ref_df)
+        else:
+            head = self._alphabetical_head_rows(ref_df)
+        if head is None or head.empty:
+            return None
+        logger.info(
+            "Reclaimed %d rows of the reference list's head, from %s",
+            len(head),
+            str(head.iloc[0]["text"])[:80],
+        )
+        self._add_boundary_flag("list_head_reclaimed")
+        return pd.concat([head, ref_df])
+
+    def _numbered_head_rows(self, ref_df: pd.DataFrame) -> pd.DataFrame | None:
+        """Footnotes numbered 1 to k-1 before a list that opens at k."""
+        frame = self.sentences_df
+        if not {"section_id", "section_type", "page_number"} <= set(frame.columns):
+            return None
+        texts = ref_df["text"].astype(str).tolist()[:12]
+        numbers = [number for number in map(_printed_entry_number, texts) if number is not None]
+        first = numbers[0]
+        if first < 2 or numbers[1:3] != [first + 1, first + 2]:
+            return None
+        shape = _number_shape(texts[0])
+        first_page = _page_index(ref_df.iloc[0]["page_number"])
+        if first_page is None:
+            return None
+        notes = frame[
+            (frame["section_type"] == CanonicalSection.FOOTNOTE)
+            & ~frame["text_id"].isin(ref_df["text_id"])
+        ]
+        by_number: dict[int, pd.DataFrame] = {}
+        for _, rows in notes.groupby("section_id", sort=False):
+            opening = str(rows.iloc[0]["text"])
+            number = _printed_entry_number(opening)
+            page = _page_index(rows.iloc[0]["page_number"])
+            if (
+                number is None
+                or not 1 <= number < first
+                or _number_shape(opening) != shape
+                or page is None
+                or not first_page - 1 <= page <= first_page
+            ):
+                continue
+            if number in by_number:
+                return None
+            by_number[number] = rows
+        if sorted(by_number) != list(range(1, first)):
+            return None
+        dated = sum(
+            bool(YEARISH_RE.search(" ".join(rows["text"].astype(str))))
+            for rows in by_number.values()
+        )
+        if dated * 5 < len(by_number) * 4:
+            return None
+        return pd.concat([by_number[number] for number in range(1, first)])
+
+    def _alphabetical_head_rows(self, ref_df: pd.DataFrame) -> pd.DataFrame | None:
+        """The run of entries directly above an alphabetical list that continues it upwards.
+
+        Walking up from the list's first row, a row that opens a paragraph on
+        "Family, Given" is an entry start when its family name sorts at or
+        before the entry below it, its name is written the way the list's
+        entries write theirs (in full, or initials followed by the rest of
+        the byline) and the entry carries a year; other rows are the rest of
+        an entry. The run ends at a start that breaks the order or the style,
+        or after more rows than one entry has. Prose above the list
+        ("Additionally, Puyvelde and colleagues (2014) …") and a contribution
+        statement ("Adams, A. B.: analysis") are no such run: not directly
+        above, not in order, or not written as the list's entries are. A
+        single reclaimed entry must print its year on its first row.
+        """
+        frame = self.sentences_df
+        texts = ref_df["text"].astype(str).tolist()
+        sample = [
+            lead
+            for lead in (
+                self._entry_lead(ref_df, position)
+                for position in range(min(len(ref_df), _HEAD_LIST_SAMPLE_ROWS))
+            )
+            if lead is not None
+        ][:_HEAD_LIST_SAMPLE]
+        first = _family_lead(texts[0])
+        if first is None or len(sample) < _HEAD_MIN_LIST_STARTS or sample[0] != first:
+            return None
+        keys = [key for key, _ in sample]
+        if any(upper > lower for upper, lower in zip(keys, keys[1:], strict=False)):
+            return None
+        styles = {style for _, style in sample}
+
+        above = frame[frame["text_id"] < ref_df.iloc[0]["text_id"]]
+        if "section_type" in above.columns:
+            above = above[
+                ~above["section_type"].isin(
+                    [CanonicalSection.FOOTNOTE, CanonicalSection.FIGURE, CanonicalSection.TABLE]
+                )
+            ]
+        bound = first[0]
+        start: int | None = None
+        entries = 0
+        pending: list[str] = []
+        for position in range(len(above) - 1, -1, -1):
+            text = str(above.iloc[position]["text"])
+            lead = self._entry_lead(above, position)
+            if lead is None:
+                pending.append(text)
+                if len(pending) > _HEAD_MAX_CONTINUATION_ROWS:
+                    break
+                continue
+            key, style = lead
+            if key > bound or style not in styles:
+                break
+            if not YEARISH_RE.search(" ".join([text, *pending])):
+                break
+            start, bound, pending = position, key, []
+            entries += 1
+        if start is None:
+            return None
+        if entries == 1 and not YEARISH_RE.search(str(above.iloc[start]["text"])):
+            return None
+        return above.iloc[start:].copy()
+
+    @staticmethod
+    def _entry_lead(rows: pd.DataFrame, position: int) -> tuple[str, str] | None:
+        """The family lead of the row at *position* when it opens its paragraph."""
+        if position > 0 and "paragraph_id" in rows.columns:
+            paragraph = rows.iloc[position]["paragraph_id"]
+            if pd.notna(paragraph) and paragraph == rows.iloc[position - 1]["paragraph_id"]:
+                return None
+        return _family_lead(str(rows.iloc[position]["text"]))
 
     def _demote_overridden_references(self, chosen: str) -> None:
         """Retype the classifier's REFERENCES sections when a heading overrides them.

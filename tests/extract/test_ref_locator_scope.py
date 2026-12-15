@@ -696,3 +696,179 @@ def test_entry_that_mentions_citing_is_not_a_cue():
     ref_df = RefLocator(contents).collect_reference_rows()
 
     assert _texts(ref_df) == [*entries, entry]
+
+
+# --- the head of the list filed outside the reference section -------------------------
+
+
+def _apa(family: str, year: int = 2015) -> str:
+    return f"{family}, A. B. ({year}). A study of things. Journal of Examples, 4(2), 10–19."
+
+
+_LIST_FAMILIES = ["Clark", "Davis", "Evans", "Fisher", "Green", "Hughes"]
+_CLOSING = [
+    (1, 7, "The findings hold across both samples."),
+    (1, 7, "Further work should test the remaining conditions."),
+]
+
+
+def _headed(head_rows, families=_LIST_FAMILIES, *, list_page=8):
+    """A closing section whose last rows are *head_rows*, then the references section."""
+    rows = [*_CLOSING, *head_rows, *[(2, list_page, _apa(family)) for family in families]]
+    return _contents(
+        [("Conclusion", CanonicalSection.DISCUSSION), ("References", CanonicalSection.REFERENCES)],
+        rows,
+    )
+
+
+def test_alphabetical_list_head_above_the_section_is_reclaimed():
+    head = [
+        (1, 7, "Adams, A. B. (2011)."),
+        (1, 7, "A study printed on three rows."),
+        (1, 7, "Journal of Examples, 1(2), 10–19."),
+        (1, 7, _apa("Adams", 2013)),
+        (1, 8, _apa("Baker")),
+    ]
+    contents = _headed(head)
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [row[2] for row in head] + [_apa(f) for f in _LIST_FAMILIES]
+    assert "list_head_reclaimed" in contents.reference_boundary_reason_flags
+
+
+def test_list_head_written_with_full_given_names_is_reclaimed():
+    def entry(family: str) -> str:
+        return f"{family}, Maria. A Book of Things. London: Example Press, 2015."
+
+    head = [
+        (1, 7, "Adams, Maria and Joan Wells."),
+        (1, 7, "“An article in quotation marks.” Journal of Examples 12 (2011): 10–19."),
+        (1, 7, entry("Baker")),
+        (1, 7, "—— “A second work by the same author.” Example Review 3 (2014): 1–9."),
+    ]
+    rows = [*_CLOSING, *head, *[(2, 8, entry(family)) for family in _LIST_FAMILIES]]
+    contents = _contents(
+        [("Conclusion", CanonicalSection.DISCUSSION), ("References", CanonicalSection.REFERENCES)],
+        rows,
+    )
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df)[: len(head)] == [row[2] for row in head]
+    assert len(ref_df) == len(head) + len(_LIST_FAMILIES)
+
+
+def test_single_head_entry_is_reclaimed_with_its_other_rows():
+    head = [
+        (1, 7, "Abad Ruiz, C., Baker, F., and Wells, V. (2026)."),
+        (1, 7, "A title on the row below its authors. J. Exampl. 18, 1–9."),
+    ]
+    contents = _headed(head)
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df)[:2] == [row[2] for row in head]
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        # Prose that opens on "Word, Name" and cites a year.
+        ["Additionally, Puyvelde and colleagues (2014) set up a comparable study."],
+        # A contribution statement: a colon after the initials, as no entry of the list has.
+        ["Adams, A. B.: conceptualization and writing. Baker, C.: analysis (grant 2019-11)."],
+        # Entries of another list: not in this list's order.
+        [_apa("Young"), _apa("Zimmer")],
+        # Entries cut off from the list by more rows than one entry has.
+        [
+            _apa("Adams"),
+            "SUPPLEMENTARY TABLE 1 Doses applied.",
+            "SUPPLEMENTARY TABLE 2 Primer sequences.",
+            "SUPPLEMENTARY TABLE 3 Soil properties.",
+            "SUPPLEMENTARY FIGURE 1 Rarefaction curves.",
+            "SUPPLEMENTARY FIGURE 2 Venn diagrams.",
+        ],
+    ],
+)
+def test_rows_above_the_list_that_are_not_its_head_are_left(above):
+    contents = _headed([(1, 7, text) for text in above])
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [_apa(family) for family in _LIST_FAMILIES]
+    assert "list_head_reclaimed" not in contents.reference_boundary_reason_flags
+
+
+def test_unsorted_list_reclaims_no_head():
+    contents = _headed(
+        [(1, 7, _apa("Adams")), (1, 7, _apa("Baker"))],
+        families=["Young", "Clark", "Wells", "Davis", "Smith", "Evans"],
+    )
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert len(ref_df) == 6
+
+
+def test_sentence_inside_a_paragraph_is_not_an_entry_start():
+    """Only a row that opens its paragraph opens an entry."""
+    contents = _headed([(1, 7, "It was first described in the north."), (1, 7, _apa("Baker"))])
+    closing = [s for s in contents.sentences if s.section_id == 1]
+    for sentence in closing:
+        sentence.paragraph_id = closing[0].paragraph_id
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert len(ref_df) == len(_LIST_FAMILIES)
+
+
+def _numbered(numbers, *, shape="{}. ") -> list[str]:
+    return [
+        f"{shape.format(n)}A. B. Writer{n}, C. Other, A study of things. J. Exampl. {n}, 10–19 (2015)."
+        for n in numbers
+    ]
+
+
+def _footnoted(note_numbers, *, note_page=7, shape="{}. ", list_numbers=range(4, 12)):
+    """A list that opens at 4 on page 8, and footnotes holding numbered entries."""
+    notes = _numbered(note_numbers, shape=shape)
+    sections = [
+        ("Acknowledgments", CanonicalSection.ACKNOWLEDGMENT),
+        ("References", CanonicalSection.REFERENCES),
+        *[(f"Footnote {i}", CanonicalSection.FOOTNOTE) for i in range(1, len(notes) + 1)],
+    ]
+    rows = [
+        (1, 7, "We thank the reviewers."),
+        *[(2, 8, text) for text in _numbered(list_numbers)],
+        *[(3 + i, note_page, text) for i, text in enumerate(notes)],
+    ]
+    return _contents(sections, rows)
+
+
+def test_numbered_list_head_boxed_as_footnotes_is_reclaimed():
+    contents = _footnoted([1, 2, 3])
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == _numbered(range(1, 12))
+    assert "list_head_reclaimed" in contents.reference_boundary_reason_flags
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"note_numbers": [1, 3]},  # entry 2 is nowhere
+        {"note_numbers": [1, 2, 3], "shape": "[{}] "},  # numbered another way
+        {"note_numbers": [1, 2, 3], "note_page": 5},  # not beside the list
+        {"note_numbers": [1, 2, 2, 3]},  # two rows claim one number
+        {"note_numbers": [1, 2, 3], "list_numbers": [4, 9, 10, 11, 12, 13, 14, 15]},
+    ],
+)
+def test_numbered_footnotes_that_do_not_complete_the_list_are_left(kwargs):
+    contents = _footnoted(**kwargs)
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert len(ref_df) == 8
+    assert "list_head_reclaimed" not in contents.reference_boundary_reason_flags
