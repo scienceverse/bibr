@@ -274,6 +274,40 @@ _DISPLACED_HEADING_MAX_ENTRIES = 3
 _DISPLACED_MIN_ENTRIES = 5
 
 
+# "Please cite as:" / "Cite as:" at the foot of a list. The labels that name the
+# article ("To cite this article:", "Cite this paper as:", …) come from
+# bibr.extract.self_citation, which reads the same block on the first page.
+_CITE_AS_CUE_RE = re.compile(r"^\W*(?:please\s+)?cite\s+as\s*:", re.IGNORECASE)
+# The citation after the cue opens like an entry; with more dated entry starts
+# after it than this, the block sits inside the list (a sidebar read early).
+_OWN_CITATION_MAX_ENTRY_STARTS = 2
+
+
+def _opens_own_citation(text: str) -> bool:
+    """Whether a row opens the article's own citation block."""
+    from bibr.extract.self_citation import _cue
+
+    match, names_this_article = _cue(text)
+    return match is not None and (names_this_article or bool(_CITE_AS_CUE_RE.match(text)))
+
+
+def _own_citation_ends_list(texts: list[str], position: int) -> bool:
+    """Whether the row at *position* is the article's own citation printed below the list.
+
+    Journals print "To cite this article: …" or "Please cite as: …" with the
+    dates and the licence under the last reference; read on, the block became
+    one more entry or ran into the last one. It ends the list when nothing
+    after it continues the list: no numbered row and at most the citation's
+    own entry start(s).
+    """
+    if not _opens_own_citation(texts[position]):
+        return False
+    after = texts[position + 1 :]
+    if any(_printed_entry_number(text) is not None for text in after):
+        return False
+    return sum(map(_is_dated_entry_start, after)) <= _OWN_CITATION_MAX_ENTRY_STARTS
+
+
 def _is_dated_entry_start(text: str) -> bool:
     """Whether a row opens a reference entry and carries a year."""
     return _looks_like_terminal_reference_start(text) and bool(YEARISH_RE.search(text))
@@ -914,12 +948,15 @@ class RefLocator:
         if ref_df.empty or "text" not in ref_df.columns:
             return ref_df
         credible_starts = 0
-        for position, text in enumerate(ref_df["text"].astype(str)):
+        texts = ref_df["text"].astype(str).tolist()
+        for position, text in enumerate(texts):
             if _looks_like_terminal_reference_start(text):
                 credible_starts += 1
             if position < 2 or _ENTRY_NUMBERING_RE.match(text):
                 continue
-            if not TERMINAL_REFERENCE_BOUNDARY_RE.match(text):
+            if not TERMINAL_REFERENCE_BOUNDARY_RE.match(text) and not _own_citation_ends_list(
+                texts, position
+            ):
                 continue
             if credible_starts < 2:
                 continue

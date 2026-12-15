@@ -621,3 +621,78 @@ def test_appendix_heading_before_the_references_does_not_cut():
     ref_df = RefLocator(contents).collect_reference_rows()
 
     assert len(ref_df) == len(rows)
+
+
+# --- the article's own citation printed below the list ------------------------------
+
+
+_FAMILY_NAMES = ["Adams", "Baker", "Clark", "Davis", "Evans", "Fisher", "Green", "Hughes"]
+
+
+def _dated_entries(count: int = 5, *, numbered: bool = False) -> list[str]:
+    return [
+        f"{f'{n}. ' if numbered else ''}{family}, A. B. (20{10 + n}). Study number {n}. "
+        f"Journal of Examples, {n}(2), 10–19."
+        for n, family in enumerate(_FAMILY_NAMES[:count], start=1)
+    ]
+
+
+def _reference_section(texts: list[str]) -> PaperContents:
+    return _contents(
+        [("References", CanonicalSection.REFERENCES)], [(1, 9, text) for text in texts]
+    )
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        # The cue on a row of its own, then the citation and the dates.
+        [
+            "TO CITE THIS ARTICLE:",
+            "Writer, C., & Other, D. (2026). The article itself.",
+            "Journal of Examples, 9(1): 36, pp.1–25. DOI: https://doi.org/10.5555/example.1",
+            "Submitted: 20 July 2024 Accepted: 22 June 2026 Published: 03 July 2026",
+        ],
+        # The cue and the citation on one row.
+        ["Cite this article as: Writer C, Other D. The article itself. J Exampl 2026;9:36."],
+        ["How to cite this paper: Writer C, Other D. The article itself. J Exampl. 2026;9:36."],
+        [
+            "Please cite as:",
+            "Writer C, Other D",
+            "The article itself",
+            "J Exampl 2026;9:e36 URL: https://example.org/2026/1/e36 doi: 10.5555/example.1",
+        ],
+    ],
+)
+@pytest.mark.parametrize("numbered", [False, True])
+def test_own_citation_block_below_the_list_is_cut(block, numbered):
+    entries = _dated_entries(numbered=numbered)
+    contents = _reference_section([*entries, *block])
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == entries
+    assert "terminal_boundary_trimmed" in contents.reference_boundary_reason_flags
+
+
+def test_citation_cue_inside_the_list_keeps_the_entries_after_it():
+    """A sidebar read between two columns of the list: the list goes on after it."""
+    entries = _dated_entries(8)
+    numbered = _dated_entries(8, numbered=True)
+    cue = "To cite this article: Writer C, Other D. The article itself. J Exampl. 2026;9:36."
+    for texts in ([*entries[:4], cue, *entries[4:]], [*numbered[:4], cue, *numbered[4:]]):
+        contents = _reference_section(texts)
+
+        ref_df = RefLocator(contents).collect_reference_rows()
+
+        assert _texts(ref_df) == texts
+
+
+def test_entry_that_mentions_citing_is_not_a_cue():
+    entries = _dated_entries()
+    entry = "Citation practices in ecology: how to cite this and that (2019). Ecol Notes 4:1–9."
+    contents = _reference_section([*entries, entry])
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [*entries, entry]
