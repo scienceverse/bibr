@@ -99,6 +99,11 @@ _ROW_CENTRE_TOLERANCE = 0.5
 # ends a word even where the text layer has no space. Tight glyph boxes leave
 # a third of a height between digits ("1" is narrow), so this is wider.
 _WORD_GAP = 0.8
+# Two chars whose boxes agree within this many layout units are one glyph (a ligature).
+_SAME_GLYPH_TOLERANCE = 0.05
+# A glyph that shares at least this share of its height, or of the word's if that is
+# lower, with the word before it is on the word's line, wherever its centre sits.
+_SAME_LINE_OVERLAP = 0.5
 # A column separator is at least this share of the median glyph height wide.
 _MIN_COLUMN_GAP = 0.8
 # Height over width of an A4 page, the shape the gaps above were set on.
@@ -187,6 +192,7 @@ def _words(
     word_runs: list[list[tuple[str, int]]] | None = [] if script_by_box else None
     current: _Word | None = None
     current_runs: list[tuple[str, int]] | None = None
+    last_box: tuple[float, float, float, float] | None = None
     for ch, x0, y0, x1, y1 in chars:
         # PDFium marks line-end hyphens with U+FFFE, which breaks R text matching.
         # Collapsed rotated headers can carry U+FFFE inside a multi-char token.
@@ -195,16 +201,34 @@ def _words(
         if not ch or ch.isspace() or x1 <= x0 or y1 <= y0:
             current = None
             current_runs = None
+            last_box = None
             continue
-        if current is not None:
+        box = (x0, y0, x1, y1)
+        # One glyph that stands for several chars (an "fi" or "ffl" ligature) comes
+        # as those chars with the glyph's box each: the second starts where the
+        # first did, which is no step back along the line.
+        same_glyph = last_box is not None and all(
+            abs(a - b) <= _SAME_GLYPH_TOLERANCE for a, b in zip(box, last_box, strict=True)
+        )
+        last_box = box
+        if current is not None and not same_glyph:
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
-            if not same_line and (
-                (y1 - y0) < 0.5 * height or (current.y1 - current.y0) < 0.5 * height
-            ):
-                # Small punctuation (a decimal point, comma, dash) sits at the baseline
-                # or cap height rather than the line centre; keep it attached when its
-                # vertical span still overlaps the adjacent glyph.
-                same_line = min(y1, current.y1) > max(y0, current.y0)
+            if not same_line:
+                overlap = min(y1, current.y1) - max(y0, current.y0)
+                if (y1 - y0) < 0.5 * height or (current.y1 - current.y0) < 0.5 * height:
+                    # Small punctuation (a decimal point, comma, dash) sits at the baseline
+                    # or cap height rather than the line centre; keep it attached when its
+                    # vertical span still overlaps the adjacent glyph.
+                    same_line = overlap > 0
+                else:
+                    # Glyph boxes are tight: a "y" hangs under the letters before it and
+                    # a "d" stands over them, so their centres part by more than the
+                    # tolerance where most glyphs are as low as an "a". On one line the
+                    # two still share most of the lower one's height; a line under this
+                    # one shares none of it.
+                    same_line = overlap >= _SAME_LINE_OVERLAP * min(
+                        y1 - y0, current.y1 - current.y0
+                    )
             gap = x0 - current.x1
             if not same_line or gap > _WORD_GAP * width or gap < -_WORD_GAP * width:
                 current = None
