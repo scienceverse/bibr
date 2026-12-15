@@ -301,6 +301,21 @@ def _looks_like_byline(lead: str) -> bool:
     return namey / len(words) >= 0.8
 
 
+_INITIALS_SEPARATOR = re.compile(r"[.\-\u2010\u2011]+")
+
+
+def _is_initials_token(token: str) -> bool:
+    """True for a given-name initial or a compound of initials before a family name.
+
+    "K", "M.-A", "J.R" and "J-P" (trailing full stop already cut off or not):
+    single capital letters joined by full stops and hyphens. An empty token
+    (a stray full stop) counts too, as it did before compound initials were
+    read. A word, a number or a page range does not.
+    """
+    parts = [part for part in _INITIALS_SEPARATOR.split(token.strip(".")) if part]
+    return all(len(part) == 1 and part.isupper() for part in parts)
+
+
 def _bareyear_interior_onsets(ref_string: str) -> list[int]:
     """Char offsets (>0) where a new BARE-YEAR reference begins inside
     ``ref_string``.
@@ -329,10 +344,12 @@ def _bareyear_interior_onsets(ref_string: str) -> list[int]:
         byline_start = term + 2
         if byline_start < _MIN_INTERIOR_OFFSET:
             continue
-        # A lone-initial boundary ("... and K. Toutanova. 2019.") pauses inside a
-        # single byline, not between references — the year is that ref's own.
+        # A boundary on an author's initials ("... and K. Toutanova. 2019.",
+        # "... and M.-A. Selosse. 2005.", "... J.R. Smith. 2019.") pauses
+        # inside a single byline, not between references — the year is that
+        # ref's own.
         prev_toks = ref_string[:term].rsplit(None, 1)
-        if prev_toks and len(prev_toks[-1].strip(".")) <= 1:
+        if prev_toks and _is_initials_token(prev_toks[-1]):
             continue
         byline = ref_string[byline_start:byline_end].strip(" .")
         if not _looks_like_byline(byline):

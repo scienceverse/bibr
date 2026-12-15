@@ -252,6 +252,39 @@ def test_bareyear_singles_do_not_split():
         assert find_interior_onsets(s) == [], f"false split on bare-year single: {s[:60]}..."
 
 
+@pytest.mark.parametrize("initials", ["M.-A.", "J.-P.", "J.R.", "M.\u2010A.", "K."])
+def test_bareyear_compound_initials_stay_inside_the_byline(initials):
+    """ "... and M.-A. Family. 2005." is the last author of one byline, not a new entry."""
+    single = (
+        f"Richards, F., S. Miller, M. Garner, and {initials} Sellers. 2005. "
+        "\u201cDiversity of fungi retrieved from an old-growth forest.\u201d "
+        "New Botanist 166, no. 3: 1011\u20131023."
+    )
+    assert find_interior_onsets(single) == []
+    assert split_merged_refs([single]) == ([single], 0)
+
+
+def test_bareyear_merge_after_a_page_range_still_splits():
+    """The initials guard reads the token before the byline, not any short token."""
+    merged = (
+        "Richards, F., S. Miller, and M.-A. Sellers. 2005. Diversity of fungi retrieved "
+        "from an old-growth forest. New Botanist 166: 1011\u20131023. Rupert, Karl and "
+        "Klein, Robert. 2019. Past and future perspectives of metabarcoding. Global "
+        "Ecology 17: 547."
+    )
+    out, n_new = split_merged_refs([merged])
+    assert n_new == 1
+    assert out[0].endswith("1011\u20131023.")
+    assert out[1].startswith("Rupert, Karl")
+
+
+def test_initials_token():
+    for token in ("K", "K.", "M.-A", "M.-A.", "J.R", "J-P", "H.-Y."):
+        assert merge_split._is_initials_token(token), token
+    for token in ("Sellers", "1011\u20131023", "Al", "166", "Chang", "e00547"):
+        assert not merge_split._is_initials_token(token), token
+
+
 def test_numbered_merge_splits_on_sequential_markers():
     onsets = find_interior_onsets(P_NUM_EYECOLOR)
     assert len(onsets) == 2, f"expected 2 onsets, got {onsets}"
