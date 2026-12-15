@@ -389,6 +389,93 @@ def _rotation(visible: Sequence[Glyph]) -> int:
     return 1 if up >= down else -1
 
 
+# The marks a dotted or dashed rule is set with, as text.
+_LEADER_MARKS = frozenset(".\u00b7\u2026_-\u2010\u2013\u2014")
+# A rule is at least this many of one mark in a row ...
+_MIN_LEADER_RUN = 6
+# ... each within this many heights of the table's text from the one before: more
+# than dots set with a space between them step, less than one line is from the next.
+_LEADER_STEP = 1.5
+
+
+def _drop_leader_rules(chars: Sequence[Glyph], aspect: float | None = None) -> list[Glyph]:
+    """The chars without the dotted and dashed rules that are set as text.
+
+    Some tables are ruled with runs of full stops or dashes instead of drawn
+    lines, one run under every row. They are no part of any cell, and there can
+    be more of them than of everything else: the median glyph would then be a
+    dot, and every measure taken from it (what is one line, what is one word)
+    would tear the text apart. A rule is a run, in text-layer order, of at
+    least :data:`_MIN_LEADER_RUN` of one mark, each a short step from the one
+    before, with no text set against either end. Cells that hold one dash each,
+    one under the other, are a row's height apart and stay, and so does a run
+    inside a word ("ACGT------ACGT") or after one ("and so on......").
+    """
+    marks = [
+        i for i, g in enumerate(chars) if g[0] in _LEADER_MARKS and g[3] > g[1] and g[4] > g[2]
+    ]
+    if len(marks) < _MIN_LEADER_RUN:
+        return list(chars)
+    # A y unit of layout space is longer than an x unit by the page's shape; sizes
+    # and steps are compared in x units, whichever way the table is turned.
+    tall = aspect or _A4_ASPECT
+    text_size = _median(
+        [
+            max(g[3] - g[1], (g[4] - g[2]) * tall)
+            for g in chars
+            if g[0] and not g[0].isspace() and g[0] not in _LEADER_MARKS and g[3] > g[1]
+        ]
+    )
+    if text_size <= 0:
+        return list(chars)
+    reach = _LEADER_STEP * text_size
+
+    def _step(a: Glyph, b: Glyph) -> float:
+        return max(
+            abs((a[1] + a[3]) - (b[1] + b[3])) / 2.0,
+            abs((a[2] + a[4]) - (b[2] + b[4])) / 2.0 * tall,
+        )
+
+    def _text_against(mark: int, neighbour: int) -> bool:
+        if not 0 <= neighbour < len(chars):
+            return False
+        g = chars[neighbour]
+        if not g[0] or g[0].isspace() or g[0] in _LEADER_MARKS or g[3] <= g[1] or g[4] <= g[2]:
+            return False
+        return _step(chars[mark], g) <= text_size
+
+    drop: set[int] = set()
+    run: list[int] = []
+
+    def _close() -> None:
+        if (
+            len(run) >= _MIN_LEADER_RUN
+            and not _text_against(run[0], run[0] - 1)
+            and not _text_against(run[-1], run[-1] + 1)
+        ):
+            drop.update(run)
+        run.clear()
+
+    previous = -1
+    for i in marks:
+        g = chars[i]
+        if run:
+            last = chars[run[-1]]
+            between = chars[previous + 1 : i]
+            if (
+                g[0] != last[0]
+                or _step(g, last) > reach
+                or any(not c[0].isspace() for c in between if c[0])
+            ):
+                _close()
+        run.append(i)
+        previous = i
+    _close()
+    if not drop:
+        return list(chars)
+    return [g for i, g in enumerate(chars) if i not in drop]
+
+
 def _turn(g: Glyph, turn: int) -> Glyph:
     """The glyph in the table's own upright frame (x along its text, y down its rows)."""
     ch, x0, y0, x1, y1 = g
@@ -1364,6 +1451,7 @@ def build_table_structure(
     script_styles: Mapping[tuple[float, float], int] | None = None,
 ) -> RebuiltTable | None:
     """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
+    chars = _drop_leader_rules(chars, aspect)
     visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
     if not visible:
         return None

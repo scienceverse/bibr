@@ -8,7 +8,9 @@ unit across the page is shorter than a unit down it.
 
 from __future__ import annotations
 
-from bibr.ocr.text_layer_tables import build_table_grid
+import re
+
+from bibr.ocr.text_layer_tables import _drop_leader_rules, build_table_grid
 
 _PAGE_W, _PAGE_H = 595.0, 842.0
 _SPACE = (" ", 0.0, 0.0, 0.0, 0.0)
@@ -148,3 +150,86 @@ def test_a_turned_table_of_decimals_is_read_upright():
 
     assert upright[1] == ["d1", "0.11", "1.12", "2.13"]
     assert turned == upright
+
+
+def _dotted_rule(y: float, *, x0: float = 56.0, x1: float = 330.0, pitch: float = 3.0) -> list:
+    dots = []
+    x = x0
+    while x < x1:
+        dots += [(".", x, y - _MARK, x + _MARK, y), _SPACE]
+        x += pitch
+    return dots
+
+
+def _ruled(rows: list[list[tuple[str, float]]]) -> list:
+    chars: list = []
+    for k, cells in enumerate(rows):
+        chars += _table([cells], top=100.0 + _PITCH * k)
+        chars += _dotted_rule(100.0 + _PITCH * k + 3.0)
+    return chars
+
+
+def test_rules_set_as_rows_of_dots_do_not_tear_the_table_apart():
+    ruled = _ruled(_NUMBER_ROWS)
+    # There are far more dots than letters and digits.
+    assert sum(g[0] == "." for g in ruled) > 5 * sum(g[0] not in ". " for g in ruled)
+
+    grid = _grid(_upright(ruled))
+
+    assert grid == _grid(_upright(_table(_NUMBER_ROWS)))
+    assert not any(re.fullmatch(r"[. ]+", cell) for row in grid for cell in row)
+
+
+def test_rules_of_dots_set_a_space_apart_are_rules_too():
+    chars: list = []
+    for k, cells in enumerate(_NUMBER_ROWS):
+        chars += _table([cells], top=100.0 + _PITCH * k)
+        chars += _dotted_rule(100.0 + _PITCH * k + 3.0, pitch=4.0)
+
+    assert _grid(_upright(chars)) == _grid(_upright(_table(_NUMBER_ROWS)))
+
+
+def test_dotted_rules_of_a_turned_table_are_dropped_too():
+    assert _grid(_turned(_ruled(_NUMBER_ROWS))) == _grid(_upright(_table(_NUMBER_ROWS)))
+
+
+def test_one_dash_per_cell_down_a_column_is_not_a_rule():
+    # Column by column, as some text layers are ordered: eight dashes in a row of
+    # the text layer, each a row's height from the one before.
+    labels: list = []
+    dashes: list = []
+    values: list = []
+    for k in range(8):
+        y = 100.0 + _PITCH * k
+        labels += _cell(f"row{k}", 60, y)
+        dashes += [("-", 140.0, y - 2.0, 142.0, y - 1.4), _SPACE]
+        values += _cell(f"{k}.5", 220, y)
+    chars = _upright(labels + dashes + values)
+
+    assert _drop_leader_rules(chars) == chars
+    assert [row[1] for row in _grid(chars)] == ["-"] * 8
+
+
+def test_a_run_of_dashes_set_against_text_is_text():
+    chars = _table(_NUMBER_ROWS)
+    y = 100.0 + _PITCH * len(_NUMBER_ROWS)
+    # A gapped sequence, and dot leaders that run on from a word.
+    chars += _word("acgt", 60, y)
+    chars += [("-", 73.6 + _ADVANCE * k, y - 2.0, 76.0 + _ADVANCE * k, y - 1.4) for k in range(8)]
+    chars += _word("acgt", 73.6 + _ADVANCE * 8, y) + [_SPACE]
+    chars += _word("etc", 220, y)
+    chars += [(".", 231.0 + 1.6 * k, y - _MARK, 231.0 + 1.6 * k + _MARK, y) for k in range(9)]
+    chars = _upright(chars)
+
+    assert _drop_leader_rules(chars) == chars
+    assert _grid(chars)[-1][0] == "acgt--------acgt"
+
+
+def test_a_few_dots_in_a_cell_are_text():
+    chars = _table(_NUMBER_ROWS)
+    y = 100.0 + _PITCH * len(_NUMBER_ROWS)
+    chars += _word("etc", 60, y)
+    chars += [(".", 71.0 + 1.5 * k, y - _MARK, 71.0 + 1.5 * k + _MARK, y) for k in range(3)]
+    chars = _upright(chars)
+
+    assert _drop_leader_rules(chars) == chars
