@@ -3776,6 +3776,117 @@ def _adjacent_stacked_authors(
             break
 
 
+# What an author card prints under the name, and how long a card region runs.
+_CARD_TEXT_FIELDS = frozenset({None, "AFFILIATION", "EMAIL", "ORCID", "AUTHOR_MARK", "AFF_MARK"})
+_MAX_CARD_WORDS = 60
+_MIN_AUTHOR_CARDS = 2
+
+
+def _stacked_author_cards(
+    inp: TaggerInput, tags: list[str], authors: list[_Author], lines: list[tuple[int, int]]
+) -> None:
+    """Tag the author cards the tagger skipped in a stack of cards it partly read.
+
+    A preprint cover stacks one card per author: the name alone on the card's
+    first line and the affiliation and contact lines under it ("Ada Kell /
+    Norland University", "Ivo Marn / Norland University", "Bea Moss / Norland
+    University"). The tagger reads some of the cards and skips others whole.
+    When every tagged author opens a region with the name on the region's first
+    line, a region between two of those cards is another author's card when its
+    first line is untagged and reads as one whole name and the lines under it
+    are card text: an affiliation the tagger read, an institution, or the line
+    another card prints under its name. Every region between the first and the
+    last card must be a card or short card text (affiliation, email, ORCID,
+    marks); anything else there, and the byline is no stack of cards. A name
+    alone in its region is a card when the next region is an affiliation.
+
+    The cards right after the last one read are taken on the strongest of
+    those signs only: the line under the name is the line a read card prints
+    under its name. On that sign a first line of one name word is a card too
+    (a mononym: "Risna / Norland University" under "Ada Kell / Norland
+    University").
+    """
+    if len(authors) < _MIN_AUTHOR_CARDS:
+        return
+    words = inp.words
+    by_region: dict[int, list[int]] = {}
+    for i, word in enumerate(words):
+        by_region.setdefault(word.region, []).append(i)
+
+    def under(members: list[int]) -> list[int]:
+        return [i for i in members if lines[i] != lines[members[0]]]
+
+    def line_under(members: list[int]) -> str:
+        rest = under(members)
+        return " ".join(_fold(words[i].text) for i in rest if lines[i] == lines[rest[0]])
+
+    def card_text(members: list[int]) -> bool:
+        return len(members) <= _MAX_CARD_WORDS and all(
+            _field(tags[i]) in _CARD_TEXT_FIELDS for i in members
+        )
+
+    cards: dict[int, _Author] = {}
+    for author in authors:
+        region = words[author.first_word].region
+        members = by_region[region]
+        if (
+            region in cards
+            or author.first_word != members[0]
+            or lines[author.last_word] != lines[members[0]]
+        ):
+            return
+        cards[region] = author
+    printed_under = {text for region in cards if (text := line_under(by_region[region]))}
+
+    def unread_card(region: int) -> tuple[list[list[int]], bool] | None:
+        """The name units of a skipped card, and whether the line under the
+        name is one a read card prints under its name."""
+        members = by_region[region]
+        head = [i for i in members if lines[i] == lines[members[0]]]
+        rest = under(members)
+        if any(tags[i] != "O" for i in head):
+            return None
+        units = _name_units(inp, tags, head[0], head[-1] + 1)
+        if not units or units[-1][-1] != head[-1]:
+            return None
+        repeats = bool(rest) and line_under(members) in printed_under
+        if len(units) == 1:
+            if not (repeats and _is_name_word(words[units[0][0]].text)):
+                return None
+        elif not _whole_name(inp, units):
+            return None
+        elif not rest:
+            below = by_region.get(region + 1, [])
+            if region + 1 in cards or not below or tags[below[0]] != "B-AFFILIATION":
+                return None
+        elif not (
+            repeats
+            or any(_field(tags[i]) == "AFFILIATION" for i in rest)
+            or any(_INSTITUTION_RE.search(words[i].text) for i in rest)
+        ):
+            return None
+        return units, repeats
+
+    found: list[list[list[int]]] = []
+    for region in range(min(cards) + 1, max(cards)):
+        members = by_region.get(region)
+        if region in cards or not members:
+            continue
+        if not card_text(members):
+            return
+        if (card := unread_card(region)) is not None:
+            found.append(card[0])
+    region = max(cards) + 1
+    while (members := by_region.get(region)) and card_text(members):
+        card = unread_card(region)
+        if card is None or not card[1]:
+            break
+        found.append(card[0])
+        region += 1
+    for units in found:
+        _tag_whole_name(inp, tags, units)
+
+
 def _drop_title_bleed_orphan_authors(
     inp: TaggerInput, spans: list[Span], authors: list[_Author]
 ) -> list[_Author]:
@@ -3965,6 +4076,7 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     _adjacent_stacked_authors(
         inp, repaired, _spans(inp, repaired, conf), _group_authors(_spans(inp, repaired, conf), inp)
     )
+    _stacked_author_cards(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
     _names_from_emails(inp, repaired, _spans(inp, repaired, conf))
     _drop_names_in_affiliations(
         inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines

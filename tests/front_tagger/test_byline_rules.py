@@ -721,3 +721,168 @@ def test_credit_statement_role_surname_and_clipped_duplicate_author_guards():
         ("FAMILY", "Wibowo"),
     )
     assert _names(inp3, tags3) == [("Hendy", "Wibowo"), ("Habib", "Adjie")]
+
+
+# Author cards stacked down a preprint cover.
+
+
+def _card_stack():
+    return tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn ( orla@norland.example )\nNorland Tide Office"),
+        ("text", "Ivo Marn\nNorland Tide Office"),
+        ("text", "Bea Moss Dahl\nHarbour Survey Bureau, Inc."),
+        ("text", "Tea Roth\nNorland Tide Office"),
+        ("text", "Research Article"),
+    )
+
+
+def test_author_cards_skipped_between_two_cards_are_read():
+    inp = _card_stack()
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("EMAIL", "orla@norland.example"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags, rules=False) == [("Orla", "Venn"), ("Tea", "Roth")]
+    assert _names(inp, tags) == [
+        ("Orla", "Venn"),
+        ("Ivo", "Marn"),
+        ("Bea Moss", "Dahl"),
+        ("Tea", "Roth"),
+    ]
+
+
+def test_a_name_alone_in_its_region_above_an_affiliation_is_a_card():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn"),
+        ("text", "Norland Tide Office"),
+        ("text", "Ivo Marn"),
+        ("text", "Harbour Survey Bureau"),
+        ("text", "Tea Roth\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("AFFILIATION", "Norland Tide Office"),
+        ("AFFILIATION", "Harbour Survey Bureau"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Ivo", "Marn"), ("Tea", "Roth")]
+
+
+def test_a_two_word_heading_between_cards_is_no_author():
+    # The lines under it are prose: no affiliation, no institution, nothing a
+    # card prints under its name.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland Tide Office"),
+        ("text", "Plain Summary\nTides move sand along the shelf."),
+        ("text", "Tea Roth\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_a_card_after_other_text_between_the_cards_is_not_read():
+    # An abstract between the two tagged names: the byline is no stack of cards.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland Tide Office"),
+        ("text", "Ivo Marn\nNorland Tide Office"),
+        ("abstract", "Tides move sand along the northern shelf in two seasons of the year."),
+        ("text", "Tea Roth\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("ABSTRACT", "Tides move sand along the northern shelf in two seasons of the year."),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_names_in_a_separated_list_are_no_cards():
+    # Two tagged names share a region: the rule for cards does not apply, and
+    # the untagged line under them is left to the list rules.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn, Tea Roth"),
+        ("text", "Ivo Marn\nNorland Tide Office"),
+        ("text", "Bea Moss\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+    )
+    assert ("Ivo", "Marn") not in _names(inp, tags)
+
+
+def test_a_card_after_the_last_one_read_needs_the_line_a_read_card_prints():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland Tide Office\norla@norland.example"),
+        ("text", "Tea Roth\nNorland Tide Office\ntea@norland.example"),
+        ("text", "Risna\nNorland Tide Office\nrisna@norland.example"),
+        ("text", "Bea Moss\nHarbour Survey Bureau"),
+        ("text", "Received: 4 May 2021"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("EMAIL", "orla@norland.example"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("EMAIL", "tea@norland.example"),
+        ("EMAIL", "risna@norland.example"),
+    )
+    # The mononym's card repeats the read cards' line; the card after it prints
+    # another institution, which after the last read card is not sign enough.
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth"), ("", "Risna")]
+
+
+def test_one_word_between_cards_over_another_line_is_no_author():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland University"),
+        ("text", "Norland\nHarbour Institute of Tides"),
+        ("text", "Tea Roth\nNorland University"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("AFFILIATION", "Norland University"),
+        ("AFFILIATION", "Harbour Institute of Tides"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("AFFILIATION", "Norland University"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
