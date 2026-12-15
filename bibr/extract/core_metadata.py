@@ -1277,6 +1277,48 @@ def grounded_authors_in_context(
     return grounded, rejected
 
 
+# The most letters a byline glues to a name as affiliation keys ("Kella", "Marnab").
+_MAX_GLUED_KEY_LETTERS = 2
+
+
+def _printed_with_glued_key(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
+    """Whether *needle* is printed in *haystack* with letter keys glued to its last token."""
+
+    if len(needle) < 2 or len(needle) > len(haystack):
+        return False
+    head, last = needle[:-1], needle[-1]
+    for start in range(len(haystack) - len(needle) + 1):
+        end = start + len(needle) - 1
+        printed = haystack[end]
+        if (
+            haystack[start:end] == head
+            and printed.startswith(last)
+            and len(printed) - len(last) <= _MAX_GLUED_KEY_LETTERS
+            and (printed == last or printed[len(last) :].isalpha())
+        ):
+            return True
+    return False
+
+
+def tagged_authors_printed_with_keys(authors: list[PaperAuthor], context: str) -> bool:
+    """Whether every tagged author is printed in *context* under glued letter keys.
+
+    A byline keyed by letters prints them tight against the names ("Ada Kella*,
+    Ivo Marnb"). The tagger rules split the key off the name they return, so the
+    exact token match fails on every author although each is printed: the given
+    names in full, then the family name with one or two letters after it in the
+    same printed token. All authors must be found this way (or exactly).
+    """
+
+    haystack = _name_tokens(context)
+    return bool(authors) and all(
+        any(
+            _printed_with_glued_key(haystack, variant) for variant in _author_token_variants(author)
+        )
+        for author in authors
+    )
+
+
 def _follows_translator_credit(preceding: tuple[str, ...]) -> bool:
     window = preceding[-_TRANSLATOR_CREDIT_WINDOW:]
     return bool(
@@ -3341,6 +3383,15 @@ class CoreMetadataExtractor:
             tagged
             and len(authors) >= 2
             and credit_statement_authors(self.contents) == [(a.given, a.family) for a in authors]
+        ):
+            return authors
+        # The tagger copies printed words: names it split from their glued keys
+        # are in the context, key and all. A contribution statement that names
+        # other people outranks that reading.
+        if (
+            tagged
+            and not credit_statement_authors(self.contents)
+            and tagged_authors_printed_with_keys(authors, context)
         ):
             return authors
         self.validation_issues.append(

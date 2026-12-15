@@ -170,6 +170,33 @@ def test_only_the_same_ordered_credit_list_confirms_a_tagger_byline(tagged, seco
     assert retained == (authors if keep else [])
 
 
+@pytest.mark.parametrize(
+    ("context", "tagged", "keep"),
+    [
+        # Every name printed, each family name with its letter key glued on.
+        ("A study of tides\nNia Jonesa*, Bo Yangb", True, True),
+        ("A study of tides\nNia Jonesa,b and Bo Yangab", True, True),
+        # An LLM answer gets no allowance for keys: it can invent a near name.
+        ("A study of tides\nNia Jonesa*, Bo Yangb", False, False),
+        # One name is not printed at all.
+        ("A study of tides\nNia Jonesa and Bo Yeats", True, False),
+        # More letters than a key holds: another surname.
+        ("A study of tides\nNia Jonesberg, Bo Yangtze", True, False),
+        # The given name must be printed in full before the keyed family name.
+        ("A study of tides\nN. Jonesa, B. Yangb", True, False),
+    ],
+)
+def test_a_tagger_byline_printed_under_glued_letter_keys_is_no_fabrication(context, tagged, keep):
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    ext = _extractor(resolution, None, contents=_contents())
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+
+    retained = ext._drop_fabricated_authors(authors, context, resolution, tagged=tagged)
+
+    assert retained == (authors if keep else [])
+
+
 def test_no_byline_and_no_authors_still_reports_a_code():
     from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
 
