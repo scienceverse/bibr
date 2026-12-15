@@ -1635,7 +1635,6 @@ def build_table_structure(
             tsr_meta["words_html"] = [w.html_text for w in all_words]
         tsr_meta["turn"] = turn
         tsr_meta["n_h_rules"] = len(h_rules)
-        tsr_meta["h_rule_after_row"] = h_rule_after_row
         tsr_meta["tl_has_spans"] = any(row_has_span)
     return RebuiltTable("".join(out), grid, header_rows)
 

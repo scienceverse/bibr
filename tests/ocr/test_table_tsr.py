@@ -286,46 +286,6 @@ class TestArbitrationGateAndRetag:
             ruled, _, _ = arbitrate_table_structure(tl, pred, words_rel=words, n_h_rules=6)
             assert ruled is pred.rebuilt
 
-    def test_merged_rows_restore_independent_p_values_and_keep_spanning_header(self):
-        head = [["", "Trial", ""], ["Group", "Mean", "p"]]
-        tl = self._grid(head + [["Alpha", "2.1", "<0.001"], ["Beta", "1.8", "0.040"]], hdr=2)
-        detected = self._grid(head + [["Alpha Beta", "2.1 1.8", "<0.001 0.040"]], hdr=2)
-        detected = detected._replace(
-            html=detected.html.replace("<th>Trial</th><th></th>", '<th colspan="2">Trial</th>'),
-            grid=[["", "Trial", "Trial"], *detected.grid[1:]],
-        )
-        pred = TatrPrediction(detected, 3, 3, 2, has_spans=True, char_coverage=1.0)
-        words = [("Alpha", 0.1, 0.5, 0.2, 0.6), ("Beta", 0.1, 0.7, 0.2, 0.8)]
-        chosen, _, used = arbitrate_table_structure(tl, pred, words_rel=words)
-        assert used and chosen.grid[:2] == detected.grid[:2] and chosen.grid[2:] == tl.grid[2:]
-        assert 'colspan="2"' in chosen.html and "&lt;0.001</td>" in chosen.html
-        # A scan without PDF words cannot provide the corroborating geometry.
-        assert arbitrate_table_structure(tl, pred, words_rel=[])[0] is detected
-
-    def test_wrapped_percentages_and_uncertainty_need_a_rule_to_split(self):
-        head = ["Variable", "A", "B"]
-        tl = self._grid([head, ["Response", "44", "31"], ["rate", "(55%)", "(62%)"]])
-        detected = self._grid([head, ["Response rate", "44 (55%)", "31 (62%)"]])
-        pred = TatrPrediction(detected, 2, 3, 1, char_coverage=1.0)
-        words = [("44", 0.4, 0.5, 0.5, 0.6), ("(55%)", 0.4, 0.7, 0.5, 0.8)]
-        for ruled in (False, True):
-            chosen, _, used = arbitrate_table_structure(
-                tl, pred, words_rel=words, h_rule_after_row=[True, ruled, False]
-            )
-            assert chosen is (tl if ruled else detected)
-            assert used != ruled
-
-    def test_multiline_labels_and_values_inside_a_ruled_cell_stay_together(self):
-        head = ["Measure", "A", "B"]
-        tl = self._grid([head, ["MSE", "4.5", "6.7"], ["MAE", "1.2", "2.3"], ["Other", "5", "8"]])
-        detected = self._grid([head, ["MSE MAE", "4.5 1.2", "6.7 2.3"], ["Other", "5", "8"]])
-        pred = TatrPrediction(detected, 3, 3, 1, char_coverage=1.0)
-        words = [("MSE", 0.1, 0.3, 0.2, 0.4), ("MAE", 0.1, 0.5, 0.2, 0.6)]
-        chosen, _, _ = arbitrate_table_structure(
-            tl, pred, words_rel=words, h_rule_after_row=[True, False, True, False]
-        )
-        assert chosen is detected
-
     def test_preserve_complete_measurements_when_the_pdf_grid_splits_a_cell(self):
         head = ["Group", "n (%)", "p"]
         tl = self._grid([head, ["A", "20", "0.02"], ["", "(50%)", ""], ["B", "15", "0.04"]])

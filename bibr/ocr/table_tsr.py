@@ -19,7 +19,7 @@ import gc
 import html as html_lib
 import logging
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -708,48 +708,6 @@ def _unmarked(cell: str) -> str:
     return _SIGNIFICANCE_MARKS.sub("", cell).strip()
 
 
-def _fused_numeric_rows(
-    tl: RebuiltTable, detected: RebuiltTable, h_rule_after_row: Sequence[bool]
-) -> bool:
-    """Find adjacent measurements concatenated across several columns of a single row."""
-    n_cols = len(tl.grid[0])
-    if n_cols < 3:
-        return False
-
-    def key(cell: str) -> str:
-        return re.sub(r"[\s*∗†‡]+", "", cell)
-
-    # Index by column so unrelated occurrences of a repeated measurement do
-    # not count towards the same row. The first column holds the row labels.
-    by_value: dict[tuple[int, str], list[int]] = defaultdict(list)
-    for i, row in enumerate(detected.grid):
-        for col, cell in enumerate(row[1:], 1):
-            if cell:
-                by_value[col, key(cell)].append(i)
-    mostly_ruled = sum(h_rule_after_row) * 2 >= len(tl.grid)
-    for i, (upper, lower) in enumerate(zip(tl.grid, tl.grid[1:], strict=False)):
-        ruled = i < len(h_rule_after_row) and h_rule_after_row[i]
-        # A missing separator in an otherwise ruled table suggests a single
-        # multiline cell. In an open layout, require two distinct row labels.
-        if not ruled and (mostly_ruled or not upper[0] or not lower[0] or upper[0] == lower[0]):
-            continue
-        matches: Counter[int] = Counter()
-        for col in range(1, n_cols):
-            a, b = _unmarked(upper[col]), _unmarked(lower[col])
-            if not (_is_numeric_cell(a) and _is_numeric_cell(b)):
-                continue
-            # Keep wrapped uncertainty intervals and counts with percentages
-            # together unless the PDF actually draws a rule between them.
-            if not ruled and (b.startswith(("(", "[", "±", "+")) or a.endswith(("±", "–", "-"))):
-                continue
-            for idx in by_value.get((col, key(a) + key(b)), ()):
-                if ruled or not _is_numeric_cell(detected.grid[idx][col]):
-                    matches[idx] += 1
-        if matches and max(matches.values()) >= max(2, (n_cols - 1) / 2):
-            return True
-    return False
-
-
 def _trim_empty_rows(detected: RebuiltTable) -> RebuiltTable | None:
     """Remove only empty body rows, retaining the detector's exact cells and header."""
     grid = [row for row in detected.grid if any(row)]
@@ -825,7 +783,6 @@ def arbitrate_table_structure(
     words_rel: Sequence[tuple[str, float, float, float, float]],
     n_h_rules: int = 0,
     tl_has_spans: bool = False,
-    h_rule_after_row: Sequence[bool] = (),
 ) -> tuple[RebuiltTable, str, bool]:
     """Choose between Phase 1 text-layer table *tl* and TATR prediction *tatr*.
 
@@ -871,24 +828,16 @@ def arbitrate_table_structure(
         and tl_n_cols == tatr.n_cols
         and tl_cov + 0.01 >= tatr.char_coverage
         and all(any(row) for row in tl.grid)
+        and tatr.overlapping_empty_rows
+        and n_h_rules < tatr.n_rows
+        and tatr.n_rows > tl_n_rows
+        and tatr.n_rows > len(_word_lines(words_rel)) >= tl_n_rows
+        and sum(_is_numeric_data_row([_unmarked(c) for c in r]) for r in tl.grid) * 2 >= tl_n_rows
     ):
-        if (
-            tatr.overlapping_empty_rows
-            and n_h_rules < tatr.n_rows
-            and tatr.n_rows > tl_n_rows
-            and tatr.n_rows > len(_word_lines(words_rel)) >= tl_n_rows
-            and sum(_is_numeric_data_row([_unmarked(c) for c in r]) for r in tl.grid) * 2
-            >= tl_n_rows
-        ):
-            chosen = _repair_overlapping_rows(tl, tatr.rebuilt)
-            if chosen is tl:
-                return tl, "reject:duplicate_rows", False
-            return chosen, "accept:overlapping_rows", True
-        elif tatr.n_rows < tl_n_rows and _fused_numeric_rows(tl, tatr.rebuilt, h_rule_after_row):
-            chosen = _retain_spanning_header(tl, tatr.rebuilt)
-            if chosen is tl:
-                return tl, "reject:fused_numeric_rows", False
-            return chosen, "accept:header_only", True
+        chosen = _repair_overlapping_rows(tl, tatr.rebuilt)
+        if chosen is tl:
+            return tl, "reject:duplicate_rows", False
+        return chosen, "accept:overlapping_rows", True
 
     return tatr.rebuilt, "accept:tsr", True
 
