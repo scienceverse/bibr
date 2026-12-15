@@ -958,6 +958,15 @@ def _is_intro_prose_sentence(text: str) -> bool:
     return stripped[-1] in ".?!\"'”’)]" or len(stripped) >= 90
 
 
+_ABSTRACT_CLOSING_WORDS = 6
+
+
+def _has_word_run(tokens: list[str], run: list[str]) -> bool:
+    """Whether *run* occurs in *tokens* as consecutive words."""
+    width = len(run)
+    return any(tokens[i : i + width] == run for i in range(len(tokens) - width + 1))
+
+
 def _split_abstract_tail_for_intro(
     abs_sents: list[PaperSentence],
     tagged_abstract: str,
@@ -968,8 +977,19 @@ def _split_abstract_tail_for_intro(
     if len(abs_words) < 20 or len(abs_sents) < _MIN_INTRO_TAIL_SENTS + 2:
         return []
     abs_vocab = set(abs_words)
-    tail_anchor = abs_words[-min(8, len(abs_words)) :]
-    tail_anchor_set = set(tail_anchor)
+    # The abstract's own last words, in order. As a bag of words they do not mark
+    # its end: "its role in providing copper to COX" shares "its", "in" and "to"
+    # with sentences in the middle of the same abstract.
+    closing = abs_words[-min(_ABSTRACT_CLOSING_WORDS, len(abs_words)) :]
+    # A summary box on the abstract's subject shares its vocabulary too. Only a
+    # section that prints the abstract, from its first words or to its last, has
+    # an end to look for.
+    section_words = [tok for sent in abs_sents for tok in _intro_tokens(sent.text)]
+    if not (
+        _has_word_run(section_words, abs_words[:_ABSTRACT_CLOSING_WORDS])
+        or _has_word_run(section_words, closing)
+    ):
+        return []
 
     last_abs_idx: int | None = None
     matched_words = 0
@@ -981,11 +1001,9 @@ def _split_abstract_tail_for_intro(
         if overlap >= 0.65:
             matched_words += len(toks)
             last_abs_idx = idx
-            # Once we hit a sentence that holds the closing anchor of the
-            # tagger's abstract and we've covered most of the abstract, stop.
-            if matched_words >= 0.6 * len(abs_words) and sum(
-                1 for tok in toks if tok in tail_anchor_set
-            ) >= max(3, int(0.6 * len(tail_anchor_set))):
+            # The sentence that prints the closing words ends the abstract, also
+            # when the introduction's first sentence reuses its vocabulary.
+            if matched_words >= 0.6 * len(abs_words) and _has_word_run(toks, closing):
                 break
         elif last_abs_idx is not None and matched_words >= 0.6 * len(abs_words):
             break
@@ -1031,18 +1049,59 @@ def _split_keywords_tail_for_intro(kw_sents: list[PaperSentence]) -> list[PaperS
     return tail
 
 
+# Tiers that type a heading from what follows it or from what the model makes of
+# its wording, not from an alias the heading prints.
+_TOPICAL_INTRO_SOURCES = frozenset({"model", "llm", "alias_prior"})
+# A heading those tiers typed that still names the opening itself ("Background
+# and aims", "2. Introduction to the study"), after any numbering.
+_OPENING_HEADING_RE = re.compile(
+    r"^[\W\d_]*(?:[ivx]+[.)]\s+)?"
+    r"(?:introduction|introducci[oó]n|introdu[cç][aã]o|introduzione|einleitung|einf[uü]hrung"
+    r"|background|hintergrund|contexte|antecedentes)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_opening_introduction(contents: PaperContents) -> bool:
+    """Whether a section that holds text already is the article's opening.
+
+    "Introduction", "1 | Background" or "Introducción" open the article, so prose
+    still under the Abstract or the Keywords is something else: an author
+    summary, a significance statement. A topical heading the model read as
+    introductory ("Literature review and hypotheses", "Theoretical background")
+    comes after the opening paragraphs and says nothing about where they went.
+    """
+    sections = contents.sections
+    by_id = {section.section_id: section for section in sections}
+    populated = {sent.section_id for sent in contents.sentences if sent.text.strip()}
+
+    def _is_opening(section: PaperSection, depth: int = 0) -> bool:
+        if _OPENING_HEADING_RE.match(section.header or ""):
+            return True
+        if section.classification_source in _TOPICAL_INTRO_SOURCES:
+            return False
+        if section.classification_source == "parent_context" and depth < 8:
+            parent = by_id.get(section.parent_section_id or 0)
+            if parent is not None and parent.section_type == CanonicalSection.INTRODUCTION:
+                return _is_opening(parent, depth + 1)
+        return True
+
+    return any(
+        section.section_type == CanonicalSection.INTRODUCTION
+        and section.section_id in populated
+        and _is_opening(section)
+        for section in sections
+    )
+
+
 def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     """Deterministic fallback: split a headingless Introduction off the tail of
-    ABSTRACT or KEYWORDS when no populated INTRODUCTION section exists."""
+    ABSTRACT or KEYWORDS when no section that holds text opens the article."""
     resolution = getattr(contents, "front_matter_resolution", None)
     if resolution is not None and resolution.selected_block_id is None:
         return
     populated_sids = {sent.section_id for sent in contents.sentences if sent.text.strip()}
-    has_populated_intro = any(
-        sec.section_type == CanonicalSection.INTRODUCTION and sec.section_id in populated_sids
-        for sec in contents.sections
-    )
-    if has_populated_intro:
+    if _has_opening_introduction(contents):
         return
 
     allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
@@ -1060,18 +1119,16 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     intro_sents: list[PaperSentence] = []
     source_section_id: int | None = None
 
-    # Case A: Headingless Introduction appended to the ABSTRACT section.
+    # Case A: Headingless Introduction appended to an ABSTRACT section. A page
+    # can carry several ("In Brief", "Graphical Abstract", "Abstract"); the one
+    # that prints the tagged abstract and then goes on is the one to split.
     if tagged_abstract:
-        abs_section = next(
-            (
-                sec
-                for sec in contents.sections
-                if sec.section_type == CanonicalSection.ABSTRACT
-                and sec.section_id in populated_sids
-            ),
-            None,
-        )
-        if abs_section is not None:
+        for abs_section in contents.sections:
+            if (
+                abs_section.section_type != CanonicalSection.ABSTRACT
+                or abs_section.section_id not in populated_sids
+            ):
+                continue
             abs_sents = [
                 sent
                 for sent in contents.sentences
@@ -1082,6 +1139,7 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
             if tail:
                 intro_sents = tail
                 source_section_id = abs_section.section_id
+                break
 
     # Case B: Headingless Introduction appended to the KEYWORDS section (e.g. SAGE PsychSci).
     if not intro_sents:
@@ -1256,6 +1314,10 @@ async def detect_implicit_sections(
         CanonicalSection.ABSTRACT in section_types
         and CanonicalSection.INTRODUCTION in section_types
     ):
+        # Both exist, but the Introduction may be a topical heading that follows
+        # an unheaded opening still filed under the Abstract or the Keywords.
+        # The fallback leaves an article with a printed Introduction alone.
+        _apply_positional_intro_fallback(contents)
         return
 
     allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
@@ -1302,10 +1364,11 @@ async def detect_implicit_sections(
             )
             if applied:
                 return
-        # LLM returned nothing useful — fall back.
+        # LLM returned nothing useful — fall back, as a run without one does.
         updated_types = _owned_section_types(contents, resolution)
         if CanonicalSection.ABSTRACT not in updated_types:
             _apply_positional_abstract_fallback(contents)
+        _apply_positional_intro_fallback(contents)
     finally:
         if owns_client and llm_client is not None:
             await llm_client.close()

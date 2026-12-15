@@ -1868,3 +1868,183 @@ def test_positional_intro_fallback_splits_headingless_intro_from_abstract_and_ke
     assert [s.section_id for s in kw_sents[:2]] == [2, 2]
     assert [s.section_id for s in kw_sents[2:5]] == [intro_kw.section_id] * 3
     assert kw_sents[5].section_id == 3
+
+
+def _prose(n: int, topic: str) -> str:
+    return (
+        f"Earlier work on {topic} number {n} left several open questions about the mechanism, "
+        "and the present study was designed to address them directly."
+    )
+
+
+def test_abstract_ends_at_its_closing_words_not_at_words_it_shares():
+    """A mid-abstract sentence that shares "to", "in" and "its" with the abstract's
+    last words does not end the abstract; the introduction after it is split off."""
+    from bibr.structure.implicit_sections import _split_abstract_tail_for_intro
+
+    abstract = [
+        "Differentiation of skeletal muscle is tied to mitochondrial biogenesis in its early phase.",
+        "Copper is delivered to the matrix by a carrier in its phosphate transport role.",
+        "We deleted the carrier in myoblasts to test its contribution to differentiation in culture.",
+        "Loss of the carrier impaired myotube survival, likely due to its role in providing copper to COX.",
+    ]
+    intro = [_prose(i, "copper homeostasis") for i in range(4)]
+    sentences = [PaperSentence(i + 1, text, 2, i + 1) for i, text in enumerate(abstract + intro)]
+
+    tail = _split_abstract_tail_for_intro(sentences, " ".join(abstract))
+
+    assert [sent.text_id for sent in tail] == [5, 6, 7, 8]
+
+
+def test_positional_intro_fallback_reads_every_abstract_section():
+    """An "In Brief" blurb typed as abstract does not hide the Abstract that carries
+    the unheaded introduction."""
+    from types import SimpleNamespace
+
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    abstract = [
+        "Quantitative proteomics of tissue needs a reference that spans the proteome of every sample.",
+        "We built a labelled standard from five cell lines and measured tumours against the mixture.",
+        "The standard quantified most proteins in cells and tissues under physiological conditions.",
+    ]
+    brief = PaperSection(2, "In Brief", 1, 0, CanonicalSection.ABSTRACT, 0.8, "model")
+    main = PaperSection(3, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias")
+    methods = PaperSection(4, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    sentences = [
+        PaperSentence(1, "A labelled standard lets tumours be compared across batches.", 2, 1),
+        *(PaperSentence(i + 2, text, 3, i + 2) for i, text in enumerate(abstract)),
+        *(PaperSentence(i + 5, _prose(i, "isotope labelling"), 3, i + 5) for i in range(3)),
+        PaperSentence(8, "Cells were grown in labelled medium.", 4, 8),
+    ]
+    contents = _make_contents([brief, main, methods], sentences)
+    contents.front_tagger_result = SimpleNamespace(
+        title_keywords=SimpleNamespace(abstract=" ".join(abstract))
+    )
+
+    _apply_positional_intro_fallback(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences] == [2, 3, 3, 3, *[intro.section_id] * 3, 4]
+
+
+def _topical_intro_contents(heading: str, source: str):
+    from types import SimpleNamespace
+
+    abstract = [
+        "Social media use has been linked to anxiety in adolescents across several national surveys.",
+        "We surveyed two thousand students and modelled family environment as a mediating factor.",
+        "Family environment mediated the association and suggests a target for school programmes.",
+    ]
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, heading, 1, 0, CanonicalSection.INTRODUCTION, 0.9, source),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        *(PaperSentence(i + 1, text, 1, i + 1) for i, text in enumerate(abstract)),
+        *(PaperSentence(i + 4, _prose(i, "adolescent anxiety"), 1, i + 4) for i in range(3)),
+        PaperSentence(7, "Three hypotheses follow from the dualistic account of use.", 2, 7),
+        PaperSentence(8, "Students completed the survey in class.", 3, 8),
+    ]
+    contents = _make_contents(sections, sentences)
+    contents.front_tagger_result = SimpleNamespace(
+        title_keywords=SimpleNamespace(abstract=" ".join(abstract))
+    )
+    return contents, sentences
+
+
+@pytest.mark.parametrize(
+    "heading, source",
+    [
+        ("Literature review and hypotheses", "model"),
+        ("Theoretical background", "alias_prior"),
+        ("The dualistic model of passion", "llm"),
+    ],
+)
+def test_unheaded_opening_is_split_before_a_topical_intro_heading(heading, source):
+    """A topical heading the model typed as introductory follows the opening
+    paragraphs; they are still split off the Abstract, also through detection's
+    early exit for papers that have both section types."""
+    contents, sentences = _topical_intro_contents(heading, source)
+
+    _normalize(contents)
+
+    intros = [s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION]
+    synthetic = next(s for s in intros if s.header_is_synthetic)
+    assert [s.section_id for s in sentences[:3]] == [1, 1, 1]
+    assert [s.section_id for s in sentences[3:6]] == [synthetic.section_id] * 3
+    assert sentences[6].section_id == 2
+    assert [s.section_id for s in contents.sections].index(synthetic.section_id) == 1
+
+
+@pytest.mark.parametrize(
+    "heading, source",
+    [
+        ("Introduction", "exact_alias"),
+        ("1 | Background", "substring_alias"),
+        ("Background and aims", "model"),
+        ("2. Introduction to the study", "llm"),
+        ("Introduction", "positional"),
+        ("Opening", None),
+    ],
+)
+def test_prose_under_the_abstract_stays_when_an_introduction_is_printed(heading, source):
+    """With a printed Introduction the text after the abstract is an author
+    summary or a significance statement, not the introduction."""
+    contents, sentences = _topical_intro_contents(heading, source)
+
+    _normalize(contents)
+
+    assert [s.section_id for s in sentences] == [1, 1, 1, 1, 1, 1, 2, 3]
+
+
+def test_child_of_a_printed_introduction_counts_as_printed():
+    from bibr.structure.implicit_sections import _has_opening_introduction
+
+    printed = PaperSection(
+        2, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"
+    )
+    child = PaperSection(
+        3, "Earlier studies", 2, 2, CanonicalSection.INTRODUCTION, 0.9, "parent_context"
+    )
+    topical = PaperSection(4, "Related work", 1, 0, CanonicalSection.INTRODUCTION, 0.9, "model")
+    orphan = PaperSection(
+        5, "Earlier studies", 2, 4, CanonicalSection.INTRODUCTION, 0.9, "parent_context"
+    )
+
+    def has(sections, row_section):
+        return _has_opening_introduction(
+            _make_contents(
+                sections, [PaperSentence(1, "Some text of the section.", row_section, 1)]
+            )
+        )
+
+    assert has([printed, child], 3)
+    assert not has([topical, orphan], 4)
+    assert not has([topical, orphan], 5)
+    assert not has([printed, child], 9)  # neither holds text
+
+
+def test_a_section_that_does_not_print_the_abstract_has_no_abstract_tail():
+    """A summary box shares the abstract's words, not its sentences: there is no
+    end of the abstract to find in it."""
+    from bibr.structure.implicit_sections import _split_abstract_tail_for_intro
+
+    abstract = (
+        "People seek information about forgone outcomes even when it brings regret. "
+        "In six experiments, participants paid to learn what they would have won. "
+        "Curiosity about counterfactual outcomes outweighed the regret it produced."
+    )
+    box = [
+        "Participants in six experiments paid to learn about forgone outcomes.",
+        "Curiosity about counterfactual information outweighed regret, even when it brings regret.",
+        "People seek what they would have won, and the regret it produced, in counterfactual outcomes.",
+    ]
+    rows = [PaperSentence(i + 1, text, 1, 1) for i, text in enumerate(box)]
+    rows += [PaperSentence(i + 4, _prose(i, "decision making"), 1, 2) for i in range(4)]
+
+    assert _split_abstract_tail_for_intro(rows, abstract) == []
+    printed = [PaperSentence(i + 1, text, 1, 1) for i, text in enumerate(abstract.split(". "))]
+    printed += [PaperSentence(i + 4, _prose(i, "decision making"), 1, 2) for i in range(4)]
+    assert [s.text_id for s in _split_abstract_tail_for_intro(printed, abstract)] == [4, 5, 6, 7]
