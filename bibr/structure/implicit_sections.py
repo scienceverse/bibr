@@ -947,6 +947,153 @@ def title_prose_ids(sentences: list[PaperSentence], sections: list[PaperSection]
     return {tid for ids in grouped.values() if len(ids) >= _MIN_INTRO_TAIL_SENTS for tid in ids}
 
 
+# Sections a float can interrupt. Not the Abstract: text after it is bounded
+# by the tagged abstract, never by where a footnote or a box fell.
+_FLOAT_INTERRUPTED_TYPES = frozenset(
+    {
+        CanonicalSection.KEYWORDS,
+        CanonicalSection.INTRODUCTION,
+        CanonicalSection.METHODS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.UNKNOWN,
+    }
+)
+
+
+# Contact lines that can run on from an author note. Not a bare digit run: a
+# sentence that cites "(World Health Organization, 2013)." is prose.
+_NOTE_CONTACT_RE = re.compile(
+    r"@|\b(?:e-?mail|telephone|tel|phone|fax)\b\s*[:.]|\+\d[\d\s().-]{6,}", re.IGNORECASE
+)
+_SENTENCE_CLOSERS = ".?!\"'”’)]"
+
+
+def _closes_its_sentence(text: str) -> bool:
+    stripped = text.rstrip()
+    return bool(stripped) and stripped[-1] in _SENTENCE_CLOSERS
+
+
+def _note_resume_index(rows: list[PaperSentence]) -> int | None:
+    """A page-foot note ends with its page: the next page opens with the body."""
+    note_page = rows[0].page_number
+    if note_page is None:
+        return None
+    return next(
+        (
+            i
+            for i, sent in enumerate(rows)
+            if sent.page_number is not None and sent.page_number > note_page
+        ),
+        None,
+    )
+
+
+def _box_resume_index(rows: list[PaperSentence], before: PaperSentence) -> int | None:
+    """A box set into a column cuts the sentence the column was in the middle of.
+
+    The box is the paragraphs up to the first one that ends its own sentence;
+    the paragraph after it finishes the sentence left open before the box.
+    """
+    if _closes_its_sentence(before.text):
+        return None
+    for i in range(1, len(rows)):
+        if rows[i].paragraph_id != rows[i - 1].paragraph_id and _closes_its_sentence(
+            rows[i - 1].text
+        ):
+            return i
+    return None
+
+
+def resume_body_after_floats(contents: PaperContents) -> None:
+    """Give the text after a float back to the section the float cut.
+
+    A float is set where the page has room for it, not where the text is: an
+    author note ("Corresponding Author: …") at the foot of the first page, a
+    summary box ("Statement of Relevance") at the head of a column. Either reads
+    as a heading, and every paragraph up to the next heading then sits under it.
+    On an article that opens without a heading, that is the rest of the
+    introduction. The running prose that follows the float resumes the section
+    the float interrupted.
+    """
+    from bibr.paper_contents import is_author_metadata_heading
+
+    by_id = {section.section_id: section for section in contents.sections}
+    index_of = {id(sentence): index for index, sentence in enumerate(contents.sentences)}
+    rows_of: dict[int, list[PaperSentence]] = {}
+    for sent in contents.sentences:
+        rows_of.setdefault(sent.section_id, []).append(sent)
+    printed_abstract = next(
+        (
+            section.section_id
+            for section in contents.sections
+            if section.section_type == CanonicalSection.ABSTRACT and section.section_id in rows_of
+        ),
+        None,
+    )
+    affected: set[int] = set()
+    for float_section in contents.sections:
+        if float_section.level <= 0:
+            continue
+        is_note = (
+            float_section.section_type == CanonicalSection.FOOTNOTE
+            and is_author_metadata_heading(float_section.header)
+        )
+        is_box = (
+            float_section.section_type == CanonicalSection.ABSTRACT
+            and float_section.section_id != printed_abstract
+        )
+        rows = rows_of.get(float_section.section_id, [])
+        if not (is_note or is_box) or len(rows) <= _MIN_INTRO_TAIL_SENTS:
+            continue
+        first_index = index_of[id(rows[0])]
+        if first_index == 0:
+            continue
+        before = contents.sentences[first_index - 1]
+        resumed = by_id.get(before.section_id)
+        if (
+            resumed is None
+            or resumed.level <= 0
+            or resumed.section_type not in _FLOAT_INTERRUPTED_TYPES
+            # A note stands at the foot of the page whose text it interrupts; a
+            # box may head the next page, read before that page's first column.
+            or (is_note and before.page_number != rows[0].page_number)
+        ):
+            continue
+        # The interrupted section was running prose, not a line of keywords.
+        prose_before = sum(
+            _is_intro_prose_sentence(sent.text)
+            for sent in rows_of[resumed.section_id]
+            if index_of[id(sent)] < first_index
+        )
+        if prose_before < _MIN_INTRO_TAIL_SENTS:
+            continue
+        start = _note_resume_index(rows) if is_note else _box_resume_index(rows, before)
+        if start is None:
+            continue
+        tail = rows[start:]
+        opening = tail[: _MIN_INTRO_TAIL_SENTS + 1]
+        if (
+            len(tail) < _MIN_INTRO_TAIL_SENTS
+            or sum(len(sent.text.strip()) for sent in tail) < _MIN_INTRO_TAIL_CHARS
+            or any(_NOTE_CONTACT_RE.search(sent.text) for sent in opening)
+            # The first row may be the end of the sentence the float cut.
+            or sum(not _is_intro_prose_sentence(sent.text) for sent in opening) > 1
+        ):
+            continue
+        for sent in tail:
+            sent.section_id = resumed.section_id
+        affected |= {float_section.section_id, resumed.section_id}
+        logger.info(
+            "Returned %d sentences after the float %r to section %d",
+            len(tail),
+            float_section.header,
+            resumed.section_id,
+        )
+    if affected:
+        _rebuild_sections_text(contents, affected)
+
+
 def _intro_tokens(text: str) -> list[str]:
     return [m.group(0).casefold() for m in _INTRO_WORD_RE.finditer(text)]
 

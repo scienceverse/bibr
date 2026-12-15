@@ -769,6 +769,11 @@ async def _normalize_section_structure(
     passes run unconditionally (pure, no LLM). Mutates ``contents``.
     """
     from bibr.paper import enforce_imrad_order, enforce_section_sanity
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    # Before the front matter is read: an opening cut by a page-foot author note
+    # is one run of text again when the implicit Introduction is looked for.
+    resume_body_after_floats(contents)
 
     if not no_llm:
         from bibr.structure.implicit_sections import detect_implicit_sections

@@ -2056,6 +2056,188 @@ def test_an_introduction_of_a_later_study_is_not_the_articles_opening():
     assert [s.section_id for s in sentences] == [1, *[synthetic.section_id] * 3, 2, 3, 4]
 
 
+def _author_note_contents(*, tail_page=2, before_type=CanonicalSection.KEYWORDS):
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Keywords", 1, 0, before_type, 1.0, "exact_alias"),
+        PaperSection(
+            3, "Corresponding Author:", 1, 0, CanonicalSection.FOOTNOTE, 1.0, "exact_alias"
+        ),
+        PaperSection(4, "Method", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+
+    def row(text_id, text, section_id, paragraph_id, page):
+        return PaperSentence(text_id, text, section_id, paragraph_id, page_number=page)
+
+    sentences = [
+        row(1, "People forget most of what they read within a week.", 1, 1, 1),
+        row(2, "memory, forgetting, reconsolidation", 2, 2, 1),
+        row(3, "Received 9/8/14; Revision accepted 3/27/15", 2, 2, 1),
+        *(row(i + 4, _prose(i, "memory reconsolidation"), 2, 3, 1) for i in range(3)),
+        row(
+            7,
+            "Emily A. Holmes, Cognition and Brain Sciences Unit, 15 Chaucer Rd., Cambridge",
+            3,
+            4,
+            1,
+        ),
+        row(8, "E-mail: emily.holmes@example.org", 3, 4, 1),
+        # The sentence the note cut ends in the note's own block, on the next
+        # page. Its cited year must not read as a telephone number.
+        row(9, "around the world (World Health Organization, 2013).", 3, 4, tail_page),
+        *(row(i + 10, _prose(i, "intrusive memories"), 3, 5, tail_page) for i in range(3)),
+        row(13, "Participants were recruited from the community.", 4, 6, 3),
+    ]
+    return _make_contents(sections, sentences), sentences
+
+
+def test_text_after_a_page_foot_author_note_returns_to_the_section_it_cut():
+    """The introduction that continues on page 2 leaves the "Corresponding Author"
+    note and, with the opening paragraphs, becomes the implicit Introduction."""
+    contents, sentences = _author_note_contents()
+
+    _normalize(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences[:3]] == [1, 2, 2]
+    assert [s.section_id for s in sentences[3:6]] == [intro.section_id] * 3
+    assert [s.section_id for s in sentences[6:8]] == [3, 3]
+    assert [s.section_id for s in sentences[8:12]] == [intro.section_id] * 4
+    assert sentences[12].section_id == 4
+    assert "emily.holmes" in contents.sections_text[3]
+    assert "intrusive memories" not in contents.sections_text[3]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"tail_page": 1},  # same page: still the note's own block
+        {"before_type": CanonicalSection.REFERENCES},  # an end-matter note interrupts nothing
+    ],
+)
+def test_author_note_keeps_text_that_is_not_a_resumed_body(kwargs):
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    contents, sentences = _author_note_contents(**kwargs)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences[6:12]] == [3] * 6
+
+
+def test_author_note_keeps_contact_lines_that_run_onto_the_next_page():
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    contents, sentences = _author_note_contents()
+    for sent, text in zip(
+        sentences[8:12],
+        [
+            "Department of Psychology, University of Somewhere, 12 Long Road, 1012 AB Amsterdam, The Netherlands.",
+            "Telephone +31 20 555 0100; e-mail s.author@example.org for requests about the materials.",
+            "The second author can be reached at the Institute of Cognition, 4 Short Street, Leiden.",
+            "Requests for the stimuli should be addressed to the first author at the address above.",
+        ],
+        strict=True,
+    ):
+        sent.text = text
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences[6:12]] == [3] * 6
+
+
+def _summary_box_contents(
+    *, cut="In all of the earlier studies, the participants", opening=3, opening_page=2
+):
+    """Page 2 of an article that opens without a heading: the left column ends
+    mid-sentence, a summary box heads the right column, the text goes on under it."""
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Keywords", 1, 0, CanonicalSection.KEYWORDS, 1.0, "exact_alias"),
+        PaperSection(
+            3, "Statement of Relevance", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"
+        ),
+        PaperSection(4, "Method", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+
+    def row(text_id, text, section_id, paragraph_id, page):
+        return PaperSentence(text_id, text, section_id, paragraph_id, page_number=page)
+
+    sentences = [
+        row(1, "People want to know what might have been, even when it hurts.", 1, 1, 1),
+        row(2, "information seeking, regret, decision making", 2, 2, 1),
+        *(
+            row(i + 3, _prose(i, "counterfactual curiosity"), 2, 3, opening_page)
+            for i in range(opening)
+        ),
+        row(6, cut, 2, 3, opening_page),
+        # The box: one paragraph, complete in itself.
+        row(7, "Why is it that people want to know what might have been?", 3, 4, 2),
+        row(8, "This research shows that the wish is strong enough to cost them money.", 3, 4, 2),
+        # Under the box the column picks the sentence up again.
+        row(9, "were able to choose whether to see the forgone option.", 3, 5, 2),
+        *(row(i + 10, _prose(i, "forgone outcomes"), 3, 6, 2) for i in range(3)),
+        row(13, "Participants were recruited from the community.", 4, 7, 3),
+    ]
+    return _make_contents(sections, sentences), sentences
+
+
+@pytest.mark.parametrize("opening_page", [2, 1])  # the box may head the next page
+def test_text_under_a_summary_box_returns_to_the_sentence_the_box_cut(opening_page):
+    contents, sentences = _summary_box_contents(opening_page=opening_page)
+
+    _normalize(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences[:2]] == [1, 2]
+    assert [s.section_id for s in sentences[2:6]] == [intro.section_id] * 4
+    assert [s.section_id for s in sentences[6:8]] == [3, 3]
+    assert [s.section_id for s in sentences[8:12]] == [intro.section_id] * 4
+    assert "forgone" not in contents.sections_text[3]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        # The column ended on a full sentence: nothing says where the box ends.
+        {"cut": "In all of the earlier studies, the participants saw the forgone option."},
+        # Only the keywords come before the box: its second paragraph is its own.
+        {"opening": 0, "cut": "curiosity, counterfactual thinking and information avoidance"},
+    ],
+)
+def test_summary_box_keeps_its_paragraphs_without_a_cut_sentence(kwargs):
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    contents, sentences = _summary_box_contents(**kwargs)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences if s.text_id in range(7, 13)] == [3] * 6
+
+
+def test_structured_abstract_parts_are_not_summary_boxes():
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Methods", 2, 1, CanonicalSection.ABSTRACT, 0.9, "parent_context"),
+        PaperSection(3, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        PaperSentence(1, "Background: little is known about the long-term course of", 1, 1, 1),
+        PaperSentence(
+            2, "We followed 200 adults for ten years after their first episode.", 2, 2, 1
+        ),
+        *(PaperSentence(i + 3, _prose(i, "relapse"), 2, 3, 1) for i in range(4)),
+        PaperSentence(7, "Depression is common and often returns.", 3, 4, 1),
+    ]
+    contents = _make_contents(sections, sentences)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 2, 2, 2, 3]
+
+
 def test_a_section_that_does_not_print_the_abstract_has_no_abstract_tail():
     """A summary box shares the abstract's words, not its sentences: there is no
     end of the abstract to find in it."""
