@@ -1612,15 +1612,56 @@ def _overloaded_abstract_section_ids(drafts: list[_CandidateDraft]) -> frozenset
     return frozenset(overloaded)
 
 
+# A row that prints a link and nothing else: "https://doi.org/10.1234/ab.12",
+# "DOI: 10.1234/ab.12", "www.example.org".
+_BARE_LINK_ROW_RE = re.compile(
+    r"^\W*(?:(?:doi|url)\s*[:\-\u2013]?\s*)?(?:https?://\S+|www\.\S+|10\.\d{4,9}/\S+)\W*$",
+    re.IGNORECASE,
+)
+# An article-type kicker printed whole on its row: a type noun with one
+# qualifier at least ("Full Length Research Paper", "Original Research
+# Article", "Brief Report"). A bare "Review" or "Editorial" can be a title.
+_ARTICLE_TYPE_KICKER_RE = re.compile(
+    r"^(?:(?:full[- ]length|original|regular|invited|short|brief|mini|rapid|research|review|"
+    r"case|technical|clinical|scientific)\s+)+"
+    r"(?:papers?|articles?|reports?|communications?|notes?)$",
+    re.IGNORECASE,
+)
+
+
 def _is_false_title_seed(draft: _CandidateDraft) -> bool:
     """Whether the row is printed journal furniture that must not root a record.
 
-    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible.
+    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
     """
 
-    return is_exact_front_matter_furniture(draft.raw_text) or is_author_metadata_heading(
-        draft.raw_text
+    text = " ".join(draft.raw_text.split())
+    return bool(
+        is_exact_front_matter_furniture(draft.raw_text)
+        or is_author_metadata_heading(draft.raw_text)
+        or _BARE_LINK_ROW_RE.fullmatch(text)
+        or _ARTICLE_TYPE_KICKER_RE.fullmatch(text.strip(" :.\u2013-"))
+        # The layout's own title label outranks the reading of a box: an
+        # "Abstract" kicker can sit above a title in the title's region.
+        or (
+            (draft.region_label or "").casefold() != "doc_title"
+            and _opens_with_abstract_heading(draft.raw_text)
+        )
     )
+
+
+def _opens_with_abstract_heading(text: str) -> bool:
+    """A row whose first printed line is the bare word "Abstract", with text under it.
+
+    A structured abstract set as a box can reach the resolver as one row: the
+    heading, then its part labels and text ("ABSTRACT / STUDY DESIGN / ... To
+    investigate ..."). Its capitals are no title and its labels no byline. The
+    row is given no abstract role either: that would be record anatomy, and
+    develop any heading above it into a record of its own.
+    """
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return len(lines) > 1 and lines[0].strip(" :.").casefold() == "abstract"
 
 
 def _candidate_roles(
