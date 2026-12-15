@@ -2129,6 +2129,7 @@ def _prepare_page_fill_cache(
                 textpage,
                 codes=page_cache.get("codes"),  # type: ignore[arg-type]
                 boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
+                parent_scales=page_cache.get("text_parent_scales"),  # type: ignore[arg-type]
             )
     return records
 
@@ -2308,6 +2309,9 @@ def _fill_page_regions_from_textpage(
                         textpage,
                         codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
                         boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
+                        parent_scales=(
+                            page_cache.get("text_parent_scales") if page_cache is not None else None
+                        ),  # type: ignore[arg-type]
                     )
                     if page_cache is not None:
                         page_cache["char_styles"] = cached_styles
@@ -4609,6 +4613,16 @@ def strip_furniture_objects(
                 page_cache["has_invisible_text"] = any(
                     addr not in removed_addrs for addr in scan.invisible_text_addrs
                 )
+        if "text_parent_scales" not in page_cache:
+            parent_scales: dict[int, float] = {}
+            for _parent, obj, matrix in found:
+                if matrix is not None:
+                    addr = _object_address(obj)
+                    if addr is not None:
+                        pdet = abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])
+                        if pdet > 1e-6:
+                            parent_scales[addr] = math.sqrt(pdet)
+            page_cache["text_parent_scales"] = parent_scales
     return texts, len(line_numbers)
 
 

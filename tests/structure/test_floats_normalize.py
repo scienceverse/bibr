@@ -522,3 +522,35 @@ class TestPrintedLabelsSurviveMerging:
 
         assert len(out) == 1
         assert [p.page_number for p in out[0].parts] == [4, 5]
+
+    def test_captionless_editorial_colophon_and_backmatter_boxes_are_dropped(self):
+        real_df = pd.DataFrame([["1", "0.02"]], columns=["Group", "p"])
+        colophon_df = pd.DataFrame(
+            [
+                [
+                    "Edited by J Torous; submitted 12.Jun.2026; peer-reviewed by A Smith; accepted 11.Jul.2026; published 01.Sep.2026",
+                    "Please cite as: Example JMIR Ment Health 2026;13:e104316 doi: 10.2196/104316",
+                ]
+            ],
+            columns=["Col1", "Col2"],
+        )
+        decl_df = pd.DataFrame(
+            [
+                [
+                    "Authors’ Contributions: AB conceptualized.",
+                    "Conflicts of Interest: None declared.",
+                ]
+            ],
+            columns=["Col1", "Col2"],
+        )
+        captioned_colophon = _tbl(4, 15, "Table 2 Editorial timeline", colophon_df)
+        tables = [
+            _tbl(1, 5, "Table 1 Results", real_df),
+            _tbl(2, 12, None, decl_df),
+            _tbl(3, 15, None, colophon_df),
+            captioned_colophon,
+        ]
+        out, remap = merge_table_continuations_with_remap(tables)
+        assert [t.caption for t in out] == ["Table 1 Results", "Table 2 Editorial timeline"]
+        assert [t.table_id for t in out] == [1, 2]
+        assert remap["table:4"] == "table:2"

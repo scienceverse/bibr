@@ -1333,7 +1333,12 @@ class EquationExtractor:
                 continue
 
             raw_lhs = m.group(1).strip()
+            raw_comp = m.group(2).strip()
             rhs = m.group(3).strip()
+
+            # Reject programming equality ("=="), e.g. pseudocode "if t (mod 10) == 0 then".
+            if raw_comp == "==":
+                continue
 
             # Skip if LHS contains a LaTeX command — these are LaTeX fragments
             # that should be handled by the LaTeX pass, not classified as stat.
@@ -1359,7 +1364,10 @@ class EquationExtractor:
             # Split parenthesized df off the LHS ("t(28)" -> "t", "28"),
             # as the structured passes do. A parenthesis of variables is a
             # function's argument: "F(x) = 3" is no F test with df "x".
+            # Modular arithmetic ("t (mod 10) = 0") is not a test statistic.
             lhs, df = _split_lhs_df(raw_lhs)
+            if df and _MOD_ARGUMENT_RE.search(df):
+                continue
             if _FUNCTION_ARGUMENT_RE.fullmatch(df):
                 lhs, df = raw_lhs, ""
             results.append(
@@ -1370,7 +1378,7 @@ class EquationExtractor:
                         grp_id=0,
                         lhs=lhs,
                         df=df,
-                        comp=_normalize_comp(m.group(2).strip()),
+                        comp=_normalize_comp(raw_comp),
                         rhs=rhs,
                     ),
                 )
@@ -1626,6 +1634,8 @@ _LHS_DF_RE = re.compile(r"^(?P<name>.*?\S)\s*\((?P<df>[^()]*)\)\s*$")
 # The variables of a function value, "x" of "F(x)" and "x, y" of "f(x, y)"; a
 # qualifier such as "FWE-corrected" of "P (FWE-corrected)" is longer.
 _FUNCTION_ARGUMENT_RE = re.compile(r"[A-Za-zα-ω](?:\s*,\s*[A-Za-zα-ω])*")
+# Modular arithmetic congruence, e.g. "t (mod 10) = 0", never a degree of freedom.
+_MOD_ARGUMENT_RE = re.compile(r"\bmod\b", re.IGNORECASE)
 
 
 def _split_lhs_df(lhs: str) -> tuple[str, str]:

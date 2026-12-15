@@ -106,23 +106,28 @@ def page_char_styles(
     *,
     codes: list[int] | None = None,
     boxes: list[tuple[float, float, float, float] | None] | None = None,
+    parent_scales: dict[int, float] | None = None,
 ) -> dict[tuple[float, float], int]:
     """Style bits of every styled glyph on the page, by the centre of its tight box.
 
     Unstyled glyphs and whitespace are left out, so a page set in one roman
     font gives an empty dict. *codes* and *boxes*, the pdfium code and tight
     box of every char when the caller already read them (the char records'
-    ``raw_out``), save reading them again. Never raises: a page pdfium cannot
-    describe gives an empty dict.
+    ``raw_out``), save reading them again. *parent_scales*, when provided, maps
+    each Form-XObject-nested text object's pointer address to the linear scale
+    factor ``sqrt(|det(M)|)`` of its enclosing form matrices. Never raises: a
+    page pdfium cannot describe gives an empty dict.
     """
     try:
-        return _page_char_styles(textpage, codes, boxes)
+        return _page_char_styles(textpage, codes, boxes, parent_scales)
     except Exception:  # noqa: BLE001 - formatting is optional; the text stands without it
         logger.debug("Could not read inline formatting from the text layer", exc_info=True)
         return {}
 
 
-def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
+def _page_char_styles(
+    textpage, codes, boxes, parent_scales: dict[int, float] | None = None
+) -> dict[tuple[float, float], int]:
     import pypdfium2 as pdfium
 
     raw = pdfium.raw
@@ -189,6 +194,11 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
     )
     get_font_size = raw.FPDFText_GetFontSize
     get_obj_font = raw.FPDFTextObj_GetFont
+    get_obj_matrix = getattr(raw, "FPDFPageObj_GetMatrix", None)
+    mat_cls = getattr(raw, "FS_MATRIX", None)
+    mat = mat_cls() if (get_obj_matrix is not None and mat_cls is not None) else None
+    mat_ref = ctypes.byref(mat) if mat is not None else None
+    sqrt = math.sqrt
     glyphs_append = glyphs.append
     obj_get = object_info.get
     ascii_space = _ASCII_SPACE
@@ -196,6 +206,19 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
     any_font_style = 0
     first_size: float | None = None
     any_size_change = False
+
+    def _effective_size(raw_size: float, obj, address: int) -> float:
+        size_eff = raw_size
+        if obj and mat_ref is not None and get_obj_matrix(obj, mat_ref):
+            det = abs(mat.a * mat.d - mat.b * mat.c)
+            if det > 1e-6:
+                size_eff *= sqrt(det)
+        if parent_scales and address:
+            pscale = parent_scales.get(address)
+            if pscale is not None and pscale > 1e-3:
+                size_eff *= pscale
+        return size_eff
+
     for i in range(n_chars):
         code = codes[i] if codes is not None else get_unicode(handle, i)
         if code < 128:
@@ -233,7 +256,7 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
                     obj = get_text_obj(handle, i)
                     font = get_obj_font(obj) if obj else None
                     obj_style = font_style(font) if font else 0
-                    obj_size = float(get_font_size(handle, i))
+                    obj_size = _effective_size(float(get_font_size(handle, i)), obj, address)
                     cached_obj = object_info[address] = (obj_style, obj_size)
                 style, size = cached_obj
             else:
@@ -246,7 +269,7 @@ def _page_char_styles(textpage, codes, boxes) -> dict[tuple[float, float], int]:
                 if cached_obj is None:
                     font = get_obj_font(obj)
                     obj_style = font_style(font) if font else 0
-                    obj_size = float(get_font_size(handle, i))
+                    obj_size = _effective_size(float(get_font_size(handle, i)), obj, address)
                     cached_obj = object_info[address] = (obj_style, obj_size)
                 style, size = cached_obj
             else:
