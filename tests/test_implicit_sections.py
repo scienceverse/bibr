@@ -2280,6 +2280,48 @@ def test_summary_box_keeps_its_paragraphs_without_a_cut_sentence(kwargs):
     assert [s.section_id for s in sentences if s.text_id in range(7, 13)] == [3] * 6
 
 
+def test_the_abstract_printed_under_an_in_brief_box_is_not_a_summary_box():
+    """A page that sets "In Brief" and "Highlights" above the abstract: the
+    section that prints the abstract is the abstract, and the opening paragraphs
+    that follow it become the Introduction."""
+    from types import SimpleNamespace
+
+    abstract = [
+        "The gut microbiota produces metabolites that change how histone proteins are marked.",
+        "We built an internal standard that makes rare marks measurable in small tissue samples.",
+        "The method now allows these marks to be compared across healthy and diseased tissue.",
+    ]
+    sections = [
+        PaperSection(1, "In Brief", 1, 0, CanonicalSection.ABSTRACT, 0.8, "model"),
+        PaperSection(2, "Highlights", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(3, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(4, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+
+    def row(text_id, text, section_id, paragraph_id, page):
+        return PaperSentence(text_id, text, section_id, paragraph_id, page_number=page)
+
+    sentences = [
+        row(1, "A new standard makes rare histone marks measurable.", 1, 1, 1),
+        *(row(i + 2, _prose(i, "histone marks"), 2, 2 + i, 1) for i in range(3)),
+        row(5, "Microbiota depletion shifts the marks toward acetylation", 2, 5, 1),
+        *(row(i + 6, text, 3, 6, 2) for i, text in enumerate(abstract)),
+        *(row(i + 9, _prose(i, "chromatin"), 3, 7 + i, 2) for i in range(4)),
+        row(13, "Mice were housed under standard conditions.", 4, 11, 3),
+    ]
+    contents = _make_contents(sections, sentences)
+    contents.front_tagger_result = SimpleNamespace(
+        title_keywords=SimpleNamespace(abstract=" ".join(abstract))
+    )
+
+    _normalize(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences[5:8]] == [3, 3, 3]
+    assert [s.section_id for s in sentences[8:12]] == [intro.section_id] * 4
+    assert "chromatin" not in contents.sections_text[2]
+
+
 def test_structured_abstract_parts_are_not_summary_boxes():
     from bibr.structure.implicit_sections import resume_body_after_floats
 

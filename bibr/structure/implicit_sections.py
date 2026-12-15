@@ -1023,13 +1023,28 @@ def resume_body_after_floats(contents: PaperContents) -> None:
     rows_of: dict[int, list[PaperSentence]] = {}
     for sent in contents.sentences:
         rows_of.setdefault(sent.section_id, []).append(sent)
+    abstracts = [
+        section.section_id
+        for section in contents.sections
+        if section.section_type == CanonicalSection.ABSTRACT and section.section_id in rows_of
+    ]
+    tagged = getattr(contents, "front_tagger_result", None)
+    abs_words = _intro_tokens(
+        getattr(getattr(tagged, "title_keywords", None), "abstract", None) or ""
+    )
+    # The article's abstract is the section that prints it: a page can set an "In
+    # Brief" above it. With no tagged abstract to go by, it is the first one. A
+    # summary box comes after the abstract.
     printed_abstract = next(
         (
-            section.section_id
-            for section in contents.sections
-            if section.section_type == CanonicalSection.ABSTRACT and section.section_id in rows_of
+            section_id
+            for section_id in abstracts
+            if len(abs_words) >= 20 and _prints_abstract(rows_of[section_id], abs_words)
         ),
-        None,
+        abstracts[0] if abstracts else None,
+    )
+    abstract_start = (
+        index_of[id(rows_of[printed_abstract][0])] if printed_abstract is not None else -1
     )
     affected: set[int] = set()
     for float_section in contents.sections:
@@ -1047,7 +1062,7 @@ def resume_body_after_floats(contents: PaperContents) -> None:
         if not (is_note or is_box) or len(rows) <= _MIN_INTRO_TAIL_SENTS:
             continue
         first_index = index_of[id(rows[0])]
-        if first_index == 0:
+        if first_index == 0 or (is_box and first_index < abstract_start):
             continue
         before = contents.sentences[first_index - 1]
         resumed = by_id.get(before.section_id)
@@ -1114,6 +1129,15 @@ def _has_word_run(tokens: list[str], run: list[str]) -> bool:
     return any(tokens[i : i + width] == run for i in range(len(tokens) - width + 1))
 
 
+def _prints_abstract(rows: list[PaperSentence], abs_words: list[str]) -> bool:
+    """Whether a section prints the tagged abstract, from its first words or to its last."""
+    section_words = [tok for sent in rows for tok in _intro_tokens(sent.text)]
+    closing = abs_words[-min(_ABSTRACT_CLOSING_WORDS, len(abs_words)) :]
+    return _has_word_run(section_words, abs_words[:_ABSTRACT_CLOSING_WORDS]) or _has_word_run(
+        section_words, closing
+    )
+
+
 def _split_abstract_tail_for_intro(
     abs_sents: list[PaperSentence],
     tagged_abstract: str,
@@ -1131,11 +1155,7 @@ def _split_abstract_tail_for_intro(
     # A summary box on the abstract's subject shares its vocabulary too. Only a
     # section that prints the abstract, from its first words or to its last, has
     # an end to look for.
-    section_words = [tok for sent in abs_sents for tok in _intro_tokens(sent.text)]
-    if not (
-        _has_word_run(section_words, abs_words[:_ABSTRACT_CLOSING_WORDS])
-        or _has_word_run(section_words, closing)
-    ):
+    if not _prints_abstract(abs_sents, abs_words):
         return []
 
     last_abs_idx: int | None = None
