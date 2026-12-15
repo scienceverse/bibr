@@ -271,6 +271,16 @@ _SUPPLEMENT_NOTE_RE = re.compile(
     r"supplementary information\b.{0,80}\bonline version\b", re.IGNORECASE
 )
 _MARGIN_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+# A table's note under it, boxed as a footer: it holds at least this many words,
+_MIN_TABLE_NOTE_FOOTER_WORDS = 6
+# starts within this many layout units of the table's left edge,
+_TABLE_NOTE_FOOTER_INDENT = 12.0
+# and each box from it up to the table is at most this far under the one over it,
+_TABLE_NOTE_FOOTER_GAP = 18.0
+# a note line read as body text being no taller than this,
+_TABLE_NOTE_LINE_HEIGHT = 25.0
+# with at most this many boxes between the footer and the table.
+_MAX_BOXES_UNDER_TABLE = 4
 
 
 def _margin_key(text: str) -> str:
@@ -1247,6 +1257,51 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             return len(words) >= 8 and text[0] in "\u201c\"'"
         return len(words) >= 8 and text[0].isupper() and text[-1] in ".?!)\u201d"
 
+    def _is_table_note_footer(self, page_idx: int, region_idx: int, content: str) -> bool:
+        """Whether a ``footer`` region is the note of the table right over it.
+
+        The note of a table that ends a page is where the page's foot is, and
+        the layout model boxes it, or its last lines, as ``footer``. Page
+        furniture repeats from page to page or carries furniture words, and is
+        set apart from the table. The note is set from the table's left edge,
+        right under the table or under the table's other note lines.
+        """
+        text = " ".join(content.split())
+        if (
+            _margin_key(text) in self._repeated_margin_texts()
+            or _MARGIN_FURNITURE_RE.search(text)
+            or len(_MARGIN_WORD_RE.findall(text)) < _MIN_TABLE_NOTE_FOOTER_WORDS
+        ):
+            return False
+        regions = self.json_result[page_idx]
+        footer = regions[region_idx].bbox_2d
+        if not footer:
+            return False
+        box = footer
+        for _ in range(_MAX_BOXES_UNDER_TABLE + 1):
+            over = [
+                other
+                for other in regions
+                if other.bbox_2d
+                and other.bbox_2d[1] < box[1]
+                and -_TABLE_NOTE_FOOTER_GAP <= box[1] - other.bbox_2d[3] <= _TABLE_NOTE_FOOTER_GAP
+                and min(box[2], other.bbox_2d[2]) - max(box[0], other.bbox_2d[0])
+                > 0.5 * min(box[2] - box[0], other.bbox_2d[2] - other.bbox_2d[0])
+            ]
+            if not over:
+                return False
+            above = max(over, key=lambda other: other.bbox_2d[3])
+            label = above.native_label if above.native_label in LABEL_TREATMENT else above.label
+            if label == "table":
+                return abs(footer[0] - above.bbox_2d[0]) <= _TABLE_NOTE_FOOTER_INDENT
+            line = above.bbox_2d[3] - above.bbox_2d[1] <= _TABLE_NOTE_LINE_HEIGHT
+            if label not in ("vision_footnote", "footnote", "footer") and not (
+                label == "text" and line
+            ):
+                return False
+            box = above.bbox_2d
+        return False
+
     def _is_later_doc_title_furniture(
         self,
         page_idx: int,
@@ -1911,6 +1966,15 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 # A statement, footnote or epigraph the layout model boxed as
                 # page furniture: kept as a footnote so its text is not lost.
                 treatment = "footnote"
+            elif (
+                treatment == "structural"
+                and effective_label == "footer"
+                and self._is_table_note_footer(page_idx, region_idx, content)
+            ):
+                # The note of a table that ends the page. Its box can start in
+                # the line over it and bring that line's last mark along.
+                treatment = "footnote"
+                content = content.lstrip(" ,.;:\r\n")
             if treatment == "structural":
                 self._handle_structural(effective_label, content)
                 continue
