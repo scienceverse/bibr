@@ -206,3 +206,36 @@ def test_local_layout_uses_double_buffer_not_cpu_dp_for_mlx() -> None:
     res = det._detect_sync(imgs)
     assert len(res) == 3
     assert called_preprocessed == [1, 1, 1]
+
+
+def test_metal_grid_sample_handles_batches_and_zero_padding(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    if mx.default_device() != mx.gpu or not hasattr(mx.fast, "metal_kernel"):
+        pytest.skip("requires MLX Metal")
+    from bibr.utils.mlx_layout import _mlx_grid_sample_nhwc_in
+
+    rng = np.random.default_rng(42)
+    x = mx.array(rng.standard_normal((2, 5, 7, 3)).astype(np.float32))
+    coords = rng.uniform(-1.6, 1.6, size=(2, 3, 4, 2)).astype(np.float32)
+    coords[0, 0] = [[-1, -1], [1, 1], [0, 0], [1.01, -0.5]]
+    grid = mx.array(coords)
+    got = _mlx_grid_sample_nhwc_in(mx, x, grid, [5, 7], [3, 4])
+    monkeypatch.delattr(mx.fast, "metal_kernel")
+    expected = _mlx_grid_sample_nhwc_in(mx, x, grid, [5, 7], [3, 4])
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+
+
+def test_mlx_gather_negative_scalar():
+    mx = pytest.importorskip("mlx.core")
+    from bibr.utils.mlx_layout import MlxLayoutSession
+
+    session = object.__new__(MlxLayoutSession)
+    session._mx = mx
+    session._consts = {"index": mx.array(-1)}
+    session._nodes = [
+        {"op": "Gather", "in": ["pixel_values", "index"], "out": ["y"], "a": {"axis": 1}}
+    ]
+    session._free_after = [[]]
+    session._out_names = ["y"]
+    (result,) = session._exec_single(mx.array([[1, 2], [3, 4]]))
+    np.testing.assert_array_equal(np.asarray(result), [2, 4])

@@ -236,3 +236,60 @@ def test_find_linear_weight_dequantizes_matmul_integer():
     assert got is not None
     expected = (w_q.astype(np.float32) - w_zp.astype(np.float32)) * w_scale
     np.testing.assert_allclose(got, expected, rtol=0, atol=1e-6)
+
+
+def test_block_local_attention_matches_dense_mask_with_padding():
+    """Check both window boundaries, the short final block and fully masked rows."""
+    rng = np.random.default_rng(42)
+    q, k, v = rng.normal(size=(3, 2, 3, 19, 8))
+    mask = np.ones((2, 19), dtype=np.int64)
+    mask[0, 7] = 0
+    mask[1, 10:] = 0
+
+    def sdpa(q, k, v, *, scale, mask):
+        logits = q @ k.swapaxes(-1, -2) * scale + mask
+        weights = np.exp(logits)
+        with np.errstate(invalid="ignore"):
+            return (weights / weights.sum(axis=-1, keepdims=True)) @ v
+
+    mx = types.SimpleNamespace(
+        take=np.take, pad=np.pad, fast=types.SimpleNamespace(scaled_dot_product_attention=sdpa)
+    )
+    indices, bias = mm._local_windows(mask, 4)
+    assert bias.shape == (10, 1, 4, 12)
+    actual = mm._local_attention(mx, q, k, v, indices, bias, 0.25)
+    valid = np.abs(np.subtract.outer(np.arange(19), np.arange(19))) <= 4
+    dense_mask = np.where(valid & (mask[:, None, None, :] != 0), 0.0, -np.inf)
+    expected = sdpa(q, k, v, scale=0.25, mask=dense_mask)
+    np.testing.assert_allclose(actual, expected, equal_nan=True)
+
+
+def test_metal_local_attention_matches_masked_sdpa():
+    import pytest
+
+    mx = pytest.importorskip("mlx.core")
+    rng = np.random.default_rng(42)
+    length = 1037
+    mask = np.ones((2, length), dtype=np.int32)
+    mask[1, 861:] = 0
+    q, k, v = (
+        mx.array(rng.standard_normal((2, 2, length, 64), dtype=np.float32)) for _ in range(3)
+    )
+    indices, bias = mm._local_windows(mask, 64)
+    got = mm._local_attention(mx, q, k, v, mx.array(indices), mx.array(bias), 0.125)
+    positions = mx.arange(length)
+    band = mx.abs(positions[:, None] - positions[None, :]) <= 64
+    allowed = band & (mx.array(mask)[:, None, None, :] != 0)
+    expected = mx.fast.scaled_dot_product_attention(
+        q, k, v, scale=0.125, mask=mx.where(allowed, 0.0, -float("inf"))
+    )
+    # Metal can return either zero or NaN for an entirely masked row depending
+    # on the kernel's tile size. Match the session's IsNaN guard for those rows.
+    actual = np.asarray(got)
+    assert np.isfinite(actual[0]).all() and np.isfinite(actual[1, :, :925]).all()
+    np.testing.assert_allclose(
+        np.where(np.isnan(actual), 0, actual),
+        np.asarray(mx.where(mx.isnan(expected), 0.0, expected)),
+        rtol=2e-5,
+        atol=2e-6,
+    )

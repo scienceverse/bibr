@@ -2,9 +2,9 @@
 
 ## Clone and install
 
-Use Python 3.11–3.14 and [uv](https://docs.astral.sh/uv/). Python 3.12 is
-the primary CI environment; some optional model-serving runtimes have narrower
-Python and platform support.
+Use Python 3.11–3.14 and [uv](https://docs.astral.sh/uv/). The checkout and
+primary CI jobs default to Python 3.13. Some optional model-serving runtimes
+have narrower Python and platform support.
 
 ```bash
 git clone https://github.com/scienceverse/bibr.git

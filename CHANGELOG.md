@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The checkout, installation examples, Colab validation and primary CI jobs
+  now default to Python 3.13. bibr still supports Python 3.11 through 3.14.
+- PDFium workers now compress large page images with lossless LZ4 when
+  that reduces the bytes sent to the server. Text validation skips repeated
+  Unicode category lookups for common characters.
+- PDF inspection reuses character records and checks word spacing only
+  where a correction is possible. Pages without tables can check text
+  coverage in bulk. PDFium workers collect cyclic garbage less often.
+- In Standard serving with CUDA, PP-DocLayoutV4 resizes pages directly
+  into one GPU batch, even when page sizes differ. If GPU memory runs out,
+  smaller retries no longer pad back to the original batch size.
+- On Apple Silicon, install `bibr[metal]` to use MLX for supported Standard
+  models. Layout sampling uses a Metal kernel and ModernBERT computes local
+  attention in overlapping windows.
+- On CPU, install `bibr[openvino]` and set `BIBR_OPENVINO_LAYOUT=fp32` to
+  try OpenVINO for layout detection. ONNX Runtime remains the default.
+
+### Fixed
+
+- Styled math symbols with combining accents could interrupt text extraction
+  for the rest of a page. The OCR cache version now excludes affected results.
+
 ## [0.9.5] - 2026-12-13
 
 ### Added — Schema 13.0, furniture URLs, Zstd Parquet/serve transport, and specialists

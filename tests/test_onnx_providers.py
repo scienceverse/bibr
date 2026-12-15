@@ -12,6 +12,7 @@ from bibr.utils import onnx_providers
 @pytest.fixture(autouse=True)
 def _fresh_cuda_preload(monkeypatch):
     """The CUDA library preload runs once per process; give each test a fresh one."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(onnx_providers, "_cuda_libraries_preloaded", False)
 
 
@@ -23,6 +24,18 @@ def _cuda_build_ort():
         "CPUExecutionProvider",
     ]
     return mock_ort
+
+
+@pytest.mark.parametrize("visible", ["", " -1 "])
+def test_hidden_cuda_uses_cpu_settings_even_with_gpu_wheel(monkeypatch, visible):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    ort = _cuda_build_ort()
+    with patch.dict("sys.modules", {"onnxruntime": ort}):
+        assert not onnx_providers.cuda_provider_available()
+        assert onnx_providers.get_ort_providers(enable_cuda=True) == ["CPUExecutionProvider"]
+        ort.preload_dlls.assert_not_called()
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+        assert onnx_providers.cuda_provider_available()
 
 
 def test_cpu_only_provider_chain():

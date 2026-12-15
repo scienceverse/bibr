@@ -10,6 +10,11 @@ from __future__ import annotations
 
 import numpy as np
 
+try:
+    from _bibr_crf import decode as _native_decode  # type: ignore[import-not-found]
+except ImportError:
+    _native_decode = None
+
 
 def viterbi_decode(
     emissions: np.ndarray,
@@ -48,6 +53,21 @@ def viterbi_decode(
         raise ValueError("mask of the first timestep must all be on")
 
     batch, length, num_tags = emissions.shape
+    if (
+        _native_decode is not None
+        and num_tags > 0
+        and start.shape == end.shape == (num_tags,)
+        and trans.shape == (num_tags, num_tags)
+        and not np.any(mask[:, 1:] & ~mask[:, :-1])
+    ):
+        paths: list[list[int]] = _native_decode(
+            np.ascontiguousarray(emissions),
+            mask.sum(axis=1, dtype=np.intp),
+            np.ascontiguousarray(start),
+            np.ascontiguousarray(end),
+            np.ascontiguousarray(trans),
+        )
+        return paths
     score = start[None, :] + emissions[:, 0]  # (B, T)
     if batch == 1 and bool(mask.all()):
         # Fast path for single unpadded sequences (e.g. front_tagger, L=1000..3000):

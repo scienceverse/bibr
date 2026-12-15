@@ -42,8 +42,10 @@ from bibr.ocr.registry import TEXT_LAYER_BACKEND, TEXT_LAYER_MODEL, register
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from bibr.config import GlobalSettings
-    from bibr.ocr.text_layer_quality import PageGateResult
+    from bibr.ocr.text_layer_quality import Box, PageGateResult
     from bibr.ocr.text_layer_tables import RulingLine
 
 __all__ = [
@@ -243,15 +245,29 @@ class _PageText:
     _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
+    _coverage_boxes: np.ndarray | None = field(default=None, repr=False, compare=False)
 
-    def _materialize(self, broken_lines: list[Any] | None = None) -> None:
+    def _materialize(
+        self, broken_lines: list[Any] | None = None, *, need_chars: bool = True
+    ) -> None:
         raw = self._raw_chars
         if raw is None:
             return
         self._raw_chars = None
         self._glyphs_cache = None
+        if not need_chars and self.rotation == 0:
+            # Tables need individual layout chars. Ordinary text uses PDF
+            # records, and only the page gate needs projected glyph boxes.
+            from bibr.ocr.text_layer_quality import _coverage_boxes
+
+            self._coverage_boxes = _coverage_boxes(raw, self.crop_box)
         self.chars, self.lines = _build_layout_chars_and_lines(
-            raw, self.index, self.crop_box, self.rotation, broken_lines=broken_lines
+            raw,
+            self.index,
+            self.crop_box,
+            self.rotation,
+            broken_lines=broken_lines,
+            project_chars=self._coverage_boxes is None,
         )
 
     @property
@@ -275,6 +291,7 @@ def _build_layout_chars_and_lines(
     rotation: int,
     *,
     broken_lines: list[Any] | None = None,
+    project_chars: bool = True,
 ) -> tuple[
     list[tuple[str, tuple[float, float, float, float]]],
     list[tuple[str, tuple[float, float, float, float], float]],
@@ -291,7 +308,7 @@ def _build_layout_chars_and_lines(
     if rotation == 0:
         layout_chars: list[tuple[str, tuple[float, float, float, float]]] = []
         append_char = layout_chars.append
-        for ch, box in chars:
+        for ch, box in chars if project_chars else ():
             if not ch:
                 continue
             left, bottom, right, top = box
@@ -616,7 +633,9 @@ def _drop_private_use(text: str) -> tuple[str, int, int]:
     separately as *inside a word*: the text may have changed there. Rejecting
     the region instead loses whole paragraphs and reference lists for a few glyphs.
     """
-    if not any(unicodedata.category(ch) == "Co" for ch in text):
+    from bibr.ocr.native_text import _PRIVATE_USE_RE
+
+    if _PRIVATE_USE_RE.search(text) is None:
         return text, 0, 0
     kept: list[str] = []
     dropped = inside = 0
@@ -1056,7 +1075,9 @@ def _judge(
     if page.invisible:
         return PageGateResult("invisible_ocr_layer")
     prose_boxes = [tuple(float(v) for v in r["bbox_2d"][:4]) for r in prose]
-    glyph_boxes = [box for _, box in page.glyphs if 0 <= box[0] <= 1000 and 0 <= box[1] <= 1000]
+    glyph_boxes: list[Box] | np.ndarray | None = page._coverage_boxes
+    if glyph_boxes is None:
+        glyph_boxes = [box for _, box in page.glyphs if 0 <= box[0] <= 1000 and 0 <= box[1] <= 1000]
     covered = covered_regions(prose_boxes, glyph_boxes)
     total_area = sum(_area(box) for box in prose_boxes)
     coverage = (
@@ -1145,7 +1166,7 @@ def read_text_layer(
                     defer_lines=True,
                     include_ruling_lines=has_tables,
                 )
-            page._materialize()
+            page._materialize(need_chars=has_tables)
             regions = layouts[slot]
             verdict = _read_page(page, regions, result, min_printable_ratio=min_printable_ratio)
             result.pages.append(verdict)
@@ -1243,12 +1264,18 @@ class TextLayerStream:
             return
         pending = self._pending
         self._pending = []
-        for slot, page_index, text, regions, already_copied in pending:
+        # Release each page's records before projecting the next page.
+        pending.reverse()
+        while pending:
+            slot, page_index, text, regions, already_copied = pending.pop()
             try:
                 broken_lines = (
                     broken_lines_by_slot.get(slot) if broken_lines_by_slot is not None else None
                 )
-                text._materialize(broken_lines=broken_lines)
+                text._materialize(
+                    broken_lines=broken_lines,
+                    need_chars=any(_region_task(r) == "table" for r in regions),
+                )
                 copied = regions if already_copied else deepcopy(regions)
                 verdict = _read_page(
                     text, copied, self._result, min_printable_ratio=self._min_printable_ratio

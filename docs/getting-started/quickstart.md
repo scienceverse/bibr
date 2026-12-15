@@ -10,10 +10,10 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which al
 installs a suitable Python for you:
 
 ```bash
-uv tool install --python 3.12 bibr
+uv tool install --python 3.13 bibr
 ```
 
-`--python 3.12` pins Python 3.12, which bibr supports, and puts `bibr` on your `PATH` so
+`--python 3.13` pins Python 3.13, which bibr supports, and puts `bibr` on your `PATH` so
 you can run it from any folder. If your shell cannot find `bibr` afterwards, run
 `uv tool update-shell` once and open a new terminal.
 

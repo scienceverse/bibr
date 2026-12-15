@@ -590,3 +590,19 @@ def test_text_layer_table_preserves_superscripts_and_subscripts_in_html_only():
     assert "&lt;.05<sup>*</sup>" in rebuilt.html
     assert "words_html" in tsr_meta
     assert any(h and "<sup>" in h for h in tsr_meta["words_html"])
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_styled_glyph_with_a_combining_accent_and_empty_source_record(indexed):
+    from bibr.ocr.native_text import _IndexedRecords
+
+    records = [("", 0.0, 0.0, False), ("x\u0302", 10.0, 20.0, False), ("y", 20.0, 20.0, False)]
+    styled = styled_text_in_box(
+        _IndexedRecords(records) if indexed else records,
+        {(10.0, 20.0): ITALIC, (20.0, 20.0): BOLD},
+        0,
+        0,
+        50,
+        50,
+    )
+    assert styled == "<i>x\u0302</i><b>y</b>"

@@ -4,16 +4,16 @@
 
 | What | Needed? | Notes |
 |---|---|---|
-| Python 3.11, 3.12, 3.13 or 3.14 | Yes | With uv you don't need to install it yourself: `uv tool install --python 3.12 bibr` fetches Python 3.12 automatically. |
+| Python 3.11, 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11–3.14 environment installs the same package. |
 | Disk space | Yes | About 0.7 GB for the Python environment, plus about 1.5 GB of models that bibr downloads from Hugging Face on first use. |
-| An NVIDIA GPU or Apple Silicon | Optional | Only for bibr XL (local LLM or local OCR). Standard mode, the default, runs on the CPU. |
+| An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
 !!! note "Python 3.15 is not supported yet"
     onnxruntime, which bibr's models run on, publishes no Python 3.15 wheels. On 3.15
     (or 3.10), `pip install bibr` cannot install a current release: it fails, or picks
     the empty early placeholder 0.0.2, after which `bibr` is not a command. The uv
-    commands below avoid this, because they pin Python 3.12.
+    commands below avoid this, because they pin Python 3.13.
 
 ## Install from PyPI
 
@@ -21,7 +21,7 @@
 the `bibr` command on your `PATH`, so you can run `bibr chew` from any folder:
 
 ```bash
-uv tool install --python 3.12 bibr
+uv tool install --python 3.13 bibr
 bibr doctor
 ```
 
@@ -31,7 +31,7 @@ new terminal.
 **Python project / library.** If you want to `import bibr` in a Python project:
 
 ```bash
-uv init --bare --pin-python --python 3.12 paper-extraction
+uv init --bare --pin-python --python 3.13 paper-extraction
 cd paper-extraction
 uv add bibr
 uv run bibr doctor
@@ -67,8 +67,8 @@ no API key). `bibr setup` is optional and sets up bibr XL (OCR + LLM); see the
 ## Extras
 
 Extras add optional dependencies. Installed as a uv tool, include every extra you want in
-one command: `uv tool install --python 3.12 'bibr[<extra>]'` (several:
-`uv tool install --python 3.12 'bibr[demo,mcp]'`; `bibr setup` merges your existing
+one command: `uv tool install --python 3.13 'bibr[<extra>]'` (several:
+`uv tool install --python 3.13 'bibr[demo,mcp]'`; `bibr setup` merges your existing
 extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; with pip,
 `python -m pip install 'bibr[<extra>]'`; in a source checkout, `uv sync --extra <extra>`.
 
@@ -80,6 +80,8 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 | `local-mlx` | `vllm-mlx` (macOS, Apple Silicon only) | Pinning the vLLM-MLX local-LLM backend directly on Apple Silicon (`local` covers this automatically on macOS). |
 | `vllm` | `vllm==0.35.0`, `openai>=2.54.0,<3` (Linux x86_64, Python <3.14) | The *managed* local vLLM server bibr starts for `--llm local` on Linux/CUDA, and the `paddle-vllm` GPU OCR backend. |
 | `gpu` | `onnxruntime-gpu[cuda,cudnn]` (Linux/Windows) | Runs bibr's ONNX models (layout, sentence splitting, the classifiers, the reference parser) on an NVIDIA GPU. It needs one more command after installing; see [GPU ONNX Runtime](#gpu-onnx-runtime). |
+| `metal` | `mlx` on Apple Silicon | Runs supported Standard models on the Mac GPU. See [Apple Silicon](../guides/model-runtime.md#apple-silicon). |
+| `openvino` | `openvino`, `nncf` | Optional [CPU layout acceleration](../guides/model-runtime.md#cpu-layout-inference). |
 | `serve` | `fastapi`, `uvicorn[standard]`, `python-multipart` | The `bibr serve` HTTP API. Without it, `bibr serve` exits with an install hint. |
 | `cache` | `redis>=5.0.0` | Redis-backed response caching for `bibr serve`; set `REDIS_URL` to enable it. |
 | `demo` | `gradio>=6.15.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
@@ -88,7 +90,7 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 | `batch` | `bibr[anthropic]` | Offline processing via the Anthropic Message Batches API. The same SDK as `anthropic`, under the name existing installs ask for. |
 | `nuextract` | `numind>=0.3,<0.3.1` | The experimental `LLM_STRUCTURED_BACKEND=nuextract-native` backend for NuExtract servers. bibr no longer installs numind otherwise, and that backend stops with an error naming this extra. |
 | `mcp` | `mcp>=2.2.0,<3` | The `bibr mcp` server: extraction as [Model Context Protocol tools](../guides/mcp.md) for agents. |
-| `all` | `anthropic` + `batch` + `cache` + `demo` + `google` + `mcp` + `serve` + `torch` | Everything useful regardless of hardware. Does **not** include `vllm`, `local`, `local-mlx` or `gpu`; add whichever match your hardware. |
+| `all` | `anthropic` + `batch` + `cache` + `demo` + `google` + `mcp` + `serve` + `torch` | Everything useful regardless of hardware. Add `vllm`, `local`, `local-mlx`, `gpu`, `metal` or `openvino` separately to match your hardware. |
 
 ## Choosing serving extras
 

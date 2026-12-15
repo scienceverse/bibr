@@ -197,6 +197,8 @@ batch = ["bibr[anthropic]"]
 # Keep onnxruntime installed: `uv run` reinstalls a missing one over the GPU
 # build. See docs/getting-started/install.md, "GPU ONNX Runtime".
 gpu = ["onnxruntime-gpu[cuda,cudnn]; sys_platform == 'linux' or sys_platform == 'win32'"]
+# Metal inference for the standard layout and language models on Apple Silicon.
+metal = ["mlx>=0.32.4; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # Optional OpenVINO CPU runtime + NNCF weight compression (1.45x-3.5x faster
 # CPU inference and ~50% lower model RAM on x86_64 and Apple Silicon arm64).
 openvino = [
@@ -353,7 +355,7 @@ show_missing = true
 skip_covered = true
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 warn_return_any = true
 warn_unused_configs = true
 warn_unused_ignores = true

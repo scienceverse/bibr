@@ -41,6 +41,7 @@ and ``successor_order_logits``. Either way the result dicts feed
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import functools
 import logging
 import threading
@@ -55,6 +56,11 @@ from PIL import Image
 from bibr.exceptions import ConfigurationError
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
 from bibr.utils.onnx_providers import available_cpu_count
+
+try:
+    from _bibr_resize import resize as _native_resize  # type: ignore[import-not-found]
+except ImportError:
+    _native_resize = None
 
 logger = logging.getLogger(__name__)
 
@@ -780,6 +786,7 @@ def preprocess_images(
     luts = [
         (np.arange(256, dtype=np.float32) * factor - mean[c, 0, 0]) / std[c, 0, 0] for c in range(3)
     ]
+    native_lut = np.stack(luts) if rescale_before_resize and _native_resize is not None else None
     # Parallelize across pages for multi-page batches, or across row blocks for a single page.
     batch_parallel = n > 1 and _RESIZE_THREADS > 1
     inner_parallel = allow_inner_parallel and not batch_parallel and _RESIZE_THREADS > 1
@@ -792,6 +799,15 @@ def preprocess_images(
 
     def _process_one(i: int) -> None:
         hwc = np.asarray(rgb_images[i], dtype=np.uint8)
+        if native_lut is not None and hwc.shape[:2] != size:
+            _native_resize(
+                hwc,
+                *_resize_plan(hwc.shape[1], out_w, float_kernel=True),
+                *_resize_plan(hwc.shape[0], out_h, float_kernel=True),
+                native_lut,
+                batch[i],
+            )
+            return
         if rescale_before_resize:
             resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, parallel=inner_parallel)
         else:
@@ -1221,7 +1237,7 @@ def decode_detections_v4(
         scale = np.asarray([width, height], dtype=np.float32)
         keep = scores[b] >= threshold
         rescued = np.zeros_like(keep)
-        if rescue is not None:
+        if rescue is not None and np.any(~keep & (scores[b] >= rescue[0])):
             rescue_at, rescue_labels = rescue
             page_corners = corners[b][queries[b]] * scale
             page_boxes = np.concatenate(
@@ -1242,8 +1258,8 @@ def decode_detections_v4(
         unique_queries, inverse = np.unique(b_queries, return_inverse=True)
         submatrix = np.ix_(unique_queries, unique_queries)
         ranks = decode_reading_order(
-            relative_order_logits[b].astype(np.float32)[submatrix],
-            successor_order_logits[b].astype(np.float32)[submatrix],
+            relative_order_logits[b][submatrix].astype(np.float32, copy=False),
+            successor_order_logits[b][submatrix].astype(np.float32, copy=False),
         )
         order_seq = ranks[inverse.reshape(-1)]
         sort_idx = np.argsort(order_seq, kind="stable")
@@ -1441,8 +1457,6 @@ class OnnxLayoutBackend:
         return self.session is not None
 
     def close(self) -> None:
-        import contextlib
-
         for sess in (self.session, self._cpu_session, self._gpu_pre_session):
             if sess is not None and hasattr(sess, "close"):
                 with contextlib.suppress(Exception):
@@ -1487,8 +1501,6 @@ class OnnxLayoutBackend:
                 opts.log_severity_level = 3
                 use_shared = self._gpu_device_id in _REGISTERED_CUDA_ARENAS
                 if use_shared:
-                    import contextlib
-
                     with contextlib.suppress(Exception):
                         opts.add_session_config_entry("session.use_env_allocators", "1")
                 provs = get_ort_providers(
@@ -1541,18 +1553,72 @@ class OnnxLayoutBackend:
         pre_sess.run_with_iobinding(pre_io)
         pv_gpu = pre_io.get_outputs()[0]
 
+        return self._detect_gpu_pixels(pv_gpu, actual_b, fixed_batch if padded else 0)
+
+    def _detect_gpu_pixels(
+        self, pv_gpu: Any, actual_b: int, fixed_batch: int
+    ) -> tuple[np.ndarray, ...]:
         det_io = self.session.io_binding()
         det_io.bind_ortvalue_input(self._input_name, pv_gpu)
         for out_name in self.output_names:
             det_io.bind_output(out_name, device_type="cpu")
         self.session.run_with_iobinding(det_io)
         outs = tuple(ov.numpy() for ov in det_io.get_outputs())
-        if padded:
+        if actual_b < fixed_batch:
             outs = tuple(
                 arr[:actual_b] if arr.ndim > 0 and arr.shape[0] == fixed_batch else arr
                 for arr in outs
             )
         return outs
+
+    def run_u8_pages(
+        self, pages: list[np.ndarray], *, fixed_batch: int = 0
+    ) -> list[dict[str, Any]]:
+        """Resize separate RGB pages directly into one CUDA detector batch.
+
+        Bind each page's output at its own offset, even when the sizes match.
+        This avoids stacking full-resolution pages in host memory. Padding
+        repeats the last page to keep the detector's cuDNN plan stable.
+        """
+        if not pages:
+            return []
+        pre = self._get_gpu_preprocessor()
+        if not pre:
+            return self.run([Image.fromarray(page) for page in pages], session=self.session)
+
+        import onnxruntime as ort
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
+        sizes = [(page.shape[0], page.shape[1]) for page in pages]
+        count = max(len(pages), fixed_batch)
+        height, width = self.size
+        shape = (count, 3, height, width)
+        device = self._gpu_device_id
+        pixels = ort.OrtValue.ortvalue_from_shape_and_type(shape, np.float32, "cuda", device)
+        stride = 3 * height * width * np.dtype(np.float32).itemsize
+        # Each synchronous resize writes disjoint, whole pages. Keep the
+        # owning OrtValue alive until the detector has finished reading it.
+        for i in range(count):
+            page = pages[min(i, len(pages) - 1)]
+            feed = np.ascontiguousarray(page[None])
+            io = pre.io_binding()
+            io.bind_cpu_input("img_u8", feed)
+            io.bind_output(
+                "pixel_values",
+                "cuda",
+                device,
+                np.float32,
+                (1, 3, height, width),
+                pixels.data_ptr() + i * stride,
+            )
+            # Reuse the same resize workspace until the size changes. Release
+            # unused blocks on the last page, including any repeated padding.
+            reuse = i + 1 < count and page.shape == pages[min(i + 1, len(pages) - 1)].shape
+            with defer_arena_shrink(pre) if reuse else contextlib.nullcontext():
+                pre.run_with_iobinding(io)
+        outputs = self._detect_gpu_pixels(pixels, len(pages), fixed_batch)
+        return self._decode_v4(outputs, sizes)
 
     def run_u8_batch(
         self,

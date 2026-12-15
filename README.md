@@ -30,7 +30,7 @@ To run bibr on your machine you need [uv](https://docs.astral.sh/uv/getting-star
 (it installs Python for you). Then:
 
 ```bash
-uv tool install --python 3.12 bibr
+uv tool install --python 3.13 bibr
 bibr chew --sample -o sample.json   # the sample paper that ships with bibr
 bibr inspect sample.json            # a summary of the result
 ```
@@ -141,12 +141,12 @@ In Jupyter, or anywhere an event loop is already running, use
 **R.** Read the JSON with jsonlite, the Parquet tables with arrow, or hand the JSON to
 Metacheck: [R and Metacheck](https://bibr.org/guides/r/).
 
-**Agents and services.** With `uv tool install --python 3.12 'bibr[mcp]'`, `bibr mcp`
+**Agents and services.** With `uv tool install --python 3.13 'bibr[mcp]'`, `bibr mcp`
 exposes extraction as [MCP tools](https://bibr.org/guides/mcp/) for agents such as
-Claude Code. With `uv tool install --python 3.12 'bibr[serve]'`, `bibr serve` runs an
+Claude Code. With `uv tool install --python 3.13 'bibr[serve]'`, `bibr serve` runs an
 [HTTP API](https://bibr.org/guides/deployment/).
 
-**Web demo.** `uv tool install --python 3.12 'bibr[demo]'`, then `bibr demo` opens the
+**Web demo.** `uv tool install --python 3.13 'bibr[demo]'`, then `bibr demo` opens the
 web demo on your machine ([Web demo](https://bibr.org/guides/demo/)).
 
 ![The bibr web demo showing an extracted paper](https://raw.githubusercontent.com/scienceverse/bibr/main/docs/assets/demo.png)

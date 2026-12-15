@@ -28,6 +28,7 @@ Controlled via ``BIBR_MLX_LAYOUT``:
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -1187,6 +1188,43 @@ def _mlx_cast_dtype(mx: Any, code: int) -> Any:
     return mapping[code]
 
 
+@functools.lru_cache(maxsize=1)
+def _grid_sample_kernel(mx: Any) -> Any:
+    """Fuse the decoder's four corner gathers and bilinear interpolation on Metal."""
+    return mx.fast.metal_kernel(
+        name="bibr_bilinear_zero",
+        input_names=["x", "grid"],
+        output_names=["out"],
+        source="""
+        // Preserve the eager path's float32 rounding at every multiply and add.
+        _Pragma("clang fp contract(off)")
+        _Pragma("clang fp reassociate(off)")
+        uint i = thread_position_in_grid.x;
+        uint c = i % C;
+        uint p = i / C;
+        uint base = (p / P) * H * W * C;
+        float ix = ((grid[p*2] + 1.0f)*W - 1.0f) * 0.5f;
+        float iy = ((grid[p*2+1] + 1.0f)*H - 1.0f) * 0.5f;
+        int x0 = int(floor(ix));
+        int y0 = int(floor(iy));
+        float dx = ix - floor(ix);
+        float dy = iy - floor(iy);
+        float sum = 0.0f;
+        for (int r = 0; r <= 1; ++r) {
+            int sy = y0 + r;
+            for (int k = 0; k <= 1; ++k) {
+                int sx = x0 + k;
+                if (sy >= 0 && sy < H && sx >= 0 && sx < W) {
+                    float w = (r ? dy : 1.0f-dy) * (k ? dx : 1.0f-dx);
+                    sum += x[base + (sy*W + sx)*C + c] * w;
+                }
+            }
+        }
+        out[i] = sum;
+        """,
+    )
+
+
 def _mlx_grid_sample_nhwc_in(
     mx: Any, x_nhwc: Any, grid: Any, in_hw: list[int], out_hw: list[int]
 ) -> Any:
@@ -1199,6 +1237,24 @@ def _mlx_grid_sample_nhwc_in(
     h, w = in_hw[0], in_hw[1]
     oh, ow = out_hw[0], out_hw[1]
     c = x_nhwc.shape[3]
+
+    if (
+        hasattr(getattr(mx, "fast", None), "metal_kernel")
+        and mx.default_device() == mx.gpu
+        and x_nhwc.dtype == grid.dtype == mx.float32
+        and x_nhwc.shape == (n, h, w, c)
+        and grid.shape == (n, oh, ow, 2)
+    ):
+        kernel = _grid_sample_kernel(mx)
+        out = kernel(
+            inputs=[x_nhwc, grid],
+            template=[("C", c), ("H", h), ("W", w), ("P", oh * ow)],
+            grid=(n * oh * ow * c, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(n, oh, ow, c)],
+            output_dtypes=[mx.float32],
+        )[0]
+        return out.transpose(0, 3, 1, 2)
 
     gx = grid[..., 0]  # (N, oh, ow)
     gy = grid[..., 1]
@@ -1456,11 +1512,10 @@ class MlxLayoutSession:
                 x = env[inps[0]]
                 env[outs[0]] = mx.clip(x, a.get("min"), a.get("max"))
             elif op == "Gather":
-                idx_arr = env[inps[1]]
-                if idx_arr.ndim == 0:
-                    env[outs[0]] = mx.take(env[inps[0]], int(idx_arr.item()), axis=a["axis"])
-                else:
-                    env[outs[0]] = mx.take(env[inps[0]], idx_arr.astype(mx.int32), axis=a["axis"])
+                # Keep scalar indices on device too. The Python int overload
+                # fails for negative indices on MLX 0.32.4 and forces a sync.
+                idx_arr = env[inps[1]].astype(mx.int32)
+                env[outs[0]] = mx.take(env[inps[0]], idx_arr, axis=a["axis"])
             elif op == "GatherElements":
                 env[outs[0]] = mx.take_along_axis(
                     env[inps[0]], env[inps[1]].astype(mx.int32), axis=a["axis"]

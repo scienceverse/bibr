@@ -66,7 +66,9 @@ logger = logging.getLogger(__name__)
 # Version 22: a line-end hyphen next to a digit is kept, Cyrillic wraps consult
 # the Ukrainian lexicon, a short line may carry a few unmapped glyphs, and a page
 # whose generated spaces lie out of place has them put after their glyph.
-_CACHE_FORMAT_VERSION = 23
+# Version 24 keeps inline styles on composed accents and fills the
+# remaining regions on pages where those styles previously raised.
+_CACHE_FORMAT_VERSION = 24
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

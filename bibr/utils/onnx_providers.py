@@ -62,6 +62,12 @@ def _preload_cuda_libraries(ort) -> None:
             logger.warning("onnxruntime.preload_dlls(): %s", " ".join(lines))
 
 
+def _cuda_devices_hidden() -> bool:
+    """A GPU wheel still advertises its CUDA EP when the job has hidden all GPUs."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    return visible is not None and visible.strip() in {"", "-1"}
+
+
 def cuda_provider_available() -> bool:
     """True when onnxruntime exposes ``CUDAExecutionProvider`` in this process.
 
@@ -69,6 +75,8 @@ def cuda_provider_available() -> bool:
     execution provider is present, default to using it. Degrades to ``False``
     when onnxruntime is missing or fails to import — never raises.
     """
+    if _cuda_devices_hidden():
+        return False
     try:
         import onnxruntime as ort
 
@@ -374,7 +382,9 @@ def get_ort_providers(
     available = set(ort.get_available_providers())
     providers: list[str | tuple[str, dict]] = []
 
-    if enable_cuda and "CUDAExecutionProvider" in available:
+    # Select CPU *before* graph optimization and session construction. Otherwise
+    # ORT retries on CPU with the CUDA graph and default thread pool (notably SaT).
+    if enable_cuda and not _cuda_devices_hidden() and "CUDAExecutionProvider" in available:
         _preload_cuda_libraries(ort)
         # Always default to HEURISTIC: ORT's EXHAUSTIVE cuDNN search only
         # caches a single input shape per Conv node, so variable batch sizes
@@ -1246,6 +1256,15 @@ def create_session(
         enable_coreml=allow_coreml and coreml_requested(device),
         cuda_device_id=cuda_device_id_for(device),
     )
+    if allow_openvino and providers == ["CPUExecutionProvider"]:
+        from bibr.utils.openvino_runtime import openvino_layout_precision
+
+        precision = openvino_layout_precision(model_name)
+        if precision:
+            from bibr.utils.openvino_runtime import create_static_layout_session
+
+            return create_static_layout_session(model_path, precision), "cpu"
+
     # Native Apple Silicon Metal GPU (MLX float32) for float ModernBERT models
     # and PP-DocLayout ONNX graphs. Fails closed cleanly to ORT for unsupported graphs.
     if allow_mlx and len(providers) == 1 and providers[0] == "CPUExecutionProvider":

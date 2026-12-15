@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77", "Cython>=3.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bibr-native"
+version = "0.1.0"
+description = "Optional PDFium, bicubic resize and Viterbi accelerators for bibr"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+dependencies = ["pypdfium2>=4.30.0", "numpy>=1.26"]
+
+[tool.uv]
+cache-keys = [{file = "pyproject.toml"}, {file = "*.pyx"}]
+
+[tool.setuptools]
+py-modules = []
+ext-modules = [
+    {name = "_bibr_pdfium", sources = ["_bibr_pdfium.pyx"]},
+    {name = "_bibr_crf", sources = ["_bibr_crf.pyx"]},
+    {name = "_bibr_resize", sources = ["_bibr_resize.pyx"], extra-compile-args = ["-ffp-contract=off"]},
+]
