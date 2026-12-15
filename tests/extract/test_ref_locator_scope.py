@@ -662,6 +662,9 @@ def _reference_section(texts: list[str]) -> PaperContents:
             "The article itself",
             "J Exampl 2026;9:e36 URL: https://example.org/2026/1/e36 doi: 10.5555/example.1",
         ],
+        # A Spanish label in capitals, with no colon before the citation.
+        ["FORMA DE CITAR Writer C. El artículo mismo. Rev Ejemplos. 2026;22:e5975."],
+        ["FORMA DE CITAR", "Writer C. El artículo mismo. Rev Ejemplos. 2026;22:e5975."],
     ],
 )
 @pytest.mark.parametrize("numbered", [False, True])

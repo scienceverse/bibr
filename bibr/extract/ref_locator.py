@@ -336,10 +336,14 @@ _DISPLACED_HEADING_MAX_ENTRIES = 3
 _DISPLACED_MIN_ENTRIES = 5
 
 
-# "Please cite as:" / "Cite as:" at the foot of a list. The labels that name the
-# article ("To cite this article:", "Cite this paper as:", …) come from
-# bibr.extract.self_citation, which reads the same block on the first page.
-_CITE_AS_CUE_RE = re.compile(r"^\W*(?:please\s+)?cite\s+as\s*:", re.IGNORECASE)
+# "Please cite as:" / "Cite as:" at the foot of a list, and the label a Spanish
+# journal sets there in capitals with no colon ("FORMA DE CITAR Farrell MD. …").
+# The labels that name the article ("To cite this article:", "Cite this paper
+# as:", …) come from bibr.extract.self_citation, which reads the same block on
+# the first page.
+_CITE_AS_CUE_RE = re.compile(
+    r"^\W*(?:(?:please\s+)?cite\s+as\s*:|forma\s+de\s+citar\b)", re.IGNORECASE
+)
 # The citation after the cue opens like an entry; with more dated entry starts
 # after it than this, the block sits inside the list (a sidebar read early).
 _OWN_CITATION_MAX_ENTRY_STARTS = 2
@@ -349,8 +353,10 @@ def _opens_own_citation(text: str) -> bool:
     """Whether a row opens the article's own citation block."""
     from bibr.extract.self_citation import _cue
 
+    if _CITE_AS_CUE_RE.match(text):
+        return True
     match, names_this_article = _cue(text)
-    return match is not None and (names_this_article or bool(_CITE_AS_CUE_RE.match(text)))
+    return match is not None and names_this_article
 
 
 def _own_citation_ends_list(texts: list[str], position: int) -> bool:
