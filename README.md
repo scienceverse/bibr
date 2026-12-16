@@ -3,6 +3,8 @@
 <!-- badges: start -->
 [![PyPI version](https://img.shields.io/pypi/v/bibr.svg)](https://pypi.org/project/bibr/)
 [![Docs](https://img.shields.io/badge/docs-bibr.org-blue)](https://bibr.org)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+[![Hugging Face Space](https://img.shields.io/badge/%F0%9F%A4%97%20Space-thesanogoeffect%2Fbibr-yellow)](https://huggingface.co/spaces/thesanogoeffect/bibr)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 ![Made in Europe](https://img.shields.io/badge/Made_in_Europe-003399?logo=european-union&logoColor=FFCC00)
 [![codecov](https://codecov.io/gh/scienceverse/bibr/graph/badge.svg?token=Mt0vQyE4qX)](https://codecov.io/gh/scienceverse/bibr)
@@ -24,7 +26,14 @@ on its own.
 
 ## Try it
 
-To try one paper without installing anything, upload it at [try.bibr.org](https://try.bibr.org).
+Without installing anything:
+
+- **Web demo (including scanned PDFs):** upload one paper at [try.bibr.org](https://try.bibr.org),
+  or try the Standard-mode [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr)
+  (public cloud demo for non-confidential born-digital papers).
+- **Google Colab (free GPU + Google Drive batch):** open the
+  [official Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+  to extract one paper or batch a Google Drive folder to Parquet and BibTeX.
 
 To run bibr on your machine you need [uv](https://docs.astral.sh/uv/getting-started/installation/)
 (it installs Python for you). Then:

@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import tempfile
+import traceback
 import zipfile
 from collections import defaultdict
 from html import escape as _esc
@@ -28,6 +29,9 @@ from bibr.input.supported_files import SUPPORTED_EXTENSIONS
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_FILE_SIZE_MB = 10
+_DEFAULT_MAX_PAGES = 0
+_DEFAULT_QUEUE_MAX_SIZE = 0
+_DEFAULT_ZEROGPU_DURATION = 60
 
 # Uploaded papers and the downloads made from them are deleted once they are
 # this old, and all of them when the server stops.
@@ -35,6 +39,20 @@ _DEFAULT_CACHE_TTL_SECONDS = 3600
 # Gradio looks for files to delete this often (or every TTL, when that is
 # shorter), so a file lives at most its TTL plus this long.
 _CACHE_SWEEP_SECONDS = 300
+
+_BOOL_TRUE = frozenset({"1", "true", "yes", "on"})
+_BOOL_FALSE = frozenset({"", "0", "false", "no", "off"})
+_PUBLIC_NOTICE_TRUE = _BOOL_TRUE | {"default"}
+_PUBLIC_NOTICE_FALSE = _BOOL_FALSE
+
+_DEFAULT_PUBLIC_NOTICE_MD = (
+    "**Public demo — do not upload confidential papers.** "
+    "Files uploaded here are processed on a public server and deleted automatically "
+    "after a short time, so never submit unpublished manuscripts, peer-review files, "
+    "or sensitive data. For private or offline work, install bibr locally "
+    "(`uv tool install --python 3.13 bibr`) — nothing leaves your machine. "
+    "For scanned PDFs or bibr XL, try [try.bibr.org](https://try.bibr.org)."
+)
 
 _ALLOWED_EXTENSIONS: list[str] = sorted(SUPPORTED_EXTENSIONS)
 
@@ -56,6 +74,11 @@ DEMO_CSS = """\
     border: 1px solid var(--border-color-primary);
     background: var(--background-fill-secondary); margin: 0.25em 0; }
 .bibr-notice p { margin: 0; font-size: var(--text-sm); color: var(--body-text-color); }
+.bibr-public-notice { padding: 0.7em 0.95em; border-radius: var(--radius-md);
+    border: 1px solid color-mix(in srgb, var(--error-border-color) 65%, var(--border-color-primary));
+    background: color-mix(in srgb, var(--error-background-fill) 55%, var(--background-fill-secondary));
+    margin: 0.35em 0; }
+.bibr-public-notice p { margin: 0; font-size: var(--text-sm); color: var(--body-text-color); }
 .bibr-mode { margin: 0.2em 0; }
 .bibr-hint p { margin: 0.4em 0 0; font-size: var(--text-sm);
     color: var(--bibr-muted); }
@@ -203,6 +226,205 @@ class _ShownError(Exception):
         self.paragraphs = paragraphs
 
 
+def _max_pages() -> int:
+    """Maximum PDF page count, from ``DEMO_MAX_PAGES`` (default 0 = no limit).
+
+    ``0`` disables the cap. Any other value that is not a non-negative whole
+    number raises ValueError so a typo cannot silently turn off the limit.
+    """
+    raw = os.environ.get("DEMO_MAX_PAGES", str(_DEFAULT_MAX_PAGES))
+    try:
+        limit = int(raw)
+        if limit < 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"DEMO_MAX_PAGES must be a whole number of pages, or 0 for no limit; got {raw!r}"
+        ) from None
+    return limit
+
+
+def _queue_max_size() -> int | None:
+    """Maximum Gradio queue length, from ``DEMO_QUEUE_MAX_SIZE`` (default 0 = Gradio default).
+
+    ``0`` leaves Gradio's default queue settings untouched and returns ``None``.
+    """
+    raw = os.environ.get("DEMO_QUEUE_MAX_SIZE", str(_DEFAULT_QUEUE_MAX_SIZE))
+    try:
+        limit = int(raw)
+        if limit < 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"DEMO_QUEUE_MAX_SIZE must be a whole number, or 0 for Gradio's default; got {raw!r}"
+        ) from None
+    return limit or None
+
+
+def _public_notice() -> str | None:
+    """Confidentiality/public-demo notice from ``DEMO_PUBLIC_NOTICE``.
+
+    ``true``/``1``/``yes``/``on``/``default`` shows the built-in public demo
+    warning; unset/``false``/``0``/``no``/``off`` hides it; any other non-empty
+    string is rendered as the notice text.
+    """
+    raw = os.environ.get("DEMO_PUBLIC_NOTICE")
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    lowered = stripped.lower()
+    if lowered in _PUBLIC_NOTICE_FALSE:
+        return None
+    if lowered in _PUBLIC_NOTICE_TRUE:
+        return _DEFAULT_PUBLIC_NOTICE_MD
+    return stripped
+
+
+def _zerogpu_enabled() -> bool:
+    """Whether to wrap extraction with Hugging Face ZeroGPU ``@spaces.GPU``.
+
+    Follows ``DEMO_ZEROGPU`` when explicitly set (``true``/``1`` vs ``false``/``0``),
+    else auto-detects Hugging Face's ``SPACES_ZERO_GPU`` runtime variable.
+    """
+    raw = os.environ.get("DEMO_ZEROGPU")
+    if raw is not None:
+        lowered = raw.strip().lower()
+        if lowered in _BOOL_TRUE:
+            return True
+        if lowered in _BOOL_FALSE:
+            return False
+        raise ValueError(f"DEMO_ZEROGPU must be a boolean (true/false/1/0); got {raw!r}")
+    return os.environ.get("SPACES_ZERO_GPU", "").strip().lower() in _BOOL_TRUE
+
+
+def _zerogpu_duration() -> int:
+    """Per-request ZeroGPU lease duration in seconds (``DEMO_ZEROGPU_DURATION``, default 60)."""
+    raw = os.environ.get("DEMO_ZEROGPU_DURATION", str(_DEFAULT_ZEROGPU_DURATION))
+    try:
+        duration = int(raw)
+        if duration <= 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            f"DEMO_ZEROGPU_DURATION must be a positive whole number of seconds; got {raw!r}"
+        ) from None
+    return duration
+
+
+def _resolve_zerogpu_decorator(*, enabled: bool, duration: int):
+    """Return ``spaces.GPU(duration=duration)`` when ZeroGPU is enabled and available."""
+    if not enabled:
+        return None
+    try:
+        import spaces
+    except ImportError:
+        logger.warning(
+            "DEMO_ZEROGPU is enabled, but the 'spaces' package is not installed; "
+            "running without @spaces.GPU."
+        )
+        return None
+    gpu_decorator = getattr(spaces, "GPU", None)
+    if gpu_decorator is None:
+        logger.warning("The installed 'spaces' package has no GPU decorator; running without it.")
+        return None
+    return gpu_decorator(duration=duration)
+
+
+def _extract_paper_for_zerogpu(
+    file_path: str | None,
+    config: dict[str, str | None],
+) -> dict[str, Any]:
+    """Module-level, picklable extraction step for Hugging Face ZeroGPU.
+
+    ZeroGPU runs ``@spaces.GPU`` functions across a multiprocessing boundary,
+    so the decorated callable must live at module scope and exchange only plain
+    picklable values (no closures, Gradio components, or custom exceptions).
+    """
+    if file_path is None:
+        return {"status": "empty"}
+    try:
+        _check_file_size(file_path)
+        _check_page_count(file_path)
+    except _ShownError as shown:
+        return {
+            "status": "shown_error",
+            "heading": shown.heading,
+            "paragraphs": list(shown.paragraphs),
+        }
+
+    from bibr.exceptions import (
+        BibrError,
+        InputValidationError,
+        ProcessingError,
+        UpstreamServiceError,
+    )
+    from bibr.local.pipeline import LocalPipeline
+
+    async def _run() -> dict[str, Any]:
+        pipeline = LocalPipeline(
+            memory_mode=config.get("memory_mode") or "balanced",
+            ocr_backend=config.get("ocr_backend"),
+            llm_backend=config.get("llm_backend"),
+            ref_parse_strategy=config.get("refs"),
+            mode=config.get("mode") or "standard",
+        )
+        try:
+            return await pipeline.process_file(file_path)
+        finally:
+            await pipeline.aclose()
+
+    coro = _run()
+    try:
+        paper_json = asyncio.run(coro)
+    except Exception as exc:  # noqa: BLE001 — serialized safely back to the UI process
+        coro.close()
+        return {
+            "status": "error",
+            "is_bibr_error": isinstance(exc, BibrError),
+            "is_processing": isinstance(exc, ProcessingError),
+            "is_validation": isinstance(exc, InputValidationError),
+            "is_upstream": isinstance(exc, UpstreamServiceError),
+            "error_code": getattr(exc, "error_code", None),
+            "outage": bool(getattr(exc, "outage", False)),
+            "message": str(exc),
+            "traceback": traceback.format_exc(),
+        }
+    return {"status": "ok", "paper_json": paper_json}
+
+
+def _reconstruct_zerogpu_error(payload: dict[str, Any]) -> Exception:
+    """Rebuild a lightweight exception matching *payload* for :func:`_explain_failure`."""
+    from bibr.exceptions import InputValidationError, ProcessingError, UpstreamServiceError
+
+    message = str(payload.get("message") or "Extraction failed")
+    code = payload.get("error_code")
+    outage = bool(payload.get("outage"))
+    exc: Exception
+    if payload.get("is_processing"):
+        exc = ProcessingError(message, error_code=code)
+    elif payload.get("is_upstream"):
+        exc = UpstreamServiceError("demo", message)
+    elif payload.get("is_validation"):
+        exc = InputValidationError(message)
+        if code is not None:
+            exc.error_code = code  # type: ignore[attr-defined]
+    else:
+        exc = RuntimeError(message)
+        if code is not None:
+            exc.error_code = code  # type: ignore[attr-defined]
+    if outage:
+        exc.outage = True  # type: ignore[attr-defined]
+    return exc
+
+
+def _log_file_label(file_name: str, *, redact: bool) -> str:
+    """Label an uploaded file in server logs without leaking names on public demos."""
+    if not redact:
+        return file_name
+    ext = os.path.splitext(file_name)[1].lower()
+    return f"uploaded {ext} file" if ext else "uploaded file"
+
+
 def _check_file_size(file_path: str) -> None:
     """Raise :class:`_ShownError` if the file exceeds the size limit."""
     limit_mb = _max_file_size_mb()
@@ -214,6 +436,27 @@ def _check_file_size(file_path: str) -> None:
             f"It is {size_mb:.1f} MB, and this demo takes files up to {limit_mb} MB.",
             "Try a smaller version of the paper (without supplements, for example), or "
             "install bibr and run <code>bibr chew</code> on it on your own computer.",
+        )
+
+
+def _check_page_count(file_path: str) -> None:
+    """Raise :class:`_ShownError` if a PDF exceeds ``DEMO_MAX_PAGES``."""
+    limit = _max_pages()
+    if limit <= 0 or os.path.splitext(file_path)[1].lower() != ".pdf":
+        return
+    from bibr.ocr.utils import get_pdf_page_count
+
+    try:
+        with open(file_path, "rb") as fh:
+            page_count = get_pdf_page_count(fh.read())
+    except Exception:  # noqa: BLE001 — encrypted/corrupted PDFs fail through the normal explainer
+        return
+    if page_count > limit:
+        raise _ShownError(
+            "This PDF has too many pages for the demo",
+            f"It has {page_count} pages, and this demo takes PDFs up to {limit} pages.",
+            "Try a shorter paper, or install bibr and run <code>bibr chew</code> on it "
+            "on your own computer.",
         )
 
 
@@ -1624,10 +1867,22 @@ def create_local_demo(
     from bibr.run_mode import LLM_PARSE_STRATEGIES, normalize_mode, resolve_run_mode
 
     mode = normalize_mode(mode)
-    # Read first, so a bad DEMO_CACHE_TTL_SECONDS or DEMO_MAX_FILE_SIZE_MB
-    # fails before models load.
+    # Read first, so a bad DEMO_* setting fails before models load.
     cache_lifetime = _cache_lifetime()
     _max_file_size_mb()
+    max_pages = _max_pages()
+    queue_max_size = _queue_max_size()
+    public_notice = _public_notice()
+    zerogpu_requested = _zerogpu_enabled()
+    zerogpu_duration = _zerogpu_duration()
+    zerogpu_decorator = _resolve_zerogpu_decorator(
+        enabled=zerogpu_requested, duration=zerogpu_duration
+    )
+    zerogpu_active = zerogpu_decorator is not None
+    # Under ZeroGPU, keep memory_mode explicit so LocalPipeline.__init__ never
+    # probes CUDA/onnxruntime in the parent CPU process before @spaces.GPU forks.
+    if zerogpu_active and memory_mode is None:
+        memory_mode = "balanced"
     # No --ocr stays unset: the pipeline then reads the PDF text layer in standard
     # mode unless OCR_BACKEND, OCR_MODEL or OCR_PROFILE names a route, and takes
     # the platform default OCR backend otherwise.
@@ -1888,10 +2143,17 @@ def create_local_demo(
             api_name=False,
         )
 
+        if public_notice:
+            gr.Markdown(public_notice, elem_classes="bibr-public-notice")
+
+        upload_label = f"Your paper: {_FORMATS_TEXT}, up to {limit_mb} MB"
+        if max_pages:
+            upload_label += f", PDFs up to {max_pages} pages"
+
         with gr.Row():
             with gr.Column(scale=2, min_width=280):
                 file_input = gr.File(
-                    label=f"Your paper: {_FORMATS_TEXT}, up to {limit_mb} MB",
+                    label=upload_label,
                     file_count="single",
                     file_types=_ALLOWED_EXTENSIONS,
                 )
@@ -2138,6 +2400,7 @@ def create_local_demo(
             pipeline_state["loop"] = asyncio.get_running_loop()
             try:
                 _check_file_size(file_path)
+                await asyncio.to_thread(_check_page_count, file_path)
                 progress(0.0, desc="Starting…")
                 first_run = not pipeline_state["warm"]
                 downloading = bool(_current_pending()) if first_run else False
@@ -2171,11 +2434,12 @@ def create_local_demo(
             except Exception as exc:  # noqa: BLE001 — every failure is explained on the page
                 from bibr.exceptions import BibrError
 
+                logged_name = _log_file_label(file_name, redact=bool(public_notice))
                 if isinstance(exc, BibrError):
                     # The stage that failed has usually logged it already.
-                    logger.info("%s: %s", file_name, exc)
+                    logger.info("%s: %s", logged_name, exc)
                 else:
-                    logger.exception("The demo failed on %s", file_name)
+                    logger.exception("The demo failed on %s", logged_name)
                 return _cleared(
                     _error_html(
                         _explain_failure(
@@ -2209,26 +2473,124 @@ def create_local_demo(
         # What ``bibr demo`` prints when it starts.
         demo.status_summary = status_summary
         demo.first_run_notice = initial_notice
+        demo.public_notice = public_notice
+        demo.zerogpu_enabled = zerogpu_active
 
-        run_btn.click(
-            fn=_process_file,
-            inputs=[file_input],
-            outputs=result_outputs,
-            show_progress_on=[result_card],
-            api_name=False,
-        )
-        sample_btn.click(
-            fn=_copy_sample_paper,
-            outputs=[file_input],
-            show_progress="hidden",
-            api_name=False,
-        ).then(
-            fn=_process_file,
-            inputs=[file_input],
-            outputs=result_outputs,
-            show_progress_on=[result_card],
-            api_name=False,
-        )
+        if zerogpu_active:
+            gpu_config_state = gr.State(
+                value={
+                    "mode": run_mode,
+                    "ocr_backend": effective_ocr,
+                    "llm_backend": llm_backend,
+                    "refs": refs,
+                    "memory_mode": memory_mode or "balanced",
+                }
+            )
+            gpu_result_state = gr.State(value=None)
+            gpu_extract_handler = zerogpu_decorator(_extract_paper_for_zerogpu)
+
+            async def _render_zerogpu_result(file_path, payload):
+                if not isinstance(payload, dict) or payload.get("status") == "empty":
+                    return _cleared(
+                        _error_html(
+                            _ShownError(
+                                "Choose a paper first",
+                                "Drop a file in the box above, or click <strong>Try a sample "
+                                "paper</strong>.",
+                            )
+                        )
+                    )
+                status = payload.get("status")
+                if status == "shown_error":
+                    return _cleared(
+                        _error_html(
+                            _ShownError(
+                                str(payload.get("heading") or "Cannot read this file"),
+                                *(str(p) for p in payload.get("paragraphs") or ()),
+                            )
+                        )
+                    )
+                file_name = os.path.basename(file_path) if file_path else "uploaded file"
+                if status == "ok":
+                    paper_json = payload["paper_json"]
+                    pipeline_state["warm"] = True
+                    stripped_json = _strip_figure_images(paper_json)
+                    paths = await asyncio.to_thread(
+                        _write_downloads, paper_json, stripped_json, figures_enabled
+                    )
+                    return _results(paper_json, paths)
+
+                exc = _reconstruct_zerogpu_error(payload)
+                logged_name = _log_file_label(file_name, redact=bool(public_notice))
+                if payload.get("is_bibr_error"):
+                    logger.info("%s: %s", logged_name, exc)
+                else:
+                    logger.error(
+                        "The demo failed on %s\n%s",
+                        logged_name,
+                        payload.get("traceback") or exc,
+                    )
+                return _cleared(
+                    _error_html(
+                        _explain_failure(
+                            exc,
+                            file_name=file_name,
+                            text_layer_only=pipeline_state["ocr_backend"] == "text-layer",
+                        )
+                    )
+                )
+
+            run_btn.click(
+                fn=gpu_extract_handler,
+                inputs=[file_input, gpu_config_state],
+                outputs=[gpu_result_state],
+                show_progress_on=[result_card],
+                api_name=False,
+            ).then(
+                fn=_render_zerogpu_result,
+                inputs=[file_input, gpu_result_state],
+                outputs=result_outputs,
+                show_progress="hidden",
+                api_name=False,
+            )
+            sample_btn.click(
+                fn=_copy_sample_paper,
+                outputs=[file_input],
+                show_progress="hidden",
+                api_name=False,
+            ).then(
+                fn=gpu_extract_handler,
+                inputs=[file_input, gpu_config_state],
+                outputs=[gpu_result_state],
+                show_progress_on=[result_card],
+                api_name=False,
+            ).then(
+                fn=_render_zerogpu_result,
+                inputs=[file_input, gpu_result_state],
+                outputs=result_outputs,
+                show_progress="hidden",
+                api_name=False,
+            )
+        else:
+            run_btn.click(
+                fn=_process_file,
+                inputs=[file_input],
+                outputs=result_outputs,
+                show_progress_on=[result_card],
+                api_name=False,
+            )
+            sample_btn.click(
+                fn=_copy_sample_paper,
+                outputs=[file_input],
+                show_progress="hidden",
+                api_name=False,
+            ).then(
+                fn=_process_file,
+                inputs=[file_input],
+                outputs=result_outputs,
+                show_progress_on=[result_card],
+                api_name=False,
+            )
         # A new or removed file hides the last paper's results.
         file_input.upload(
             fn=lambda: _cleared(_READY_HTML),
@@ -2242,5 +2604,8 @@ def create_local_demo(
             show_progress="hidden",
             api_name=False,
         )
+
+    if queue_max_size is not None:
+        demo.queue(default_concurrency_limit=1, max_size=queue_max_size)
 
     return demo

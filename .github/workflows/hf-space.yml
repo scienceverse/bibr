@@ -1,0 +1,70 @@
+name: Sync Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "spaces/huggingface/**"
+      - "scripts/ci/sync_hf_space.py"
+  workflow_dispatch:
+    inputs:
+      bibr_spec:
+        description: "Package specifier for requirements.txt (defaults to latest stable PyPI version)"
+        required: false
+        type: string
+        default: ""
+      space_repo:
+        description: "Target Hugging Face Space repo (org/name)"
+        required: false
+        type: string
+        default: "thesanogoeffect/bibr"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hf-space-sync
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.13"
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  sync-space:
+    name: Sync spaces/huggingface to Hugging Face Spaces
+    # Opt-in on main Space updates or explicit workflow_dispatch. Stable tagged
+    # releases sync from release.yml immediately after publish-pypi succeeds.
+    if: ${{ vars.PUBLISH_HF_SPACE == 'true' }}
+    runs-on: >-
+      ${{ github.event.repository.private &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    environment:
+      name: huggingface-space
+      url: https://huggingface.co/spaces/thesanogoeffect/bibr
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Stage and upload Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_SPACE_TOKEN }}
+          INPUT_BIBR_SPEC: ${{ inputs.bibr_spec }}
+          INPUT_SPACE_REPO: ${{ inputs.space_repo }}
+        run: |
+          uv run --no-project --with "huggingface-hub>=0.26.0" \
+            python scripts/ci/sync_hf_space.py \
+              --space-repo "${INPUT_SPACE_REPO:-thesanogoeffect/bibr}" \
+              --bibr-spec "${INPUT_BIBR_SPEC}"

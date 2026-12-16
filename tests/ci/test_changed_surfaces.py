@@ -76,6 +76,17 @@ def test_dockerfile_selects_container_and_the_suite_that_tests_it() -> None:
     }
 
 
+def test_spaces_scaffold_selects_python_suite_without_serve_container() -> None:
+    changed_surfaces = load_changed_surfaces()
+    assert changed_surfaces.classify_paths(["spaces/huggingface/app.py"]) == {
+        "python": True,
+        "package": False,
+        "docs": False,
+        "container": False,
+        "workflow": False,
+    }
+
+
 def test_workflow_change_selects_every_surface() -> None:
     changed_surfaces = load_changed_surfaces()
     assert all(changed_surfaces.classify_paths([".github/workflows/ci.yml"]).values())

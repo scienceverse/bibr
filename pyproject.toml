@@ -79,6 +79,7 @@ exclude = [
     "/examples",
     "/notebooks",
     "/scripts",
+    "/spaces",
     "/tests",
 ]
 
