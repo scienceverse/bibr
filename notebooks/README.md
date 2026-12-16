@@ -3,7 +3,7 @@
 - [Google Colab quickstart](colab_quickstart.ipynb)
   ([Open in Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)):
   zero-setup official notebook that installs released `bibr` in an isolated Python 3.13
-  `uv` environment (with automatic T4 GPU acceleration when available), extracts the
+  `uv` environment (on the runtime's GPU when it has one that works), extracts the
   sample paper or an uploaded file, and runs resumable `bibr batch` over a Google Drive
   folder with DuckDB Parquet queries.
 - [Python library](python_library_demo.ipynb): `await bibr.achew_file()` in
