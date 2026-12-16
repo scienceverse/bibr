@@ -93,8 +93,11 @@ def resolve_bibr_spec(raw_spec: str | None) -> str:
 
 
 def stage_space(source_dir: Path, stage_dir: Path, *, bibr_spec: str) -> Path:
-    """Copy *source_dir* into *stage_dir* and stamp ``requirements.txt`` with *bibr_spec*."""
-    shutil.copytree(source_dir, stage_dir)
+    """Copy *source_dir* into *stage_dir* and stamp ``requirements.txt`` with *bibr_spec*.
+
+    The bytecode caches a local test run leaves in the scaffold stay behind.
+    """
+    shutil.copytree(source_dir, stage_dir, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     reqs = stage_dir / "requirements.txt"
     text = reqs.read_text(encoding="utf-8")
     updated, count = re.subn(

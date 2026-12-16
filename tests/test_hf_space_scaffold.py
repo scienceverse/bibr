@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import os
 import re
+import shutil
 from fnmatch import fnmatch
 from pathlib import Path
 from types import ModuleType
@@ -344,6 +345,24 @@ def test_sync_script_stages_requirements_without_mutating_source(tmp_path):
     assert (staged / "app.py").is_file()
     assert (staged / "README.md").is_file()
     assert (staged / "prefetch_models.py").is_file()
+
+
+def test_sync_script_leaves_bytecode_caches_out_of_the_space(tmp_path):
+    # Importing app.py in a test run writes spaces/huggingface/__pycache__.
+    mod = _load_sync_module()
+    source = tmp_path / "scaffold"
+    shutil.copytree(SPACE_DIR, source, ignore=shutil.ignore_patterns("__pycache__"))
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__" / "app.cpython-313.pyc").write_bytes(b"\0")
+
+    staged = mod.stage_space(source, tmp_path / "stage", bibr_spec="bibr[demo]==0.9.6")
+
+    assert sorted(path.name for path in staged.iterdir()) == [
+        "README.md",
+        "app.py",
+        "prefetch_models.py",
+        "requirements.txt",
+    ]
 
 
 def test_sync_script_dry_run_and_validation():
