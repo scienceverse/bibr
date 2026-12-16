@@ -207,7 +207,6 @@ def _bbox_containment_fraction(inner: list | tuple | None, outer: list | tuple |
     return overlap / inner_area
 
 
-
 # Page-margin text (header/footer regions) that is paper text: statements the
 # layout model boxed at a column foot are matched by their printed lead-in.
 _MARGIN_STATEMENT_RE = re.compile(
@@ -1128,7 +1127,9 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         pages_of: dict[str, set[int]] = {}
         for page_idx, regions in enumerate(self.json_result):
             for region in regions:
-                label = region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                label = (
+                    region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                )
                 if label in ("header", "footer") and region.content:
                     pages_of.setdefault(_margin_key(region.content), set()).add(page_idx)
         cached = frozenset(key for key, pages in pages_of.items() if len(pages) >= 2)

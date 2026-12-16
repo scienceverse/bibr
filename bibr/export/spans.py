@@ -262,9 +262,7 @@ def xref_span(
     )
 
 
-def url_span(
-    locator: SpanLocator, link, href: str, *, text_id: int | None = None
-) -> Span | None:
+def url_span(locator: SpanLocator, link, href: str, *, text_id: int | None = None) -> Span | None:
     """Span of one link: its visible text when that differs from the URL, else the URL."""
     tid = link.text_id if text_id is None else text_id
     if tid is None:

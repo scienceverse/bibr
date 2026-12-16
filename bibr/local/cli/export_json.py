@@ -37,9 +37,7 @@ def _resolve_corpus_source(raw: str) -> tuple[str, Path] | None:
     return None
 
 
-def _iter_selected(
-    kind: str, path: Path, paper_ids: list[str] | None
-) -> Iterator[dict[str, Any]]:
+def _iter_selected(kind: str, path: Path, paper_ids: list[str] | None) -> Iterator[dict[str, Any]]:
     if kind == "parquet":
         from bibr.export.tables import iter_papers_from_tables, read_paper_from_tables
 

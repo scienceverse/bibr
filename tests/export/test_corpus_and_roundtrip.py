@@ -179,10 +179,14 @@ def test_export_json_cli_and_downstream_tables_references_inputs(tmp_path: Path,
     assert json.loads(capsys.readouterr().out) == p1
 
     rebuilt_tables = tmp_path / "rebuilt_tables"
-    assert run_tables(parser.parse_args(["tables", str(shards_dir), "-o", str(rebuilt_tables)])) == 0
+    assert (
+        run_tables(parser.parse_args(["tables", str(shards_dir), "-o", str(rebuilt_tables)])) == 0
+    )
     assert read_paper_from_tables(rebuilt_tables, "p1") == p1
     assert read_paper_from_tables(rebuilt_tables, "p2") == p2
 
     refs_out = tmp_path / "refs.bib"
-    assert run_references(parser.parse_args(["references", str(tables_dir), "-o", str(refs_out)])) == 0
+    assert (
+        run_references(parser.parse_args(["references", str(tables_dir), "-o", str(refs_out)])) == 0
+    )
     assert refs_out.is_file() and len(refs_out.read_text(encoding="utf-8")) > 0

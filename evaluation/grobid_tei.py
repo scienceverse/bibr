@@ -310,6 +310,8 @@ def _clean_pmid(value: str | None) -> str | None:
         return None
     stripped = re.sub(r"^PMID:\s*", "", value.strip(), flags=re.IGNORECASE)
     return stripped if re.fullmatch(r"[0-9]+", stripped) else None
+
+
 def _render_names(people: Iterable[Any]) -> str | None:
     """Reference authors or editors as one ``"Family, Given, Family, Given"`` string.
 

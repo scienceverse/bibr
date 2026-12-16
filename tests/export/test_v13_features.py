@@ -88,7 +88,9 @@ def _rich_v13_paper() -> Paper:
         ),
     ]
     sentences = [
-        PaperSentence(text_id=1, text="Summary of work.", section_id=1, paragraph_id=1, page_number=1),
+        PaperSentence(
+            text_id=1, text="Summary of work.", section_id=1, paragraph_id=1, page_number=1
+        ),
         PaperSentence(
             text_id=2,
             text="See [1], Figure 1, Table 1, note 1, Data S1, Eq. (1), and Section 2.1.",
@@ -182,10 +184,39 @@ def _rich_v13_paper() -> Paper:
         sections_text={},
         xrefs=xrefs,
         equations=equations,
-        figures=[PaperFigure(figure_id=1, page_number=2, image_b64=None, label="1", caption="Figure 1. Sample plot.", section_id=90)],
-        tables=[PaperTable(table_id=1, df=pd.DataFrame([["1"]], columns=["A"]), tbl_html="<table></table>", section_id=3, page_number=2, label="1", caption="Table 1.")],
-        supplements=[PaperSupplement(supplement_id=1, label="Data S1", url="https://example.org/data-s1")],
-        links=[PaperURLLink(url="https://example.org/code", link_text="code", section_id=3, paragraph_id=4, text_id=4)],
+        figures=[
+            PaperFigure(
+                figure_id=1,
+                page_number=2,
+                image_b64=None,
+                label="1",
+                caption="Figure 1. Sample plot.",
+                section_id=90,
+            )
+        ],
+        tables=[
+            PaperTable(
+                table_id=1,
+                df=pd.DataFrame([["1"]], columns=["A"]),
+                tbl_html="<table></table>",
+                section_id=3,
+                page_number=2,
+                label="1",
+                caption="Table 1.",
+            )
+        ],
+        supplements=[
+            PaperSupplement(supplement_id=1, label="Data S1", url="https://example.org/data-s1")
+        ],
+        links=[
+            PaperURLLink(
+                url="https://example.org/code",
+                link_text="code",
+                section_id=3,
+                paragraph_id=4,
+                text_id=4,
+            )
+        ],
         citation_receipt=CitationLinkingReceipt(
             style_scores={"numeric": 1.0},
             candidates=(
@@ -251,7 +282,11 @@ def _rich_v13_paper() -> Paper:
         pmid="PMID: 12345678",
         pmcid="pmc9876543",
         issn="1234567x",
-        authors=[PaperAuthor(author_id=1, given="Jane", family="Doe", affiliation="University of Example")],
+        authors=[
+            PaperAuthor(
+                author_id=1, given="Jane", family="Doe", affiliation="University of Example"
+            )
+        ],
         affiliations=[Affiliation(text="University of Example", author_ids=[1])],
         funding=[FundingEntry(funder="Science Foundation", award_ids=["G-1"])],
         references=[
@@ -334,10 +369,7 @@ def test_bib_author_table_and_repeated_author_rule():
     assert payload["bib"][1]["authors"] == "———"
 
     # Flat bib_author[] parses both references, resolving the repeated-author rule.
-    by_bib = {
-        bid: [r for r in payload["bib_author"] if r["bib_id"] == bid]
-        for bid in (1, 2)
-    }
+    by_bib = {bid: [r for r in payload["bib_author"] if r["bib_id"] == bid] for bid in (1, 2)}
     assert len(by_bib[1]) == 2
     assert [(r["position"], r["family"], r["given"]) for r in by_bib[1]] == [
         (1, "Doe", "J."),

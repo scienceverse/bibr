@@ -275,7 +275,17 @@ def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
             dangling += 1
     # Rows that point at their printed text: reference entries, captions,
     # footnotes, supplementary-file captions, links, equations and statistics.
-    for key in ("bib", "figure", "table", "footnote", "supplement", "url", "equation", "stat", "eq"):
+    for key in (
+        "bib",
+        "figure",
+        "table",
+        "footnote",
+        "supplement",
+        "url",
+        "equation",
+        "stat",
+        "eq",
+    ):
         for row in _as_list(payload, key):
             if not isinstance(row, dict):
                 continue

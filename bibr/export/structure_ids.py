@@ -271,7 +271,9 @@ def export_ids(contents: PaperContents) -> ExportIds:
                 section_id=section_map.get(sent.section_id),
                 paragraph_id=sent.paragraph_id if sent.paragraph_id >= 1 else None,
                 text_id=None,
-                page_number=sent.page_number if (sent.page_number and sent.page_number >= 1) else None,
+                page_number=sent.page_number
+                if (sent.page_number and sent.page_number >= 1)
+                else None,
             )
         )
         norm = _norm_label(label)

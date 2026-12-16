@@ -1214,6 +1214,7 @@ class BibrPipelineAPI:
             encoded_reuse = None
             zstd_reuse = None
             if allow_raw_hit:
+
                 def _repack() -> tuple[bytes, bytes]:
                     raw_out = dumps_bytes(paper_json, allow_nan=False)
                     return raw_out, zstd_compress(raw_out, level=3)
