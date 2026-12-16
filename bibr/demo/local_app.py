@@ -14,6 +14,8 @@ import logging
 import os
 import re
 import tempfile
+import threading
+import time
 import traceback
 import zipfile
 from collections import defaultdict
@@ -280,21 +282,39 @@ def _public_notice() -> str | None:
     return stripped
 
 
-def _zerogpu_enabled() -> bool:
-    """Whether to wrap extraction with Hugging Face ZeroGPU ``@spaces.GPU``.
+def _bool_setting(name: str) -> bool:
+    """A ``DEMO_*`` switch: true/1/yes/on, or unset/false/0/no/off. Anything else is an error."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return False
+    lowered = raw.strip().lower()
+    if lowered in _BOOL_TRUE:
+        return True
+    if lowered in _BOOL_FALSE:
+        return False
+    raise ValueError(f"{name} must be a boolean (true/false/1/0); got {raw!r}")
 
-    Follows ``DEMO_ZEROGPU`` when explicitly set (``true``/``1`` vs ``false``/``0``),
-    else auto-detects Hugging Face's ``SPACES_ZERO_GPU`` runtime variable.
+
+def _zerogpu_enabled() -> bool:
+    """Whether to run extraction inside Hugging Face ZeroGPU's ``@spaces.GPU`` (``DEMO_ZEROGPU``).
+
+    Off unless ``DEMO_ZEROGPU`` is true, on ZeroGPU hardware too. ZeroGPU runs
+    each request in a newly forked worker that loads every model again (about
+    50 s for a one-page paper on the public Space) and reserves
+    ``DEMO_ZEROGPU_DURATION`` of the visitor's daily GPU quota each time. The
+    pipeline the demo keeps loaded on the CPU reads the same paper in seconds,
+    so ZeroGPU is for long papers on a Space whose visitors sign in.
     """
-    raw = os.environ.get("DEMO_ZEROGPU")
-    if raw is not None:
-        lowered = raw.strip().lower()
-        if lowered in _BOOL_TRUE:
-            return True
-        if lowered in _BOOL_FALSE:
-            return False
-        raise ValueError(f"DEMO_ZEROGPU must be a boolean (true/false/1/0); got {raw!r}")
-    return os.environ.get("SPACES_ZERO_GPU", "").strip().lower() in _BOOL_TRUE
+    return _bool_setting("DEMO_ZEROGPU")
+
+
+def _warmup_enabled() -> bool:
+    """Whether to load the models before the page is served (``DEMO_WARMUP``, default off).
+
+    For a hosted demo: the server starts more slowly, and its first visitor
+    waits no longer than the others.
+    """
+    return _bool_setting("DEMO_WARMUP")
 
 
 def _zerogpu_duration() -> int:
@@ -390,6 +410,50 @@ def _extract_paper_for_zerogpu(
             "traceback": traceback.format_exc(),
         }
     return {"status": "ok", "paper_json": paper_json}
+
+
+def _warm_up_models(*, memory_mode: str | None, refs: str | None) -> float:
+    """Load the Standard models by reading the bundled sample paper; the seconds it took.
+
+    Runs on a pipeline of its own, in a thread with its own event loop. The
+    demo's pipeline belongs to the loop Gradio runs it on, so it cannot be run
+    here first; the models are loaded once per process, so it starts warm. The
+    sample is read from its text layer whatever OCR the demo uses: warming up
+    must not call an OCR service.
+    """
+    from bibr.local.pipeline import LocalPipeline
+
+    async def _run(path: str) -> None:
+        pipeline = LocalPipeline(
+            memory_mode=memory_mode,
+            ocr_backend="text-layer",
+            ref_parse_strategy=refs,
+            mode="standard",
+        )
+        try:
+            await pipeline.process_file(path)
+        finally:
+            await pipeline.aclose()
+
+    failure: list[BaseException] = []
+
+    def _target(path: str) -> None:
+        try:
+            asyncio.run(_run(path))
+        except BaseException as exc:  # noqa: BLE001 — re-raised in the caller's thread
+            failure.append(exc)
+
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="bibr_warmup_") as folder:
+        path = os.path.join(folder, "sample_paper.pdf")
+        with open(path, "wb") as fh:
+            fh.write(_sample_paper_bytes())
+        thread = threading.Thread(target=_target, args=(path,), name="bibr-demo-warmup")
+        thread.start()
+        thread.join()
+    if failure:
+        raise failure[0]
+    return time.perf_counter() - started
 
 
 def _reconstruct_zerogpu_error(payload: dict[str, Any]) -> Exception:
@@ -1873,6 +1937,7 @@ def create_local_demo(
     max_pages = _max_pages()
     queue_max_size = _queue_max_size()
     public_notice = _public_notice()
+    warmup_requested = _warmup_enabled()
     zerogpu_requested = _zerogpu_enabled()
     zerogpu_duration = _zerogpu_duration()
     zerogpu_decorator = _resolve_zerogpu_decorator(
@@ -1961,6 +2026,20 @@ def create_local_demo(
     status_summary = _build_status_summary(effective_ocr, run_mode, effective_llm_backend)
     pipeline_state["loop"] = None  # the event loop the runs use, once one has run
     pipeline_state["warm"] = False  # models load during the first run
+    warm_up_seconds: float | None = None
+    if warmup_requested and zerogpu_active:
+        # The process that serves the page must not load a model before ZeroGPU forks it.
+        logger.info("DEMO_WARMUP is ignored with DEMO_ZEROGPU: the GPU worker loads the models")
+    elif warmup_requested and run_mode != "standard":
+        logger.info("DEMO_WARMUP is ignored in XL mode: it would start the OCR and LLM routes")
+    elif warmup_requested:
+        try:
+            warm_up_seconds = _warm_up_models(memory_mode=memory_mode, refs=refs)
+        except Exception:  # noqa: BLE001 — the first paper loads the models instead
+            logger.warning("The demo could not load its models ahead of time", exc_info=True)
+        else:
+            pipeline_state["warm"] = True
+            logger.info("Models loaded ahead of the first paper in %.1fs", warm_up_seconds)
     limit_mb = _max_file_size_mb()
 
     def _current_mode() -> str:
@@ -2398,6 +2477,7 @@ def create_local_demo(
                 )
             file_name = os.path.basename(file_path)
             pipeline_state["loop"] = asyncio.get_running_loop()
+            started = time.perf_counter()
             try:
                 _check_file_size(file_path)
                 await asyncio.to_thread(_check_page_count, file_path)
@@ -2421,6 +2501,11 @@ def create_local_demo(
                             pipeline_state["warm"] = True
                         raise
                     pipeline_state["warm"] = True
+                logger.info(
+                    "%s: extracted in %.1fs",
+                    _log_file_label(file_name, redact=bool(public_notice)),
+                    time.perf_counter() - started,
+                )
                 progress(0.97, desc="Preparing the downloads…")
                 stripped_json = _strip_figure_images(paper_json)
                 # Serializing an export takes tens of ms (more with figure images):
@@ -2475,6 +2560,8 @@ def create_local_demo(
         demo.first_run_notice = initial_notice
         demo.public_notice = public_notice
         demo.zerogpu_enabled = zerogpu_active
+        # Seconds the models took to load ahead of time (DEMO_WARMUP), else None.
+        demo.warm_up_seconds = warm_up_seconds
 
         if zerogpu_active:
             gpu_config_state = gr.State(

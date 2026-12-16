@@ -33,6 +33,7 @@ def _clean_demo_env(monkeypatch, tmp_path):
         "DEMO_MAX_PAGES",
         "DEMO_QUEUE_MAX_SIZE",
         "DEMO_PUBLIC_NOTICE",
+        "DEMO_WARMUP",
         "DEMO_ZEROGPU",
         "DEMO_ZEROGPU_DURATION",
         "SPACES_ZERO_GPU",
@@ -386,10 +387,155 @@ def test_zerogpu_worker_function_is_module_level_and_returns_json_safe_payloads(
     assert closed == [True, True]
 
 
-async def test_zerogpu_auto_detects_spaces_and_wires_gradio_handler(monkeypatch, tmp_path, caplog):
+def _fake_spaces(monkeypatch) -> list[tuple[int, object]]:
+    """Install a stand-in ``spaces`` module; the list records what ``spaces.GPU`` wrapped."""
+    import types
+
+    decorated: list[tuple[int, object]] = []
+
+    def fake_gpu(*, duration: int = 60):
+        def _wrap(fn):
+            decorated.append((duration, fn))
+            return fn
+
+        return _wrap
+
+    fake_spaces = types.ModuleType("spaces")
+    fake_spaces.GPU = fake_gpu  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "spaces", fake_spaces)
+    return decorated
+
+
+def test_zerogpu_hardware_alone_keeps_the_warm_cpu_pipeline(monkeypatch):
+    # ZeroGPU reloads every model in a new worker per request, so the hardware
+    # alone must not switch the demo off its loaded pipeline.
+    monkeypatch.setenv("SPACES_ZERO_GPU", "1")
+    decorated = _fake_spaces(monkeypatch)
+
+    async def _unused(_path, _progress):
+        raise AssertionError("no paper is read while the page is built")
+
+    demo, handler = _demo_with(monkeypatch, _unused)
+
+    assert demo.zerogpu_enabled is False
+    assert decorated == []
+    assert handler.__name__ == "_process_file"
+
+
+@pytest.mark.parametrize("value", ["maybe", "2", "warm"])
+def test_invalid_warmup_flag_fails_fast(monkeypatch, capsys, value):
+    monkeypatch.setenv("DEMO_WARMUP", value)
+    with pytest.raises(ValueError, match="DEMO_WARMUP must be a boolean"):
+        local_app.create_local_demo(mode="standard")
+
+    monkeypatch.setattr(sys, "argv", ["bibr demo"])
+    with pytest.raises(SystemExit) as exc:
+        server.main()
+    assert exc.value.code == 1
+    assert "DEMO_WARMUP must be a boolean" in capsys.readouterr().err
+
+
+def _recording_pipeline(monkeypatch, *, fail: bool = False) -> list[tuple]:
+    """Stand in for LocalPipeline; the list records each construction, run and close."""
+    events: list[tuple] = []
+
+    class _Pipeline:
+        def __init__(self, **kwargs):
+            events.append(("init", kwargs))
+            self.ocr_backend = kwargs.get("ocr_backend") or "text-layer"
+            self.mode = "standard"
+            self.llm_backend = None
+
+        async def process_file(self, path, progress=None):
+            events.append(("run", Path(path).name, Path(path).read_bytes()[:5]))
+            if fail:
+                raise RuntimeError("no model for you")
+            return {}
+
+        async def aclose(self):
+            events.append(("close",))
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    return events
+
+
+async def test_warmup_reads_the_sample_before_the_page_is_served(monkeypatch):
+    # Called from a running event loop, as a test or a notebook does: the warm-up
+    # runs on a loop of its own, on a pipeline of its own.
+    monkeypatch.setenv("DEMO_WARMUP", "true")
+    monkeypatch.setenv("OCR_BACKEND", "anthropic")
+    events = _recording_pipeline(monkeypatch)
+
+    demo = local_app.create_local_demo(mode="standard", memory_mode="balanced")
+
+    inits = [kwargs for kind, kwargs in (e for e in events if e[0] == "init")]
+    assert len(inits) == 2  # the demo's pipeline, then the warm-up's own
+    # The warm-up never calls an OCR service, whatever the demo is set to use.
+    assert inits[1]["ocr_backend"] == "text-layer"
+    assert inits[1]["mode"] == "standard"
+    assert inits[1]["memory_mode"] == "balanced"
+    assert [e for e in events if e[0] != "init"] == [
+        ("run", "sample_paper.pdf", b"%PDF-"),
+        ("close",),
+    ]
+    assert demo.warm_up_seconds is not None and demo.warm_up_seconds >= 0
+    # Nothing is left to load, so the page shows no first-run notice.
+    assert demo.first_run_notice == ""
+
+
+def test_warmup_failure_leaves_the_demo_to_load_on_the_first_paper(monkeypatch, caplog):
+    monkeypatch.setenv("DEMO_WARMUP", "true")
+    events = _recording_pipeline(monkeypatch, fail=True)
+
+    with caplog.at_level(logging.WARNING, logger="bibr.demo.local_app"):
+        demo = local_app.create_local_demo(mode="standard")
+
+    assert demo.warm_up_seconds is None
+    assert ("close",) in events
+    assert "could not load its models ahead of time" in caplog.text
+    assert "no model for you" in caplog.text
+
+
+def test_warmup_is_off_by_default_and_skipped_with_zerogpu(monkeypatch):
+    events = _recording_pipeline(monkeypatch)
+    demo = local_app.create_local_demo(mode="standard")
+    assert demo.warm_up_seconds is None
+    assert [e[0] for e in events] == ["init"]
+
+    # ZeroGPU's serving process must stay model-free for the fork.
+    events.clear()
+    monkeypatch.setenv("DEMO_WARMUP", "true")
+    monkeypatch.setenv("DEMO_ZEROGPU", "true")
+    _fake_spaces(monkeypatch)
+    demo = local_app.create_local_demo(mode="standard")
+    assert demo.zerogpu_enabled is True
+    assert demo.warm_up_seconds is None
+    assert [e[0] for e in events] == ["init"]
+
+
+async def test_each_paper_logs_how_long_it_took_without_its_name(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("DEMO_PUBLIC_NOTICE", "true")
+    export = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    async def _ok(_path, _progress):
+        return export
+
+    _demo, handler = _demo_with(monkeypatch, _ok)
+    secret = tmp_path / "Private_Draft.pdf"
+    secret.write_bytes(b"%PDF-1.4 stand-in")
+
+    with caplog.at_level(logging.INFO, logger="bibr.demo.local_app"):
+        await handler(str(secret), progress=_no_progress)
+
+    assert "uploaded .pdf file: extracted in " in caplog.text
+    assert "Private_Draft" not in caplog.text
+
+
+async def test_zerogpu_opt_in_wires_the_gradio_handler(monkeypatch, tmp_path, caplog):
     import types
 
     monkeypatch.setenv("SPACES_ZERO_GPU", "1")
+    monkeypatch.setenv("DEMO_ZEROGPU", "true")
     monkeypatch.setenv("DEMO_ZEROGPU_DURATION", "90")
     monkeypatch.setenv("DEMO_PUBLIC_NOTICE", "true")
 

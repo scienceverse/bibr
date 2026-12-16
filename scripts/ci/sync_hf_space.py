@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import http.client
 import json
 import os
 import re
@@ -13,31 +12,40 @@ import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 _DEFAULT_SPACE_REPO = "thesanogoeffect/bibr"
 _PYPI_JSON_URL = "https://pypi.org/pypi/bibr/json"
 _STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# The first release whose demo reads the settings app.py protects the public
+# Space with (DEMO_PUBLIC_NOTICE, DEMO_MAX_PAGES, DEMO_QUEUE_MAX_SIZE) and the
+# one that loads its models at start (DEMO_WARMUP). An older bibr ignores them
+# all: no confidentiality notice, file names in the log, no page limit.
+_MIN_STABLE_VERSION = (0, 9, 6)
 _SPACE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UNSAFE_SPEC_CHARS = ('"', "\n", "\r", "$", "`")
 
 
+class _HttpsOnlyRedirect(HTTPRedirectHandler):
+    """Follow a redirect only to another ``https://`` URL."""
+
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        if urlsplit(new_url).scheme != "https":
+            return None
+        return super().redirect_request(request, file_pointer, code, message, headers, new_url)
+
+
 def _fetch_https_json(url: str, *, timeout: float = 15.0) -> dict:
-    """Fetch JSON from an ``https://`` URL without urllib scheme-injection surface."""
+    """Fetch JSON from an ``https://`` URL; any other scheme is refused before a request."""
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError(f"Expected https:// URL, got {url!r}")
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=timeout)
-    try:
-        conn.request("GET", path, headers={"Accept": "application/json"})
-        resp = conn.getresponse()
+    # The scheme is checked above and on every redirect.
+    request = Request(url, headers={"Accept": "application/json"})  # noqa: S310
+    with build_opener(_HttpsOnlyRedirect).open(request, timeout=timeout) as resp:
         if resp.status != 200:
             raise RuntimeError(f"GET {url} returned HTTP {resp.status}")
         return json.loads(resp.read().decode("utf-8"))
-    finally:
-        conn.close()
 
 
 def latest_stable_pypi_version(url: str = _PYPI_JSON_URL, *, timeout: float = 15.0) -> str:
@@ -59,11 +67,26 @@ def latest_stable_pypi_version(url: str = _PYPI_JSON_URL, *, timeout: float = 15
     return ".".join(str(part) for part in max(stable))
 
 
+class ReleaseTooOldError(RuntimeError):
+    """The newest stable bibr on PyPI predates the demo settings the Space relies on."""
+
+
 def resolve_bibr_spec(raw_spec: str | None) -> str:
-    """Validate an explicit specifier or resolve ``bibr[demo]==<latest stable PyPI>``."""
+    """Validate an explicit specifier or resolve ``bibr[demo]==<latest stable PyPI>``.
+
+    Raises :class:`ReleaseTooOldError` when that release is older than the
+    Space scaffold needs. An explicit specifier is taken as given.
+    """
     spec = (raw_spec or "").strip()
     if not spec:
-        spec = f"bibr[demo]=={latest_stable_pypi_version()}"
+        version = latest_stable_pypi_version()
+        if tuple(int(part) for part in version.split(".")) < _MIN_STABLE_VERSION:
+            needed = ".".join(str(part) for part in _MIN_STABLE_VERSION)
+            raise ReleaseTooOldError(
+                f"bibr {version} is the newest stable release on PyPI; the Space needs "
+                f"{needed} or newer for its public-demo settings"
+            )
+        spec = f"bibr[demo]=={version}"
     if any(ch in spec for ch in _UNSAFE_SPEC_CHARS):
         raise ValueError(f"Refusing unsafe bibr requirement specifier: {spec!r}")
     return spec
@@ -148,7 +171,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    spec = resolve_bibr_spec(args.bibr_spec)
+    try:
+        spec = resolve_bibr_spec(args.bibr_spec)
+    except ReleaseTooOldError as exc:
+        # Nothing to publish yet: the release workflow syncs the Space once it exists.
+        print(
+            f"::notice::Skipping the Space sync: {exc}. Pass --bibr-spec to publish another build."
+        )
+        return 0
     space_repo = (args.space_repo or _DEFAULT_SPACE_REPO).strip()
     token = os.environ.get("HF_TOKEN") or os.environ.get("HF_SPACE_TOKEN") or ""
     sync_space(

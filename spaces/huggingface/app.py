@@ -1,9 +1,15 @@
-"""Hugging Face Gradio SDK entry point for bibr (CPU basic + ZeroGPU).
+"""Hugging Face Gradio SDK entry point for bibr.
 
-Runs ``bibr demo`` in Standard mode (local ONNX models, no LLM). On CPU basic
-it runs with a warm in-process CPU pipeline; when the Space hardware is set to
-ZeroGPU (``SPACES_ZERO_GPU=1``), it swaps in ``onnxruntime-gpu`` and runs
-extraction inside ``@spaces.GPU`` automatically.
+Serves the ``bibr demo`` page in Standard mode (local ONNX models, no LLM) from
+one pipeline that loads its models while the Space starts and keeps them loaded
+on the CPU. A paper then costs its inference time only: a few seconds for a
+short one, on free CPU basic hardware too.
+
+ZeroGPU is opt-in, with the Space variable ``DEMO_ZEROGPU=true`` on ZeroGPU
+hardware. Each ZeroGPU request runs in a newly forked worker that loads every
+model again (about 50 s before the first page is read) and reserves
+``DEMO_ZEROGPU_DURATION`` of the visitor's daily GPU quota, so it pays off for
+long papers only.
 """
 
 from __future__ import annotations
@@ -26,12 +32,24 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_ZEROGPU_ACTIVE = os.environ.get("SPACES_ZERO_GPU", "").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _env_true(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
+def _zerogpu_route() -> bool:
+    """Whether papers run inside ``@spaces.GPU``: asked for, and on ZeroGPU hardware."""
+    if not _env_true("DEMO_ZEROGPU"):
+        return False
+    if spaces is None or not _env_true("SPACES_ZERO_GPU"):
+        print(
+            "DEMO_ZEROGPU is set, but this Space is not on ZeroGPU hardware: running on the CPU.",
+            flush=True,
+        )
+        return False
+    return True
 
 
 def _has_ort_cuda_provider_binary() -> bool:
@@ -46,7 +64,7 @@ def _has_ort_cuda_provider_binary() -> bool:
 
 
 def _ensure_onnxruntime_gpu() -> None:
-    """Swap CPU ``onnxruntime`` for ``onnxruntime-gpu`` on ZeroGPU runtimes.
+    """Swap CPU ``onnxruntime`` for ``onnxruntime-gpu`` for the ZeroGPU route.
 
     ``bibr`` depends on CPU ``onnxruntime`` by default; both wheels write into
     the same ``onnxruntime/`` namespace, so removing CPU ``onnxruntime`` before
@@ -55,7 +73,7 @@ def _ensure_onnxruntime_gpu() -> None:
     """
     if _has_ort_cuda_provider_binary():
         return
-    print("ZeroGPU detected: installing onnxruntime-gpu[cuda,cudnn]…", flush=True)
+    print("ZeroGPU route: installing onnxruntime-gpu[cuda,cudnn]…", flush=True)
     subprocess.run(  # noqa: S603 - fixed pip invocation at Space startup
         [sys.executable, "-m", "pip", "uninstall", "-y", "onnxruntime"],
         check=False,
@@ -66,7 +84,7 @@ def _ensure_onnxruntime_gpu() -> None:
     )
 
 
-def _configure_space_defaults() -> Path:
+def _configure_space_defaults(*, zerogpu: bool) -> Path:
     """Apply public-Space defaults and return the private Gradio temp folder."""
     defaults = {
         "PIPELINE_MODE": "standard",
@@ -79,9 +97,14 @@ def _configure_space_defaults() -> Path:
         "DEMO_CACHE_TTL_SECONDS": "300",
         "DEMO_QUEUE_MAX_SIZE": "16",
         "DEMO_ZEROGPU_DURATION": "120",
+        # The CPU route loads the models before the page is served. The ZeroGPU
+        # route must not: its serving process stays model-free for the fork.
+        "DEMO_WARMUP": "false" if zerogpu else "true",
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)
+    # Decided above; a bibr that enables ZeroGPU from the hardware alone must not.
+    os.environ["DEMO_ZEROGPU"] = "true" if zerogpu else "false"
 
     temp_dir = os.environ.get("GRADIO_TEMP_DIR")
     if not temp_dir:
@@ -125,31 +148,55 @@ def _start_temp_sweeper(temp_dir: Path, ttl_seconds: int) -> None:
     thread.start()
 
 
+def _cpu_count() -> int:
+    """The CPUs this container may use, as bibr sizes its thread pools."""
+    try:
+        from bibr.utils.onnx_providers import available_cpu_count
+
+        return available_cpu_count()
+    except Exception:  # noqa: BLE001 - a start-up log line must not stop the Space
+        return os.cpu_count() or 1
+
+
 def build_space_demo():
-    """Prefetch models, enforce offline runtime, and build the Gradio Blocks app."""
+    """Cache the models, load them (CPU route), and build the Gradio Blocks app."""
     logging.basicConfig(
         level=logging.WARNING,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
-    if _ZEROGPU_ACTIVE:
+    # How long each paper took, in the Space's log; the public notice keeps file names out.
+    logging.getLogger("bibr.demo.local_app").setLevel(logging.INFO)
+
+    zerogpu = _zerogpu_route()
+    if zerogpu:
         _ensure_onnxruntime_gpu()
 
-    temp_dir = _configure_space_defaults()
+    temp_dir = _configure_space_defaults(zerogpu=zerogpu)
     ttl = int(os.environ.get("DEMO_CACHE_TTL_SECONDS", "300"))
     if ttl > 0:
         _start_temp_sweeper(temp_dir, ttl)
 
-    # Prefetch all pinned Standard-mode models before switching to offline mode.
-    # Uses huggingface_hub only — never touches CUDA or ONNX Runtime before @spaces.GPU.
-    if os.environ.get("HF_HUB_OFFLINE", "").strip().lower() not in {"1", "true", "yes"}:
+    # README.md's preload_from_hub puts the pinned models in the image; this
+    # finds them in the cache and downloads only what is missing. It uses
+    # huggingface_hub alone, so ZeroGPU's serving process stays CUDA-free.
+    # bibr then opens each pinned file from the cache without asking the Hub.
+    # (Setting HF_HUB_OFFLINE here would change nothing: huggingface_hub reads
+    # it once, on import. Set it as a Space variable to skip this step.)
+    if not _env_true("HF_HUB_OFFLINE"):
         from prefetch_models import prefetch_standard_models
 
         prefetch_standard_models()
-        os.environ["HF_HUB_OFFLINE"] = "1"
 
     from bibr.demo.local_app import create_local_demo
 
-    return create_local_demo(mode="standard", memory_mode="balanced")
+    demo = create_local_demo(mode="standard", memory_mode="balanced")
+    warm_up = getattr(demo, "warm_up_seconds", None)
+    print(
+        f"bibr Space ready: route={'zerogpu' if zerogpu else 'cpu'}, cpus={_cpu_count()}, "
+        + (f"models loaded in {warm_up:.1f}s" if warm_up is not None else "models load on demand"),
+        flush=True,
+    )
+    return demo
 
 
 if __name__ == "__main__":

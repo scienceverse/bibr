@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import re
+from fnmatch import fnmatch
 from pathlib import Path
 from types import ModuleType
 
@@ -16,19 +18,27 @@ SPACE_DIR = ROOT / "spaces" / "huggingface"
 SYNC_SCRIPT = ROOT / "scripts" / "ci" / "sync_hf_space.py"
 
 
-def _load_sync_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("sync_hf_space", SYNC_SCRIPT)
+def _load_module(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_space_readme_has_valid_gradio_zerogpu_front_matter():
+def _load_sync_module() -> ModuleType:
+    return _load_module("sync_hf_space", SYNC_SCRIPT)
+
+
+def _readme_front_matter() -> dict:
     text = (SPACE_DIR / "README.md").read_text(encoding="utf-8")
     match = re.match(r"^---\n(.*?)\n---\n", text, flags=re.DOTALL)
     assert match is not None, "spaces/huggingface/README.md must start with YAML front-matter"
-    meta = yaml.safe_load(match.group(1))
+    return yaml.safe_load(match.group(1))
+
+
+def test_space_readme_has_valid_gradio_zerogpu_front_matter():
+    meta = _readme_front_matter()
 
     assert meta["sdk"] == "gradio"
     assert str(meta["sdk_version"]).startswith("6.")
@@ -59,7 +69,9 @@ def test_space_app_imports_spaces_first_and_sets_public_hardening():
     assert "SPACES_ZERO_GPU" in src
     assert "onnxruntime-gpu[cuda,cudnn]" in src
     assert "prefetch_standard_models" in src
-    assert 'os.environ["HF_HUB_OFFLINE"] = "1"' in src
+    # huggingface_hub reads HF_HUB_OFFLINE once, on import: setting it after the
+    # prefetch would only look like an offline runtime.
+    assert 'os.environ["HF_HUB_OFFLINE"]' not in src
     for setting in (
         '"PIPELINE_MODE": "standard"',
         '"ML_RUNTIME": "onnx"',
@@ -71,8 +83,145 @@ def test_space_app_imports_spaces_first_and_sets_public_hardening():
         '"DEMO_CACHE_TTL_SECONDS": "300"',
         '"DEMO_QUEUE_MAX_SIZE": "16"',
         '"DEMO_ZEROGPU_DURATION": "120"',
+        '"DEMO_WARMUP": "false" if zerogpu else "true"',
     ):
         assert setting in src, f"Missing expected Space setting in app.py: {setting}"
+
+
+_SPACE_ENV = (
+    "PIPELINE_MODE",
+    "ML_RUNTIME",
+    "PIPELINE_MEMORY_MODE",
+    "GRADIO_ANALYTICS_ENABLED",
+    "DEMO_PUBLIC_NOTICE",
+    "DEMO_MAX_FILE_SIZE_MB",
+    "DEMO_MAX_PAGES",
+    "DEMO_CACHE_TTL_SECONDS",
+    "DEMO_QUEUE_MAX_SIZE",
+    "DEMO_ZEROGPU",
+    "DEMO_ZEROGPU_DURATION",
+    "DEMO_WARMUP",
+    "SPACES_ZERO_GPU",
+)
+
+
+@pytest.mark.parametrize(
+    ("hardware", "asked", "has_spaces", "route"),
+    [
+        # ZeroGPU hardware alone keeps the warm CPU pipeline: ZeroGPU reloads
+        # every model in a new worker for each request.
+        ("1", None, True, False),
+        ("1", "false", True, False),
+        ("1", "true", True, True),
+        # Asked for, but the Space has no ZeroGPU to run it on.
+        (None, "true", True, False),
+        ("1", "true", False, False),
+        (None, None, False, False),
+    ],
+)
+def test_space_app_runs_on_the_cpu_unless_zerogpu_is_asked_for(
+    monkeypatch, tmp_path, hardware, asked, has_spaces, route
+):
+    for name in _SPACE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path / "gradio"))
+    if hardware is not None:
+        monkeypatch.setenv("SPACES_ZERO_GPU", hardware)
+    if asked is not None:
+        monkeypatch.setenv("DEMO_ZEROGPU", asked)
+    app = _load_module("bibr_space_app", SPACE_DIR / "app.py")
+    monkeypatch.setattr(app, "spaces", object() if has_spaces else None)
+
+    assert app._zerogpu_route() is route
+    temp_dir = app._configure_space_defaults(zerogpu=route)
+
+    assert temp_dir == tmp_path / "gradio" and temp_dir.is_dir()
+    # The library reads these two: the CPU route loads the models before the
+    # page is served, and the ZeroGPU route must not load any in that process.
+    assert app.os.environ["DEMO_ZEROGPU"] == ("true" if route else "false")
+    assert app.os.environ["DEMO_WARMUP"] == ("false" if route else "true")
+    assert app.os.environ["PIPELINE_MODE"] == "standard"
+
+
+def test_space_app_keeps_an_operators_settings(monkeypatch, tmp_path):
+    for name in _SPACE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path / "gradio"))
+    monkeypatch.setenv("DEMO_MAX_PAGES", "20")
+    monkeypatch.setenv("DEMO_WARMUP", "false")
+    app = _load_module("bibr_space_app", SPACE_DIR / "app.py")
+
+    app._configure_space_defaults(zerogpu=False)
+
+    assert app.os.environ["DEMO_MAX_PAGES"] == "20"
+    assert app.os.environ["DEMO_WARMUP"] == "false"
+    assert app.os.environ["DEMO_MAX_FILE_SIZE_MB"] == "10"
+
+
+@pytest.fixture
+def shipped_model_pins(monkeypatch):
+    """Drop the test suite's model overrides, so settings name the models bibr ships."""
+    for name in list(os.environ):
+        if name.endswith(("_MODEL_ID", "_REVISION", "_CKPT")) or name == "WTPSPLIT_MODEL":
+            monkeypatch.delenv(name)
+
+
+@pytest.mark.usefixtures("shipped_model_pins")
+def test_space_preloads_the_files_bibr_pins():
+    """``preload_from_hub`` names every Standard model at the commit bibr pins.
+
+    Hugging Face downloads these files while it builds the Space's image. After
+    a model pin moves, put the new commit (and file names, if they changed) in
+    spaces/huggingface/README.md; ``python prefetch_models.py --print-preload``
+    in that folder prints the list.
+    """
+    from bibr.config import GlobalSettings
+    from bibr.segmenter_base import resolve_wtpsplit_model
+
+    preloaded: dict[str, tuple[set[str], str]] = {}
+    for entry in _readme_front_matter()["preload_from_hub"]:
+        repo, files, commit = entry.split(" ")
+        assert re.fullmatch(r"[0-9a-f]{40}", commit), entry
+        preloaded[repo] = (set(files.split(",")), commit)
+
+    prefetch = _load_module("bibr_space_prefetch", SPACE_DIR / "prefetch_models.py")
+    settings = GlobalSettings()
+    pinned = {
+        repo: (rev, patterns) for repo, rev, patterns in prefetch.standard_model_files(settings)
+    }
+    segmenter = resolve_wtpsplit_model(settings.WTPSPLIT_MODEL)
+    pinned[segmenter.repo_id] = (segmenter.revision, ("config.json", "model_optimized.onnx"))
+
+    assert set(preloaded) == set(pinned)
+    for repo, (revision, patterns) in pinned.items():
+        files, commit = preloaded[repo]
+        assert commit == revision, (
+            f"spaces/huggingface/README.md preloads {repo} at {commit}; bibr pins {revision}"
+        )
+        if patterns:
+            unexpected = {f for f in files if not any(fnmatch(f, p) for p in patterns)}
+            assert not unexpected, f"{repo}: bibr does not load {sorted(unexpected)}"
+            if not any("*" in p for p in patterns):
+                assert files == set(patterns)
+
+
+@pytest.mark.usefixtures("shipped_model_pins")
+def test_space_prefetch_names_only_the_files_standard_mode_loads():
+    prefetch = _load_module("bibr_space_prefetch", SPACE_DIR / "prefetch_models.py")
+    specs = {repo: patterns for repo, _rev, patterns in prefetch.standard_model_files()}
+
+    # The classifier repos keep 0.6 GB and 1.2 GB of PyTorch weights beside the
+    # ONNX bundle the runtime opens, and the table repo seven exports of one model.
+    assert specs["scienceverse/bibr-section-classifier-v6-mmbert-base"] == ("onnx/*",)
+    assert specs["scienceverse/bibr-paper-classifier"] == ("onnx/*",)
+    assert specs["Xenova/table-transformer-structure-recognition-v1.1-all"] == ("onnx/model.onnx",)
+    assert all(revision for _repo, revision, _patterns in prefetch.standard_model_files())
+    assert (
+        prefetch._repo_of_snapshot(
+            "/cache/hub/models--facebookAI--xlm-roberta-base/snapshots/e73636d4f797dec63c30"
+        )
+        == "facebookAI/xlm-roberta-base"
+    )
 
 
 def test_space_prefetch_script_parses_and_stays_cuda_free():
@@ -117,6 +266,38 @@ def test_sync_script_resolves_latest_stable_pypi_version(monkeypatch):
         },
     )
     assert mod.latest_stable_pypi_version() == "0.9.10"
+
+
+@pytest.mark.parametrize("url", ["http://pypi.org/pypi/bibr/json", "file:///etc/hostname", "pypi"])
+def test_sync_script_fetches_https_only(url):
+    mod = _load_sync_module()
+    with pytest.raises(ValueError, match="Expected https:// URL"):
+        mod._fetch_https_json(url)
+
+
+def test_sync_script_waits_for_the_release_the_space_needs(monkeypatch, capsys):
+    # 0.9.5 ignores DEMO_PUBLIC_NOTICE, DEMO_MAX_PAGES and DEMO_QUEUE_MAX_SIZE:
+    # publishing app.py on it would run the public Space without its limits.
+    mod = _load_sync_module()
+    uploads = []
+    monkeypatch.setattr(mod, "sync_space", lambda **kwargs: uploads.append(kwargs))
+    monkeypatch.setattr(
+        mod, "_fetch_https_json", lambda _url, timeout=15.0: {"info": {"version": "0.9.5"}}
+    )
+
+    with pytest.raises(mod.ReleaseTooOldError, match="needs 0.9.6 or newer"):
+        mod.resolve_bibr_spec("")
+    assert mod.main(["--source-dir", str(SPACE_DIR)]) == 0
+    assert uploads == []
+    assert "Skipping the Space sync" in capsys.readouterr().out
+
+    # An explicit build is the operator's choice, and a new enough release syncs.
+    assert mod.main(["--source-dir", str(SPACE_DIR), "--bibr-spec", "bibr[demo]==0.9.5"]) == 0
+    monkeypatch.setattr(
+        mod, "_fetch_https_json", lambda _url, timeout=15.0: {"info": {"version": "0.10.0"}}
+    )
+    assert mod.main(["--source-dir", str(SPACE_DIR)]) == 0
+    assert [u["bibr_spec"] for u in uploads] == ["bibr[demo]==0.9.5", "bibr[demo]==0.10.0"]
 
 
 @pytest.mark.parametrize("bad", ['bibr[demo]=="1"', "bibr[demo]\nevil", "bibr[demo]==$VER"])

@@ -159,9 +159,14 @@ starts the demo. In PowerShell, for example: `$env:DEMO_CACHE_TTL_SECONDS="1800"
   file uploader and redacts uploaded filenames in server logs (logging only the file
   extension, such as `uploaded .pdf file`). Set it to `true` (or `1` / `default`) for
   bibr's built-in confidentiality warning, or to any custom Markdown text.
-- `DEMO_ZEROGPU` (unset by default; auto-detects Hugging Face's `SPACES_ZERO_GPU=1`)
-  wraps paper extraction in `@spaces.GPU` using a picklable module-level step so Standard
-  mode runs on Hugging Face ZeroGPU without initializing CUDA in the parent process.
+- `DEMO_WARMUP` (unset by default) loads the Standard models before the page is served,
+  by reading the bundled sample paper once. The demo starts more slowly (about 20 seconds
+  on two CPU cores with the models downloaded), and its first visitor waits no longer than
+  the others. It is ignored in XL mode and with `DEMO_ZEROGPU`.
+- `DEMO_ZEROGPU` (unset by default) runs paper extraction inside Hugging Face ZeroGPU's
+  `@spaces.GPU`, in a step that keeps CUDA out of the process that serves the page. It
+  is off on ZeroGPU hardware too unless you set it to `true`: see
+  [Hosting on Hugging Face Spaces](#hosting-on-hugging-face-spaces) for what it costs.
 - `DEMO_ZEROGPU_DURATION` (default 60) sets the per-request ZeroGPU lease duration in
   seconds (`@spaces.GPU(duration=...)`). Any value that is not a positive whole number
   stops the demo at start.
@@ -233,15 +238,31 @@ For a production service, see [Production deployment](deployment.md).
 
 The repository includes a ready-to-deploy Gradio SDK Space scaffold under
 `spaces/huggingface/` in the [bibr repository](https://github.com/scienceverse/bibr/tree/main/spaces/huggingface)
-for hosting a public, Standard-mode demo that works on **both** Hugging Face's free CPU
-basic tier and **ZeroGPU** with no code changes:
+for hosting a public, Standard-mode demo on Hugging Face's free CPU basic tier or any
+larger one:
 
-- Runs on **CPU basic** by default; when you switch the Space hardware to **ZeroGPU** in
-  Hugging Face settings (`SPACES_ZERO_GPU=1`), `app.py` automatically swaps in
-  `onnxruntime-gpu[cuda,cudnn]` and runs extraction inside `@spaces.GPU`.
-- Prefetches all pinned Standard-mode ONNX/GBM models and `wtpsplit-lite` at Space boot
-  (`prefetch_models.py`, without initializing CUDA) and then sets `HF_HUB_OFFLINE=1` so
-  user requests stay offline from the Hub.
+- Loads the models once, while the Space starts (`DEMO_WARMUP=true`), and keeps them
+  loaded on the CPU, so a paper takes its reading time only. Pinned to two CPU cores of a
+  laptop, the Space's `app.py` read the one-page sample in 5 to 7 seconds and a 12-page
+  paper in 36 seconds; with eight cores the same pipeline took 2 and 12 seconds. Hugging
+  Face's CPU basic tier has 2 vCPU and CPU upgrade has 8.
+- Keeps the model files in the Space's image: `README.md` lists the files Standard mode
+  loads, at the commits bibr pins, under `preload_from_hub`, and Hugging Face downloads
+  them when it builds the image. At start, `prefetch_models.py` finds them in the cache
+  and downloads only what a newer bibr pins (it never initializes CUDA). Print the list
+  for the installed bibr with `python prefetch_models.py --print-preload`.
+- Leaves **ZeroGPU** off unless you set the Space variable `DEMO_ZEROGPU=true` on
+  ZeroGPU hardware; `app.py` then swaps in `onnxruntime-gpu[cuda,cudnn]` and runs
+  extraction inside `@spaces.GPU`. ZeroGPU starts a new worker for each request, and
+  that worker loads every model again: the one-page sample took 56 seconds on the public
+  Space, most of it loading. Each request also reserves `DEMO_ZEROGPU_DURATION` seconds
+  (times a platform factor, 1.5 when this was measured) of the visitor's daily ZeroGPU
+  quota, so with the Space's 120 seconds a visitor who is not signed in gets one paper a
+  day. It pays off for long papers on a Space whose visitors sign in.
+- Reads scanned PDFs when you set the Space variable `OCR_BACKEND` to an
+  [OCR backend](configuration.md#ocr-backends) the Space can reach, such as `paddle-http`
+  with `OCR_BASE_URL`, or a cloud vision model with its key as a Space secret and its
+  extra in `requirements.txt`. The page stays in Standard mode.
 - Enables the public confidentiality warning and log filename redaction
   (`DEMO_PUBLIC_NOTICE=true`), caps uploads at 10 MB and 50 PDF pages, caps the queue at
   16 requests, and deletes uploads/downloads after 5 minutes (`DEMO_CACHE_TTL_SECONDS=300`)
@@ -251,4 +272,6 @@ basic tier and **ZeroGPU** with no code changes:
   environment) are configured: `release.yml` updates the Space to the exact released
   version right after `publish-pypi` succeeds, and `hf-space.yml` syncs changes to
   `spaces/huggingface/` on `main` (or via manual `workflow_dispatch`) against the latest
-  stable PyPI release.
+  stable PyPI release. That sync is skipped while the latest release is older than the
+  scaffold needs (0.9.6, the first whose demo reads the public-demo settings above); pass
+  `bibr_spec` to publish another build.
