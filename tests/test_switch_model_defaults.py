@@ -70,6 +70,34 @@ def test_a_model_card_link_follows_the_revision(tree):
     assert len(link) == 1 and f"{repo}/blob/{NEW}/" in link[0][1] and old in link[0][0]
 
 
+def test_the_space_preload_entry_follows_the_pin(tree):
+    readme = "spaces/huggingface/README.md"
+    (tree / readme).parent.mkdir(parents=True)
+    shutil.copy(REPO / readme, tree / readme)
+    setting = "ML_SECTION_CLASSIFIER_MODEL_ID"
+    repo = _default(tree, setting, "id")
+    old = _default(tree, setting, "revision")
+
+    assert switch.main([f"{setting}={repo}@{NEW}", "--root", str(tree)]) == 0
+
+    changed = _changed_lines(tree, readme)
+    assert len(changed) == 1
+    before, after = changed[0]
+    assert before.startswith(f"  - {repo} onnx/") and before.endswith(f" {old}")
+    assert after == before.replace(old, NEW)
+
+    # A new repo moves the entry too; the README's `models:` list is a hand edit.
+    assert switch.main([f"{setting}=org/sections@{'b' * 40}", "--root", str(tree)]) == 1
+    text = switch._move_space_preload(
+        (tree / readme).read_text(encoding="utf-8"), (repo, NEW), ("org/sections", "b" * 40)
+    )
+    assert (
+        f"  - org/sections onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json {'b' * 40}"
+        in text
+    )
+    assert NEW not in text
+
+
 def test_several_pins_from_json_and_an_unset_revision_gets_one(tree):
     pins = tree / "pins.json"
     pins.write_text(
