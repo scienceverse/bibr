@@ -168,9 +168,11 @@ def shipped_model_pins(monkeypatch):
 
 @pytest.mark.usefixtures("shipped_model_pins")
 def test_space_preloads_the_files_bibr_pins():
-    """``preload_from_hub`` names every Standard model at the commit bibr pins.
+    """``preload_from_hub`` names Standard models at the commits bibr pins.
 
-    Hugging Face downloads these files while it builds the Space's image. After
+    Hugging Face downloads these files while it builds the Space's image, and
+    refuses a Space that lists more than 10 repositories ("preload models
+    limited to 10"), so the smallest ones are left to the start-up check. After
     a model pin moves, put the new commit (and file names, if they changed) in
     spaces/huggingface/README.md; ``python prefetch_models.py --print-preload``
     in that folder prints the list.
@@ -178,13 +180,16 @@ def test_space_preloads_the_files_bibr_pins():
     from bibr.config import GlobalSettings
     from bibr.segmenter_base import resolve_wtpsplit_model
 
+    prefetch = _load_module("bibr_space_prefetch", SPACE_DIR / "prefetch_models.py")
+    entries = _readme_front_matter()["preload_from_hub"]
+    assert len(entries) <= prefetch.PRELOAD_LIMIT == 10
+
     preloaded: dict[str, tuple[set[str], str]] = {}
-    for entry in _readme_front_matter()["preload_from_hub"]:
+    for entry in entries:
         repo, files, commit = entry.split(" ")
         assert re.fullmatch(r"[0-9a-f]{40}", commit), entry
         preloaded[repo] = (set(files.split(",")), commit)
 
-    prefetch = _load_module("bibr_space_prefetch", SPACE_DIR / "prefetch_models.py")
     settings = GlobalSettings()
     pinned = {
         repo: (rev, patterns) for repo, rev, patterns in prefetch.standard_model_files(settings)
@@ -192,9 +197,12 @@ def test_space_preloads_the_files_bibr_pins():
     segmenter = resolve_wtpsplit_model(settings.WTPSPLIT_MODEL)
     pinned[segmenter.repo_id] = (segmenter.revision, ("config.json", "model_optimized.onnx"))
 
-    assert set(preloaded) == set(pinned)
-    for repo, (revision, patterns) in pinned.items():
-        files, commit = preloaded[repo]
+    assert set(preloaded) <= set(pinned)
+    # The two largest downloads, 1.1 GB of the 2.9 GB, are in the image.
+    assert "scienceverse/bibr-section-classifier-v6-mmbert-base" in preloaded
+    assert segmenter.repo_id in preloaded
+    for repo, (files, commit) in preloaded.items():
+        revision, patterns = pinned[repo]
         assert commit == revision, (
             f"spaces/huggingface/README.md preloads {repo} at {commit}; bibr pins {revision}"
         )
@@ -222,6 +230,22 @@ def test_space_prefetch_names_only_the_files_standard_mode_loads():
         )
         == "facebookAI/xlm-roberta-base"
     )
+
+
+def test_space_preload_list_keeps_the_largest_repositories(tmp_path):
+    prefetch = _load_module("bibr_space_prefetch", SPACE_DIR / "prefetch_models.py")
+    snapshots = {}
+    for index in range(12):
+        snapshot = tmp_path / f"models--org--m{index}" / "snapshots" / f"{index:040x}"
+        (snapshot / "onnx").mkdir(parents=True)
+        (snapshot / "onnx" / "model.onnx").write_bytes(b"x" * (index + 1))
+        snapshots[f"org/m{index}"] = str(snapshot)
+
+    lines = prefetch.preload_from_hub_lines(snapshots)
+
+    assert len(lines) == prefetch.PRELOAD_LIMIT
+    assert lines[0] == f"org/m11 onnx/model.onnx {11:040x}"
+    assert not any(line.startswith(("org/m0 ", "org/m1 ")) for line in lines)
 
 
 def test_space_prefetch_script_parses_and_stays_cuda_free():

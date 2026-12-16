@@ -21,8 +21,9 @@ models:
   - scienceverse/bibr-ref-line-tagger-v2
   - scienceverse/bibr-ref-text-segmenter-v2
 # The files bibr's Standard mode loads, at the commits bibr pins, downloaded into
-# the image when it is built: a restart of the Space then downloads nothing.
-# Print this list for the installed bibr with
+# the image when it is built. Hugging Face takes at most 10 entries: these are
+# the 10 largest repositories (all but about 20 MB), and the Space fetches the
+# rest when it starts. Print this list for the installed bibr with
 # `python prefetch_models.py --print-preload`.
 preload_from_hub:
   - scienceverse/bibr-section-classifier-v6-mmbert-base onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json d6db9e633be995d15de75aad72d35c078ee8fd6a
@@ -34,9 +35,6 @@ preload_from_hub:
   - scienceverse/bibr-layout-onnx onnx/bibr_onnx.json,onnx/model.onnx 4b2f0ed6ff146a92f59bace402c0666e636d80aa
   - strangelab/pix2text-mfr-1.5-onnx-cache LICENSE,README.md,benchmark-followups.json,benchmark.json,config.json,decoder_model_merged.onnx,encoder_model.onnx,generation_config.json,preprocessor_config.json,special_tokens_map.json,tokenizer.json,tokenizer_config.json 876b9db2c04562782a112fa036f8e2abec20e431
   - Xenova/table-transformer-structure-recognition-v1.1-all onnx/model.onnx 76c3afa174a0f36bafa9438934f57dcdb6e486a5
-  - scienceverse/bibr-front-role-v2 front_role.json,front_role.npz 460d701f4b39a12a11b0d17e33da771d4e71588d
-  - scienceverse/bibr-ref-line-tagger-v2 gate.json,onnx/tagger.json,onnx/tagger.onnx e22fe891d5fab467d1f5a66e7f4bf5ec0bf53464
-  - scienceverse/bibr-geom-segmenter-v1 geom_segmenter.joblib,geom_segmenter.json,geom_segmenter.npz 88a292ffc709e5338dc5faf078fd8337b3ff962d
   - segment-any-text/sat-6l-sm config.json,model_optimized.onnx d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905
 ---
 

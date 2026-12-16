@@ -106,22 +106,28 @@ def prefetch_standard_models(*, max_workers: int = 4) -> dict[str, str]:
     return snapshots
 
 
-def preload_from_hub_lines(snapshots: dict[str, str]) -> list[str]:
+# Hugging Face refuses a Space whose ``preload_from_hub`` has more entries.
+PRELOAD_LIMIT = 10
+
+
+def preload_from_hub_lines(snapshots: dict[str, str], *, limit: int = PRELOAD_LIMIT) -> list[str]:
     """``README.md``'s ``preload_from_hub`` entries for cached ``snapshots``.
 
     One ``"<repo> <file>,<file> <commit>"`` per repository, naming the files
-    this script cached at the commit bibr pins.
+    this script cached at the commit bibr pins. Only the ``limit`` largest
+    repositories are listed; the Space downloads the others when it starts.
     """
-    lines = []
+    entries = []
     for repo_id, snapshot_dir in snapshots.items():
         snapshot = Path(snapshot_dir)
-        files = sorted(
-            path.relative_to(snapshot).as_posix()
-            for path in snapshot.rglob("*")
-            if path.is_file() and not path.name.startswith(".")
-        )
-        lines.append(f"{repo_id} {','.join(files)} {snapshot.name}")
-    return lines
+        paths = [
+            path for path in snapshot.rglob("*") if path.is_file() and not path.name.startswith(".")
+        ]
+        files = sorted(path.relative_to(snapshot).as_posix() for path in paths)
+        size = sum(path.stat().st_size for path in paths)
+        entries.append((size, f"{repo_id} {','.join(files)} {snapshot.name}"))
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    return [line for _size, line in entries[:limit]]
 
 
 if __name__ == "__main__":

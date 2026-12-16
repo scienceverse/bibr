@@ -248,9 +248,11 @@ larger one:
   Face's CPU basic tier has 2 vCPU and CPU upgrade has 8.
 - Keeps the model files in the Space's image: `README.md` lists the files Standard mode
   loads, at the commits bibr pins, under `preload_from_hub`, and Hugging Face downloads
-  them when it builds the image. At start, `prefetch_models.py` finds them in the cache
-  and downloads only what a newer bibr pins (it never initializes CUDA). Print the list
-  for the installed bibr with `python prefetch_models.py --print-preload`.
+  them when it builds the image. It accepts at most 10 repositories, so the list has the
+  10 largest (all but about 20 MB). At start, `prefetch_models.py` finds them in the
+  cache and downloads the rest, and whatever a newer bibr pins (it never initializes
+  CUDA). Print the list for the installed bibr with
+  `python prefetch_models.py --print-preload`.
 - Leaves **ZeroGPU** off unless you set the Space variable `DEMO_ZEROGPU=true` on
   ZeroGPU hardware; `app.py` then swaps in `onnxruntime-gpu[cuda,cudnn]` and runs
   extraction inside `@spaces.GPU`. ZeroGPU starts a new worker for each request, and
