@@ -2,14 +2,14 @@
 title: bibr
 emoji: 🦫
 colorFrom: purple
-colorTo: amber
+colorTo: yellow
 sdk: gradio
 sdk_version: 6.33.0
 python_version: "3.12"
 app_file: app.py
 license: agpl-3.0
 pinned: false
-short_description: Extract structured JSON, tables, stats, and references from scientific papers
+short_description: Extract JSON, tables, stats, and references from papers
 models:
   - scienceverse/bibr-layout-onnx
   - scienceverse/bibr-paper-classifier

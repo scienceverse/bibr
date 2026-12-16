@@ -37,6 +37,10 @@ def test_space_readme_has_valid_gradio_zerogpu_front_matter():
     assert str(meta["python_version"]) == "3.12"
     assert meta["app_file"] == "app.py"
     assert meta["license"] == "agpl-3.0"
+    valid_colors = {"red", "yellow", "green", "blue", "indigo", "purple", "pink", "gray"}
+    assert meta["colorFrom"] in valid_colors
+    assert meta["colorTo"] in valid_colors
+    assert len(meta["short_description"]) <= 60
     assert isinstance(meta["models"], list) and meta["models"]
     assert all(m.startswith("scienceverse/") for m in meta["models"])
 
