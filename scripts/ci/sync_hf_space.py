@@ -4,14 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _DEFAULT_SPACE_REPO = "thesanogoeffect/bibr"
 _PYPI_JSON_URL = "https://pypi.org/pypi/bibr/json"
@@ -20,11 +21,28 @@ _SPACE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UNSAFE_SPEC_CHARS = ('"', "\n", "\r", "$", "`")
 
 
+def _fetch_https_json(url: str, *, timeout: float = 15.0) -> dict:
+    """Fetch JSON from an ``https://`` URL without urllib scheme-injection surface."""
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(f"Expected https:// URL, got {url!r}")
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"Accept": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"GET {url} returned HTTP {resp.status}")
+        return json.loads(resp.read().decode("utf-8"))
+    finally:
+        conn.close()
+
+
 def latest_stable_pypi_version(url: str = _PYPI_JSON_URL, *, timeout: float = 15.0) -> str:
     """Return the latest stable ``X.Y.Z`` release of ``bibr`` currently published on PyPI."""
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})  # noqa: S310
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed HTTPS PyPI URL
-        payload = json.loads(resp.read().decode("utf-8"))
+    payload = _fetch_https_json(url, timeout=timeout)
 
     info_version = str((payload.get("info") or {}).get("version") or "").strip()
     if _STABLE_VERSION_RE.fullmatch(info_version):

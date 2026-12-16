@@ -340,14 +340,15 @@ def test_zerogpu_missing_spaces_package_degrades_gracefully(monkeypatch, caplog)
     assert "not installed" in caplog.text
 
 
-def test_zerogpu_worker_function_is_picklable_and_handles_results_and_errors(monkeypatch, tmp_path):
-    import pickle
-
-    # ZeroGPU pickles the decorated module-level function across a process boundary.
-    assert pickle.loads(pickle.dumps(local_app._extract_paper_for_zerogpu)) is (
-        local_app._extract_paper_for_zerogpu
-    )
-    assert local_app._extract_paper_for_zerogpu(None, {}) == {"status": "empty"}
+def test_zerogpu_worker_function_is_module_level_and_returns_json_safe_payloads(
+    monkeypatch, tmp_path
+):
+    # ZeroGPU requires the decorated callable to live at module scope (no closures)
+    # and exchange only plain serializable values across the worker process boundary.
+    fn = local_app._extract_paper_for_zerogpu
+    assert "<locals>" not in fn.__qualname__
+    assert getattr(local_app, fn.__qualname__) is fn
+    assert fn(None, {}) == {"status": "empty"}
 
     export = json.loads(FIXTURE.read_text(encoding="utf-8"))
     closed: list[bool] = []
@@ -368,15 +369,15 @@ def test_zerogpu_worker_function_is_picklable_and_handles_results_and_errors(mon
 
     ok_pdf = tmp_path / "ok.pdf"
     ok_pdf.write_bytes(b"%PDF-1.4 stand-in")
-    ok_payload = local_app._extract_paper_for_zerogpu(str(ok_pdf), {"mode": "standard"})
-    assert pickle.loads(pickle.dumps(ok_payload)) == ok_payload
+    ok_payload = fn(str(ok_pdf), {"mode": "standard"})
+    assert json.loads(json.dumps(ok_payload)) == ok_payload
     assert ok_payload["status"] == "ok"
     assert ok_payload["paper_json"]["metadata"]["title"] == export["metadata"]["title"]
 
     scan_pdf = tmp_path / "scan.pdf"
     scan_pdf.write_bytes(b"%PDF-1.4 stand-in")
-    err_payload = local_app._extract_paper_for_zerogpu(str(scan_pdf), {"mode": "standard"})
-    assert pickle.loads(pickle.dumps(err_payload)) == err_payload
+    err_payload = fn(str(scan_pdf), {"mode": "standard"})
+    assert json.loads(json.dumps(err_payload)) == err_payload
     assert err_payload["status"] == "error"
     assert err_payload["error_code"] == "scan_needs_ocr"
     rebuilt = local_app._reconstruct_zerogpu_error(err_payload)

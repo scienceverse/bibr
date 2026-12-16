@@ -78,7 +78,7 @@ def _configure_space_defaults() -> Path:
         "DEMO_MAX_PAGES": "50",
         "DEMO_CACHE_TTL_SECONDS": "300",
         "DEMO_QUEUE_MAX_SIZE": "16",
-        "DEMO_ZEROGPU_DURATION": "60",
+        "DEMO_ZEROGPU_DURATION": "120",
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)

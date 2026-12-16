@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import io
-import json
 import re
 from pathlib import Path
 from types import ModuleType
@@ -72,7 +70,7 @@ def test_space_app_imports_spaces_first_and_sets_public_hardening():
         '"DEMO_MAX_PAGES": "50"',
         '"DEMO_CACHE_TTL_SECONDS": "300"',
         '"DEMO_QUEUE_MAX_SIZE": "16"',
-        '"DEMO_ZEROGPU_DURATION": "60"',
+        '"DEMO_ZEROGPU_DURATION": "120"',
     ):
         assert setting in src, f"Missing expected Space setting in app.py: {setting}"
 
@@ -97,38 +95,26 @@ def test_space_prefetch_script_parses_and_stays_cuda_free():
 def test_sync_script_resolves_latest_stable_pypi_version(monkeypatch):
     mod = _load_sync_module()
 
-    def fake_urlopen(payload):
-        class _Resp(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_exc):
-                return False
-
-        return lambda _req, timeout=15.0: _Resp(json.dumps(payload).encode("utf-8"))
-
     monkeypatch.setattr(
-        mod.urllib.request,
-        "urlopen",
-        fake_urlopen({"info": {"version": "0.9.6"}, "releases": {}}),
+        mod,
+        "_fetch_https_json",
+        lambda _url, timeout=15.0: {"info": {"version": "0.9.6"}, "releases": {}},
     )
     assert mod.latest_stable_pypi_version() == "0.9.6"
 
     # When the latest upload is a pre-release, pick the newest stable X.Y.Z release.
     monkeypatch.setattr(
-        mod.urllib.request,
-        "urlopen",
-        fake_urlopen(
-            {
-                "info": {"version": "0.10.0rc1"},
-                "releases": {
-                    "0.9.5": [{"filename": "bibr-0.9.5.whl"}],
-                    "0.9.10": [{"filename": "bibr-0.9.10.whl"}],
-                    "0.10.0rc1": [{"filename": "bibr-0.10.0rc1.whl"}],
-                    "0.9.11": [],  # empty / yanked release ignored
-                },
-            }
-        ),
+        mod,
+        "_fetch_https_json",
+        lambda _url, timeout=15.0: {
+            "info": {"version": "0.10.0rc1"},
+            "releases": {
+                "0.9.5": [{"filename": "bibr-0.9.5.whl"}],
+                "0.9.10": [{"filename": "bibr-0.9.10.whl"}],
+                "0.10.0rc1": [{"filename": "bibr-0.10.0rc1.whl"}],
+                "0.9.11": [],  # empty / yanked release ignored
+            },
+        },
     )
     assert mod.latest_stable_pypi_version() == "0.9.10"
 
