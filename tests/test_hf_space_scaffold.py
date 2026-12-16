@@ -146,9 +146,9 @@ def test_sync_script_stages_requirements_without_mutating_source(tmp_path):
 
     staged = mod.stage_space(SPACE_DIR, tmp_path / "stage", bibr_spec="bibr[demo]==0.9.6")
 
-    assert (staged / "requirements.txt").read_text(encoding="utf-8").splitlines()[-1] == (
-        "bibr[demo]==0.9.6"
-    )
+    staged_lines = (staged / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert "bibr[demo]==0.9.6" in staged_lines
+    assert "tokenizers>=0.21.0,<1" in staged_lines
     assert (SPACE_DIR / "requirements.txt").read_text(encoding="utf-8") == original_reqs
     assert (staged / "app.py").is_file()
     assert (staged / "README.md").is_file()
