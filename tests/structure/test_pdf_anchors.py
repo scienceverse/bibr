@@ -274,6 +274,115 @@ def test_a_file_in_a_supplement_inventory_is_distinct_from_a_link_in_prose():
     assert not paper.supplements
 
 
+def test_word_anchor_to_own_doi_landing_or_icmje_disclosure_is_blocked():
+    blocked_rows = [
+        (
+            "See online supplementary figure 1.",
+            _row("online supplementary figure 1", f"https://dx.doi.org/{DOI}"),
+        ),
+        ("See appendix.", _row("appendix", f"https://doi.org/{DOI}#suppl")),
+        ("Full text.", _row("Full text", f"https://doi.org/{DOI}/full")),
+        (
+            "Complete the ICMJE form.",
+            _row("ICMJE form", "https://www.icmje.org/coi_disclosure.pdf"),
+        ),
+        ("See disclosure.", _row("disclosure", "http://icmje.org/disclosure-of-interest/")),
+    ]
+    for text, row in blocked_rows:
+        paper = _contents(text, row)
+        assert _add(paper) == 0
+        assert not paper.links
+
+    suppl_url = f"https://doi.org/{DOI}?goto=supporting-info"
+    allowed = _contents("See supporting info.", _row("supporting info", suppl_url))
+    assert _add(allowed) == 1
+    assert [link.url for link in allowed.links] == [suppl_url]
+
+
+def test_clickable_suppl_file_url_routes_generic_anchors_to_supplements_only():
+    si_pdf = f"https://pubs.example.org/doi/suppl/{DOI}/suppl_file/article_si_001.pdf"
+    si_pdf_2 = f"https://pubs.example.org/doi/suppl/{DOI}/suppl_file/article_si_003.pdf"
+    si_mov = f"https://pubs.example.org/doi/suppl/{DOI}/suppl_file/article_si_002.mp4"
+
+    generic = _contents(
+        "The Supporting Information (PDF) is available.",
+        _row("Supporting Information", si_pdf),
+        _row("PDF", si_pdf_2, before="Supporting Information ("),
+        header="Results",
+    )
+    assert _add(generic) == 0
+    assert not generic.links
+    assert [(s.label, s.url, s.text_id) for s in generic.supplements] == [
+        ("Supporting Information", si_pdf, None),
+        ("PDF", si_pdf_2, None),
+    ]
+
+    narrative = _contents(
+        "All missing outcomes were imputed as described in the Supporting Information.",
+        _row("Supporting Information", si_pdf),
+        header="Results",
+    )
+    assert _add(narrative) == 0
+    assert [(s.label, s.text_id, s.caption) for s in narrative.supplements] == [
+        ("Supporting Information", None, None)
+    ]
+
+    specific = _contents(
+        "See Movie 1 and Figure S4.",
+        _row("Movie 1", si_mov),
+        _row("Figure S4", si_pdf),
+        header="Results",
+    )
+    assert _add(specific) == 2
+    assert not specific.supplements
+
+    under_header = _contents(
+        "Observational dataset (PDF).",
+        _row("PDF", DATA + ".pdf", before="Observational dataset ("),
+        header="Supporting information",
+    )
+    assert _add(under_header) == 0
+    assert not under_header.links
+    assert [(s.label, s.url, s.text_id) for s in under_header.supplements] == [
+        ("Supporting information", DATA + ".pdf", 1)
+    ]
+
+    upgraded = PaperContents(
+        sentences=[
+            PaperSentence(
+                text_id=1,
+                text="All missing outcomes were imputed as described in the Supporting Information.",
+                section_id=1,
+                paragraph_id=1,
+                page_number=2,
+            ),
+            PaperSentence(
+                text_id=2,
+                text="S1 Table. Trial outcomes (PDF).",
+                section_id=2,
+                paragraph_id=2,
+                page_number=2,
+            ),
+        ],
+        sections=[
+            PaperSection(1, "Results", 1, 0, CanonicalSection.RESULTS),
+            PaperSection(2, "Supporting information", 1, 0, CanonicalSection.UNKNOWN),
+        ],
+        sections_text={},
+        links=[],
+        pdf_uri_links=[
+            _row("Supporting Information", si_pdf),
+            _row("S1 Table", si_pdf),
+        ],
+        tables=[],
+    )
+    assert _add(upgraded) == 0
+    assert not upgraded.links
+    assert [(s.label, s.url, s.text_id, s.caption) for s in upgraded.supplements] == [
+        ("S1 Table", si_pdf, 2, "S1 Table. Trial outcomes (PDF).")
+    ]
+
+
 def test_publication_license_is_distinct_from_an_illustration_credit():
     row = _row("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/")
     notice = _contents("This work is distributed under CC BY 4.0.", row)

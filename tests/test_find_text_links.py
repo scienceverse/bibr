@@ -647,10 +647,273 @@ def test_own_bare_doi_and_sub_doi_filtered_from_export_links():
         link_text="10.6084/m9.figshare.1234",
         url="https://doi.org/10.6084/m9.figshare.1234",
     )
+    sub_fig = SimpleNamespace(
+        completed=True,
+        link_text="10.1371/journal.pone.0130688/fig-2",
+        url="https://doi.org/10.1371/journal.pone.0130688/fig-2",
+    )
+    other_sub = SimpleNamespace(
+        completed=True,
+        link_text="10.1371/journal.pone.0130688/related-work",
+        url="https://doi.org/10.1371/journal.pone.0130688/related-work",
+    )
     assert _is_own_bare_doi_link(bare_own, own) is True
     assert _is_own_bare_doi_link(bare_fig, own) is True
+    assert _is_own_bare_doi_link(sub_fig, own) is True
+    assert _is_own_bare_doi_link(other_sub, own) is False
     assert _is_own_bare_doi_link(explicit_own, own) is False
     assert _is_own_bare_doi_link(external_data, own) is False
+
+
+def test_furniture_boilerplate_filtered_from_text_but_kept_in_url_list():
+    from bibr.export.json_export import _export_paper_payload
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperSentence,
+        PaperURLLink,
+    )
+    from tests.export.conftest import _input_file
+
+    own_doi = "10.1234/example.2026.100"
+    own_url = f"https://doi.org/{own_doi}"
+    cc_url = "https://creativecommons.org/licenses/by/4.0/"
+    repo_url = "https://github.com/org/repo"
+
+    sections = [
+        PaperSection(1, "Title", 1, 0, CanonicalSection.TITLE),
+        PaperSection(2, "Copyright", 1, 0, CanonicalSection.UNKNOWN),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS),
+        PaperSection(4, "Footnote", 1, 0, CanonicalSection.UNKNOWN, synthetic_kind="footnote"),
+    ]
+    title_with_tail = f"Study of Frogs © 2026 The Author(s). {cc_url}"
+    banner = f"Published online: {own_url} © 2026 The Author(s)"
+    cc_line = f"This is an open access article distributed under {cc_url}."
+    fn_doi = own_url
+    prose = f"Code is at {repo_url}."
+
+    sentences = [
+        PaperSentence(text_id=1, text=title_with_tail, page_number=1, paragraph_id=1, section_id=1),
+        PaperSentence(text_id=2, text=banner, page_number=1, paragraph_id=1, section_id=2),
+        PaperSentence(text_id=3, text=cc_line, page_number=1, paragraph_id=1, section_id=2),
+        PaperSentence(text_id=4, text=fn_doi, page_number=1, paragraph_id=1, section_id=4),
+        PaperSentence(text_id=5, text=prose, page_number=1, paragraph_id=2, section_id=3),
+    ]
+    links = [
+        PaperURLLink(
+            url=cc_url,
+            section_id=1,
+            paragraph_id=1,
+            text_id=1,
+            start=title_with_tail.index(cc_url),
+            end=len(title_with_tail),
+        ),
+        PaperURLLink(
+            url=own_url,
+            section_id=2,
+            paragraph_id=1,
+            text_id=2,
+            start=banner.index(own_url),
+            end=banner.index(own_url) + len(own_url),
+        ),
+        PaperURLLink(
+            url=cc_url,
+            section_id=2,
+            paragraph_id=1,
+            text_id=3,
+            start=cc_line.index(cc_url),
+            end=cc_line.index(cc_url) + len(cc_url),
+        ),
+        PaperURLLink(
+            url=own_url,
+            section_id=4,
+            paragraph_id=1,
+            text_id=4,
+            start=0,
+            end=len(own_url),
+        ),
+        PaperURLLink(
+            url=repo_url,
+            section_id=3,
+            paragraph_id=2,
+            text_id=5,
+            start=prose.index(repo_url),
+            end=prose.index(repo_url) + len(repo_url),
+        ),
+    ]
+    contents = PaperContents(
+        sentences=sentences,
+        sections=sections,
+        sections_text={1: title_with_tail, 2: banner + " " + cc_line, 3: prose, 4: fn_doi},
+        links=links,
+        tables=[],
+    )
+    paper = Paper(
+        input_file=_input_file(),
+        contents=contents,
+        metadata=PaperMetadata(doi=own_doi, title="Study of Frogs"),
+    )
+    payload = _export_paper_payload(paper)
+
+    exported_texts = [item["text"] for item in payload["text"]]
+    assert exported_texts == ["Study of Frogs", prose]
+    prose_tid = next(item["text_id"] for item in payload["text"] if item["text"] == prose)
+
+    url_rows = {(u["href"], u["where"], u["text_id"]) for u in payload["url"]}
+    assert (own_url, "furniture", None) in url_rows
+    assert (cc_url, "furniture", None) in url_rows
+    assert (repo_url, "body", prose_tid) in url_rows
+    assert all(u["where"] == "furniture" or u["text_id"] == prose_tid for u in payload["url"])
+
+
+def test_unpositioned_links_and_declarations_research_urls_survive_furniture_filtering():
+    from bibr.export.json_export import _export_paper_payload
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperSentence,
+        PaperURLLink,
+    )
+    from tests.export.conftest import _input_file
+
+    repo_url = "https://github.com/org/repo"
+    zenodo_url = "https://zenodo.org/records/1234"
+    cc_url = "https://creativecommons.org/licenses/by/4.0/"
+
+    methods_txt = f"Data available at {repo_url} © 2026 The Authors. {cc_url}"
+    decl_data = f"© 2026 The Authors. Availability of data: {zenodo_url}."
+    decl_cc = f"This is an open access article distributed under {cc_url}."
+
+    sections = [
+        PaperSection(1, "Methods", 1, 0, CanonicalSection.METHODS),
+        PaperSection(2, "Declarations", 1, 0, CanonicalSection.UNKNOWN),
+    ]
+    sentences = [
+        PaperSentence(text_id=1, text=methods_txt, page_number=1, paragraph_id=1, section_id=1),
+        PaperSentence(text_id=2, text=decl_data, page_number=2, paragraph_id=2, section_id=2),
+        PaperSentence(text_id=3, text=decl_cc, page_number=2, paragraph_id=3, section_id=2),
+    ]
+    links = [
+        # Unpositioned links (start=None, end=None), e.g. from HTML/JATS/DOCX parsers.
+        PaperURLLink(url=repo_url, section_id=1, paragraph_id=1, text_id=1),
+        PaperURLLink(url=cc_url, section_id=1, paragraph_id=1, text_id=1),
+        PaperURLLink(url=zenodo_url, section_id=2, paragraph_id=2, text_id=2),
+        PaperURLLink(url=cc_url, section_id=2, paragraph_id=3, text_id=3),
+    ]
+    contents = PaperContents(
+        sentences=sentences,
+        sections=sections,
+        sections_text={1: methods_txt, 2: decl_data + " " + decl_cc},
+        links=links,
+        tables=[],
+    )
+    paper = Paper(
+        input_file=_input_file(),
+        contents=contents,
+        metadata=PaperMetadata(doi="10.1234/example.2026.200", title="Test Paper"),
+    )
+    payload = _export_paper_payload(paper)
+
+    exported_texts = [item["text"] for item in payload["text"]]
+    assert exported_texts == [f"Data available at {repo_url}", decl_data]
+    methods_tid = next(item["text_id"] for item in payload["text"] if repo_url in item["text"])
+    decl_tid = next(item["text_id"] for item in payload["text"] if zenodo_url in item["text"])
+
+    url_rows = {(u["href"], u["where"], u["text_id"]) for u in payload["url"]}
+    assert (repo_url, "body", methods_tid) in url_rows
+    assert (zenodo_url, "body", decl_tid) in url_rows
+    assert (cc_url, "furniture", None) in url_rows
+
+
+def test_copyright_tail_stripping_preserves_substantive_suffix_and_repo_urls():
+    from bibr.export.json_export import (
+        _export_paper_payload,
+        _strip_trailing_copyright_license_tail,
+    )
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperSentence,
+        PaperURLLink,
+    )
+    from tests.export.conftest import _input_file
+
+    cc_url = "https://creativecommons.org/licenses/by/4.0/"
+    zenodo_url = "https://zenodo.org/records/1234"
+    custom_url = "https://custom-archive.org/dataset-1"
+
+    mixed_stmt = (
+        f"Study materials © 2024 Authors. Data are available at {zenodo_url} under {cc_url}"
+    )
+    custom_stmt = f"Study materials © 2024 Authors. Dataset at {custom_url} under {cc_url}"
+    assert _strip_trailing_copyright_license_tail(mixed_stmt) == mixed_stmt
+    assert _strip_trailing_copyright_license_tail(custom_stmt) == custom_stmt
+
+    contents = PaperContents(
+        sentences=[
+            PaperSentence(text_id=1, text=mixed_stmt, page_number=1, paragraph_id=1, section_id=1),
+        ],
+        sections=[PaperSection(1, "Methods", 1, 0, CanonicalSection.METHODS)],
+        sections_text={1: mixed_stmt},
+        links=[
+            PaperURLLink(url=zenodo_url, section_id=1, paragraph_id=1, text_id=1),
+            PaperURLLink(url=cc_url, section_id=1, paragraph_id=1, text_id=1),
+        ],
+        tables=[],
+    )
+    paper = Paper(
+        input_file=_input_file(),
+        contents=contents,
+        metadata=PaperMetadata(doi="10.1234/example.2026.201", title="Test Paper"),
+    )
+    payload = _export_paper_payload(paper)
+
+    assert [item["text"] for item in payload["text"]] == [mixed_stmt]
+    url_rows = {(u["href"], u["where"], u["text_id"]) for u in payload["url"]}
+    assert (zenodo_url, "body", 1) in url_rows
+
+
+def test_furniture_boilerplate_and_tail_strip_are_linear_time():
+    import time
+
+    from bibr.export.json_export import (
+        _is_furniture_boilerplate_sentence,
+        _strip_trailing_copyright_license_tail,
+    )
+    from bibr.paper_contents import CanonicalSection, PaperSection, PaperSentence
+
+    sec = PaperSection(1, "Copyright", 1, 0, CanonicalSection.UNKNOWN)
+    adversarial_doi = "https://doi.org/10.1234/a " * 200 + "not-a-doi"
+    sent = PaperSentence(
+        text_id=1, text=adversarial_doi, page_number=1, paragraph_id=1, section_id=1
+    )
+
+    t0 = time.monotonic()
+    assert (
+        _is_furniture_boilerplate_sentence(sent, sec, is_footnote=False, own_doi="10.1234/a")
+        is False
+    )
+    assert time.monotonic() - t0 < 0.1
+
+    adversarial_copy = "Study title" + " © 2020 " * 5000
+    t1 = time.monotonic()
+    assert _strip_trailing_copyright_license_tail(adversarial_copy) == adversarial_copy
+    assert (
+        _strip_trailing_copyright_license_tail(
+            "Study title © 2020 " * 10 + "https://creativecommons.org/licenses/by/4.0/"
+        )
+        == "Study title © 2020 " * 9 + "Study title"
+    )
+    assert time.monotonic() - t1 < 0.1
 
 
 def test_sici_doi_url_keeps_angle_bracket_segment():

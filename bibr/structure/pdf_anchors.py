@@ -56,6 +56,11 @@ _FILE_INFO = re.compile(
     r"(?:\bfile\b.*\b\d+(?:[.,]\d+)?\s*[kmgt]?b\b|\((?:docx?|xlsx?|pdf|csv|pptx?|zip|tiff?|jpe?g|png|mp4|mov)\))",
     re.I,
 )
+_FILE_EXT_TAG = re.compile(
+    r"^(?:docx?|xlsx?|pdf|csv|pptx?|zip|tiff?|jpe?g|png|mp4|mov)$",
+    re.I,
+)
+_SUPPL_FILE_URL = re.compile(r"/suppl_file/", re.I)
 _ASSET = re.compile(
     r"(?:S\d+(?:\s+\w+){1,3}|(?:supplement(?:ary|al)?|additional|multimedia)\s+(?:file|appendix|figure|table|data)\s*\d+|checklist\s*\d+)",
     re.I,
@@ -192,16 +197,23 @@ def _destination(link: dict[str, Any], label: str, doi: str) -> str | None:
     if host in {"orcid.org", "crossmark.crossref.org", "paperpile.com"}:
         return None
     path = unquote(parts.path).casefold()
+    if host == "icmje.org" and "disclosure" in path:
+        return None
     if path.startswith(("/action/", "/author/", "/authors/", "/profile/")):
         return None
     if link["page"] == 1 and path.startswith(("/journals/", "/journal/", "/gateways/")):
         return None
     if host == "ncbi.nlm.nih.gov" and label.isdigit() and "pubmed" in url.casefold():
         return None
-    # A fragment on this article's own page is an internal cross-reference.
+    # An anchor on words pointing to this article's own page or bare DOI is an
+    # internal cross-reference, not an external link (supplemental endpoints
+    # carry /suppl or a query like ?goto=supporting-info).
     if doi and (
         path.rstrip("/").endswith("/" + doi + "/full")
-        or (parts.fragment and path.rstrip("/").endswith("/" + doi))
+        or (
+            path.rstrip("/").endswith("/" + doi)
+            and (parts.fragment or (not parts.query and "/suppl" not in path))
+        )
     ):
         return None
     if host in {"doi.org", "dx.doi.org"} and not any(c.isalpha() for c in label):
@@ -278,15 +290,43 @@ def _locate(
     return best
 
 
-def _supplement(sent: PaperSentence, header: str, label: str) -> str | None:
-    """Identify a file listing, as distinct from a link to a file in prose."""
-    if not (_SUPPLEMENT_SECTION.search(header) or _ASSET.match(header)):
-        return None
+def _supplement(
+    sent: PaperSentence, header: str, label: str, url: str = ""
+) -> tuple[str, bool] | None:
+    """Identify a supplement link as ``(label, has_caption)``.
+
+    Inventory listings under a supplement heading attach ``sent.text_id`` as a
+    supplement caption. Narrative prose mentions outside supplement headings
+    with a downloadable ``/suppl_file/`` target still register in
+    ``supplements[]`` without turning the prose sentence into ``kind='caption'``.
+    """
+    in_supp_section = bool(_SUPPLEMENT_SECTION.search(header) or _ASSET.match(header))
     text = sent.text.strip(" []")
-    if _FILE_INFO.search(text) and (_FILE_INFO.search(label) or label.lower() == "download file"):
-        return header
-    if _ASSET.fullmatch(label) and (text.startswith(label) or _FILE_INFO.search(text)):
-        return label
+    if in_supp_section:
+        if _FILE_INFO.search(text) and (
+            _FILE_INFO.search(label)
+            or label.lower() == "download file"
+            or _FILE_EXT_TAG.fullmatch(label.strip())
+        ):
+            return header, True
+        if _ASSET.fullmatch(label) and (text.startswith(label) or _FILE_INFO.search(text)):
+            return label, True
+        return None
+    # Outside a Supplementary heading, route clickable supplementary-file
+    # downloads on generic SI/file-format anchors (e.g. "Supporting
+    # Information", "PDF") to supplements[], while keeping specific asset
+    # references ("Figure S4", "Movie 1") in url[].
+    if url and _SUPPL_FILE_URL.search(urlsplit(url).path):
+        cleaned_label = label.strip()
+        if (
+            _SUPPLEMENT_SECTION.fullmatch(cleaned_label)
+            or _FILE_INFO.search(cleaned_label)
+            or _FILE_EXT_TAG.fullmatch(cleaned_label)
+        ):
+            is_listing = bool(
+                _ASSET.match(text) or (_SUPPLEMENT_SECTION.match(text) and _FILE_INFO.search(text))
+            )
+            return cleaned_label, is_listing
     return None
 
 
@@ -606,23 +646,28 @@ def add_pdf_anchor_links(contents: PaperContents, metadata: PaperMetadata) -> in
         ):
             continue
         matches.append((sent, start, end, url))
-    listed = {s.url for s in contents.supplements}
+    listed_by_url: dict[str, PaperSupplement] = {s.url: s for s in contents.supplements if s.url}
     found: list[PaperURLLink] = []
     for sent, start, end, url in _unambiguous(matches):
         shown = sent.text[start:end]
-        asset = _supplement(sent, headers.get(sent.section_id, ""), shown)
-        if asset:
-            if url not in listed:
-                contents.supplements.append(
-                    PaperSupplement(
-                        len(contents.supplements) + 1,
-                        label=asset,
-                        text_id=sent.text_id,
-                        caption=sent.text,
-                        url=url,
-                    )
+        supp_match = _supplement(sent, headers.get(sent.section_id, ""), shown, url)
+        if supp_match:
+            asset, has_caption = supp_match
+            existing_supp = listed_by_url.get(url)
+            if existing_supp is None:
+                supp = PaperSupplement(
+                    len(contents.supplements) + 1,
+                    label=asset,
+                    text_id=sent.text_id if has_caption else None,
+                    caption=sent.text if has_caption else None,
+                    url=url,
                 )
-                listed.add(url)
+                contents.supplements.append(supp)
+                listed_by_url[url] = supp
+            elif has_caption and existing_supp.text_id is None:
+                existing_supp.label = asset
+                existing_supp.text_id = sent.text_id
+                existing_supp.caption = sent.text
             continue
         found.append(
             PaperURLLink(

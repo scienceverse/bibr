@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import logging
 import re
 from typing import TYPE_CHECKING, Any, cast, get_args
@@ -96,7 +97,7 @@ from bibr.export.spans import SpanLocator, equation_span, url_span, xref_span
 from bibr.export.structure_ids import ExportIds, export_ids
 from bibr.extract.research_integrity import affiliation_key, collect_affiliations
 from bibr.models import ORGANIZATION_ROLE, BibType, canonicalize_orcid, migrate_bib_type
-from bibr.paper_contents import CanonicalSection
+from bibr.paper_contents import CanonicalSection, PaperURLLink
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.citation_linker import reanchor_citation_receipt
 from bibr.utils.inline_markup import StyleAligner, join_styled, transfer
@@ -566,9 +567,82 @@ def _normalize_export_url(url: str) -> str:
     return cleaned.rstrip(".")
 
 
+_OWN_SUB_DOI_SLASH_RE = re.compile(
+    r"^/(?:fig(?:ure)?|table|tbl|tab|chart|scheme|box|plate|map)[-._]?\d+",
+    re.IGNORECASE,
+)
+
+_LICENSE_VIEW_SENTENCE_RE = re.compile(
+    r"^\s*(?:to\s+view|see)\s+a\s+copy\s+of\s+this\s+licen[cs]e,\s*visit\s+https?://creativecommons\.org/\S+\.?\s*$",
+    re.IGNORECASE,
+)
+_COPYRIGHT_URL_BOILERPLATE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:\d{4}-\d{3}[\dX]\s*/\s*)?(?:©|\(c\)|copyright)\s*(?:\d{4}|the\s+author).*?https?://\S+"
+    r"|(?:this\s+is\s+an\s+open\s+access\s+article\s+distributed|esta\s+obra\s+est[aá]\s+bajo\s+una\s+licencia\s+creative\s+commons).*?https?://\S+"
+    r"|(?:for\s+)?reprints\s+and\s+permissions?\s+(?:information|queries)\b.*?(?:https?://|www\.)\S+"
+    r"|received\s+\d{1,2}\s+\w+\s+\d{4};\s*received\s+in\s+revised\s+form\b.*?(?:©|https?://creativecommons\.org/\S+)"
+    r"|published,?\s+.*papers?\s+in\s+press\b.*?https?://\S+"
+    r"|(?:first|latest)\s+published\s*:.*?https?://\S+"
+    r")",
+    re.IGNORECASE,
+)
+_STANDALONE_DOI_URL_RE = re.compile(
+    r"^https?://(?:dx\.)?doi\.org/(\S+)$",
+    re.IGNORECASE,
+)
+_DOI_RESOLVER_URL_RE = re.compile(r"https?://(?:dx\.)?doi\.org/(\S+)", re.IGNORECASE)
+_COPYRIGHT_TAIL_ANCHOR_RE = re.compile(
+    r"\s+(?:\d{4}-\d{3}[\dX]\s*/\s*)?[©ª]\s*(?:19|20)\d{2}\b",
+    re.IGNORECASE,
+)
+_LICENSE_TAIL_CUE_RE = re.compile(
+    r"(?:creativecommons\.org/\S+|open\s+access\s+article\b)",
+    re.IGNORECASE,
+)
+_BANNER_FURNITURE_CUES_RE = re.compile(
+    r"(?:©|copyright\b|published\b|vol\.|article\s+reuse\s+guidelines|reprints|\b(?:19|20)\d{2},\s*\d+)",
+    re.IGNORECASE,
+)
+_SUBSTANTIVE_DECLARATION_RE = re.compile(
+    r"(?:\b(?:data\s+(?:are|is)\s+available|availability\s+of\s+data|code\s+(?:are|is)\s+available"
+    r"|funded\s+by|competing\s+interests|conflict\s+of\s+interest|ethics\s+approval)\b"
+    r"|(?:github\.com|gitlab\.com|osf\.io|zenodo\.org|figshare\.com|datadryad\.org|ncbi\.nlm\.nih\.gov))",
+    re.IGNORECASE,
+)
+_TAIL_URL_HOST_RE = re.compile(r"https?://([^/\s]+)", re.IGNORECASE)
+_FURNITURE_TAIL_HOSTS = frozenset(
+    {"creativecommons.org", "doi.org", "dx.doi.org", "rightslink.com", "copyright.com"}
+)
+_NON_PROSE_FURNITURE_HEADERS = frozenset({"copyright", "declarations"})
+
+
+def _strip_trailing_copyright_license_tail(txt: str) -> str:
+    """Linear-time removal of a trailing ``© YYYY ... creativecommons/open access`` tail."""
+    if "©" not in txt and "ª" not in txt:
+        return txt
+    cue = _LICENSE_TAIL_CUE_RE.search(txt)
+    if cue is None:
+        return txt
+    last_anchor = None
+    for m in _COPYRIGHT_TAIL_ANCHOR_RE.finditer(txt, 0, cue.start()):
+        last_anchor = m
+    if last_anchor is None:
+        return txt
+    suffix = txt[last_anchor.start() :]
+    if _SUBSTANTIVE_DECLARATION_RE.search(suffix):
+        return txt
+    for host in _TAIL_URL_HOST_RE.findall(suffix):
+        clean_host = host.lower().removeprefix("www.").rstrip(".,;:)")
+        if clean_host not in _FURNITURE_TAIL_HOSTS:
+            return txt
+    return txt[: last_anchor.start()].rstrip()
+
+
 def _is_own_bare_doi_link(link, own_doi: str | None) -> bool:
     """True when *link* was synthesized from a bare DOI matching the paper's own
-    DOI or one of its figure/table/supplement sub-DOIs (e.g. ``.g001``, ``.t001``).
+    DOI or one of its figure/table/supplement sub-DOIs (e.g. ``.g001``, ``.t001``,
+    ``/fig-1``).
 
     Explicit ``https://doi.org/...`` URLs (``link.completed is False``) and
     external dataset/code bare DOIs (e.g. ``doi:10.6084/m9.figshare.1``) stay.
@@ -583,10 +657,183 @@ def _is_own_bare_doi_link(link, own_doi: str | None) -> bool:
         return False
     doi_l = doi.lower()
     own_l = own_doi.lower()
-    return doi_l == own_l or doi_l.startswith(own_l + ".")
+    return (
+        doi_l == own_l
+        or doi_l.startswith(own_l + ".")
+        or (
+            doi_l.startswith(own_l + "/") and bool(_OWN_SUB_DOI_SLASH_RE.match(doi_l[len(own_l) :]))
+        )
+    )
 
 
-def _links_outside_reference_entries(paper: Paper) -> list:
+def _is_furniture_boilerplate_sentence(
+    sent: Any,
+    section: Any,
+    *,
+    is_footnote: bool,
+    own_doi: str | None,
+) -> bool:
+    """True when *sent* is publisher copyright, license, or banner-DOI furniture
+    sitting outside running body prose."""
+    txt = (getattr(sent, "text", None) or "").strip()
+    if not txt or getattr(sent, "is_display_formula", False):
+        return False
+    sec_type = section.section_type if section is not None else None
+    header = (section.header or "").strip().lower() if section is not None else ""
+    if _LICENSE_VIEW_SENTENCE_RE.match(txt) and sec_type in (
+        CanonicalSection.UNKNOWN,
+        CanonicalSection.TITLE,
+        CanonicalSection.KEYWORDS,
+        None,
+    ):
+        return True
+    is_non_body = (
+        sec_type
+        in (
+            CanonicalSection.TITLE,
+            CanonicalSection.KEYWORDS,
+            CanonicalSection.ABSTRACT,
+            None,
+        )
+        or is_footnote
+        or (sec_type == CanonicalSection.UNKNOWN and header in _NON_PROSE_FURNITURE_HEADERS)
+    )
+    if not is_non_body:
+        return False
+    if _SUBSTANTIVE_DECLARATION_RE.search(txt):
+        return False
+    own_l = own_doi.lower() if own_doi else ""
+    if own_l:
+        tokens = txt.split()
+        if tokens and all(
+            (m := _STANDALONE_DOI_URL_RE.match(tok)) and m.group(1).rstrip(".,;:").lower() == own_l
+            for tok in tokens
+        ):
+            return True
+    if _COPYRIGHT_URL_BOILERPLATE_RE.match(txt):
+        return True
+    if (
+        (
+            sec_type
+            in (CanonicalSection.TITLE, CanonicalSection.KEYWORDS, CanonicalSection.UNKNOWN, None)
+            or is_footnote
+        )
+        and own_l
+        and len(txt) <= 320
+        and re.search(
+            r"https?://(?:dx\.)?doi\.org/" + re.escape(own_l) + r"(?![./\w-])",
+            txt,
+            re.IGNORECASE,
+        )
+        and _BANNER_FURNITURE_CUES_RE.search(txt)
+    ):
+        return True
+    return bool(
+        sec_type == CanonicalSection.TITLE
+        and "©" in txt
+        and "article reuse guidelines" in txt.lower()
+    )
+
+
+def _prepare_export_contents(paper: Paper) -> tuple[Any, set[int], dict[int, str]]:
+    """Filter publisher-furniture sentences and trailing copyright tails for export.
+
+    Returns ``(contents, dropped_text_ids, trimmed_prefixes)`` without mutating
+    ``paper.contents``. Links from dropped sentences or stripped tails are
+    routed to ``where='furniture'`` (with ``text_id=None``) so ``url[]`` retains
+    them for URL recall while body ``text[]`` stays clean.
+    """
+    contents = paper.contents
+    sentences = getattr(contents, "sentences", None)
+    if not sentences:
+        return contents, set(), {}
+
+    sections = {s.section_id: s for s in (getattr(contents, "sections", None) or ())}
+    footnote_secs = {
+        s.section_id for s in sections.values() if getattr(s, "synthetic_kind", None) == "footnote"
+    }
+    caption_secs = {
+        s.section_id
+        for s in sections.values()
+        if getattr(s, "synthetic_kind", None) in ("figure", "table")
+    }
+    reference_secs = {
+        s.section_id for s in sections.values() if s.section_type == CanonicalSection.REFERENCES
+    }
+    ref_tids = {
+        r.text_id
+        for r in (paper.metadata.references if paper.metadata else [])
+        if r.text_id is not None
+    }
+    supp_tids = {
+        s.text_id for s in (getattr(contents, "supplements", None) or ()) if s.text_id is not None
+    }
+    own_doi = normalize_doi(paper.metadata.doi) if paper.metadata and paper.metadata.doi else None
+
+    dropped_tids: set[int] = set()
+    trimmed_prefixes: dict[int, str] = {}
+    new_sentences: list[Any] = []
+    changed = False
+
+    for sent in sentences:
+        tid = sent.text_id
+        sid = sent.section_id
+        if (
+            sent.is_display_formula
+            or sid in reference_secs
+            or sid in caption_secs
+            or tid in ref_tids
+            or tid in supp_tids
+        ):
+            new_sentences.append(sent)
+            continue
+        sec = sections.get(sid)
+        is_fn = sid in footnote_secs
+        if _is_furniture_boilerplate_sentence(sent, sec, is_footnote=is_fn, own_doi=own_doi):
+            dropped_tids.add(tid)
+            changed = True
+            continue
+        txt = sent.text or ""
+        stripped = _strip_trailing_copyright_license_tail(txt)
+        if stripped and stripped != txt and len(stripped) >= 12:
+            trimmed_sent = copy.copy(sent)
+            trimmed_sent.text = stripped
+            trimmed_prefixes[tid] = stripped
+            new_sentences.append(trimmed_sent)
+            changed = True
+            continue
+        new_sentences.append(sent)
+
+    if not changed:
+        return contents, set(), {}
+    export_contents = copy.copy(contents)
+    export_contents.sentences = new_sentences
+    return export_contents, dropped_tids, trimmed_prefixes
+
+
+def _link_in_prefix(link: Any, prefix: str) -> bool:
+    """True when an unpositioned link (``start is None``) appears in *prefix*."""
+    lt = (getattr(link, "link_text", None) or "").strip()
+    if lt and lt in prefix:
+        return True
+    raw_url = (getattr(link, "url", None) or "").strip()
+    if not raw_url:
+        return False
+    if raw_url in prefix:
+        return True
+    norm_url = _normalize_export_url(raw_url)
+    if norm_url and norm_url in prefix:
+        return True
+    bare = re.sub(r"^https?://(?:www\.)?", "", norm_url or raw_url, flags=re.IGNORECASE).rstrip("/")
+    return bool(bare and bare.casefold() in prefix.casefold())
+
+
+def _links_outside_reference_entries(
+    paper: Paper,
+    *,
+    dropped_tids: set[int] | None = None,
+    trimmed_prefixes: dict[int, str] | None = None,
+) -> list:
     """The paper's links, without those bibr completed inside a reference entry
     or synthesized from the paper's own bare DOI / figure-table sub-DOIs.
 
@@ -595,33 +842,83 @@ def _links_outside_reference_entries(paper: Paper) -> list:
     under a heading that names the reference list; a list found later, by its
     position or its entries, is only known here, where its sections are typed
     and its entries carry their row. A URL an entry prints in full stays.
+
+    Links originating on dropped furniture sentences or stripped copyright tails
+    are routed to ``where='furniture'`` (with ``text_id=None``), preserving URL
+    recall while keeping furniture out of body spans.
     """
     links = paper.contents.links
-    if not any(link.completed for link in links):
-        return links
+    dropped = dropped_tids or set()
+    trimmed = trimmed_prefixes or {}
     own_doi = normalize_doi(paper.metadata.doi) if paper.metadata and paper.metadata.doi else None
-    reference_sections = {
-        section.section_id
-        for section in paper.contents.sections
-        if section.section_type == CanonicalSection.REFERENCES
-    }
-    entry_rows = {
-        reference.text_id
-        for reference in (paper.metadata.references if paper.metadata else [])
-        if reference.text_id is not None
-    }
-    # Read from the rows as they are now: a row can change section after parsing.
-    entry_rows.update(
-        sentence.text_id
-        for sentence in paper.contents.sentences
-        if sentence.section_id in reference_sections
-    )
-    return [
-        link
-        for link in links
-        if not (link.completed and link.text_id in entry_rows)
-        and not _is_own_bare_doi_link(link, own_doi)
-    ]
+    has_completed = any(link.completed for link in links)
+    entry_rows: set[int] = set()
+    if has_completed:
+        reference_sections = {
+            section.section_id
+            for section in paper.contents.sections
+            if section.section_type == CanonicalSection.REFERENCES
+        }
+        entry_rows = {
+            reference.text_id
+            for reference in (paper.metadata.references if paper.metadata else [])
+            if reference.text_id is not None
+        }
+        # Read from the rows as they are now: a row can change section after parsing.
+        entry_rows.update(
+            sentence.text_id
+            for sentence in paper.contents.sentences
+            if sentence.section_id in reference_sections
+        )
+
+    kept: list[Any] = []
+    seen_non_furniture: set[str] = set()
+    seen_furniture: set[str] = set()
+    routed_candidates: list[Any] = []
+    for link in links:
+        if has_completed and link.completed and link.text_id in entry_rows:
+            continue
+        if _is_own_bare_doi_link(link, own_doi):
+            continue
+        tid = link.text_id
+        if tid is not None and tid in dropped:
+            on_dropped = True
+        elif tid is not None and tid in trimmed:
+            prefix = trimmed[tid]
+            if link.start is not None:
+                on_dropped = link.start >= len(prefix)
+            else:
+                on_dropped = not _link_in_prefix(link, prefix)
+        else:
+            on_dropped = False
+        if on_dropped:
+            routed_candidates.append(link)
+            continue
+        norm_key = _normalize_export_url(link.url).casefold()
+        if getattr(link, "where", None) == "furniture":
+            seen_furniture.add(norm_key)
+        else:
+            seen_non_furniture.add(norm_key)
+        kept.append(link)
+
+    for link in routed_candidates:
+        norm_key = _normalize_export_url(link.url).casefold()
+        if norm_key in seen_non_furniture or norm_key in seen_furniture:
+            continue
+        seen_furniture.add(norm_key)
+        kept.append(
+            PaperURLLink(
+                url=link.url,
+                section_id=0,
+                paragraph_id=None,
+                text_id=None,
+                link_text=None,
+                completed=link.completed,
+                table_id=None,
+                where="furniture",
+            )
+        )
+    return kept
 
 
 def _sane_export_links(links: list) -> tuple[list, list]:
@@ -957,7 +1254,8 @@ def _export_paper_payload(
     # Captions and footnotes leave their synthetic sections, display equations
     # leave text[] for equation[], and every structural id becomes a 1-based
     # position in document order.
-    ids = export_ids(paper.contents)
+    export_contents, dropped_tids, trimmed_prefixes = _prepare_export_contents(paper)
+    ids = export_ids(export_contents)
 
     # text (built from non-formula sentences; captions and footnotes carry
     # section_id=None and explicit kind="caption" / "footnote")
@@ -1384,7 +1682,11 @@ def _export_paper_payload(
     xref_locator = SpanLocator(texts, shared=True)
     url_locator = SpanLocator(texts, shared=False)
     eq_locator = SpanLocator(texts, shared=False)
-    exported_links, dropped_links = _sane_export_links(_links_outside_reference_entries(paper))
+    exported_links, dropped_links = _sane_export_links(
+        _links_outside_reference_entries(
+            paper, dropped_tids=dropped_tids, trimmed_prefixes=trimmed_prefixes
+        )
+    )
     # A dropped link leaves no trace in the payload, so record each loss as a
     # coded warning (read on by the extraction-warnings union below). Without
     # this the malformed-URL loss is silent (audit export-3). These stay local
