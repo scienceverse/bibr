@@ -28,6 +28,90 @@ def _text(content: str, y: int = 200) -> dict:
     }
 
 
+def test_short_declaration_answers_are_body_text_even_when_repeated_at_page_edges():
+    parser = PDFParser(
+        [
+            [
+                _heading("paragraph_title", "Data availability", y=850),
+                _text("Not applicable.", y=900),
+            ],
+            [
+                _heading("paragraph_title", "Consent for publication", y=160),
+                _text("Not applicable.", y=210),
+                _heading("paragraph_title", "Funding", y=300),
+                _heading("paragraph_title", "None", y=335),
+            ],
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[text] for text in parser.assembler.segmentable_texts])
+    headings = {section.section_id: section.header for section in contents.sections}
+    assert [(headings[s.section_id], s.text) for s in contents.sentences] == [
+        ("Data availability", "Not applicable."),
+        ("Consent for publication", "Not applicable."),
+        ("Funding", "None"),
+    ]
+
+
+def test_front_declarations_do_not_join_to_publication_dates_or_keywords():
+    rows = [
+        "Received: 2 June 2024 | Accepted: 3 June 2025",
+        "Funding: The Science Council, grant number 321",
+        "Keywords: trust, health, community",
+    ]
+    parser = PDFParser([[_text(t, 125 + 70 * i) for i, t in enumerate(rows)]])
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[v] for v in parser.assembler.segmentable_texts])
+    assert [s.text for s in contents.sentences] == rows
+
+
+def _column_declaration(start, continuation, next_label, left=55):
+    parser = PDFParser(
+        [
+            [
+                {"label": "text", "content": start, "bbox_2d": [53, 780, 295, 886]},
+                {"label": "text", "content": "RESEARCH ARTICLE", "bbox_2d": [315, 120, 600, 145]},
+                _heading("doc_title", "A test of the method"),
+                _text("The introduction starts here."),
+            ],
+            [
+                {"label": "text", "content": continuation, "bbox_2d": [left, 110, left + 240, 178]},
+                {"label": "text", "content": next_label, "bbox_2d": [55, 190, 295, 250]},
+            ],
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[text] for text in parser.assembler.segmentable_texts])
+    return contents.sentences
+
+
+def test_author_sidebar_follows_its_column_onto_the_next_page():
+    rows = _column_declaration(
+        "Funding: The work received support from the",
+        "Science Council (grant 42).",
+        "Competing interests: None.",
+    )
+    (funding,) = [row for row in rows if "Science Council" in row.text]
+    assert funding.text == "Funding: The work received support from the Science Council (grant 42)."
+    assert [source.page_no for source in funding.provenance] == [1, 2]
+    assert any(row.text == "Competing interests: None." and row.page_number == 2 for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("start", "tail", "label", "left"),
+    [
+        ("Funding: None", "Further details.", "Competing interests: None.", 55),
+        ("Funding: The Council", "Editor: Jane Doe.", "Data availability: Open.", 55),
+        ("Funding: The Council", "Text in another column.", "Data availability: Open.", 470),
+        ("Funding: The Council", "Some prose.", "The story continues.", 55),
+    ],
+)
+def test_author_sidebar_never_eats_the_article_type_or_unrelated_text(start, tail, label, left):
+    rows = _column_declaration(start, tail, label, left)
+    assert any(row.text == start for row in rows)
+    assert any(row.text == tail and row.page_number == 2 for row in rows)
+
+
 def test_subsequent_doc_title_demoted_to_running_header():
     """First doc_title on page 1 is the title; later doc_titles are running headers."""
     pages = [

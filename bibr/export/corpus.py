@@ -126,7 +126,9 @@ class ShardedJsonlZstWriter:
         """Append one export dict (or pre-encoded compact JSON bytes); returns shard path if flushed."""
         if self._closed:
             raise RuntimeError("ShardedJsonlZstWriter is closed")
-        line = dumps_bytes(payload) if not isinstance(payload, (bytes, bytearray)) else bytes(payload)
+        line = (
+            dumps_bytes(payload) if not isinstance(payload, (bytes, bytearray)) else bytes(payload)
+        )
         self._buffer.append(line + b"\n")
         self._papers += 1
         if len(self._buffer) >= self.shard_size:
@@ -271,7 +273,10 @@ def _nested_paper_schema():
         )
     )
     schema = pa.schema(
-        [pa.field(name, dtype, nullable=name not in ("paper_id", "schema_version")) for name, dtype, _ in fields]
+        [
+            pa.field(name, dtype, nullable=name not in ("paper_id", "schema_version"))
+            for name, dtype, _ in fields
+        ]
     )
     return schema, [(name, conv) for name, _, conv in fields]
 

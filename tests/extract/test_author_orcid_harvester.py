@@ -273,6 +273,42 @@ def test_harvests_from_pdf_uri_links_across_multi_author_line_and_merges_split_r
     ]
 
 
+@pytest.mark.parametrize(
+    ("name", "given", "family"),
+    [
+        ("AnneSmith", "Anne", "Smith"),
+        ("Tara AnneSmith-Lane", "Tara Anne", "Smith-Lane"),
+        ("Kai vonWest", "Kai", "von West"),
+    ],
+)
+def test_uri_link_matches_the_complete_nearest_name_even_if_a_space_was_lost(name, given, family):
+    contents = _make_contents(
+        [],
+        pdf_uri_links=[
+            {
+                "page": 1,
+                "bbox": [252.0, 318.0, 265.0, 333.0],
+                "uri": "https://orcid.org/0000-0002-1825-0097",
+            }
+        ],
+        ref_page_lines=[
+            {"page": 1, "bbox": [50.0, 318.0, 250.0, 333.0], "text": f"Bo Reed, {name}"},
+        ],
+    )
+    authors = [_author(1, "Bo", "Reed"), _author(2, given, family)]
+    assert AuthorOrcidHarvester(contents).harvest(authors) == 1
+    assert authors[0].orcid is None
+    assert authors[1].orcid == "https://orcid.org/0000-0002-1825-0097"
+
+
+def test_a_joined_name_must_not_ambiguously_identify_two_people():
+    from bibr.extract.author_orcid_harvester import _match_author_in_context
+
+    authors = [_author(1, "Anne", "Smith"), _author(2, "", "AnneSmith")]
+    assert _match_author_in_context("AnneSmith", authors) is None
+    assert _match_author_in_context("AnneSmyth", authors) is None
+
+
 def test_uri_link_harvester_skips_editorial_sidebar_links():
     page_lines = [
         {"page": 1, "bbox": [50.0, 300.0, 250.0, 315.0], "text": "EDITED BY"},

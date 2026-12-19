@@ -51,8 +51,18 @@ from bibr.extract.footnote_citations import (
     usable_reference,
     year_led_title,
 )
-from bibr.extract.merge_split import _onset_finder_for_bibliography, split_merged_refs
-from bibr.extract.ref_field_repair import _IN_PRESS_RE, repair_ner_reference_fields
+from bibr.extract.merge_split import (
+    _entries_by_marker,
+    _onset_finder_for_bibliography,
+    _repeats_listed_entry,
+    _unnumbered_entries,
+    split_merged_refs,
+)
+from bibr.extract.ref_field_repair import (
+    _IN_PRESS_RE,
+    lone_container_as_title,
+    repair_ner_reference_fields,
+)
 from bibr.extract.ref_line_stream import (
     StreamSegmentation,
     _match_key,
@@ -158,6 +168,13 @@ _STREAM_OVERRIDE_MARGIN = 0.15
 # share of the section's credible entry starts.
 _STREAM_CREDIBLE_START_YIELD = 0.6
 _STREAM_MIN_EVIDENCE = 5
+# A tagger answer is final unless one of its segments reads as a run of
+# entries: far longer than the list's typical entry and holding several years.
+# The stream then stands in when it resolves the run into more entries.
+_RUN_ON_MIN_CHARS = 900
+_RUN_ON_MEDIAN_FACTOR = 4
+_RUN_ON_MIN_YEARS = 3
+_RUN_ON_YEAR_RE = re.compile(r"(?<!\d)(?:1[6-9]|20)\d{2}(?!\d)")
 # The cascade's segments outnumber its selected tier's spans by this factor
 # when the merged-reference splitter made most of them.
 _STREAM_SPLIT_REPAIR_RATIO = 1.5
@@ -1539,6 +1556,39 @@ def _resolve_repeated_authors(refs: list[PaperReference]) -> None:
         prev = resolved
 
 
+_HYPHENATED_CONTAINER_WORD_RE = re.compile(r"\b([^\W\d_]{2,})[-\u2010\u2011]([^\W\d_]{2,})\b")
+
+
+def _restore_container_dehyphenation(refs: list[PaperReference], source_ref_text: str) -> None:
+    """Restore dehyphenated words in ``container`` from the source sentence text.
+
+    The line-stream path parses raw region lines where a line-wrap hyphen like
+    ``Hand-\\nbook`` can survive as ``Hand-book``, whereas the sentence-stream
+    ``source_ref_text`` already dehyphenated it with full document context
+    (``Handbook``). Only closes a hyphen when the joined word appears verbatim
+    in ``source_ref_text`` and the hyphenated form does not.
+    """
+    if not source_ref_text:
+        return
+    for ref in refs:
+        container = ref.container
+        if not container or (
+            "-" not in container and "\u2010" not in container and "\u2011" not in container
+        ):
+            continue
+
+        def _dehyphenate(m: re.Match[str]) -> str:
+            joined = f"{m.group(1)}{m.group(2)}"
+            hyphenated = m.group(0)
+            if joined in source_ref_text and hyphenated not in source_ref_text:
+                return joined
+            return hyphenated
+
+        updated = _HYPHENATED_CONTAINER_WORD_RE.sub(_dehyphenate, container)
+        if updated != container:
+            ref.container = updated
+
+
 # The "same author" dash convention: an entry that opens with a dash run and
 # then its year and title ("-1931b. The cytological theory …") or a co-author
 # ("- and Dark, S. O. S. 1932.") repeats the byline of the entry above. When
@@ -2055,6 +2105,25 @@ _REPEAT_MIN_RATIO = 97
 _YEAR_TOKEN = re.compile(r"(?<!\d)(?:1[6-9]|20)\d\d(?!\d)")
 
 
+def _run_on_length(segments: list[str]) -> int | None:
+    """Length of the longest segment when it reads as a run of entries, else None.
+
+    A run-on is at least ``_RUN_ON_MIN_CHARS`` long, at least
+    ``_RUN_ON_MEDIAN_FACTOR`` times the list's median segment, and prints at
+    least ``_RUN_ON_MIN_YEARS`` distinct years. One long entry (a consortium's
+    author list) has one year and is not a run.
+    """
+    lengths = sorted(len(segment) for segment in segments if segment.strip())
+    if len(lengths) < 3:
+        return None
+    longest = max(segments, key=len)
+    if len(longest) < max(_RUN_ON_MIN_CHARS, _RUN_ON_MEDIAN_FACTOR * lengths[len(lengths) // 2]):
+        return None
+    if len(set(_RUN_ON_YEAR_RE.findall(longest))) < _RUN_ON_MIN_YEARS:
+        return None
+    return len(longest)
+
+
 def _distinct_count(segments: list[str]) -> int:
     """Segments that do not repeat an earlier one, exactly or nearly."""
     from rapidfuzz import fuzz, process
@@ -2169,7 +2238,8 @@ class ReferenceExtractor:
         source_rows = ref_df["text"].astype(str).tolist()
         source_record_count = sum(bool(collapse_ws(row)) for row in source_rows)
         self._source_record_count = source_record_count
-        ref_text = _build_ref_text(source_rows)
+        source_ref_text = _build_ref_text(source_rows)
+        ref_text = source_ref_text
         logger.info(
             f"Reference extraction: {len(ref_text)} chars "
             f"(seg={seg_strategy}, parse={parse_strategy})"
@@ -2301,6 +2371,7 @@ class ReferenceExtractor:
         # Resolve the em-dash "same author as above" convention on the fully
         # ordered list — a cross-reference step every parse strategy shares.
         _resolve_repeated_authors(all_refs)
+        _restore_container_dehyphenation(all_refs, source_ref_text)
         # A later work of a numbered entry gets no row: its entry's row opens
         # with the entry's printed number, which the citation linker would
         # then find on two references and link to neither.
@@ -3980,6 +4051,11 @@ class ReferenceExtractor:
                 },
                 ref_text,
             )
+            if lone_container_as_title(ref_fields, ref_text):
+                # The type was inferred from a container the entry does not have.
+                ref_fields["bib_type"] = migrate_bib_type(
+                    _infer_bibtype(None, None, ref_text or ref_fields["title"])
+                )
             aligned.append(PaperReference.model_validate(ref_fields))
             parsed_count += 1
         return aligned
@@ -4034,10 +4110,12 @@ class ReferenceExtractor:
         self, ref_df: pd.DataFrame, ref_text: str, ref_strings: list[str]
     ) -> _StreamChoice | None:
         tier, tier_spans = self._cascade_selected_tier()
-        if tier == "geom_tagger":
+        run_on = _run_on_length(ref_strings) if tier == "geom_tagger" else None
+        if tier == "geom_tagger" and run_on is None:
             # An accepted tagger answer is final: skip GBM probabilities, stream
             # segmentation, and shingle quality scoring, and only build the line
             # stream when the PDF actually carries DOI link annotations to borrow.
+            # It is not final when one of its segments is a run of entries.
             link_dois: list[str | None] = [None] * len(ref_strings)
             uri_links = getattr(self.contents, "pdf_uri_links", None)
             if uri_links:
@@ -4092,6 +4170,15 @@ class ReferenceExtractor:
             trigger, selected = "fewer_entries", False
         elif ref_strings and stream.rotated:
             trigger, selected = "rotated_page", False
+        elif run_on is not None:
+            # The tagger read a run of entries as one. The stream stands in
+            # when it yields more entries and none of its own is such a run.
+            trigger = "tagger_run_on"
+            selected = (
+                len(entries) > len(ref_strings)
+                and 2 * max(map(len, entries)) <= run_on
+                and stream_quality > 0
+            )
         elif tier is None or tier in _STREAM_FALLBACK_TIERS or not ref_strings:
             trigger = "cascade_fallback"
             selected = stream_quality >= cascade_quality and stream_quality > 0
@@ -4195,11 +4282,13 @@ class ReferenceExtractor:
         if not self._settings.REF_SPLIT_MERGED_REFS or not entries:
             return entries, protected, dois, 0
         find_onsets = _onset_finder_for_bibliography(entries)
+        listed = _entries_by_marker(entries)
+        unnumbered = _unnumbered_entries(entries)
         split_entries: list[str] = []
         split_protected: list[bool] = []
         split_dois: list[str | None] = []
         added = 0
-        for entry, numbered, doi in zip(entries, protected, dois, strict=True):
+        for idx, (entry, numbered, doi) in enumerate(zip(entries, protected, dois, strict=True)):
             try:
                 offsets = find_onsets(entry)
             except Exception:  # noqa: BLE001 — never fail extraction over a split
@@ -4207,10 +4296,16 @@ class ReferenceExtractor:
             bounds = [0, *offsets, len(entry)]
             pieces = [entry[a:b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
             if len(pieces) > 1 and all(pieces):
-                split_entries.extend(pieces)
-                split_protected.extend([numbered] + [False] * (len(pieces) - 1))
-                split_dois.extend([None] * len(pieces))
-                added += len(pieces) - 1
+                kept_pieces = [pieces[0]]
+                kept_pieces.extend(
+                    piece
+                    for piece in pieces[1:]
+                    if not _repeats_listed_entry(piece, listed, unnumbered, source_index=idx)
+                )
+                split_entries.extend(kept_pieces)
+                split_protected.extend([numbered] + [False] * (len(kept_pieces) - 1))
+                split_dois.extend([None] * len(kept_pieces))
+                added += len(kept_pieces) - 1
             else:
                 split_entries.append(entry)
                 split_protected.append(numbered)

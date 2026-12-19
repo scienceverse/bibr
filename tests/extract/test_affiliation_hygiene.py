@@ -10,7 +10,11 @@ institutions where the real text is not needed).
 import pandas as pd
 import pytest
 
-from bibr.extract.core_metadata import CoreMetadataExtractor, _clean_affiliation_value
+from bibr.extract.core_metadata import (
+    CoreMetadataExtractor,
+    _clean_affiliation_value,
+    _reconcile_affiliation_notes,
+)
 from bibr.extract.research_integrity import affiliation_key, collect_affiliations
 from bibr.paper import PaperAuthor
 
@@ -635,6 +639,19 @@ def test_a_definition_that_runs_into_another_never_overwrites_the_llm_value():
     assert authors[1].affiliation == "Example College, UK"
 
 
+def test_accented_department_and_a_hyphenated_street_number_do_not_compete():
+    frame = _frame(
+        (1, "Nia Jones1, Bo Yang2"),
+        (1, "1Département de Biologie, Québec, Canada. 2City Hospital, 10-1 North Road, York, UK."),
+    )
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Département de Biologie, Québec, Canada",
+        "City Hospital, 10-1 North Road, York, UK",
+    ]
+
+
 def test_a_digit_glued_to_a_word_that_is_not_a_marker_stays_text():
     """ "3D Printing" and "3M" are not glued markers even when the byline uses 3."""
     frame = _frame(
@@ -987,3 +1004,258 @@ def test_the_late_tier_does_not_read_acknowledgment_prose(section):
     CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
 
     assert authors[0].affiliation == llm
+
+
+def test_full_name_notes_allow_groups_after_a_contact_and_orcid():
+    authors = [
+        _author(1, "Nia", "Jones"),
+        _author(2, "Bo", "Yang"),
+        _author(3, "Jo", "Young"),
+        _author(4, "Beth", "West"),
+    ]
+    frame = _sectioned_frame(
+        (4, "footnote", "*Corresponding author: Nia Jones, Lake University, York, UK."),
+        (
+            4,
+            "footnote",
+            "E-mail: nia@example.org. https://orcid.org/1234-5678-9876-123X "
+            "Bo Yang, Jo Young and Beth West, City Hospital, York, UK. "
+            "https://orcid.org/1234-5678-9876-1234",
+        ),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK",
+        *["City Hospital, York, UK"] * 3,
+    ]
+
+
+def test_late_author_heading_and_decomposed_accents():
+    authors = [_author(1, "Jo", "Mu\u0308ller"), _author(2, "Bo", "Yang")]
+    frame = _headed_frame(
+        (1, "title", "", "An example"),
+        (
+            6,
+            "endnote",
+            "Corresponding Authors",
+            "Jo Müller − Lake University, York, UK; Email: jo@example.uk",
+        ),
+        (6, "unknown", "Authors", "Bo Yang – City Hospital, York, UK"),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK",
+        "City Hospital, York, UK",
+    ]
+
+
+@pytest.mark.parametrize(
+    "heading", ["Author affiliations", "Nia Jones orcid.org/1234-5678-9876-123X"]
+)
+def test_orcid_directory_assigns_the_following_address_in_the_same_section(heading):
+    authors = [_author(1, "NIA", "JONES"), _author(2, "Bo", "Yang")]
+    frame = _headed_frame(
+        (1, "title", "", "An example"),
+        (5, "unknown", heading, "Nia Jones orcid.org/1234-5678-9876-123X"),
+        (5, "unknown", heading, "Lake University, York, UK"),
+        (6, "unknown", heading, "Bo Yang https://orcid.org/1234-5678-9876-1234"),
+        (6, "unknown", heading, "Hill College, London, UK"),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK",
+        "Hill College, London, UK",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("heading", "after_name", "last_heading"),
+    [
+        ("References", [], "References"),
+        ("Affiliations", ["Contact the editorial office."], "Affiliations"),
+        ("Affiliations", [], "Funding"),
+        ("Affiliations", ["The authors received a grant."], "Affiliations"),
+        ("Affiliations", ["She is a professor at City Hospital, Leeds, UK."], "Affiliations"),
+    ],
+)
+def test_orcid_directory_does_not_skip_rows_or_borrow_another_sections_text(
+    heading, after_name, last_heading
+):
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    frame = _headed_frame(
+        (1, "title", "", "An example"),
+        (5, "unknown", heading, "Nia Jones orcid.org/1234-5678-9876-123X"),
+        (5, "unknown", heading, "Lake University, York, UK"),
+        (5, "unknown", heading, "Bo Yang orcid.org/1234-5678-9876-1234"),
+        *((5, "unknown", heading, text) for text in after_name),
+        (5, "unknown", last_heading, "Hill College, London, UK"),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert not any(a.affiliation for a in authors)
+
+
+@pytest.mark.parametrize(
+    ("page", "kind", "heading"), [(4, "footnote", ""), (9, "endnote", "Article information")]
+)
+def test_a_complete_initials_directory_can_assign_multiple_institutions(page, kind, heading):
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    frame = _headed_frame(
+        (3, "title", "", "An example"),
+        (
+            page,
+            kind,
+            heading,
+            "From the Lake University, York, UK (NJ, BY); Hill College, London, UK (NJ).",
+        ),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK; Hill College, London, UK",
+        "Lake University, York, UK",
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Nia Jones and Bo Yang, Lake University, York, UK.",
+        "Lake University, York, UK (NJ, BY); Hill College, London, UK (SC).",
+        "Funding from Lake University, York, UK (NJ, BY).",
+        "The study was conducted at Lake University, York, UK (NJ, BY).",
+    ],
+)
+def test_unlabelled_second_page_notes_require_a_complete_initials_directory(line):
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    frame = _sectioned_frame((1, "title", "An example"), (2, "footnote", line))
+    _reconcile_affiliation_notes(authors, frame)
+    assert not any(a.affiliation for a in authors)
+
+
+def test_initials_group_multiple_institutions_and_stop_before_correspondence():
+    authors = [_author(1, "Nia-Jean", "Ølsen"), _author(2, "B.", "Yang"), _author(3, "Jo", "Reed")]
+    frame = _sectioned_frame(
+        (1, "title", "An example"),
+        (
+            7,
+            "unknown",
+            "Authors’ Affiliations: Lake University, York, UK; and City Hospital, York, UK (NJO, BY); "
+            "and Hill College, London, UK (J.R.). Address correspondence to: Jo Reed, London.",
+        ),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    CoreMetadataExtractor._normalize_author_affiliations(authors, frame)
+    shared = "Lake University, York, UK; City Hospital, York, UK"
+    assert [a.affiliation for a in authors] == [shared, shared, "Hill College, London, UK"]
+
+
+def test_initials_account_for_the_whole_byline_in_a_front_footnote():
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    frame = _sectioned_frame(
+        (
+            1,
+            "footnote",
+            "DOI: 10.1234/abc. Lake University, York, UK (NJ, BY). Contact: Nia Jones.",
+        ),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert [a.affiliation for a in authors] == ["Lake University, York, UK"] * 2
+
+
+@pytest.mark.parametrize(
+    ("section", "note"),
+    [
+        ("unknown", "Nia Jones and Bo Yang, Lake University, York, UK"),
+        ("footnote", "Nia Jones, Lake University, York, UK"),
+        ("footnote", "Nia Jones and Bo Yang, contributed equally at Lake University, York, UK"),
+        ("footnote", "Funding from Lake University, York, UK (NJ, BY, JR)."),
+        ("footnote", "Lake University, York, UK (NJ, BY)."),
+        ("footnote", "Lake University, York, UK (NJ, BY, JR, NHS)."),
+    ],
+)
+def test_do_not_guess_affiliations_from_prose_or_incomplete_evidence(section, note):
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang"), _author(3, "Jo", "Reed")]
+    _reconcile_affiliation_notes(authors, _sectioned_frame((1, section, note)))
+    assert not any(a.affiliation for a in authors)
+
+
+def test_even_a_labelled_list_cannot_resolve_ambiguous_initials():
+    authors = [
+        _author(1, "Nia", "Jones"),
+        _author(2, "Bo", "Yang"),
+        _author(3, "Jo", "Reed"),
+        _author(4, "Jay", "Roth"),
+    ]
+    frame = _sectioned_frame(
+        (1, "footnote", "Affiliations: Lake University, York, UK (NJ, BY, JR)."),
+    )
+    _reconcile_affiliation_notes(authors, frame)
+    assert not any(a.affiliation for a in authors)
+
+
+def test_do_not_overwrite_existing_links_or_resolve_competing_addresses():
+    frame = _sectioned_frame(
+        (1, "footnote", "Nia Jones and Bo Yang, Lake University, York, UK"),
+        (1, "footnote", "Nia Jones, Hill College, London, UK"),
+    )
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    _reconcile_affiliation_notes(authors, frame)
+    assert [a.affiliation for a in authors] == ["", ""]
+    authors[0].affiliation = "Existing"
+    _reconcile_affiliation_notes(authors, frame.iloc[:1])
+    assert [a.affiliation for a in authors] == ["Existing", ""]
+
+
+def test_deferred_affiliation_footnote_requires_a_pointer_and_a_complete_list():
+    frame = _sectioned_frame(
+        (1, "title", "Nia Jones1,3, Bo Yang 2,3 and Kit Lane1"),
+        (1, "footnote", "A full list of affiliations appears at the end of the paper."),
+        (
+            8,
+            "footnote",
+            "1 Lake University, York, UK. 2City Hospital, York, UK. "
+            "3These authors contributed equally: Nia Jones, Bo Yang.",
+        ),
+    )
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang"), _author(3, "Kit", "Lane")]
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame.drop(1))
+    assert not any(a.affiliation for a in authors)
+    incomplete = frame.copy()
+    incomplete.loc[2, "text"] = "1 Lake University, York, UK. 2City Hospital, York, UK."
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, incomplete)
+    assert not any(a.affiliation for a in authors)
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK",
+        "City Hospital, York, UK",
+        "Lake University, York, UK",
+    ]
+
+
+def test_an_equal_contribution_note_with_a_place_shaped_tail_is_not_an_affiliation():
+    frame = _frame((1, "Lake University, York, UK"))
+    authors = [
+        _author(
+            1,
+            "Nia",
+            "Jones",
+            "Lake University, York, UK; These authors contributed equally: Nia Jones, Bo Yang, Kit Lane",
+        )
+    ]
+    CoreMetadataExtractor._normalize_author_affiliations(authors, frame)
+    assert authors[0].affiliation == "Lake University, York, UK"
+
+
+def test_parse_affiliation_strips_leading_symbol_prefixed_roles():
+    from bibr.extract.affiliation_rules import parse_affiliation
+
+    p1 = parse_affiliation("†Research Assistant, University of Leeds, Leeds, UK")
+    assert p1["institution"] == "University of Leeds"
+    assert p1["city"] == "Leeds"
+    assert p1["country"] == "UK"
+    assert p1["department"] is None
+
+    p2 = parse_affiliation("*Senior Lecturer, University of Manchester, Manchester, UK")
+    assert p2["institution"] == "University of Manchester"
+    assert p2["city"] == "Manchester"
+    assert p2["country"] == "UK"
+    assert p2["department"] is None

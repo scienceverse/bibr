@@ -68,7 +68,8 @@ logger = logging.getLogger(__name__)
 # whose generated spaces lie out of place has them put after their glyph.
 # Version 24 keeps inline styles on composed accents and fills the
 # remaining regions on pages where those styles previously raised.
-_CACHE_FORMAT_VERSION = 24
+# Version 25 stores visible labels and nearby text on PDF URI annotations.
+_CACHE_FORMAT_VERSION = 25
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

@@ -374,6 +374,48 @@ def test_reference_region_with_entry_signals_still_opens_references():
     assert not any(h == "Contributors" and t.startswith("1 Smith") for h, t in entries)
 
 
+def _intervening_prose(*, supplement=False):
+    cite = "Smith, J. (2022). Recommended citation. doi:10.1234/abc"
+    paragraph = (
+        "Each observer received the list in random order and recorded every response "
+        "before advancing to the next item."
+    )
+    pages = [
+        [
+            _region("paragraph_title", "Cite this article", 60),
+            _region("reference_content", cite, 100),
+        ],
+        [
+            _region("paragraph_title", "Appendix A" if supplement else "Introduction", 60),
+            _region("text", paragraph, 100),
+            _region("text", paragraph + " This was the first study.", 230),
+        ],
+        [
+            _region("paragraph_title", "Methods", 60),
+            _region("text", paragraph + " The order varied.", 100),
+            _region("text", paragraph + " No responses were missing.", 230),
+        ],
+        [
+            _region("paragraph_title", "Références bibliographiques", 60),
+            _region("reference_content", "Jones, K. (2021). Another article.", 100),
+        ],
+    ]
+    return _parse(pages)[0], cite
+
+
+def test_source_followed_by_main_article_does_not_open_the_reference_list():
+    parser, cite = _intervening_prose()
+    assert ("Cite this article", cite) in _entry_headers(parser)
+    assert ("Références bibliographiques", "Jones, K. (2021). Another article.") in _entry_headers(
+        parser
+    )
+
+
+def test_appendix_with_its_own_methods_does_not_displace_earlier_references():
+    parser, cite = _intervening_prose(supplement=True)
+    assert ("Cite this article", cite) not in _entry_headers(parser)
+
+
 def test_reference_region_without_a_later_printed_heading_opens_references():
     parser, _ = _parse(
         [

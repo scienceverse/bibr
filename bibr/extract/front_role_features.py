@@ -15,7 +15,7 @@ job and ``from_image_bbox`` / ``from_pdf_bbox`` exist to make it one line.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _GEOM_KEYS = frozenset(
     {
@@ -127,6 +127,9 @@ class FrontRegion:
     y1: float
     font_size: float | None = None
     font_bold: bool | None = None
+    # Optional evidence for assembling printed bylines. It is not a feature
+    # and has no effect on tokenization, model inputs or region identity.
+    styled: str | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     @classmethod
     def from_image_bbox(cls, bbox, *, scale: float = 1000.0, **kw) -> FrontRegion:

@@ -756,8 +756,9 @@ class PaperSection:
     # ``section_type``/``classification_score``: "exact_alias", "substring_alias",
     # "alias_prior", "model", "llm", "parent_context", "title", "implicit",
     # "positional", "appendix_repair", "imrad_dedup" (type reset because a
-    # higher-trust duplicate kept it), or "statement_tagger" (the opt-in
-    # statement tagger). None when unclassified. Exported, with
+    # higher-trust duplicate kept it), "statement_tagger" (the opt-in
+    # statement tagger), or "run_in_label" (an end-matter paragraph that opens
+    # with a printed statement label). None when unclassified. Exported, with
     # the score, as ``extraction.diagnostics.section_classification``.
     classification_source: str | None = None
     # Optional signal from the trained section classifier — True/False when the
@@ -882,6 +883,10 @@ class PaperURLLink:
     # Provenance when the link lies outside ``text[]`` and ``table[]`` (e.g.
     # ``"furniture"`` for a running page header or footer); None otherwise.
     where: str | None = None
+    # Position in the source sentence, checked again against the final text
+    # on export. Identical labels can point to different resources.
+    start: int | None = None
+    end: int | None = None
 
 
 @dataclass
@@ -1189,6 +1194,8 @@ class PaperContents:
     # onto them. None when not captured (no text layer, non-geom strategy).
     ref_page_lines: list[dict] | None = None
     pdf_uri_links: list[dict] | None = None
+    # Corroboration for the spelling of given names on a printed byline.
+    pdf_creator_names: tuple[str, ...] = field(default=(), repr=False, kw_only=True)
     # Front-matter metadata parsed natively from a structured input format
     # (JATS XML); when set, post-parse uses it as the PaperMetadata base and
     # skips the core LLM extraction. None for PDF/DOCX (→ LLM extraction).

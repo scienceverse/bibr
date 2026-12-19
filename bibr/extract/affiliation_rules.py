@@ -146,7 +146,7 @@ _ROLE = re.compile(
     r"^(?:(?:assistant|associate|full|visiting|adjunct|emeritus|senior|junior|research|ug|pg|phd|"
     r"graduate|undergraduate|postgraduate|medical|doctoral|master'?s?)\s+)*(?:professor|lecturer|"
     r"students?|researcher|fellow|scholar|candidate|scientist|physician|resident|intern|"
-    r"postdoc\w*)s?$",
+    r"postdoc\w*|assistant)s?$",
     re.I,
 )
 _PERSON_PREFIX = re.compile(
@@ -190,7 +190,11 @@ def parse_affiliation(text: str) -> AffiliationParts:
         out["country"] = m.group(1).strip()
         text = text[: m.start()]
     segs = _merge_split_names(
-        [x for x in _segments(text) if not (_ROLE.search(x) and not _names_org(x))]
+        [
+            x
+            for x in _segments(text)
+            if not (_ROLE.search(x.lstrip("*†‡§¶#‖⁎∗ \t")) and not _names_org(x))
+        ]
     )
     if segs and "/" in segs[-1] and _is_country(segs[-1].rsplit("/", 1)[1]):
         segs = segs[:-1] + segs[-1].rsplit("/", 1)  # "06420 Ankara/Turkey"

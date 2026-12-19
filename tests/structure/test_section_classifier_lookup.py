@@ -278,12 +278,38 @@ def test_declaration_block_subheadings_resolve_by_alias():
         ("consent for publication", CanonicalSection.ETHICS),
         ("availability of data and materials", CanonicalSection.OPEN_DATA),
         ("competing interests", CanonicalSection.COI),
+        ("grant disclosures", CanonicalSection.FUNDING),
+        ("generative ai disclosure", CanonicalSection.ENDNOTE),
         ("transparency declarations", CanonicalSection.COI),
         ("contributors", CanonicalSection.AUTHOR_CONTRIBUTIONS),
     ):
         section, score, trusted = _classify_lookup_full(header)
         assert section == expected, header
         assert trusted, header
+
+
+async def test_disclosure_topics_do_not_turn_into_conflict_statements(monkeypatch):
+    import bibr.structure.section_classifier as mod
+
+    async def available():
+        return object()
+
+    async def predict(items):
+        return [(CanonicalSection.COI, 0.99, True) for _ in items]
+
+    monkeypatch.setattr(mod, "_get_trained_model_async", available)
+    monkeypatch.setattr(mod, "_classify_trained_batch", predict)
+    result = await mod.classify_headers_batch_async(
+        [
+            "Mutual self-disclosure and social support",
+            "Competing hypotheses",
+            "Theme 3: Disclosure to colleagues",
+            "Author disclosures",
+            "Self-disclosure of competing interests",
+        ]
+    )
+    assert [r[0] for r in result] == [CanonicalSection.UNKNOWN] * 3 + [CanonicalSection.COI] * 2
+    assert classify_header("Effects of AI disclosure on trust")[0] == CanonicalSection.UNKNOWN
 
 
 def test_substring_coverage_adds_up_hits_of_the_same_type():

@@ -75,7 +75,11 @@ def test_batch_default_format_is_streaming_parquet_with_resume_and_force(
     assert [p.name for p in out.glob("*.json")] == ["run_info.json"]
     parts = sorted(p.name for p in (out / "tables" / "paper").glob("part-*.parquet"))
     assert parts == ["part-00001.parquet", "part-00002.parquet"]
-    assert sorted(p["paper_id"] for p in iter_papers_from_tables(out / "tables")) == ["p1", "p2", "p3"]
+    assert sorted(p["paper_id"] for p in iter_papers_from_tables(out / "tables")) == [
+        "p1",
+        "p2",
+        "p3",
+    ]
     assert read_paper_from_tables(out / "tables", "p1")["metadata"]["title"] == "V1 p1"
 
     # Add a 4th paper and resume -> writes part-00003.parquet, skips p1-p3.
@@ -128,7 +132,12 @@ def test_batch_jsonl_zst_format_sharding_and_resume(pdf_corpus: Path, tmp_path: 
     assert _run_batch(args) == 0
     shard_files = sorted(p.name for p in (out / "shards").glob("part-*.jsonl.zst"))
     assert shard_files == ["part-00001.jsonl.zst", "part-00002.jsonl.zst", "part-00003.jsonl.zst"]
-    assert sorted(p["paper_id"] for _, p in iter_jsonl_zst(out / "shards")) == ["p1", "p2", "p3", "p4"]
+    assert sorted(p["paper_id"] for _, p in iter_jsonl_zst(out / "shards")) == [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+    ]
 
 
 def test_batch_json_format_writes_compact_json_and_contradictory_flags_error(
@@ -165,7 +174,9 @@ def test_batch_json_format_writes_compact_json_and_contradictory_flags_error(
     assert "--no-tables" in capsys.readouterr().err
 
 
-def test_batch_diagnostics_flag_forwarded_to_local_and_remote(pdf_corpus: Path, tmp_path: Path, capsys):
+def test_batch_diagnostics_flag_forwarded_to_local_and_remote(
+    pdf_corpus: Path, tmp_path: Path, capsys
+):
     parser = _build_parser()
     args = parser.parse_args(
         [

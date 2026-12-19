@@ -20,6 +20,7 @@ import re
 from collections.abc import Callable
 
 from bibr.ocr.types import OcrRegionResult
+from bibr.paper_contents import CaptionCandidate
 from bibr.structure.float_labels import LABEL, OTHER_FIGURE_WORD, OTHER_TABLE_WORD, SUPPLEMENT_WORD
 from bibr.structure.text_repair import bbox_to_tuple
 
@@ -73,6 +74,23 @@ _MAX_CHAIN = 3
 def _horizontal_overlap(left: Box, right: Box) -> float:
     width = max(0.0, min(left[2], right[2]) - max(left[0], right[0]))
     return width / max(1.0, min(left[2] - left[0], right[2] - right[0]))
+
+
+def is_caption_permalink(caption: CaptionCandidate, line: CaptionCandidate) -> bool:
+    """A DOI line directly under a labelled caption, separate from its prose."""
+    box, below = caption.bbox, line.bbox
+    return bool(
+        box
+        and below
+        and caption.page_number is not None
+        and caption.page_number == line.page_number
+        and line.source_index == caption.source_index + 1
+        and _EXPLICIT_CAPTION_RE.match(caption.text)
+        and re.fullmatch(r"https?://doi\.org/10\.\d{4,9}/\S+", line.text, re.I)
+        and _BELOW_MIN_GAP <= below[1] - box[3] <= _BELOW_MAX_GAP
+        and _horizontal_overlap(box, below) >= _BELOW_MIN_OVERLAP
+        and abs(box[0] - below[0]) <= _FLOAT_SPAN_TOLERANCE
+    )
 
 
 def _starts_lowercase(text: str) -> bool:

@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 TATR_DEFAULT_MODEL_ID = "Xenova/table-transformer-structure-recognition-v1.1-all"
 TATR_DEFAULT_REVISION = "76c3afa174a0f36bafa9438934f57dcdb6e486a5"
 TATR_MODEL_FILE = "onnx/model.onnx"
-TATR_NORMALIZER_VERSION = "tatr-v11-v1"
+TATR_NORMALIZER_VERSION = "tatr-v11-v2"
 
 _MAX_SIDE = 800.0
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -60,6 +60,9 @@ _SPAN_SCORE_THRESHOLD = 0.55
 _NMS_1D_IOU = 0.45
 _TR_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.IGNORECASE | re.DOTALL)
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_SIGNIFICANCE_MARKS = re.compile(r"[*∗†‡]+$")
+_PAREN_CONT_CELL_RE = re.compile(r"^\s*(?:(?:\([^)]+\)|\[[^\]]+\])(?:\s*[*∗†‡a-z])*\s*)+$")
+_Word = tuple[str, float, float, float, float]
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,7 @@ class TatrPrediction:
     n_sliced_words: int = 0
     char_coverage: float = 0.0
     failed: bool = False
+    overlapping_empty_rows: bool = False
 
 
 def resolve_tatr_model_file(
@@ -294,15 +298,11 @@ def assign_words_to_boxes(
     return assigned, n_unassigned, n_sliced
 
 
-def join_cell_words(words: Sequence[tuple[str, float, float, float, float]]) -> str:
-    """Group cell words into visual lines and join them with de-hyphenation."""
-    if not words:
-        return ""
-    if len(words) == 1:
-        return words[0][0]
+def _word_lines(words: Sequence[_Word]) -> list[list[_Word]]:
+    """Cluster PDF words by the vertical centers of their glyph boxes."""
     med_h = _median([max(1e-4, w[4] - w[2]) for w in words]) or 0.01
     sorted_w = sorted(words, key=lambda w: ((w[2] + w[4]) / 2.0, w[1]))
-    lines: list[list[tuple[str, float, float, float, float]]] = []
+    lines: list[list[_Word]] = []
     cur_yc = 0.0
     for w in sorted_w:
         yc = (w[2] + w[4]) / 2.0
@@ -312,7 +312,18 @@ def join_cell_words(words: Sequence[tuple[str, float, float, float, float]]) -> 
         else:
             lines.append([w])
             cur_yc = yc
-    line_strs = [" ".join(w[0] for w in sorted(ln, key=lambda x: x[1])) for ln in lines]
+    return lines
+
+
+def join_cell_words(words: Sequence[_Word]) -> str:
+    """Group cell words into visual lines and join them with de-hyphenation."""
+    if not words:
+        return ""
+    if len(words) == 1:
+        return words[0][0]
+    line_strs = [
+        " ".join(w[0] for w in sorted(ln, key=lambda x: x[1])) for ln in _word_lines(words)
+    ]
     return _cell_text(line_strs)
 
 
@@ -381,6 +392,30 @@ def join_cell_words_html(
     return transferred if transferred is not None else html_lib.escape(plain_text)
 
 
+def _overlapping_empty_rows(
+    rows: Sequence[tuple[float, float, float]], row_words: Sequence[Sequence[_Word]]
+) -> bool:
+    """Look for empty detector boxes straddling two occupied row positions.
+
+    Check before span expansion, which can fill a phantom row with a copied
+    label. A separate blank strip may be a deliberate spacer in a form.
+    """
+    straddles = False
+    for i, words in enumerate(row_words):
+        if words:
+            continue
+        if i == 0 or i == len(rows) - 1:
+            return False
+        top, bottom, _ = rows[i]
+        threshold = 0.20 * (bottom - top)
+        above = rows[i - 1][1] - top >= threshold
+        below = bottom - rows[i + 1][0] >= threshold
+        if not (above or below):
+            return False
+        straddles |= above and below
+    return straddles
+
+
 def decode_tatr_predictions(
     logits: np.ndarray,
     boxes: np.ndarray,
@@ -447,6 +482,7 @@ def decode_tatr_predictions(
         r, c = divmod(idx, ncols)
         row_words[r].extend(ws)
         row_cell_texts[r][c] = join_cell_words(ws)
+    overlapping_empty_rows = _overlapping_empty_rows(rows, row_words)
 
     # PDF-guided header detection: TATR column_header overlap >= 0.50 AND not a numeric data row.
     hdr_rows: set[int] = set()
@@ -580,6 +616,122 @@ def decode_tatr_predictions(
                 cell_text_map[rect], ws, [html_by_word_id.get(id(w)) for w in ws]
             )
 
+    # Collapse phantom empty body rows inside a rowspan (or overlapping an
+    # adjacent row) and merge stacked parenthesized/bracketed continuation
+    # lines (e.g. "(SD)", "(t-stat)") covered by a col-0 stub rowspan back into
+    # the measurement row above them.
+    if nrows > n_hdr + 1:
+        drop_rows: set[int] = set()
+        for r in range(n_hdr, nrows):
+            has_own_text = any(
+                owner.get((r, c), (r, r, c, c))[0] == r
+                and bool(cell_text_map.get(owner.get((r, c), (r, r, c, c)), ""))
+                for c in range(ncols)
+            )
+            if not has_own_text:
+                covered_by_span = any(owner.get((r, c), (r, r, c, c))[0] < r for c in range(ncols))
+                if covered_by_span:
+                    drop_rows.add(r)
+
+        merge_candidates: list[tuple[int, list[int]]] = []
+        for r in range(n_hdr, nrows - 1):
+            if r in drop_rows or (r + 1) in drop_rows:
+                continue
+            c0_rect = owner.get((r + 1, 0), (r + 1, r + 1, 0, 0))
+            if not (
+                c0_rect[0] <= r and c0_rect[1] >= r + 1 and c0_rect[2] == 0 and c0_rect[3] == 0
+            ):
+                continue
+            if any(
+                owner.get((r + 1, c), (r + 1, r + 1, c, c)) != (r + 1, r + 1, c, c)
+                for c in range(1, ncols)
+            ):
+                continue
+            cont_cols = [c for c in range(1, ncols) if cell_text_map.get((r + 1, r + 1, c, c), "")]
+            if not cont_cols:
+                continue
+            if not all(
+                _PAREN_CONT_CELL_RE.match(cell_text_map[(r + 1, r + 1, c, c)]) for c in cont_cols
+            ):
+                continue
+            can_merge = True
+            for c in cont_cols:
+                p_rect = owner.get((r, c), (r, r, c, c))
+                if p_rect != (r, r, c, c):
+                    can_merge = False
+                    break
+                p_txt = cell_text_map.get(p_rect, "")
+                if (
+                    not p_txt
+                    or "(" in p_txt
+                    or "[" in p_txt
+                    or not any(ch.isdigit() for ch in p_txt)
+                ):
+                    can_merge = False
+                    break
+            if can_merge:
+                merge_candidates.append((r, cont_cols))
+
+        if merge_candidates:
+            candidate_cont_rows = {r + 1 for r, _ in merge_candidates}
+            unspanned_paren_rows = 0
+            for rr in range(n_hdr, nrows):
+                if rr in drop_rows or rr in candidate_cont_rows:
+                    continue
+                row_vals = [
+                    cell_text_map.get((rr, rr, c, c), "")
+                    for c in range(1, ncols)
+                    if owner.get((rr, c), (rr, rr, c, c)) == (rr, rr, c, c)
+                    and cell_text_map.get((rr, rr, c, c), "")
+                ]
+                if row_vals and all(_PAREN_CONT_CELL_RE.match(v) for v in row_vals):
+                    unspanned_paren_rows += 1
+            if unspanned_paren_rows == 0 or len(merge_candidates) >= 2 * unspanned_paren_rows:
+                for r, cont_cols in merge_candidates:
+                    for c in cont_cols:
+                        p_rect = (r, r, c, c)
+                        c_rect = (r + 1, r + 1, c, c)
+                        p_orig = cell_text_map[p_rect]
+                        c_orig = cell_text_map[c_rect]
+                        if cell_html_map and (p_rect in cell_html_map or c_rect in cell_html_map):
+                            p_html = cell_html_map.get(p_rect, html_lib.escape(p_orig))
+                            c_html = cell_html_map.get(c_rect, html_lib.escape(c_orig))
+                            cell_html_map[p_rect] = f"{p_html} {c_html}"
+                        cell_text_map[p_rect] = f"{p_orig} {c_orig}"
+                    drop_rows.add(r + 1)
+
+        if drop_rows:
+            kept_after = [r for r in range(nrows) if r not in drop_rows]
+            if kept_after:
+                remap = {old_r: new_r for new_r, old_r in enumerate(kept_after)}
+                new_owner = {}
+                new_text_map: dict[tuple[int, int, int, int], str] = {}
+                new_html_map: dict[tuple[int, int, int, int], str] = {}
+                new_unique: list[tuple[int, int, int, int]] = []
+                seen_new: set[tuple[int, int, int, int]] = set()
+                for old_r in kept_after:
+                    nr = remap[old_r]
+                    for c in range(ncols):
+                        old_rect = owner.get((old_r, c), (old_r, old_r, c, c))
+                        r0, r1, c0, c1 = old_rect
+                        span_kept = [remap[rr] for rr in range(r0, r1 + 1) if rr in remap]
+                        if not span_kept:
+                            continue
+                        new_rect = (min(span_kept), max(span_kept), c0, c1)
+                        new_owner[(nr, c)] = new_rect
+                        if new_rect not in seen_new:
+                            seen_new.add(new_rect)
+                            new_unique.append(new_rect)
+                            new_text_map[new_rect] = cell_text_map.get(old_rect, "")
+                            if old_rect in cell_html_map:
+                                new_html_map[new_rect] = cell_html_map[old_rect]
+                rows = [rows[r] for r in kept_after]
+                nrows = len(rows)
+                owner = new_owner
+                unique_cells = new_unique
+                cell_text_map = new_text_map
+                cell_html_map = new_html_map
+
     # Build expanded rectangular grid (matches parse_table's span expansion 1:1).
     grid: list[list[str]] = [
         [cell_text_map.get(owner.get((r, c), (r, r, c, c)), "") for c in range(ncols)]
@@ -634,6 +786,7 @@ def decode_tatr_predictions(
         n_sliced_words=n_sliced,
         char_coverage=compute_char_coverage(words_rel, html_str),
         failed=False,
+        overlapping_empty_rows=overlapping_empty_rows,
     )
 
 
@@ -666,6 +819,78 @@ def retag_table_header_rows(tl: RebuiltTable, target_header_rows: int) -> Rebuil
         + "</tbody></table>"
     )
     return RebuiltTable(new_html, tl.grid, target_header_rows)
+
+
+def _unmarked(cell: str) -> str:
+    return _SIGNIFICANCE_MARKS.sub("", cell).strip()
+
+
+def _trim_empty_rows(detected: RebuiltTable) -> RebuiltTable | None:
+    """Remove only empty body rows, retaining the detector's exact cells and header."""
+    grid = [row for row in detected.grid if any(row)]
+    if len(grid) == len(detected.grid) or not all(
+        any(row) for row in detected.grid[: detected.header_rows]
+    ):
+        return None
+    head, sep, body = detected.html.partition("<tbody>")
+    # A body rowspan would change its meaning if any covered rows disappeared.
+    if not sep or "rowspan=" in body:
+        return None
+    trs = _TR_RE.findall(body)
+    rows = detected.grid[detected.header_rows :]
+    if len(trs) != len(rows):
+        return None
+    kept = "".join(tr for tr, row in zip(trs, rows, strict=True) if any(row))
+    return RebuiltTable(head + sep + kept + "</tbody></table>", grid, detected.header_rows)
+
+
+def _retain_spanning_header(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
+    """Keep the model's header spans when both headers contain exactly the same words."""
+    head, sep, _ = detected.html.partition("</thead>")
+    if not sep or "span=" not in head:
+        return tl
+    tl_head, _, body = tl.html.partition("</thead>")
+
+    def words(markup: str) -> Counter[str]:
+        return Counter(html_lib.unescape(_TAG_STRIP_RE.sub(" ", markup)).split())
+
+    if not body or words(head) != words(tl_head):
+        return tl
+    grid = detected.grid[: detected.header_rows] + tl.grid[tl.header_rows :]
+    return RebuiltTable(head + sep + body, grid, detected.header_rows)
+
+
+def _measurement_counts(table: RebuiltTable) -> tuple[int, int]:
+    """Count complete values and signs that a measurement was split across cells."""
+    values = fragments = 0
+    for row in table.grid[table.header_rows :]:
+        for cell in row:
+            if not cell:
+                continue
+            if cell.count("(") != cell.count(")") or (cell.startswith("(") and "%" in cell):
+                fragments += 1
+            elif not cell.startswith(("(", "[")) and _is_numeric_cell(cell):
+                values += 1
+    return values, fragments
+
+
+def _repair_overlapping_rows(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
+    trimmed = _trim_empty_rows(detected)
+    if trimmed is not None and len(trimmed.grid) == len(tl.grid):
+        return trimmed
+    # Some duplicate boxes split a single line of text in two, e.g. counts
+    # above percentages. Use the PDF grid only when it preserves measurements
+    # and any spanning header. Otherwise remove just the proven empty boxes.
+    candidate = _retain_spanning_header(tl, detected)
+    values, fragments = _measurement_counts(detected)
+    new_values, new_fragments = _measurement_counts(candidate)
+    if (
+        new_values < values
+        or new_fragments > fragments
+        or (candidate is tl and "span=" in detected.html.partition("</thead>")[0])
+    ):
+        return trimmed or detected
+    return candidate
 
 
 def arbitrate_table_structure(
@@ -711,6 +936,25 @@ def arbitrate_table_structure(
             return tatr.rebuilt, "accept:fast_path_spans", True
         adopted = retag_table_header_rows(tl, tatr.header_rows)
         return adopted, "accept:fast_path_agree", True
+
+    # 5. On row-only disagreements, require positive evidence from the PDF.
+    # Empty boxes alone are ambiguous. A quantitative table with more model
+    # rows than printed lines *and* empty overlapping boxes is oversegmented.
+    if (
+        words_rel
+        and tl_n_cols == tatr.n_cols
+        and tl_cov + 0.01 >= tatr.char_coverage
+        and all(any(row) for row in tl.grid)
+        and tatr.overlapping_empty_rows
+        and n_h_rules < tatr.n_rows
+        and tatr.n_rows > tl_n_rows
+        and tatr.n_rows > len(_word_lines(words_rel)) >= tl_n_rows
+        and sum(_is_numeric_data_row([_unmarked(c) for c in r]) for r in tl.grid) * 2 >= tl_n_rows
+    ):
+        chosen = _repair_overlapping_rows(tl, tatr.rebuilt)
+        if chosen is tl:
+            return tl, "reject:duplicate_rows", False
+        return chosen, "accept:overlapping_rows", True
 
     return tatr.rebuilt, "accept:tsr", True
 

@@ -38,7 +38,9 @@ def _chew_export_of(path: Path) -> Path | None:
     return None
 
 
-def export_files(inputs: list[str], *, allow_tables_dir: bool = False) -> tuple[list[Path], list[str]]:
+def export_files(
+    inputs: list[str], *, allow_tables_dir: bool = False
+) -> tuple[list[Path], list[str]]:
     """Export files (``.json``, ``.jsonl.zst``, ``.jsonl``) named in *inputs*,
     and inputs that do not exist.
 
@@ -70,9 +72,7 @@ def export_files(inputs: list[str], *, allow_tables_dir: bool = False) -> tuple[
                 )
             if (
                 allow_tables_dir
-                and not any(
-                    p.name not in _OWN_NON_EXPORTS for p in found_in_dir
-                )
+                and not any(p.name not in _OWN_NON_EXPORTS for p in found_in_dir)
                 and (path / "tables").is_dir()
                 and _table_source_path(path / "tables", PAPER_TABLE) is not None
             ):

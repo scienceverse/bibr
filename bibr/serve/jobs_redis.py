@@ -637,7 +637,9 @@ class RedisJobStore:
             try:
                 job.result_json = await asyncio.to_thread(self._decompress_result, raw)
             except (zlib.error, OSError, ValueError):
-                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+                logger.error(
+                    "job %s: stored result is not valid compressed data; dropping it", job_id
+                )
         return job
 
     async def get_many(
@@ -670,6 +672,7 @@ class RedisJobStore:
             if include_result and replies[base + 2] is not None:
                 raw_blobs[job_id] = replies[base + 2]
         if raw_blobs:
+
             def _decode_all() -> dict[str, bytes | None]:
                 out: dict[str, bytes | None] = {}
                 for jid, blob in raw_blobs.items():
@@ -701,16 +704,15 @@ class RedisJobStore:
         if self._expired(job):
             return None
         if raw is not None:
-            if (
-                is_zstd(raw)
-                and (job.result_size_hint is None or job.result_size_hint >= min_bytes)
-            ):
+            if is_zstd(raw) and (job.result_size_hint is None or job.result_size_hint >= min_bytes):
                 job.result_zstd = raw
                 return job
             try:
                 job.result_json = await asyncio.to_thread(self._decompress_result, raw)
             except (zlib.error, OSError, ValueError):
-                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+                logger.error(
+                    "job %s: stored result is not valid compressed data; dropping it", job_id
+                )
         return job
 
     async def get_with_gzip(self, job_id: str, *, min_bytes: int = 0) -> Job | None:
@@ -750,7 +752,9 @@ class RedisJobStore:
             try:
                 job.result_json = await asyncio.to_thread(self._decompress_result, raw)
             except (zlib.error, OSError, ValueError):
-                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+                logger.error(
+                    "job %s: stored result is not valid compressed data; dropping it", job_id
+                )
         return job
 
     async def get_result_gzip(self, job_id: str) -> bytes | None:
@@ -811,9 +815,7 @@ class RedisJobStore:
 
         if self._compression == "zstd":
             if isinstance(result, PreEncodedJson) and result.zstd is not None:
-                raw_size = (
-                    result.raw_size if result.raw_size is not None else len(result.data)
-                )
+                raw_size = result.raw_size if result.raw_size is not None else len(result.data)
                 return raw_size, result.zstd, None
             encoded = encode_result(result)
             return len(encoded), zstd_compress(encoded, level=self._compress_level), None

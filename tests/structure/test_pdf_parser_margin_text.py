@@ -18,9 +18,13 @@ def _region(index: int, label: str, content: str, y: int) -> dict:
 def _page(n: int, *extra: dict) -> list[dict]:
     return [
         _region(0, "header", "Journal of Invented Studies", 40),
-        _region(1, "text", f"Body paragraph on page {n} describing the procedure in some detail.", 200),
+        _region(
+            1, "text", f"Body paragraph on page {n} describing the procedure in some detail.", 200
+        ),
         *extra,
-        _region(9, "footer", f"Author et al. Journal of Invented Studies DOI: 10.9999/jis.{n}", 960),
+        _region(
+            9, "footer", f"Author et al. Journal of Invented Studies DOI: 10.9999/jis.{n}", 960
+        ),
     ]
 
 
@@ -56,13 +60,19 @@ def test_a_footnote_with_a_link_at_a_page_top_is_kept():
 
 
 def test_an_epigraph_labelled_header_is_kept():
-    quote = _region(5, "header", "“A quoted line of verse that opens the paper and sets its theme.”", 70)
+    quote = _region(
+        5, "header", "“A quoted line of verse that opens the paper and sets its theme.”", 70
+    )
     assert _footnotes([_page(1, quote), _page(2)]) == [
         "“A quoted line of verse that opens the paper and sets its theme.”"
     ]
 
 
 def test_running_heads_and_one_off_furniture_stay_furniture():
-    licence = _region(5, "footer", "This is an open access article under the terms of the licence.", 930)
-    dates = _region(6, "footer", "Received 3 March 2026; accepted 9 May 2026; published 1 June 2026.", 950)
+    licence = _region(
+        5, "footer", "This is an open access article under the terms of the licence.", 930
+    )
+    dates = _region(
+        6, "footer", "Received 3 March 2026; accepted 9 May 2026; published 1 June 2026.", 950
+    )
     assert _footnotes([_page(1, licence, dates), _page(2), _page(3)]) == []

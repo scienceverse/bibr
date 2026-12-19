@@ -202,9 +202,10 @@ def statement_rows(
     ids = [i for block in blocks[statement.start : statement.end + 1] for i in block.text_ids]
     texts = [" ".join(rows_by_id[i].text.split()) for i in ids]
     own = _STATEMENT_LABEL[field]
-    start = 0
-    if texts and _opens_other_end_matter(field, texts[0]):
-        start = next((k for k, text in enumerate(texts) if own.match(text)), 0)
+    # There may be a byline or address before the first declaration. If we
+    # stop at that other label we return the byline instead of this statement.
+    label = next((k for k, text in enumerate(texts) if own.match(text)), 0)
+    start = label if any(_opens_other_end_matter(field, t) for t in texts[:label]) else 0
     end = len(texts)
     for k in range(start + 1, len(texts)):
         if _opens_other_end_matter(field, texts[k]):
@@ -220,7 +221,11 @@ def _field_candidates(
     blocks: Sequence[ContentBlock],
 ):
     """Tagger candidates per statement field, all of the tagger's statements of its type."""
-    from bibr.extract.integrity_statements import IntegrityStatementCandidate
+    from bibr.extract.integrity_statements import (
+        IntegrityStatementCandidate,
+        _answer_to_other_heading,
+        _theory_without_ethics,
+    )
 
     rows_by_id = {row.text_id: row for row in contents.sentences}
     sections = {section.section_id: section for section in contents.sections}
@@ -234,7 +239,17 @@ def _field_candidates(
             if not ids:
                 continue
             rows = [rows_by_id[i] for i in ids]
+            if len(rows) == 1 and _answer_to_other_heading(
+                field, sections.get(rows[0].section_id), rows[0].text
+            ):
+                continue
             section_ids = tuple(dict.fromkeys(row.section_id for row in rows))
+            if (
+                field == "ethics_statement"
+                and len(section_ids) == 1
+                and _theory_without_ethics(sections.get(section_ids[0]), rows)
+            ):
+                continue
             # A heading is the statement's own only when its heading block is in the run.
             first = next(
                 (

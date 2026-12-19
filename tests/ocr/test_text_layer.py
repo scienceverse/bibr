@@ -666,6 +666,87 @@ def test_page_with_nothing_to_read_and_no_text_layer_passes():
     assert read.warnings == []
 
 
+def test_native_author_declarations_in_an_otherwise_empty_image_page_are_read():
+    lines = [
+        "Corresponding author: A. Example",
+        "Competing interests: The authors have no competing interests.",
+        "Grant information: The work received support from the Trust.",
+    ]
+    pdf = build_pdf([PageSpec(_lines(lines))])
+    layout = [[_region("image", _paragraph_box(len(lines)), task="skip")]]
+
+    read = read_text_layer(pdf, layout)
+
+    (region,) = read.layout_results[0]
+    assert region["label"] == region["task_type"] == "text"
+    assert region["content"].splitlines() == lines
+    assert read.filled == {"text": 1}
+    assert layout[0][0]["label"] == "image"
+
+
+def test_native_sidebar_preserves_only_separately_boxed_disclosures():
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("Competing interests: None.", 72, 700)
+                + text("For more information visit us online.", 72, 640)
+                + text("Funding: The Trust supported this work.", 72, 580)
+            )
+        ]
+    )
+    layout = [
+        [
+            _region("aside_text", _paragraph_box(1), task="abandon"),
+            _region("aside_text", _paragraph_box(1, top=640), task="abandon"),
+            _region("aside_text", _paragraph_box(1, top=580), task="abandon"),
+            _region("text", _paragraph_box(1, top=580)),
+        ]
+    ]
+
+    read = read_text_layer(pdf, layout)
+
+    assert [r["content"] for r in read.layout_results[0]] == [
+        "Competing interests: None.",
+        "",
+        "",
+        "Funding: The Trust supported this work.",
+    ]
+
+
+def test_native_sidebar_keeps_a_grant_number_just_above_a_disclosure():
+    lines = ["Science Council (grant No. SC202602).", "Competing interests: None."]
+    pdf = build_pdf([PageSpec(_lines(lines, step=26))])
+    layout = [
+        _region("aside_text", _paragraph_box(1, top=top), task="abandon") for top in [700, 674]
+    ]
+
+    read = read_text_layer(pdf, [layout])
+
+    assert [r["content"] for r in read.layout_results[0]] == lines
+
+
+@pytest.mark.parametrize(
+    ("lines", "caption"),
+    [
+        (["Funding: industry", "Conflict of interest: Yes"], False),
+        (["Corresponding author: A. Example", "Funding: No funding"], False),
+        (["Correspondence: A. Example", "Competing interests: none", "Funding: none"], True),
+    ],
+)
+def test_figure_labels_or_a_captioned_example_remain_an_image(lines, caption):
+    contents = _lines(lines)
+    regions = [_region("image", _paragraph_box(len(lines)), task="skip")]
+    if caption:
+        contents += text("Figure 1. Sample disclosure form.", 72, 600)
+        regions.append(_region("figure_title", _box(60, 585, 550, 618)))
+
+    read = read_text_layer(build_pdf([PageSpec(contents)]), [regions])
+
+    image = read.layout_results[0][0]
+    assert image["label"] == "image"
+    assert image["content"] == ""
+
+
 def test_a_stray_stamp_over_a_scan_is_low_coverage():
     pdf = build_pdf([PageSpec(text("Downloaded from example.org on 1 May 2020", 72, 770, size=7))])
     layout = [
@@ -679,6 +760,36 @@ def test_a_stray_stamp_over_a_scan_is_low_coverage():
 
     assert read.pages[0].reason == "low_coverage"
     assert [region["content"] for region in read.layout_results[0]] == ["", ""]
+
+
+@pytest.mark.parametrize(
+    "caption,extra_uncovered,full_page,keep",
+    [
+        ("Figure 2. Survey responses by country.", False, False, True),
+        ("Downloaded on Tuesday.", False, False, False),
+        ("Fig. 1. Study design.", True, False, False),
+        ("Figure 2. Survey responses by country.", False, True, False),
+    ],
+)
+def test_missing_panel_labels_inside_a_bitmap_do_not_erase_its_printed_caption(
+    caption, extra_uncovered, full_page, keep
+):
+    from tests.document._pdfs import image
+
+    bitmap = image(PAGE_W, PAGE_H) if full_page else image(460, 360, 60, 300)
+    pdf = build_pdf([PageSpec(bitmap + text(caption, 72, 270))])
+    regions = [
+        _region("figure_title", _box(80, 310, 280, 400)),
+        _region("figure_title", _box(80, 420, 280, 520)),
+        _region("figure_title", _box(80, 530, 280, 620)),
+        _region("figure_title", _box(60, 265, 530, 290)),
+    ]
+    if extra_uncovered:
+        regions.append(_region("text", _box(60, 100, 550, 170)))
+    read = read_text_layer(pdf, [regions])
+    assert read.pages[0].reason == (None if keep else "low_coverage")
+    assert read.layout_results[0][3]["content"] == (caption if keep else "")
+    assert all(not r["content"] for r in read.layout_results[0][:3])
 
 
 def test_cid_codes_in_most_regions_are_a_corrupt_text_layer():
@@ -967,6 +1078,19 @@ def test_sparse_unmapped_glyphs_do_not_excuse_a_long_paragraph(monkeypatch):
 
     assert outcome == "rejected"
     assert "_unmapped_glyphs" not in region
+
+
+def test_isolated_marks_preserve_a_long_byline_without_loosening_word_internal_gate(monkeypatch):
+    text = "Lina Morn a,b, Dara M. Stewart \x01 b, Kai J. Romero c, " * 5
+    assert len(text) > 200 and text.count("\x01") > len(text) // 100
+
+    outcome, region = _fill_with_text_layer(monkeypatch, text)
+
+    assert outcome == "filled"
+    assert region["content"] == text.replace("\x01", "�")
+    assert region["_unmapped_glyphs"] == 5
+    damaged = text.replace("Stewart \x01", "Stew\x01rt", 1)
+    assert _fill_with_text_layer(monkeypatch, damaged)[0] == "rejected"
 
 
 def test_marking_does_not_excuse_the_other_usability_gates(monkeypatch):

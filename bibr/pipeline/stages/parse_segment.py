@@ -330,6 +330,11 @@ class ParseSegmentStage:
             try:
                 fs_t0 = time.monotonic()
                 native_parser = getattr(fs, "_native_parser", None)
+                native_info = getattr(fs, "native_metadata", None)
+                if not isinstance(native_info, dict) or not getattr(
+                    ctx.settings, "FRONT_TAGGER_RULES", False
+                ):
+                    native_info = {}
                 first_page = ctx.config.start_page or 0
                 doc_layer_coro = None
                 roles_coro = None
@@ -400,6 +405,21 @@ class ParseSegmentStage:
                                 fs.path.name,
                             )
                         else:
+                            # The role classifier and the source text keep the
+                            # original page. Restore verified spaces only in the
+                            # tagger's byline so its tokens can carry names.
+                            byline_regions = front_regions
+                            if repairs := native_info.get("_author_spaces"):
+                                from bibr.input.pdf_metadata import restore_author_spaces
+
+                                byline_regions = [
+                                    replace(
+                                        region, text=restore_author_spaces(region.text, repairs)
+                                    )
+                                    if region.page == first_page
+                                    else region
+                                    for region in front_regions
+                                ]
                             tagger_coro = _tag_front_matter(
                                 rm,
                                 fs.ocr_regions,
@@ -407,7 +427,7 @@ class ParseSegmentStage:
                                 settings=ctx.settings,
                                 warnings=tagger_warnings,
                                 paper=pkey,
-                                front_regions=front_regions,
+                                front_regions=byline_regions,
                             )
 
                     async def _noop_none():
@@ -439,6 +459,8 @@ class ParseSegmentStage:
                         contents.ref_line_geometry = getattr(fs, "ref_line_geometry", None)
                         contents.ref_page_lines = getattr(fs, "ref_page_lines", None)
                         contents.pdf_uri_links = getattr(fs, "pdf_uri_links", None)
+                        if creators := native_info.get("_pdf_creators"):
+                            contents.pdf_creator_names = tuple(creators)
 
                     assembler = parser.assembler
                     if len(assembler):

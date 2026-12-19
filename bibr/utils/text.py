@@ -1,3 +1,4 @@
+import html
 import re
 import unicodedata
 from typing import NamedTuple
@@ -61,6 +62,23 @@ _URL_SICI_BRACKET = (
     r"(?:[0-9.]+\w*;\d-[A-Za-z0-9])?"
 )
 
+_URI_ENTITY = re.compile(r"&(?:#[0-9]{1,8}|#[xX][0-9a-fA-F]{1,8}|[a-zA-Z][a-zA-Z0-9]{1,31});")
+
+
+def unescape_uri(uri: str) -> str:
+    """Decode complete entities only. Query parameters like '&copy=1' are literal."""
+    if "&" not in uri or ";" not in uri:
+        return uri
+
+    def decode(match: re.Match[str]) -> str:
+        token = match[0]
+        if token[1] == "#":
+            return html.unescape(token)
+        return html.entities.html5.get(token[1:], token)
+
+    return _URI_ENTITY.sub(decode, uri)
+
+
 URL_RE = re.compile(
     rf"(?:https?://(?:{_URL_CHAR}|{_URL_SICI_BRACKET})+|www\.(?:{_URL_CHAR}|{_URL_SICI_BRACKET})+)",
     re.IGNORECASE,
@@ -72,6 +90,18 @@ _GLUED_HOST_PROSE_RE = re.compile(
     r"^((?:https?://)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\."
     r"(?:com|org|net|edu|gov|int|info))\.[A-Z][a-z]{2,}$"
 )
+
+# PDF layout can join the DOI line to the journal's ISSN and copyright
+# notice. Neither an ISSN alone nor a year-like suffix delimits a DOI.
+_DOI_BEFORE_NOTICE = re.compile(
+    r"^(https?://(?:dx\.)?doi\.org/10\.\d{4,9}/\S*?[\w)])(?=\s*\d{4}-\d{3}[\dX]/©)", re.I
+)
+
+
+def doi_before_notice(text: str) -> str | None:
+    """Return a leading DOI URL only if an ISSN and copyright sign follow it."""
+    match = _DOI_BEFORE_NOTICE.match(text) if "/©" in text else None
+    return match[1] if match else None
 
 
 # Zero-width / invisible formatting chars typesetters insert inside long URLs and DOIs
@@ -135,7 +165,7 @@ def clean_extracted_url(url: str) -> str:
     glued_prose = _GLUED_HOST_PROSE_RE.match(cleaned)
     if glued_prose is not None:
         return glued_prose.group(1)
-    return cleaned
+    return doi_before_notice(cleaned) or cleaned
 
 
 # DOI URL prefixes to strip (order matters — longest first)
@@ -336,6 +366,19 @@ class TextLink(NamedTuple):
 # belongs to the first URL: an archived copy ("web.archive.org/web/2020/https://…")
 # or a query value ("?url=https://…", ";origin=https://…").
 _GLUED_URL_RE = re.compile(r"(?<![/=])https?://", re.IGNORECASE)
+_DOUBLED_RESOLVER_RE = re.compile(
+    r"^https?://(?:(?:dx|www)\.)?doi\.org/(?=https?://[\w-]+\.)", re.I
+)
+
+
+def strip_spurious_doi_resolver(url: str) -> str:
+    """Undo a DOI resolver prepended to an absolute URL by a reference formatter.
+
+    An embedded address on any other host may be intentional, for example
+    an archived snapshot, a translation service or an institutional proxy.
+    """
+    return _DOUBLED_RESOLVER_RE.sub("", url)
+
 
 # "host/path" printed without a scheme. What may not stand before it: a letter
 # or digit (the match would start inside a word), "@" (an email address), "/"
@@ -608,6 +651,13 @@ def _wrap_joins(raw: str, token: str) -> bool:
     piece = clean_extracted_url(token)
     if not piece:
         return False
+    if piece.lower().startswith(("http://", "https://", "www.")):
+        # Two complete links are often adjacent. A redirected URL in a query
+        # or a dated archive capture can legitimately embed a second scheme.
+        return bool(
+            ("?" in raw and raw.endswith("="))
+            or re.fullmatch(r"https?://web\.archive\.org/web/\d{4,14}(?:[a-z]{2}_)?/", raw, re.I)
+        )
     last = raw[-1]
     doi = _doi_of_url(raw)
     if doi is not None and normalize_doi(clean_extracted_url(doi)) is None:
@@ -665,6 +715,17 @@ def _wrap_joins(raw: str, token: str) -> bool:
     return False
 
 
+# A query key broken just before its equals sign. Outside a query a spaced
+# equals sign is usually part of the prose or an equation.
+_QUERY_KEY_RE = re.compile(r"[?&][\w.%~+-]+$")
+_QUERY_VALUE_RE = re.compile(r"\s+(=[^\s<>\"'\]},;@]+)")
+# Commas in a list of coordinates and semicolons introducing path parameters
+# are part of the address. Elsewhere they still separate adjacent links.
+_QUERY_NUMBERS_RE = re.compile(r"(?:,-?\d+(?:\.\d+)?){2,}(?!\w)")
+_PATH_PARAMETER_RE = re.compile(r"(?:;[A-Za-z][\w.-]*=[^\s<>\"'\]},;@]+)+")
+_SICI_END_RE = re.compile(r"\]\d+\.\d+\.CO;\d(?:-[A-Za-z0-9])?", re.I)
+
+
 def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
     """The printed URL *raw* (ending at *end* in *text*) joined with the rest of
     it on the next line, and where that rest ends; None when nothing follows.
@@ -688,6 +749,30 @@ def _wrap_rest(raw: str, text: str, end: int) -> tuple[str, int] | None:
     - a doi.org URL whose DOI is still incomplete ("https://doi.org/10." /
       "1016/j.cell.2024.01.001") takes the token that completes it.
     """
+    if end >= len(text):
+        return None
+    if (
+        text[end] == ";"
+        and "/" in raw.partition("://")[-1]
+        and (m := _PATH_PARAMETER_RE.match(text, end))
+    ):
+        return raw + m[0], m.end()
+    if (
+        text[end] == "]"
+        and "[" in raw
+        and _doi_of_url(raw) is not None
+        and (m := _SICI_END_RE.match(text, end))
+    ):
+        return raw + m[0], m.end()
+    if "?" in raw:
+        if (
+            text[end] == ","
+            and re.search(r"=-?\d+(?:\.\d+)?$", raw)
+            and (m := _QUERY_NUMBERS_RE.match(text, end))
+        ):
+            return raw + m[0], m.end()
+        if _QUERY_KEY_RE.search(raw) and (m := _QUERY_VALUE_RE.match(text, end)):
+            return raw + m[1], m.end()
     m = _WRAP_TOKEN_RE.match(text, end)
     if m is None or not _wrap_joins(raw, m.group(1)):
         return None
@@ -705,6 +790,12 @@ _INVISIBLE_IN_URL_RE = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
 _GAP = "[ \u200b\u200c\u200d\u2060\ufeff\u00ad]{0,3}"
 _SPACED_SCHEME_RE = re.compile(
     rf"(?<![A-Za-z])h{_GAP}t{_GAP}t{_GAP}p(?:{_GAP}s)?{_GAP}:{_GAP}/{_GAP}/", re.IGNORECASE
+)
+# A wrap just after the scheme or "www." leaves the prefix with no token for
+# URL_RE to consume. Require a host before joining across that gap.
+_HOST_GAP_RE = re.compile(
+    r"(?:https?://|(?<![\w@])www\.)(\s+)(?=(?:[\w-]+\.)+[a-z]{2,}(?![\w-]))",
+    re.I,
 )
 
 
@@ -772,6 +863,8 @@ def find_text_links(text: str, *, bare: bool = True) -> list[TextLink]:
     as given.
     """
     dropped = {m.start() for m in _INVISIBLE_IN_URL_RE.finditer(text)}
+    for gap in _HOST_GAP_RE.finditer(text):
+        dropped.update(range(*gap.span(1)))
     for scheme in _SPACED_SCHEME_RE.finditer(text):
         dropped.update(
             i for i in range(scheme.start(), scheme.end()) if text[i] not in "httpsHTTPS:/"
@@ -795,6 +888,10 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
     raw_ends: set[int] = set()
     if "://" in text or ("." in text and ("w" in text or "W" in text) and "www." in text.lower()):
         for match in URL_RE.finditer(text):
+            # A wrapped URL can consume a nested scheme (archive capture,
+            # query value or path parameter) matched independently here.
+            if links and match.start() < links[-1].end:
+                continue
             raw = match.group(0)
             raw_ends.add(match.end())
             cuts = [m.start() for m in _GLUED_URL_RE.finditer(raw) if m.start() > 0]
@@ -822,11 +919,10 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
                         else None
                     )
                     if rest is not None:
-                        joined, end = rest
+                        url, end = rest
                         raw_ends.add(end)
-                        links.append(TextLink(start, end, joined, None))
-                    else:
-                        links.append(TextLink(start, end, url, None))
+                    target = strip_spurious_doi_resolver(url)
+                    links.append(TextLink(start, end, target, url if target != url else None))
     if not bare:
         return links
 

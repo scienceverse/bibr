@@ -12,12 +12,14 @@ A trailing mark is often title text: a digit ("COVID-19", "BRCA1", "TiO2",
 "Study 2", "Web 3.0") or a star ("A*", "IDA*", "CTL*"). A mark is dropped only
 when the title row of the selected record prints it where the model put it,
 after a word of three letters or more, and never after a word with a capital
-inside it (BRCA1, TiO2, IDA*) in a title not set in capitals. A digit is
-dropped only when the byline and affiliations do not use that number and the
+inside it (BRCA1, TiO2, IDA*) in a title not set in capitals. Ordinarily a
+digit is dropped when the byline and affiliations do not use it and the
 title page numbers it as a note: the first numbered note on the page starts
 with it and is not about an author (a corresponding author, an e-mail address,
 an affiliation), or, for a raised digit, the markers of the title page's
-byline continue straight after it (title 1, authors 2, 3, ...). A plain digit
+byline continue straight after it (title 1, authors 2, 3, ...). A matching
+number in a byline requires both printed superscript markup and a note
+specifically about this article at the foot of the page. A plain digit
 also needs a last word of six letters or more. An asterisk, dagger or double
 dagger is dropped only when a note on the title page that is not about an
 author starts with it and the byline does not use it. Everything else is left
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
 # An open-review platform's status tag: "[version 2; peer review: 2 approved]",
 # or "referees:" in older articles. A tag cut at a row end may lack its bracket.
 _REVIEW_STATUS_TAG_RE = re.compile(
-    r"\s*(?P<tag>\[\s*version\s+\d+\s*;\s*(?:peer\s+review|referees)\s*:)[^\[\]]*\]?\s*$",
+    r"\s*(?P<tag>\[\s*version\s+(?P<version>\d+)\s*;\s*(?:peer\s+review|referees)\s*:)[^\[\]]*\]?\s*$",
     re.IGNORECASE,
 )
 # A note marker ending the title: superscript digits, or plain digits glued to a
@@ -249,6 +251,37 @@ def _issue(reason: str, message: str, evidence: tuple[str, ...]) -> ValidationIs
     )
 
 
+def printed_review_version(text: str) -> str | None:
+    """Version printed in the open-review tag at the end of a title row."""
+    tag = _REVIEW_STATUS_TAG_RE.search(text)
+    return tag.group("version") if tag else None
+
+
+def _article_note_at_foot(contents, page: int | None, title: str, mark: str) -> bool:
+    """Some journals number author affiliations and article notes separately."""
+    from bibr.utils.inline_markup import plain_text
+
+    styled = getattr(contents, "title_styled", None)
+    if (
+        not isinstance(styled, str)
+        or f"<sup>{mark}</sup>" not in styled
+        or _fold(plain_text(styled)) != _fold(title)
+    ):
+        return False
+    return any(
+        region.page == page
+        and region.label in {"text", "footnote"}
+        and region.bbox
+        and region.bbox[1] > 700
+        and re.match(
+            rf"^\s*{mark}\s+this\s+(?:article|paper|work|research|study)\b",
+            region.content or "",
+            re.IGNORECASE,
+        )
+        for region in getattr(contents, "region_summaries", ()) or ()
+    )
+
+
 def drop_title_note_marker(
     title: str,
     resolution: FrontMatterResolution | None,
@@ -292,11 +325,26 @@ def drop_title_note_marker(
         return title, None
     # The title row must print the marker where the model put it.
     tail = _fold(stripped[stem.rfind(" ") + 1 :])
+    # Paragraph assembly can join two translated titles. The mark may end
+    # the first printed heading even when it no longer ends the paragraph.
+    printed = _fold(stripped)
+    heading_pages = {
+        r.page
+        for r in getattr(contents, "region_summaries", ()) or ()
+        if r.label == "doc_title" and _fold(r.content or "") == printed
+    }
     row = next(
         (
             candidate
             for candidate in selected
-            if "title" in candidate.roles and _fold(candidate.raw_text).endswith(tail)
+            if "title" in candidate.roles
+            and (
+                _fold(candidate.raw_text).endswith(tail)
+                or (
+                    candidate.page in heading_pages
+                    and _fold(candidate.raw_text).startswith(printed + " ")
+                )
+            )
         ),
         None,
     )
@@ -312,7 +360,9 @@ def drop_title_note_marker(
         raised = match.re is _SUPERSCRIPT_MARK_RE
         if not raised and len(word) < _MIN_GLUED_WORD_LETTERS:
             return title, None
-        if not _numbered_as_note(mark, selected, contents, raised=raised):
+        if not _numbered_as_note(
+            mark, selected, contents, raised=raised
+        ) and not _article_note_at_foot(contents, row.page, stripped, mark):
             return title, None
     elif not _symbol_opens_a_note(mark, selected, contents, tail):
         return title, None
@@ -323,4 +373,4 @@ def drop_title_note_marker(
     )
 
 
-__all__ = ["drop_title_note_marker"]
+__all__ = ["drop_title_note_marker", "printed_review_version"]

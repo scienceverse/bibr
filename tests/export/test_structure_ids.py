@@ -249,9 +249,9 @@ def test_doi_candidates_name_export_sections(demo_paper):
             }
         }
     )
-    receipt = _export_paper_payload(demo_paper, include_diagnostics=True)["extraction"][
-        "identity"
-    ]["receipt"]
+    receipt = _export_paper_payload(demo_paper, include_diagnostics=True)["extraction"]["identity"][
+        "receipt"
+    ]
     assert receipt["selected"]["section_id"] == 3
     assert [(c["section_id"], c["section_type"]) for c in receipt["candidates"]] == [
         (3, "acknowledgment"),

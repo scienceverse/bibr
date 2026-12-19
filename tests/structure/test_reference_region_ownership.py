@@ -29,6 +29,92 @@ def _section_texts(contents, header: str) -> list[str]:
     return [sentence.text for sentence in contents.sentences if sentence.section_id in section_ids]
 
 
+def test_aggregate_over_running_header_and_text_labelled_entries_yields_each_source_once():
+    rows = [
+        "Clark, J. (2012). First study. Journal of Testing, 2, 10.",
+        "Hayes, R. (2017). Second study. Journal of Testing, 4, 12.",
+        "Rao, C. (2024). Third study. Journal of Testing, 9, 14.",
+    ]
+    header = "Journal of Testing | Volume 8 | https://example.org/issue"
+    contents = _parse(
+        [
+            [_region(0, "paragraph_title", "References", [60, 800, 250, 830])],
+            [
+                _region(0, "header", header, [60, 10, 880, 70]),
+                _region(1, "reference", header + "\n" + "\n".join(rows), [60, 30, 880, 550]),
+                *[
+                    _region(i + 2, "text", row, [60, 100 + 120 * i, 880, 200 + 120 * i])
+                    for i, row in enumerate(rows)
+                ],
+            ],
+        ]
+    )
+    assert _section_texts(contents, "References") == rows
+    assert not any("example.org" in row.text for row in contents.sentences)
+    assert any("example.org" in row for row in contents.detected_headers)
+
+
+def test_text_boxes_in_a_reference_rectangle_require_independent_bibliographic_cues():
+    rows = [
+        f"Observations in {year} suggested that confidence was increasing."
+        for year in (2014, 2016, 2018)
+    ]
+    contents = _parse(
+        [
+            [
+                _region(0, "reference", "\n".join(rows), [60, 30, 880, 550]),
+                *[
+                    _region(i + 1, "text", row, [60, 100 + 120 * i, 880, 200 + 120 * i])
+                    for i, row in enumerate(rows)
+                ],
+            ]
+        ]
+    )
+    assert any("2014" in s.text and "2018" in s.text for s in contents.sentences)
+
+
+@pytest.mark.parametrize(
+    ("note", "header"),
+    [
+        ("© 2025 The Authors. See https://creativecommons.org/licenses/by/4.0/.", "Copyright"),
+        ("This is an open-access article distributed under the terms of CC BY.", "Copyright"),
+        ("Corresponding author: Alex Smith, University of Oslo.", "Author information"),
+        (
+            "Alex Smith is a researcher at the lab. https://orcid.org/0000-0001-2345-6789",
+            "Author information",
+        ),
+    ],
+)
+def test_publisher_and_author_notes_leave_the_reference_list(note, header):
+    source = "Brown, D. (2007). Copyright and open access journals. Journal of Testing, 6, 9."
+    contents = _parse(
+        [
+            [
+                _region(0, "paragraph_title", "References", [50, 20, 200, 80]),
+                _region(1, "reference_content", source, [50, 100, 900, 200]),
+                _region(2, "text", note, [50, 250, 900, 380]),
+            ]
+        ]
+    )
+    assert _section_texts(contents, "References") == [source]
+    assert _section_texts(contents, header) == [note]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Copyright law in Canada. (2022). Journal of Testing, 7, 45.",
+        "Rao, C. (2019). Creative Commons. https://creativecommons.org/licenses/by/4.0/.",
+        "Alex Smith is a researcher. (2012). Paper presented at the Forum.",
+        "Corresponding author effects on peer review. (2023).",
+    ],
+)
+def test_citations_containing_ownership_or_author_terms_remain_sources(source):
+    from bibr.structure.reference_boundaries import terminal_reference_header
+
+    assert terminal_reference_header(source) is None
+
+
 def test_endnotes_keep_reference_children_and_bibliography_drops_page_envelopes():
     pages = [
         [
@@ -89,6 +175,58 @@ def test_reference_envelope_without_children_remains_text_source():
     assert _section_texts(contents, "References") == [
         "Lau, Ernst 1927. The sole detected reference."
     ]
+
+
+def _numbered_columns():
+    page = []
+    entries = [f"{i}. A. Author. Paper {i}. J Clin 5, 120–128 (2021)." for i in range(1, 7)]
+    for i, entry in enumerate(entries):
+        x = 70 if i < 3 else 520
+        y = 520 + (i % 3) * 70
+        if i == 3:
+            page.append(
+                _region(len(page), "reference", "\n".join(entries[3:]), [510, 510, 980, 740])
+            )
+        if i == 1:
+            entry = "., \n" + entry
+        page.append(_region(len(page), "footnote", entry, [x, y, x + 400, y + 60]))
+    return page, entries
+
+
+def test_numbered_footnotes_continue_into_a_reference_envelope_in_the_next_column():
+    page, entries = _numbered_columns()
+    contents = _parse([page])
+    assert _section_texts(contents, "References") == entries
+    assert [r.label for r in contents.region_summaries].count("footnote") == 6
+
+
+@pytest.mark.parametrize("reason", ["no_overlap", "broken_numbers", "plain_notes"])
+def test_numbered_footnotes_are_not_claimed_on_numbering_alone(reason):
+    page, entries = _numbered_columns()
+    if reason == "no_overlap":
+        page[3]["bbox_2d"] = [70, 50, 900, 400]
+    elif reason == "broken_numbers":
+        page[2]["content"] = "8. Smith. J Clin 5, 25 (1980)."
+    else:
+        for region in page:
+            region["content"] = region["content"].replace("5, 120–128 (2021)", "in 2021")
+    contents = _parse([page])
+    assert not any(row.startswith("1.") for row in _section_texts(contents, "References"))
+
+
+def test_dated_footnote_column_under_references_keeps_sources_but_not_regular_notes():
+    entries = [
+        "Tan J, Singh T. Prediction. J Res. 2019;7(2):125.",
+        "PubMed Abstract | Publisher Full Text",
+        "Green AT, Doe RJ. Follow-up. J Res. 2020;8:350.",
+        "Morgan C. Progress. J Res. 2021;9:390.",
+    ]
+    page = [_region(0, "paragraph_title", "References", [80, 510, 200, 540])]
+    for i, entry in enumerate(entries + ["* These authors contributed equally."]):
+        page.append(_region(i + 1, "footnote", entry, [80, 550 + i * 70, 460, 610 + i * 70]))
+    assert _section_texts(_parse([page]), "References") == entries
+    page[0]["content"] = "Notes"
+    assert not _section_texts(_parse([page]), "References")
 
 
 def test_reference_envelope_and_one_child_with_different_texts_are_both_kept():
@@ -348,6 +486,209 @@ def test_reference_title_mentioning_publisher_note_does_not_end_section():
         title,
     ]
     assert _section_texts(contents, "Publisher's Note") == []
+
+
+@pytest.mark.parametrize("label", ["text", "reference_content"])
+def test_standalone_supplement_statement_ends_references(label):
+    note = (
+        "Supplementary Material: This article contains supplementary "
+        "material (https://doi.org/10.1000/example)."
+    )
+    title = "Supplementary Material: a survey of author practices. (2022)."
+    contents = _parse(
+        [
+            [
+                _region(0, "paragraph_title", "References", [80, 60, 300, 90]),
+                _region(1, "reference_content", title, [80, 105, 900, 150]),
+                _region(2, label, note, [80, 200, 900, 240]),
+            ]
+        ]
+    )
+
+    assert _section_texts(contents, "References") == [title]
+    assert _section_texts(contents, "Supplementary Material") == [note]
+    assert len(contents.links) == 1
+
+
+@pytest.mark.parametrize("label", ["text", "reference_content"])
+def test_back_page_keyword_list_ends_references_but_a_title_does_not(label):
+    title = "Keywords in research, indexing, and discovery. Smith J. 2025."
+    words = "KEY WORDS libraries, search engines,\r\ncitation indexes"
+    notice = "APPENDIX For supplementary data, see the online version."
+    contents = _parse(
+        [
+            [
+                _region(0, "paragraph_title", "References", [80, 60, 300, 90]),
+                _region(1, "reference_content", title, [80, 105, 900, 150]),
+                _region(2, label, words, [80, 200, 900, 240]),
+                _region(3, "text", notice, [80, 250, 900, 280]),
+            ]
+        ]
+    )
+    assert _section_texts(contents, "References") == [title]
+    assert [" ".join(s.split()) for s in _section_texts(contents, "Keywords")] == [
+        " ".join(words.split())
+    ]
+    assert _section_texts(contents, "Appendix") == [notice]
+
+
+def test_supporting_file_envelope_uses_children_once_after_references():
+    note = "Additional supporting information can be found online in the supplement."
+    file = "Supporting File 1: the-measurements.csv."
+    source = "Brown A. The effects of heat. (2023)."
+    contents = _parse(
+        [
+            [
+                _region(0, "paragraph_title", "References", [80, 60, 300, 90]),
+                _region(1, "reference_content", source, [80, 105, 900, 150]),
+                _region(2, "paragraph_title", "Supporting Information", [80, 170, 400, 200]),
+                _region(3, "reference", f"{note}\n{file}", [80, 215, 690, 325]),
+                _region(4, "text", note, [80, 215, 900, 255]),
+                _region(5, "reference_content", file, [80, 280, 690, 325]),
+            ]
+        ]
+    )
+
+    assert _section_texts(contents, "References") == [source]
+    assert _section_texts(contents, "Supporting Information") == [note, file]
+
+
+def test_supplement_statement_before_unheaded_bibliography_does_not_hide_entries():
+    note = "Additional supporting information can be found online."
+    source = "Brown A. The effects of heat. (2023)."
+    contents = _parse(
+        [
+            [
+                _region(0, "paragraph_title", "Supporting Information", [80, 60, 300, 90]),
+                _region(1, "text", note, [80, 105, 900, 150]),
+                _region(2, "reference_content", source, [80, 200, 900, 240]),
+            ]
+        ]
+    )
+    assert _section_texts(contents, "Supporting Information") == [note]
+    assert _section_texts(contents, "References") == [source]
+
+
+def _native_table(rows):
+    return {
+        **_region(1, "table", "<table>rebuilt</table>", [80, 110, 900, 590]),
+        "_native_text_used": True,
+        "_text_layer_table_rows": rows,
+        "_text_layer_table_header_rows": 1,
+    }
+
+
+_CONTRIBUTIONS = [
+    ["Authors’ Contributions", ""],
+    ["Conceptualization:", "A.B."],
+    ["Data curation: C.D.", ""],
+    ["Project administration: EF", ""],
+    ["Methodology: AB", ""],
+]
+
+
+def test_native_table_around_credit_list_preserves_neighboring_declarations():
+    rows = [
+        ["Study data", "are available from the repository [9]."],
+        *_CONTRIBUTIONS,
+        ["Conf licts of Interest None declared.", ""],
+        ["Multimedia Appendix 1", ""],
+        ["Survey materials.", ""],
+    ]
+    contents = _parse(
+        [
+            [
+                _region(0, "paragraph_title", "Data Availability", [80, 60, 390, 95]),
+                _native_table(rows),
+                _region(2, "paragraph_title", "References", [80, 610, 300, 640]),
+                _region(3, "reference_content", "Jones N. 2025. Title.", [80, 650, 900, 700]),
+            ]
+        ]
+    )
+    assert not contents.tables
+    assert _section_texts(contents, "Data Availability") == [
+        "Study data are available from the repository [9]."
+    ]
+    assert _section_texts(contents, "Authors' Contributions") == [
+        "Conceptualization: A.B.",
+        "Data curation: C.D.",
+        "Project administration: EF",
+        "Methodology: AB",
+    ]
+    assert _section_texts(contents, "Conflicts of Interest") == ["None declared."]
+    assert _section_texts(contents, "Multimedia Appendix 1") == ["Survey materials."]
+    assert _section_texts(contents, "References") == ["Jones N. 2025. Title."]
+
+
+def test_spanning_contribution_rows_are_read_once():
+    rows = [
+        ["", "Authors’ Contributions", ""],
+        ["Data curation: AB"] * 3,
+        ["", "Writing: CD", ""],
+        ["Formal analysis: AB, CD"] * 3,
+        ["Conf licts of Interest"] * 3,
+        ["None declared."] * 3,
+    ]
+    contents = _parse(
+        [[_region(0, "paragraph_title", "Funding", [80, 60, 390, 95]), _native_table(rows)]]
+    )
+    assert not contents.tables
+    assert _section_texts(contents, "Authors' Contributions") == [
+        "Data curation: AB",
+        "Writing: CD",
+        "Formal analysis: AB, CD",
+    ]
+    assert _section_texts(contents, "Conflicts of Interest") == ["None declared."]
+
+
+@pytest.mark.parametrize(
+    ("header", "rows"),
+    [
+        ("Methods", _CONTRIBUTIONS),
+        ("Data Availability", [[role, "2024"] for role, _ in _CONTRIBUTIONS]),
+        ("Funding", [[role] * 3 for role, _ in _CONTRIBUTIONS] + [["Total", "5", "10"]]),
+        ("Data Availability", [["Variable"], ["Value: 5"], ["Range: 6"], ["Measure: 8"]]),
+    ],
+)
+def test_real_tables_retain_table_ownership(header, rows):
+    contents = _parse(
+        [[_region(0, "paragraph_title", header, [80, 60, 390, 95]), _native_table(rows)]]
+    )
+    assert len(contents.tables) == 1
+    assert not _section_texts(contents, "Authors' Contributions")
+
+
+def test_table_ending_in_prose_keeps_only_its_grid_and_restores_declarations():
+    rows = [
+        ["Name", "Meaning"],
+        ["SD", "Standard deviation"],
+        ["SE", "Standard error"],
+        ["Authors’ contributions"] * 2,
+        ["A and B designed the study."] * 2,
+        ["Funding", ""],
+        ["No funding."] * 2,
+        ["Data availability"] * 2,
+        ["Data may be obtained upon reasonable request."] * 2,
+    ]
+    table = _native_table(rows)
+    table["content"] = (
+        "<table><thead><tr><th>Name</th><th>Meaning</th></tr></thead><tbody>"
+        "<tr><td>SD</td><td>Standard deviation</td></tr>"
+        "<tr><td>SE</td><td>Standard error</td></tr>"
+        + "".join(f'<tr><td colspan="2">{line}</td></tr>' for line, _ in rows[3:])
+        + "</tbody></table>"
+    )
+    contents = _parse([[_region(0, "paragraph_title", "Discussion", [80, 65, 390, 95]), table]])
+    assert len(contents.tables) == 1
+    kept = contents.tables[0]
+    assert len(kept.df) == 2
+    assert "Standard error" in kept.tbl_html
+    assert "Funding" not in kept.tbl_html
+    assert _section_texts(contents, "Authors' contributions") == ["A and B designed the study."]
+    assert _section_texts(contents, "Funding") == ["No funding."]
+    assert _section_texts(contents, "Data availability") == [
+        "Data may be obtained upon reasonable request."
+    ]
 
 
 # A review copy's diagonal stamp crosses the aggregate box, which reads it

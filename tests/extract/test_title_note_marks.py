@@ -128,6 +128,39 @@ def test_two_glued_digits_read_as_the_first_two_notes_are_dropped():
     assert kept == stem
 
 
+@pytest.mark.parametrize("heading", [True, False])
+def test_joined_translated_titles_need_an_independent_heading_boundary(heading):
+    title = _WASTE_TITLE + "12"
+    record = _record(title + " A translation of the title", "Ana Santos3")
+    page = _page("1 Editor's note.", "2 Copyright.", title_row=title if heading else "")
+    kept, _ = drop_title_note_marker(title, record, page)
+    assert kept == (_WASTE_TITLE if heading else title)
+
+
+@pytest.mark.parametrize(
+    ("raised", "note", "y", "removed"),
+    [
+        (True, "1 This paper was presented at a conference.", 800, True),
+        (False, "1 This paper was presented at a conference.", 800, False),
+        (True, "1 This paper was presented at a conference.", 300, False),
+        (True, "1 Faculty of Education", 800, False),
+        (True, "2 This paper was presented at a conference.", 800, False),
+    ],
+)
+def test_independent_article_note_and_affiliation_numbering_need_both_cues(
+    raised, note, y, removed
+):
+    title = _WASTE_TITLE + "1"
+    record = _record(title, "Ana Santos1")
+    page = _page(title_row=title)
+    page.title_styled = _WASTE_TITLE + "<sup>1</sup>" if raised else title
+    page.region_summaries.append(
+        RegionSummary(page=1, index=2, label="text", bbox=(10, y, 800, y + 15), content=note)
+    )
+    kept, _ = drop_title_note_marker(title, record, page)
+    assert kept == (_WASTE_TITLE if removed else title)
+
+
 def test_the_review_status_tag_after_the_title_is_dropped():
     stem = (
         "Co-production of guidance and resources to implement principled participant "

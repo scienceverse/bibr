@@ -15,7 +15,14 @@ from bibr.paper_contents import (
     PaperTablePart,
     PaperURLLink,
 )
-from bibr.structure.table_links import add_table_links, repair_links_from_targets
+from bibr.structure.table_links import add_table_links, repair_links_from_targets, web_target
+
+
+def test_decode_explicit_entities_without_corrupting_query_parameter_names():
+    assert web_target("https://example.org/?x=3&amp;copy=1&reg=data&notin=1&#38;c=4") == (
+        "https://example.org/?x=3&copy=1&reg=data&notin=1&c=4"
+    )
+    assert web_target("https://example.org/x&notanentity;") == "https://example.org/x&notanentity;"
 
 
 def _table(table_id: int, rows: list[list[str]], *, page=None, bbox=None) -> PaperTable:
@@ -296,6 +303,17 @@ def test_dash_in_a_target_is_kept(dash):
 
     (link,) = contents.links
     assert (link.url, link.link_text) == (target, printed)
+
+
+def test_a_clickable_access_date_is_not_part_of_the_address():
+    printed = "https://example.org/stable/document"
+    contents = _contents(
+        sentences=[_sentence(1, f"See {printed}. Accessed 26 June 2024.")],
+        links=[_link(printed)],
+        uri_links=_uris(printed + ".%20Accessed%2026%20June%202024"),
+    )
+    repair_links_from_targets(contents)
+    assert contents.links[0].url == printed
 
 
 def test_shorter_link_is_not_completed_unless_the_sentence_prints_the_rest():

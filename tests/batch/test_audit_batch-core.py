@@ -436,9 +436,9 @@ def test_tables_are_rebuilt_only_when_the_ok_exports_changed(tmp_path, monkeypat
     out = tmp_path / "out"
 
     def run() -> str:
-        return _run(
-            monkeypatch, [papers], out, _RealExports(), output_format="json", tables=True
-        )[1]
+        return _run(monkeypatch, [papers], out, _RealExports(), output_format="json", tables=True)[
+            1
+        ]
 
     run()
     assert len(builds) == 1

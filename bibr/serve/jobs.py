@@ -1065,9 +1065,7 @@ def register_job_routes(
             status_code=202,
         )
 
-    async def _fetch_many(
-        job_ids: list[str], *, include_result: bool
-    ) -> dict[str, Job]:
+    async def _fetch_many(job_ids: list[str], *, include_result: bool) -> dict[str, Job]:
         get_many = getattr(store, "get_many", None)
         if callable(get_many):
             return await get_many(job_ids, include_result=include_result)
