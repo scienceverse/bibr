@@ -1611,13 +1611,18 @@ def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
         return False
     if _has_opening_introduction(contents):
         return False
+    abs_idx = body.index(abs_sec)
     later_body = any(
         sec.section_type
-        in (CanonicalSection.INTRODUCTION, CanonicalSection.DISCUSSION, CanonicalSection.UNKNOWN)
-        for sec in body
-        if sec.section_id != abs_sec.section_id
-        and sec.section_type != CanonicalSection.TITLE
-        and (allowed_section_ids is None or sec.section_id in allowed_section_ids)
+        in (
+            CanonicalSection.INTRODUCTION,
+            CanonicalSection.DISCUSSION,
+            CanonicalSection.METHODS,
+            CanonicalSection.RESULTS,
+            CanonicalSection.UNKNOWN,
+        )
+        for sec in body[abs_idx + 1 :]
+        if sec.section_type != CanonicalSection.TITLE
     )
     if not later_body:
         return False
@@ -1653,6 +1658,7 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
         return
 
     allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
+    protected_abstract_ids = frozenset(select_abstract_span(contents, resolution).text_ids)
     first_body_text_id = (
         _selected_body_anchor(contents, allowed_text_ids)
         if allowed_text_ids is not None
@@ -1720,7 +1726,6 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
             if resolution is not None
             else None
         )
-        protected_abstract_ids = frozenset(select_abstract_span(contents, resolution).text_ids)
         upper_bound = first_body_text_id or _end_or_body_anchor(contents)
         for abs_section in contents.sections:
             if (
@@ -1791,6 +1796,7 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                     for sent in contents.sentences
                     if sent.section_id == cand_sec.section_id
                     and sent.text_id < effective_bound
+                    and sent.text_id not in protected_abstract_ids
                     and (allowed_text_ids is None or sent.text_id in allowed_text_ids)
                 ]
                 cleaned = _trim_front_matter_metadata(cand_sents)

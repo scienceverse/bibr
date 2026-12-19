@@ -327,6 +327,26 @@ def test_clickable_suppl_file_url_routes_generic_anchors_to_supplements_only():
         ("Supporting Information", None, None)
     ]
 
+    leading_narrative = _contents(
+        "Supporting Information (PDF) describes the protocols.",
+        _row("Supporting Information", si_pdf),
+        header="Results",
+    )
+    assert _add(leading_narrative) == 0
+    assert [(s.label, s.text_id, s.caption) for s in leading_narrative.supplements] == [
+        ("Supporting Information", None, None)
+    ]
+
+    listing_outside = _contents(
+        "Supporting Information: Trial protocols (PDF).",
+        _row("Supporting Information", si_pdf),
+        header="Results",
+    )
+    assert _add(listing_outside) == 0
+    assert [(s.label, s.text_id, s.caption) for s in listing_outside.supplements] == [
+        ("Supporting Information", 1, "Supporting Information: Trial protocols (PDF).")
+    ]
+
     specific = _contents(
         "See Movie 1 and Figure S4.",
         _row("Movie 1", si_mov),

@@ -650,3 +650,25 @@ def test_keyed_near_duplicate_affiliations_resolve_keys_before_dedup():
         ("Moss", "West University, York"),
         ("Marn", "East College, Leeds"),
     ]
+
+
+def test_unmarked_street_number_range_is_not_stripped_as_affiliation_keys():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Ada Kell, Bea Moss"),
+        ("text", "12-14 High Street, West University, Oxford, UK"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("AFFILIATION", "12-14 High Street, West University, Oxford, UK"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [
+        "12-14 High Street, West University, Oxford, UK",
+        "12-14 High Street, West University, Oxford, UK",
+    ]

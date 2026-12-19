@@ -532,12 +532,14 @@ class MediaHandlersMixin:
             settings = getattr(self, "_settings", None)
             html_parser = resolved_html_parser(settings)
             parse_kwargs = {"parser": html_parser} if html_parser != "lxml" else {}
-            df = self._parse_html_table(text, **parse_kwargs)
+            df, header_rows = self._parse_html_table_with_header_depth(text, **parse_kwargs)
             source_html = text
             if df is None or len(df.columns) == 0:
                 salvaged = self._TABLE_TAG_RE.sub(r"<\1\2>", text)
                 if salvaged != text:
-                    df = self._parse_html_table(salvaged, **parse_kwargs)
+                    df, header_rows = self._parse_html_table_with_header_depth(
+                        salvaged, **parse_kwargs
+                    )
                     source_html = salvaged
         else:
             df = self._parse_markdown_table(text)
@@ -2523,13 +2525,19 @@ class MediaHandlersMixin:
             if any("\t" in t or "|" in t or re.search(r"\S\s{3,}\S", t) for t in texts):
                 return True
             if all(printed_marker(t) is None for t in texts):
-                # Bullet/itemized table rows (e.g. "+ - ..." / "- ...") or short
-                # non-prose cells without terminal sentence punctuation.
+                # Bullet/itemized table rows (e.g. "+ - ..." / "- ...").
                 bullet_rows = sum(1 for t in texts if re.match(r"^[+\-•*]\s+\S", t))
                 if bullet_rows >= max(2, len(texts) // 2):
                     return True
-                prose_sentences = sum(1 for t in texts if len(t.split()) >= 8 and t.endswith("."))
-                if prose_sentences == 0:
+                # Reject sentence-like prose declarations (e.g. COI/funding notes
+                # ending in terminal punctuation) when no explicit delimiters exist.
+                if any(t.rstrip().endswith((".", "!", "?")) for t in texts):
+                    return False
+                # Key-value rows ("Metric: 42") or short non-sentence item labels.
+                kv_rows = sum(1 for t in texts if re.match(r"^[^.!?]{1,40}:\s+\S", t))
+                if kv_rows >= max(2, len(texts) // 2):
+                    return True
+                if all(1 <= len(t.split()) <= 5 for t in texts):
                     return True
             return False
 
@@ -3290,6 +3298,24 @@ class MediaHandlersMixin:
         return df
 
     @classmethod
+    def _parse_html_table_with_header_depth(
+        cls, html: str, *, parser: HtmlParserName = "lxml"
+    ) -> tuple[pd.DataFrame | None, int | None]:
+        """Parse an HTML ``<table>`` and preserve any inferred multi-row spanner header depth."""
+        try:
+            frame = html_table_frame(html, parser=parser)
+            header_depth = 1
+            unnamed = frame is not None and all(isinstance(c, (int, float)) for c in frame.columns)
+            if frame is not None and len(frame) >= 3 and unnamed:
+                header_depth = _infer_spanner_header_depth(html, parser=parser)
+            df = cls._promote_unnamed_table_header(frame, header_depth=header_depth)
+            inferred = header_depth if (df is not None and unnamed and header_depth > 1) else None
+            return df, inferred
+        except Exception:
+            logger.debug("HTML table parse failed, falling back to markdown parser")
+        return None, None
+
+    @classmethod
     def _parse_html_table(
         cls, html: str, *, parser: HtmlParserName = "lxml"
     ) -> pd.DataFrame | None:
@@ -3299,19 +3325,8 @@ class MediaHandlersMixin:
         :func:`~bibr.structure.html_table.html_table_frame`, so every cell is
         the text as printed.  Returns ``None`` on any parse failure.
         """
-        try:
-            frame = html_table_frame(html, parser=parser)
-            header_depth = 1
-            if (
-                frame is not None
-                and len(frame) >= 3
-                and all(isinstance(c, (int, float)) for c in frame.columns)
-            ):
-                header_depth = _infer_spanner_header_depth(html, parser=parser)
-            return cls._promote_unnamed_table_header(frame, header_depth=header_depth)
-        except Exception:
-            logger.debug("HTML table parse failed, falling back to markdown parser")
-        return None
+        df, _ = cls._parse_html_table_with_header_depth(html, parser=parser)
+        return df
 
     @classmethod
     def _parse_markdown_table(cls, markdown: str) -> pd.DataFrame | None:

@@ -2673,3 +2673,113 @@ def test_case_c_and_meta_split_preserve_printed_unknown_headings_and_online_abst
     _apply_positional_intro_fallback(contents)
     assert all(s.section_type != CanonicalSection.INTRODUCTION for s in contents.sections)
     assert all(s.section_id == 1 for s in sents[:4])
+
+
+def test_case_c_protects_abstract_span_and_demote_sees_later_body_outside_front_matter():
+    from bibr.extract.front_matter import (
+        FrontMatterBlock,
+        FrontMatterCandidate,
+        FrontMatterResolution,
+    )
+    from bibr.structure.implicit_sections import (
+        _apply_positional_intro_fallback,
+        _demote_synthetic_non_imrad_abstract,
+        select_abstract_span,
+    )
+
+    # 1. Case C excludes protected_abstract_ids in a title section so select_abstract_span stays intact.
+    title = PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    methods = PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    abs_sents = [
+        PaperSentence(
+            i + 1,
+            _prose(i, "protected summary"),
+            1,
+            i + 1,
+            page_number=1,
+        )
+        for i in range(3)
+    ]
+    method_sent = PaperSentence(10, "Patients were enrolled in clinics.", 2, 10, page_number=2)
+    c1 = _make_contents([title, methods], abs_sents + [method_sent])
+    cand = FrontMatterCandidate(
+        candidate_id="abs-cand",
+        source_kind="paragraph",
+        reading_order=1,
+        page=1,
+        bbox=None,
+        region_label="abstract",
+        font_size=None,
+        font_bold=None,
+        section_id=1,
+        text_ids=(1, 2, 3),
+        paragraph_id=1,
+        raw_text=" ".join(s.text for s in abs_sents),
+        normalized_text=" ".join(s.text.casefold() for s in abs_sents),
+        roles=frozenset({"abstract"}),
+    )
+    res1 = FrontMatterResolution(
+        candidates=(cand,),
+        blocks=(
+            FrontMatterBlock(block_id="b1", candidate_ids=("abs-cand",), title_candidate_ids=()),
+        ),
+        selected_block_id="b1",
+        selection_method="test",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1, 2, 3}),
+        allowed_section_ids=frozenset({1}),
+    )
+    c1.front_matter_resolution = res1
+    _apply_positional_intro_fallback(c1)
+    assert all(s.section_id == 1 for s in abs_sents)
+    assert select_abstract_span(c1, res1).text_ids == (1, 2, 3)
+
+    # 2. _demote_synthetic_non_imrad_abstract finds later body sections outside allowed_section_ids.
+    c_title = PaperSection(1, "Commentary Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    syn_abs = PaperSection(
+        2,
+        "Abstract",
+        1,
+        0,
+        CanonicalSection.ABSTRACT,
+        0.9,
+        "exact_alias",
+        header_is_synthetic=True,
+    )
+    later_disc = PaperSection(3, "Policy outlook", 1, 0, CanonicalSection.DISCUSSION, 0.8, "model")
+    c2_sents = [
+        PaperSentence(1, "Primary care gaps affect millions of people1.", 2, 1, page_number=1),
+        PaperSentence(2, "District clinics scaled up screening programs2,3.", 2, 1, page_number=1),
+        PaperSentence(3, "Sustained funding remains critical for equity4.", 2, 1, page_number=1),
+        PaperSentence(4, "Long-term investment supports rural teams.", 3, 2, page_number=2),
+    ]
+    c2 = _make_contents([c_title, syn_abs, later_disc], c2_sents)
+    cand2 = FrontMatterCandidate(
+        candidate_id="fm-abs",
+        source_kind="paragraph",
+        reading_order=1,
+        page=1,
+        bbox=None,
+        region_label="text",
+        font_size=None,
+        font_bold=None,
+        section_id=2,
+        text_ids=(1, 2, 3),
+        paragraph_id=1,
+        raw_text=" ".join(s.text for s in c2_sents[:3]),
+        normalized_text=" ".join(s.text.casefold() for s in c2_sents[:3]),
+        roles=frozenset(),
+    )
+    c2.front_matter_resolution = FrontMatterResolution(
+        candidates=(cand2,),
+        blocks=(
+            FrontMatterBlock(block_id="b1", candidate_ids=("fm-abs",), title_candidate_ids=()),
+        ),
+        selected_block_id="b1",
+        selection_method="test",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1, 2, 3}),
+        allowed_section_ids=frozenset({1, 2}),  # body section 3 intentionally excluded
+    )
+    assert _demote_synthetic_non_imrad_abstract(c2) is True
+    assert syn_abs.section_type == CanonicalSection.INTRODUCTION

@@ -4145,17 +4145,21 @@ def _split_separatorless_name_pairs(
         o_count = 0
         max_given_run = 0
         cur_given_run = 0
+        max_family_run = 0
+        cur_family_run = 0
         for wi in row:
             t = tags[wi]
             f = _field(t)
             if f is None:
                 o_count += 1
                 cur_given_run = 0
+                cur_family_run = 0
                 if cur_size:
                     author_sizes.append(cur_size)
                     cur_size = 0
                     cur_has_family = False
             elif f == "GIVEN":
+                cur_family_run = 0
                 if cur_size and (cur_has_family or t == "B-GIVEN"):
                     author_sizes.append(cur_size)
                     cur_size = 0
@@ -4170,7 +4174,11 @@ def _split_separatorless_name_pairs(
                 if cur_size and cur_has_family and t == "B-FAMILY":
                     author_sizes.append(cur_size)
                     cur_size = 0
+                    cur_family_run = 0
                 cur_size += 1
+                cur_family_run += 1
+                if cur_family_run > max_family_run:
+                    max_family_run = cur_family_run
                 cur_has_family = True
         if cur_size:
             author_sizes.append(cur_size)
@@ -4179,14 +4187,14 @@ def _split_separatorless_name_pairs(
         if not author_sizes:
             continue
         # Mode B (all-caps only): >=2 untagged O tokens alongside tagged name(s), or a
-        # multi-author (>=6-token, >=2 tagged authors) line with merged >=4-token / 3+ GIVEN span.
-        # Single 4-token (B-GIVEN I-GIVEN I-GIVEN B-FAMILY) names like "SVEIN ÅGE KJØS JOHNSEN" stay whole.
+        # multi-author (>=6-token, >=2 tagged authors) line with an over-long (>=3) GIVEN or FAMILY span.
+        # Genuine (GIVEN<=2, FAMILY<=2) compound names and single 4-token names stay intact.
         has_overlong_or_o_allcaps = all_caps and (
             o_count >= 2
             or (
                 len(author_sizes) >= 2
                 and len(row) >= 6
-                and (max_given_run >= 3 or any(sz >= 4 for sz in author_sizes))
+                and (max_given_run >= 3 or max_family_run >= 3)
             )
         )
         if not (has_o_before_long_given or has_overlong_or_o_allcaps):
@@ -4622,12 +4630,27 @@ def assemble(
             ):
                 author.orcid = "-".join(m.groups()).upper()
 
-    confirmed_keys = (
-        {k for a in authors for k in a.marks if _LONE_LETTER_RE.fullmatch(k)}
-        | _key_chain(inp, tags)
-        if rules
-        else set()
-    )
+    if rules:
+        byline_digits = {k for a in authors for k in a.marks if _NUMBER_KEY_RE.fullmatch(k)}
+        for pos, author in enumerate(authors):
+            stop = (
+                authors[pos + 1].first_word
+                if pos + 1 < len(authors)
+                else min(len(inp.words), author.last_word + 6)
+            )
+            for idx in range(author.last_word + 1, stop):
+                if inp.words[idx].region != inp.words[author.last_word].region:
+                    break
+                tok = inp.words[idx].text
+                if _NUMBER_KEY_RE.fullmatch(tok):
+                    byline_digits.add(tok)
+        confirmed_keys = (
+            {k for a in authors for k in a.marks if _LONE_LETTER_RE.fullmatch(k)}
+            | _key_chain(inp, tags)
+            | byline_digits
+        )
+    else:
+        confirmed_keys = set()
     affiliation_by_mark, unmarked_affiliations = _affiliations(
         spans, inp, tags, rules=rules, confirmed_keys=confirmed_keys
     )
@@ -4812,8 +4835,16 @@ def _split_inline_affiliations(
         if m_rng := re.match(r"^(\d{1,2}\s*[-–—]\s*\d{1,2})\s*(?=[A-ZÀ-ÞА-ЯЁ])", text):
             rng_keys = _mark_keys(re.findall(r"\d+|[-–—]", m_rng.group(1)))
             if len(rng_keys) >= 2:
-                keys = rng_keys
-                text = text[m_rng.end() :].strip()
+                next_seq = str(int(rng_keys[-1]) + 1)
+                tail_text = text[m_rng.end() :]
+                corroborated = set(rng_keys).issubset(confirmed_keys) or any(
+                    m.group(1) == next_seq
+                    for pat in (_INLINE_DIGIT_GLUED_SPLIT_RE, _INLINE_DIGIT_SPACED_SPLIT_RE)
+                    for m in pat.finditer(tail_text)
+                )
+                if corroborated:
+                    keys = rng_keys
+                    text = tail_text.strip()
         elif m_num := re.match(
             r"^([1-9]\d?)(?=[A-ZÀ-ÞА-ЯЁ](?:[a-zà-ÿа-яё]{2,}|[A-Z]{2,}\b))", text
         ):

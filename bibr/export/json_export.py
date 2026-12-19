@@ -605,8 +605,12 @@ _BANNER_FURNITURE_CUES_RE = re.compile(
     re.IGNORECASE,
 )
 _SUBSTANTIVE_DECLARATION_RE = re.compile(
-    r"(?:\b(?:data\s+(?:are|is)\s+available|availability\s+of\s+data|code\s+(?:are|is)\s+available"
-    r"|funded\s+by|competing\s+interests|conflict\s+of\s+interest|ethics\s+approval)\b"
+    r"(?:\b(?:"
+    r"(?:data|code|materials|software)(?:\s+and\s+(?:data|code|materials|software))?"
+    r"\s+(?:(?:are|is)\s+available|availability|sharing)"
+    r"|availability\s+of\s+(?:data|code|materials|software)"
+    r"|funded\s+by|competing\s+interests|conflict\s+of\s+interest|ethics\s+approval"
+    r")\b"
     r"|(?:github\.com|gitlab\.com|osf\.io|zenodo\.org|figshare\.com|datadryad\.org|ncbi\.nlm\.nih\.gov))",
     re.IGNORECASE,
 )
@@ -615,6 +619,14 @@ _FURNITURE_TAIL_HOSTS = frozenset(
     {"creativecommons.org", "doi.org", "dx.doi.org", "rightslink.com", "copyright.com"}
 )
 _NON_PROSE_FURNITURE_HEADERS = frozenset({"copyright", "declarations"})
+
+
+def _has_non_furniture_url(txt: str) -> bool:
+    for host in _TAIL_URL_HOST_RE.findall(txt):
+        clean_host = host.lower().removeprefix("www.").rstrip(".,;:)")
+        if clean_host not in _FURNITURE_TAIL_HOSTS:
+            return True
+    return False
 
 
 def _strip_trailing_copyright_license_tail(txt: str) -> str:
@@ -630,12 +642,8 @@ def _strip_trailing_copyright_license_tail(txt: str) -> str:
     if last_anchor is None:
         return txt
     suffix = txt[last_anchor.start() :]
-    if _SUBSTANTIVE_DECLARATION_RE.search(suffix):
+    if _SUBSTANTIVE_DECLARATION_RE.search(suffix) or _has_non_furniture_url(suffix):
         return txt
-    for host in _TAIL_URL_HOST_RE.findall(suffix):
-        clean_host = host.lower().removeprefix("www.").rstrip(".,;:)")
-        if clean_host not in _FURNITURE_TAIL_HOSTS:
-            return txt
     return txt[: last_anchor.start()].rstrip()
 
 
@@ -701,6 +709,8 @@ def _is_furniture_boilerplate_sentence(
     if not is_non_body:
         return False
     if _SUBSTANTIVE_DECLARATION_RE.search(txt):
+        return False
+    if header == "declarations" and _has_non_furniture_url(txt):
         return False
     own_l = own_doi.lower() if own_doi else ""
     if own_l:
@@ -811,6 +821,13 @@ def _prepare_export_contents(paper: Paper) -> tuple[Any, set[int], dict[int, str
     return export_contents, dropped_tids, trimmed_prefixes
 
 
+def _url_dedup_key(url: str) -> str:
+    """Normalize scheme and host case while preserving case-sensitive paths/queries."""
+    norm = _normalize_export_url(url)
+    parts = urlsplit(norm)
+    return parts._replace(scheme=parts.scheme.lower(), netloc=parts.netloc.lower()).geturl()
+
+
 def _link_in_prefix(link: Any, prefix: str) -> bool:
     """True when an unpositioned link (``start is None``) appears in *prefix*."""
     lt = (getattr(link, "link_text", None) or "").strip()
@@ -894,7 +911,7 @@ def _links_outside_reference_entries(
         if on_dropped:
             routed_candidates.append(link)
             continue
-        norm_key = _normalize_export_url(link.url).casefold()
+        norm_key = _url_dedup_key(link.url)
         if getattr(link, "where", None) == "furniture":
             seen_furniture.add(norm_key)
         else:
@@ -902,7 +919,7 @@ def _links_outside_reference_entries(
         kept.append(link)
 
     for link in routed_candidates:
-        norm_key = _normalize_export_url(link.url).casefold()
+        norm_key = _url_dedup_key(link.url)
         if norm_key in seen_non_furniture or norm_key in seen_furniture:
             continue
         seen_furniture.add(norm_key)

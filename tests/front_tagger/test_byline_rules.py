@@ -995,6 +995,21 @@ def test_separatorless_all_caps_byline_splits_merged_tokens():
     )
     assert _names(inp_g, tags_g) == [("Ada", "Kell"), ("Bea", "Moss")]
 
+    # Multi-author line with complete (GIVEN<=2, FAMILY<=2) compound name stays intact.
+    inp_h = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JOSE MARIA GARCIA LOPEZ LENA SILVA"),
+    )
+    tags_h = label(
+        inp_h,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JOSE MARIA"),
+        ("FAMILY", "GARCIA LOPEZ"),
+        ("GIVEN", "LENA"),
+        ("FAMILY", "SILVA"),
+    )
+    assert _names(inp_h, tags_h) == [("JOSE MARIA", "GARCIA LOPEZ"), ("LENA", "SILVA")]
+
 
 def test_how_to_cite_fixes_compound_surname_boundary():
     inp = tagger_input(

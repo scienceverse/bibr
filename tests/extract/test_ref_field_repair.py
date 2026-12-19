@@ -1293,3 +1293,22 @@ def test_container_descriptive_journal_subtitles_preserved():
         )
         assert fields["container"] == subtitle_container
         assert "container_city_publisher_tail" not in fired
+
+
+def test_lone_container_as_title_ignores_org_urls():
+    for url in (
+        "https://www.example.org.uk/advice",
+        "https://example.org.",
+        "www.example.org.uk/guidance",
+    ):
+        segment = f"Agency (2021). Public health guidance report. {url}"
+        fields = {"title": "", "container": "Public health guidance report", "year": 2021}
+        assert lone_container_as_title(fields, segment)
+        assert fields["title"] == "Public health guidance report"
+        assert fields["container"] is None
+
+    # Real Portuguese "(Org.)" editorial cue outside URLs still blocks promotion.
+    org_segment = "Silva, J. (2020). Capítulo. In: Coletânea temática, João Pessoa (Org.)."
+    org_fields = {"title": "", "container": "Coletânea temática", "year": 2020}
+    assert not lone_container_as_title(org_fields, org_segment)
+    assert org_fields["container"] == "Coletânea temática"

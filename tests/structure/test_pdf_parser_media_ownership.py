@@ -1824,3 +1824,82 @@ def test_recovering_footnote_table_preserves_replay_footnote_offsets():
     # because Fig. 9 was captured before the note at the same deferred index,
     # replaying Fig. 9 at index 1 must shift the later note's deferred index from 1 to 2.
     assert later[0][3] == 2
+
+
+def test_short_prose_declaration_footnotes_are_not_recovered_as_table():
+    """Unmarked prose sentences shorter than 8 words ending in periods must not
+    be mistaken for a 1-column table under an unowned table caption."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(
+                    0, "figure_title", "Table 1. Summary of outcomes.", bbox=[100, 100, 450, 120]
+                ),
+                _region(
+                    1,
+                    "footnote",
+                    "The authors declare no competing interests.",
+                    bbox=[100, 135, 500, 152],
+                ),
+                _region(
+                    2,
+                    "footnote",
+                    "Funding was provided by NIH.",
+                    bbox=[100, 158, 500, 175],
+                ),
+            ]
+        ]
+    )
+    contents = parser.parse()
+
+    assert contents.tables == []
+    assert len(list(parser._footnotes)) == 2
+
+
+def test_continued_td_only_spanner_header_table_strips_all_repeated_header_rows():
+    """When a <td>-only HTML continuation table infers a multi-row spanner header
+    (e.g., Score over Mean/SD), merging must strip all repeated header rows."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    page1_html = (
+        "<table><tbody>"
+        '<tr><td rowspan="2">Group</td><td colspan="2">Score</td></tr>'
+        "<tr><td>Mean</td><td>SD</td></tr>"
+        "<tr><td>Alpha</td><td>1.2</td><td>0.3</td></tr>"
+        "</tbody></table>"
+    )
+    page2_html = (
+        "<table><tbody>"
+        '<tr><td rowspan="2">Group</td><td colspan="2">Score</td></tr>'
+        "<tr><td>Mean</td><td>SD</td></tr>"
+        "<tr><td>Beta</td><td>4.5</td><td>0.6</td></tr>"
+        "</tbody></table>"
+    )
+    parser = PDFParser(
+        [
+            [
+                _region(0, "figure_title", "Table 1. Group scores.", bbox=[100, 80, 500, 100]),
+                _region(1, "table", page1_html, bbox=[100, 110, 500, 260]),
+            ],
+            [
+                _region(0, "figure_title", "Table 1. (continued)", bbox=[100, 80, 500, 100]),
+                _region(1, "table", page2_html, bbox=[100, 110, 500, 260]),
+            ],
+        ]
+    )
+    contents = parser.parse()
+
+    assert len(contents.tables) == 1
+    table = contents.tables[0]
+    assert table.header_rows == 2
+    assert table.contents == [
+        ["Group", "Score / Mean", "Score / SD"],
+        ["Alpha", "1.2", "0.3"],
+        ["Beta", "4.5", "0.6"],
+    ]
+    assert table.tbl_html.count("<tr>") == 4
+    assert table.tbl_html.count("Mean") == 1
+    assert "Alpha" in table.tbl_html
+    assert "Beta" in table.tbl_html

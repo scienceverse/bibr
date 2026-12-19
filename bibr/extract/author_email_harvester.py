@@ -1273,7 +1273,8 @@ class AuthorEmailHarvester:
                         nxt_text
                     ):
                         break
-                    if "@" not in head_text and not _authors_named_in_text(head_text, index):
+                    block_so_far = "\n".join(block_parts)
+                    if "@" not in block_so_far or not _authors_named_in_text(block_so_far, index):
                         block_parts.append(nxt_text)
                         if (
                             not is_plural
@@ -1282,7 +1283,7 @@ class AuthorEmailHarvester:
                         ):
                             break
                     else:
-                        # Plural block: absorb follow-up contact entries in the same section.
+                        # Block already has a name + email: only absorb follow-up contact entries.
                         has_email_soon = (
                             "@" in nxt_text
                             or bool(_EMAIL_LABEL_RE.search(nxt_text))
@@ -1553,7 +1554,15 @@ class AuthorEmailHarvester:
             is_plural_cue = is_corr_cue and bool(
                 _PLURAL_CORRESPONDENCE_RE.search(raw_text)
                 or _SHARED_CORRESPONDENCE_RE.search(raw_text)
-                or re.match(r"[\W\d_]*correspondence\s*:\s*", raw_text, re.I)
+                or re.match(r"^[\W\d_]*(?:for\s+)?correspondence\s*:\s*$", raw_text, re.I)
+                or (
+                    re.match(
+                        r"^[\W\d_]*(?:address(?:\s+for)?\s+|for\s+)?correspondence(?:\s+to)?\s*:",
+                        raw_text,
+                        re.I,
+                    )
+                    and len(_authors_named_in_text(raw_text, index)) >= 2
+                )
             )
             is_star_entry = bool(
                 sent.section_id in author_list_headings and _STAR_AUTHOR_LINE_RE.match(raw_text)
@@ -1616,6 +1625,7 @@ class AuthorEmailHarvester:
                 and getattr(sent, "text_id", id(sent)) not in scoped
             ):
                 continue
+            pending_skip_idx = -1
             if "@" not in text and (
                 later
                 or is_corr_cue
@@ -1649,16 +1659,19 @@ class AuthorEmailHarvester:
                         break
                 if found_at:
                     text = " ".join(parts)
-                    skip_until_idx = end_j
+                    pending_skip_idx = end_j
                 elif "@" not in text and i + 1 < len(sentences):
                     nxt = sentences[i + 1]
+                    nxt_later = (getattr(nxt, "page_number", None) or 0) > front
+                    nxt_in_scope = nxt_later or getattr(nxt, "text_id", id(nxt)) in scoped
                     if (
                         later
+                        and nxt_in_scope
                         and nxt.section_id == sent.section_id
                         and _EMAIL_LABEL_RE.match(nxt.text or "")
                     ):
                         text += " " + nxt.text
-                        skip_until_idx = i + 2
+                        pending_skip_idx = i + 2
             parse_text = re.sub(r"^\s*[*∗⁎]+\s*", "", text) if is_star_entry else text
             under_heading = (not is_corr_cue) and (
                 sent.section_id in headings
@@ -1670,14 +1683,12 @@ class AuthorEmailHarvester:
                 corr_block_sid = sent.section_id
                 corr_block_page = sent_page
                 corr_block_plural = is_plural_cue
-                corr_block_last_idx = max(i, skip_until_idx - 1)
+                corr_block_last_idx = i
             if not pair:
                 if in_corr_block and "@" in text:
                     corr_block_sid = _UNSET
                     corr_block_plural = False
                 continue
-            if in_corr_block:
-                corr_block_last_idx = max(i, skip_until_idx - 1)
             name, email = pair
             folded = _fold(name)
             matches = [
@@ -1687,6 +1698,10 @@ class AuthorEmailHarvester:
                 continue
             if len(_authors_named_in_text(text, _index_authors_by_family(authors))) > 1:
                 continue
+            if pending_skip_idx > skip_until_idx:
+                skip_until_idx = pending_skip_idx
+            if is_corr_cue or in_corr_block:
+                corr_block_last_idx = max(i, skip_until_idx - 1)
             if self._attach_email(matches[0], email, claimed):
                 chosen.append(matches[0])
         self._apply_corresponding_group(authors, chosen, "named correspondence entries")

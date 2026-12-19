@@ -791,7 +791,10 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
         contents.xrefs = _filter_caption_self_xrefs(
-            self.sentences, detect_xrefs(self.sentences, self.tables, self.figures)
+            self.sentences,
+            detect_xrefs(self.sentences, self.tables, self.figures),
+            receipt=contents.caption_assignment_receipt,
+            region_summaries=self.region_summaries,
         )
 
         # Sentence/link state was rebuilt; drop any DataFrame caches built from
@@ -2179,18 +2182,72 @@ def _is_caption_self_xref(tail: str) -> bool:
     return bool(first_words) and not any(_CAPTION_PROSE_VERB_RE.match(word) for word in first_words)
 
 
+def _is_caption_provenance_sentence(
+    sent: PaperSentence,
+    unowned_boxes: set[tuple[int | None, tuple[float, ...]]],
+    unowned_texts: set[str],
+    caption_region_boxes: set[tuple[int | None, tuple[float, ...]]],
+) -> bool:
+    """Return True when *sent* came from an unowned caption candidate or caption region."""
+    for prov in sent.provenance or ():
+        if prov.bbox is not None:
+            key = (prov.page_no if prov.page_no is not None else sent.page_number, tuple(prov.bbox))
+            if key in unowned_boxes or key in caption_region_boxes:
+                return True
+    norm = " ".join(sent.text.split()).casefold()
+    return bool(norm) and (
+        norm in unowned_texts
+        or any(
+            len(cand) >= 12 and (norm.startswith(cand) or cand.startswith(norm))
+            for cand in unowned_texts
+        )
+    )
+
+
 def _filter_caption_self_xrefs(
-    sentences: list[PaperSentence], xrefs: list[PaperXref]
+    sentences: list[PaperSentence],
+    xrefs: list[PaperXref],
+    *,
+    receipt=None,
+    region_summaries: list[RegionSummary] | None = None,
 ) -> list[PaperXref]:
-    """Drop self-referential xrefs triggered at offset 0 of caption-shaped lines."""
+    """Drop self-referential xrefs triggered at offset 0 of unowned caption lines."""
     if not xrefs:
         return xrefs
-    by_id = {sent.text_id: sent.text for sent in sentences}
+    unowned_boxes: set[tuple[int | None, tuple[float, ...]]] = set()
+    unowned_texts: set[str] = set()
+    if receipt is not None:
+        for cand, assign in zip(receipt.candidates, receipt.assignments, strict=True):
+            if assign.object_id is not None:
+                continue
+            if cand.bbox is not None:
+                unowned_boxes.add((cand.page_number, tuple(cand.bbox)))
+            if cand.text and cand.text.strip():
+                unowned_texts.add(" ".join(cand.text.split()).casefold())
+    caption_region_boxes: set[tuple[int | None, tuple[float, ...]]] = set()
+    if region_summaries:
+        for region in region_summaries:
+            if (
+                region.label in ("figure_title", "table_title", "caption")
+                and region.bbox is not None
+            ):
+                caption_region_boxes.add((region.page, tuple(region.bbox)))
+
+    if not unowned_boxes and not unowned_texts and not caption_region_boxes:
+        return xrefs
+
+    by_id = {sent.text_id: sent for sent in sentences}
     filtered: list[PaperXref] = []
     for xref in xrefs:
         if xref.start == 0 and xref.end is not None and xref.xref_type in ("figure", "table"):
-            text = by_id.get(xref.text_id, "")
-            if text and _is_caption_self_xref(text[xref.end :]):
+            sent = by_id.get(xref.text_id)
+            if (
+                sent is not None
+                and _is_caption_provenance_sentence(
+                    sent, unowned_boxes, unowned_texts, caption_region_boxes
+                )
+                and _is_caption_self_xref(sent.text[xref.end :])
+            ):
                 continue
         filtered.append(xref)
     return filtered

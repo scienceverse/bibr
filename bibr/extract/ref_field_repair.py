@@ -1481,7 +1481,7 @@ def _rule_container_after_quote_or_before_vol(fields: dict[str, Any], text: str)
 
 
 _EDITED_VOLUME_CUE_RE = re.compile(
-    r"(?:\(\s*eds?\.?(?:,|\s*\))|\beds?\.?\s*,|\bedited\s+by\b|\b(?:pod\s+red|hrsg|org)\.)",
+    r"(?:\(\s*eds?\.?(?:,|\s*\))|\beds?\.?\s*,|\bedited\s+by\b|(?<![.\w/])(?:pod\s+red|hrsg|org)\.(?!\w))",
     re.IGNORECASE,
 )
 
@@ -1510,11 +1510,12 @@ def lone_container_as_title(fields: dict[str, Any], segment: str | None = None) 
     if fields.get("bib_type") == "book_chapter":
         return False
     if segment:
-        if _EDITED_VOLUME_CUE_RE.search(segment):
+        cleaned_segment = _URL_RE.sub(" ", segment)
+        if _EDITED_VOLUME_CUE_RE.search(cleaned_segment):
             return False
         if re.search(
             rf"(?:^|[.?!,;]\s*)\bIn\s*:\s*[^\n]{{0,120}}?{re.escape(container.strip()[:30])}",
-            segment,
+            cleaned_segment,
             re.IGNORECASE,
         ):
             return False

@@ -1029,14 +1029,19 @@ async def test_stray_parenthetical_counts_suppressed_in_strongly_bracketed_paper
 
 
 def test_caption_self_xref_filter_drops_unowned_captions_but_keeps_prose():
-    from bibr.paper_contents import PaperXref
+    from bibr.paper_contents import (
+        CaptionAssignment,
+        CaptionAssignmentReceipt,
+        CaptionCandidate,
+        PaperXref,
+    )
     from bibr.structure.pdf_parser import _filter_caption_self_xrefs
 
     sents = [
         PaperSentence(1, "Fig. 7 Overview of wearable sensors used in clinical studies.", 1, 1),
         PaperSentence(2, "Table 1 Strengths and limitations of the use of wearables.", 1, 2),
         PaperSentence(3, "Figure 1 shows the experimental workflow.", 1, 3),
-        PaperSentence(4, "Figure 2 A illustrates the baseline measurements.", 1, 4),
+        PaperSentence(4, "Figure 2 A plots patient age against income.", 1, 4),
         PaperSentence(5, "As shown in Fig. 7, sensor accuracy improved.", 1, 5),
     ]
     xrefs = [
@@ -1046,7 +1051,35 @@ def test_caption_self_xref_filter_drops_unowned_captions_but_keeps_prose():
         PaperXref(xref_id=2, xref_type="figure", contents="Figure 2", text_id=4, start=0, end=8),
         PaperXref(xref_id=7, xref_type="figure", contents="Fig. 7", text_id=5, start=12, end=18),
     ]
-    kept = _filter_caption_self_xrefs(sents, xrefs)
+    receipt = CaptionAssignmentReceipt(
+        candidates=(
+            CaptionCandidate(
+                caption_id="caption:1",
+                text="Fig. 7 Overview of wearable sensors used in clinical studies.",
+                object_type="figure",
+                page_number=1,
+                bbox=None,
+                source_index=1,
+            ),
+            CaptionCandidate(
+                caption_id="caption:2",
+                text="Table 1 Strengths and limitations of the use of wearables.",
+                object_type="table",
+                page_number=1,
+                bbox=None,
+                source_index=2,
+            ),
+        ),
+        assignments=(
+            CaptionAssignment(
+                caption_id="caption:1", object_id=None, score=0.0, reasons=("unmatched",)
+            ),
+            CaptionAssignment(
+                caption_id="caption:2", object_id=None, score=0.0, reasons=("unmatched",)
+            ),
+        ),
+    )
+    kept = _filter_caption_self_xrefs(sents, xrefs, receipt=receipt)
     assert [x.text_id for x in kept] == [3, 4, 5]
 
 

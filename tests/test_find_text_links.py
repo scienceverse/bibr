@@ -882,6 +882,63 @@ def test_copyright_tail_stripping_preserves_substantive_suffix_and_repo_urls():
     assert (zenodo_url, "body", 1) in url_rows
 
 
+def test_declarations_code_availability_and_case_sensitive_furniture_dedup():
+    from bibr.export.json_export import _export_paper_payload
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperSentence,
+        PaperURLLink,
+    )
+    from tests.export.conftest import _input_file
+
+    code_url = "https://example.edu/code/"
+    case_body = "https://example.org/Repo/ABC?id=CaseOne"
+    case_furn = "https://example.org/Repo/abc?id=caseone"
+
+    decl_code = f"© 2026 The Authors. Code availability: {code_url}"
+    body_line = f"Supplementary tools are hosted at {case_body}."
+    furn_line = f"© 2026 The Authors. Reprints: {case_furn}"
+
+    sections = [
+        PaperSection(1, "Declarations", 1, 0, CanonicalSection.UNKNOWN),
+        PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS),
+        PaperSection(3, "Copyright", 1, 0, CanonicalSection.UNKNOWN),
+    ]
+    sentences = [
+        PaperSentence(text_id=1, text=decl_code, page_number=1, paragraph_id=1, section_id=1),
+        PaperSentence(text_id=2, text=body_line, page_number=1, paragraph_id=2, section_id=2),
+        PaperSentence(text_id=3, text=furn_line, page_number=1, paragraph_id=3, section_id=3),
+    ]
+    links = [
+        PaperURLLink(url=code_url, section_id=1, paragraph_id=1, text_id=1),
+        PaperURLLink(url=case_body, section_id=2, paragraph_id=2, text_id=2),
+        PaperURLLink(url=case_furn, section_id=3, paragraph_id=3, text_id=3),
+    ]
+    contents = PaperContents(
+        sentences=sentences,
+        sections=sections,
+        sections_text={1: decl_code, 2: body_line, 3: furn_line},
+        links=links,
+        tables=[],
+    )
+    paper = Paper(
+        input_file=_input_file(),
+        contents=contents,
+        metadata=PaperMetadata(doi="10.1234/example.2026.202", title="Test Paper"),
+    )
+    payload = _export_paper_payload(paper)
+
+    assert [item["text"] for item in payload["text"]] == [decl_code, body_line]
+    url_rows = {(u["href"], u["where"], u["text_id"]) for u in payload["url"]}
+    assert (code_url, "body", 1) in url_rows
+    assert (case_body, "body", 2) in url_rows
+    assert (case_furn, "furniture", None) in url_rows
+
+
 def test_furniture_boilerplate_and_tail_strip_are_linear_time():
     import time
 

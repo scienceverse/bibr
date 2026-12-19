@@ -290,6 +290,24 @@ def _locate(
     return best
 
 
+_NARRATIVE_SUPPL_PREDICATE = re.compile(
+    r"\b(?:describes?|shows?|presents?|summarizes?|contains?|includes?|provides?|lists?|details?|reports?|gives?|is|are|was|were|can\s+be|may\s+be|has|have)\b",
+    re.I,
+)
+_SUPPL_LISTING_DELIM = re.compile(r"^(?:\s*\([^)]+\))?\s*(?:$|[:.\u2013\u2014-])")
+
+
+def _is_outside_supplement_listing(text: str) -> bool:
+    if m := _ASSET.match(text):
+        return bool(_SUPPL_LISTING_DELIM.match(text[m.end() :]))
+    if (m := _SUPPLEMENT_SECTION.match(text)) and _FILE_INFO.search(text):
+        tail = text[m.end() :]
+        return bool(_SUPPL_LISTING_DELIM.match(tail)) and not _NARRATIVE_SUPPL_PREDICATE.search(
+            text
+        )
+    return False
+
+
 def _supplement(
     sent: PaperSentence, header: str, label: str, url: str = ""
 ) -> tuple[str, bool] | None:
@@ -323,10 +341,7 @@ def _supplement(
             or _FILE_INFO.search(cleaned_label)
             or _FILE_EXT_TAG.fullmatch(cleaned_label)
         ):
-            is_listing = bool(
-                _ASSET.match(text) or (_SUPPLEMENT_SECTION.match(text) and _FILE_INFO.search(text))
-            )
-            return cleaned_label, is_listing
+            return cleaned_label, _is_outside_supplement_listing(text)
     return None
 
 
