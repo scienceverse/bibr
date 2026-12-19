@@ -237,7 +237,12 @@ class TextHandlersMixin:
             cross_page_continuation = (
                 not same_page
                 and same_section
-                and (is_link_wrap or _aligned_sidebar or self._starts_with_lowercase(text))
+                and (
+                    is_link_wrap
+                    or _aligned_sidebar
+                    or self._starts_with_lowercase(text)
+                    or self._is_capitalized_cross_page_continuation(self._carry_over.text, text)
+                )
                 and (is_link_wrap or self._should_join(self._carry_over.text, text))
                 and crosses_barrier_ok
             )
@@ -622,6 +627,60 @@ class TextHandlersMixin:
         avoiding accidental joins to a new heading or capitalized paragraph.
         """
         return next((char.islower() for char in text if char.isalpha()), False)
+
+    @staticmethod
+    def _is_capitalized_cross_page_continuation(prev_text: str, next_text: str) -> bool:
+        """Return whether a capitalized next-page opening continues an unfinished clause/quote.
+
+        Guards against merging separate paragraphs (``An intentionally incomplete
+        fragment`` / ``A New Paragraph starts here.``) while allowing genuine mid-phrase
+        splits such as unclosed quotations or institutional proper-noun phrases
+        (``...of Xi'an`` -> ``Jiaotong University School’’...``).
+        """
+        prev = prev_text.rstrip()
+        nxt = next_text.lstrip()
+        if not prev or not nxt:
+            return False
+        if TextHandlersMixin._has_terminal_punct(prev) or TextHandlersMixin._ends_with_bare_url(
+            prev
+        ):
+            return False
+        # Never pull in bullets, numbered items, or float/section labels.
+        if re.match(
+            r"^(?:[►•●▪▸‣\-–*]|\(?\d{1,3}[.)]\s|(?:Figure|Fig|Table|Section|Appendix)\b)",
+            nxt,
+        ):
+            return False
+        # 1. Unclosed opening quotation or parenthesis closed before the first sentence end.
+        first_clause = re.split(r"[.!?](?:\s|$)", nxt, maxsplit=1)[0]
+        if (
+            (prev.count("‘‘") > prev.count("’’") and "’’" in first_clause)
+            or (prev.count("“") > prev.count("”") and "”" in first_clause)
+            or (prev.count("«") > prev.count("»") and "»" in first_clause)
+            or (prev.count("(") > prev.count(")") and ")" in first_clause)
+        ):
+            return True
+        # 2. Trailing lowercase connector (preposition/article/conjunction) or
+        # ``<prep> <ProperToken>`` continuing into an institutional/proper noun.
+        if re.search(
+            r"\b(?:of|in|at|by|from|to|for|with|and|or|the|de|da|do|del|der|von|van|des|du|la|le)$",
+            prev,
+        ):
+            return True
+        return bool(
+            re.search(
+                r"\b(?:of|at|in|from|by|the|for)\s+(?:the\s+)?[A-Z][A-Za-z'’\-]{1,30}$",
+                prev,
+            )
+            and re.search(
+                r"^(?:[A-Z][A-Za-z'’\-]+\s+){0,3}"
+                r"(?:University|School|College|Hospital|Institute|Academy|Center|Centre|"
+                r"Department|Committee|Laboratory|Clinic|Foundation|Ministry|"
+                r"Association|Society|Organization|Commission|Corporation|Province|"
+                r"District|County|Prefecture)\b",
+                nxt,
+            )
+        )
 
     @staticmethod
     def _links_span_regions(prev_text: str, next_text: str, links: "LinkTargets | None") -> bool:

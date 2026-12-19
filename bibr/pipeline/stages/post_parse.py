@@ -769,7 +769,11 @@ async def _normalize_section_structure(
     passes run unconditionally (pure, no LLM). Mutates ``contents``.
     """
     from bibr.paper import enforce_imrad_order, enforce_section_sanity
-    from bibr.structure.implicit_sections import resume_body_after_floats
+    from bibr.paper_contents import CanonicalSection
+    from bibr.structure.implicit_sections import (
+        _demote_synthetic_non_imrad_abstract,
+        resume_body_after_floats,
+    )
 
     # Before the front matter is read: an opening cut by a page-foot author note
     # is one run of text again when the implicit Introduction is looked for.
@@ -784,6 +788,32 @@ async def _normalize_section_structure(
             llm_client=llm_client,
             settings=settings,
         )
+    else:
+        _demote_synthetic_non_imrad_abstract(contents)
+
+    # Keep a front-matter TITLE section ahead of any opening ABSTRACT/INTRODUCTION
+    # when front-matter splitting placed them before it.
+    title_idx = next(
+        (
+            i
+            for i, s in enumerate(contents.sections)
+            if s.level > 0 and s.section_type == CanonicalSection.TITLE
+        ),
+        None,
+    )
+    if title_idx is not None:
+        first_open_idx = next(
+            (
+                i
+                for i, s in enumerate(contents.sections)
+                if s.level > 0
+                and s.section_type in (CanonicalSection.ABSTRACT, CanonicalSection.INTRODUCTION)
+            ),
+            None,
+        )
+        if first_open_idx is not None and title_idx > first_open_idx:
+            title_sec = contents.sections.pop(title_idx)
+            contents.sections.insert(first_open_idx, title_sec)
 
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
     enforce_imrad_order(contents.sections, populated_ids)

@@ -765,6 +765,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             all_segments = keep_link_labels_together(
                 self.assembler, all_segments, contents.pdf_uri_links
             )
+        all_segments = _merge_runin_statement_labels(self.assembler, all_segments)
         # The shared assembler drives emission (validation, seg/pass-through
         # split, text_id/paragraph_id bookkeeping, last_text_id trail). URLs are
         # detected inline per emitted sentence via the on_sentence hook.
@@ -789,7 +790,9 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
-        contents.xrefs = detect_xrefs(self.sentences, self.tables, self.figures)
+        contents.xrefs = _filter_caption_self_xrefs(
+            self.sentences, detect_xrefs(self.sentences, self.tables, self.figures)
+        )
 
         # Sentence/link state was rebuilt; drop any DataFrame caches built from
         # an earlier (empty) state so subsequent reads see the new sentences.
@@ -2089,3 +2092,105 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 "vision_footnote",
             ) and treatment in {"footnote", "section_hint"}:
                 self.layout_hints.append((effective_label, page_number))
+
+
+_RUNIN_STATEMENT_LABEL_ONLY_RE: re.Pattern[str] | None = None
+_CAPTION_PROSE_VERB_RE = re.compile(
+    r"^(?:is|are|was|were|has|have|had|can|could|may|might|will|would|shall|should|"
+    r"shows?|showed|shown|illustrates?|presents?|depicts?|summarizes?|lists?|reports?|"
+    r"compares?|displays?|demonstrates?|reveals?|indicates?|contains?|gives?|provides?|"
+    r"describes?|highlights?|outlines?|captures?|confirms?|supports?|suggests?|also|"
+    r"clearly|further)\b",
+    re.IGNORECASE,
+)
+
+
+def _runin_label_only_pattern() -> re.Pattern[str]:
+    global _RUNIN_STATEMENT_LABEL_ONLY_RE
+    if _RUNIN_STATEMENT_LABEL_ONLY_RE is None:
+        from bibr.extract.integrity_statements import _STATEMENT_LABEL_WORDS
+
+        words = "|".join(
+            [
+                *_STATEMENT_LABEL_WORDS.values(),
+                r"consent for publication",
+                r"authors?'?\s+contributions?",
+                r"acknowledg(?:e)?ments?",
+            ]
+        )
+        _RUNIN_STATEMENT_LABEL_ONLY_RE = re.compile(
+            rf"^\W*(?:{words})(?:\s+statements?)?\s*[:.—–-]*$",
+            re.IGNORECASE,
+        )
+    return _RUNIN_STATEMENT_LABEL_ONLY_RE
+
+
+def _merge_runin_statement_labels(
+    assembler: DocumentAssembler, segments: list[list[str]]
+) -> list[list[str]]:
+    """Re-attach a bare run-in statement label to the statement prose it introduces
+    when the sentence segmenter splits them inside the same deferred paragraph."""
+    pattern = _runin_label_only_pattern()
+    result = segments.copy()
+    entries = (entry for entry in assembler if entry.needs_segmentation)
+    for i, (_entry, parts) in enumerate(zip(entries, segments, strict=False)):
+        if len(parts) < 2:
+            continue
+        joined: list[str] = []
+        changed = False
+        idx = 0
+        while idx < len(parts):
+            seg = parts[idx]
+            left = seg.rstrip()
+            if (
+                idx + 1 < len(parts)
+                and left
+                and not left.endswith((".", "?", "!"))
+                and pattern.fullmatch(left.strip())
+                and (right := parts[idx + 1].lstrip())
+            ):
+                joined.append(f"{left} {right}")
+                changed = True
+                idx += 2
+                continue
+            joined.append(seg)
+            idx += 1
+        if changed:
+            result[i] = joined
+    return result
+
+
+def _is_caption_self_xref(tail: str) -> bool:
+    """Return True when text immediately after a sentence-initial figure/table label reads like a caption."""
+    after = tail.lstrip()
+    if not after:
+        return False
+    if after[0] in ":—–|":
+        after_sep = after[1:].lstrip()
+        return bool(after_sep) and (after_sep[0].isupper() or after_sep[0].isdigit())
+    if after[0] == ".":
+        after_sep = after[1:].lstrip()
+        return bool(after_sep) and (after_sep[0].isupper() or after_sep.lower().startswith("cont"))
+    if after.lower().startswith(("cont.", "continued")):
+        return True
+    if not after[0].isupper():
+        return False
+    first_words = re.findall(r"[A-Za-z]+", after)[:5]
+    return bool(first_words) and not any(_CAPTION_PROSE_VERB_RE.match(word) for word in first_words)
+
+
+def _filter_caption_self_xrefs(
+    sentences: list[PaperSentence], xrefs: list[PaperXref]
+) -> list[PaperXref]:
+    """Drop self-referential xrefs triggered at offset 0 of caption-shaped lines."""
+    if not xrefs:
+        return xrefs
+    by_id = {sent.text_id: sent.text for sent in sentences}
+    filtered: list[PaperXref] = []
+    for xref in xrefs:
+        if xref.start == 0 and xref.end is not None and xref.xref_type in ("figure", "table"):
+            text = by_id.get(xref.text_id, "")
+            if text and _is_caption_self_xref(text[xref.end :]):
+                continue
+        filtered.append(xref)
+    return filtered

@@ -196,3 +196,52 @@ def test_front_matter_notes_references_and_body_sections_keep_their_rows(section
 
     assert section_labelled_statements(contents) == []
     assert sentences[0].section_id == 1
+
+
+def test_merge_runin_statement_labels_keeps_ethics_label_attached_to_method_prose():
+    from bibr.structure.assembler import DocumentAssembler
+    from bibr.structure.pdf_parser import _merge_runin_statement_labels
+
+    assembler = DocumentAssembler()
+    assembler.append(
+        "Ethics approval and consent to participate 200 paraffin-embedded samples.",
+        page_number=2,
+        section_id=3,
+        needs_segmentation=True,
+    )
+    assembler.append(
+        "Please see the ethics approval. Controls were matched.",
+        page_number=2,
+        section_id=3,
+        needs_segmentation=True,
+    )
+
+    merged = _merge_runin_statement_labels(
+        assembler,
+        [
+            ["Ethics approval and consent to participate", "200 paraffin-embedded samples."],
+            ["Please see the ethics approval.", "Controls were matched."],
+        ],
+    )
+
+    assert merged == [
+        ["Ethics approval and consent to participate 200 paraffin-embedded samples."],
+        ["Please see the ethics approval.", "Controls were matched."],
+    ]
+
+
+def test_cross_page_capitalized_institutional_continuation_joins_while_new_paragraph_stays_split():
+    from bibr.structure.parse_text import TextHandlersMixin
+
+    assert TextHandlersMixin._is_capitalized_cross_page_continuation(
+        "‘‘The study was approved by the Ethics Committee of the First Affiliated Hospital of Xi'an",
+        "Jiaotong University School’’. (Ethical Application Ref: 2024-01).",
+    )
+    assert TextHandlersMixin._is_capitalized_cross_page_continuation(
+        "The study was approved by the Ethics Committee of the First Affiliated Hospital of Xi'an",
+        "Jiaotong University School. Informed consent was obtained.",
+    )
+    assert not TextHandlersMixin._is_capitalized_cross_page_continuation(
+        "An intentionally incomplete fragment",
+        "A New Paragraph starts here.",
+    )

@@ -193,20 +193,19 @@ def _score_edge(
     )
     in_right_margin = (
         caption.bbox[0] >= 680 and target.bbox[2] <= caption.bbox[0] + 10 and horizontal_gap <= 320
+    ) or (
+        caption.bbox[0] >= 450 and target.bbox[2] <= caption.bbox[0] + 10 and horizontal_gap <= 120
     )
     in_left_margin = (
-        caption.bbox[2] <= 350
-        and target.bbox[0] >= caption.bbox[2] - 10
-        and target.bbox[0] <= 420
-        and horizontal_gap <= 120
+        caption.bbox[2] <= 480 and target.bbox[0] >= caption.bbox[2] - 10 and horizontal_gap <= 120
     )
     margin_side_caption = bool(
         not rotated_side_caption
         and page_delta == 0
         and overlap < 0.2
         and number_match is not None
-        and caption_width <= 260
-        and caption_height >= 15
+        and caption_width <= 420
+        and caption_height >= 12
         and rotated_overlap >= 0.5
         and (in_right_margin or in_left_margin)
         and (horizontal_gap <= 80 or edge_aligned or rotated_overlap >= 0.8)

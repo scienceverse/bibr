@@ -988,3 +988,124 @@ async def test_processing_error_in_one_tier3_batch_still_propagates():
 
     with pytest.raises(ProcessingError, match="rate limit exhausted"):
         await _link_author_year(texts, refs, RecordingLLM(answer))
+
+
+async def test_gene_isoforms_unit_ranges_icc_and_cardinal_repeats_are_not_citations():
+    xrefs, receipt, _ = await _link_numbered(
+        [
+            "Prior evidence.1,2 established the pathway.",
+            "Subsequent reports.3,4 replicated the result.",
+            "Expression of Sh3gl2 and P2ry2 remained stable.",
+            "Isoforms (Iqgap1-3) and (Gabra1–5) were assayed.",
+            "Samples received five10 – 15 s heating cycles.",
+            "We evaluated permuted annot1 values across folds.",
+            "Reliability was high (ICC [2,1] = 0.91).",
+            "Twelve [12] participants completed the session.",
+            "Depression was scored from mild lethargy (1) to marked lethargy (3).",
+            "Control groups showed DJ (2 [1 –3]) and CON-BS (3 [2 –4]).",
+            "Prevalence among adolescent girls (15–19) rose from 1.7% (6) to 76.6% (19).",
+        ],
+        15,
+    )
+    assert _links(xrefs) == [(0, 1), (0, 2), (1, 3), (1, 4)]
+    assert all(
+        candidate.raw not in {"(1)", "(3)", "(6)", "[1 –3]", "[2 –4]", "[2,1]", "[12]", "(15–19)"}
+        or not candidate.accepted
+        for candidate in receipt.candidates
+    )
+
+
+async def test_stray_parenthetical_counts_suppressed_in_strongly_bracketed_paper():
+    bracket_sents = [f"Prior study {i} confirmed the finding [{i}]." for i in range(1, 11)]
+    count_sents = [
+        "Subgroup A included males (6) and Subgroup B included females (9).",
+        "Follow-up losses occurred in clinic X (7) and clinic Y (5).",
+        "Dropout occurred in arm 1 (3) and arm 2 (2).",
+        "An unreferenced large hospital cohort (45) was excluded.",
+    ]
+    xrefs, _, _ = await _link_numbered(bracket_sents + count_sents, 25)
+    assert all(xref.tier == "numeric" for xref in xrefs)
+    assert _links(xrefs) == [(i - 1, i) for i in range(1, 11)]
+
+
+def test_caption_self_xref_filter_drops_unowned_captions_but_keeps_prose():
+    from bibr.paper_contents import PaperXref
+    from bibr.structure.pdf_parser import _filter_caption_self_xrefs
+
+    sents = [
+        PaperSentence(1, "Fig. 7 Overview of wearable sensors used in clinical studies.", 1, 1),
+        PaperSentence(2, "Table 1 Strengths and limitations of the use of wearables.", 1, 2),
+        PaperSentence(3, "Figure 1 shows the experimental workflow.", 1, 3),
+        PaperSentence(4, "Figure 2 A illustrates the baseline measurements.", 1, 4),
+        PaperSentence(5, "As shown in Fig. 7, sensor accuracy improved.", 1, 5),
+    ]
+    xrefs = [
+        PaperXref(xref_id=7, xref_type="figure", contents="Fig. 7", text_id=1, start=0, end=6),
+        PaperXref(xref_id=1, xref_type="table", contents="Table 1", text_id=2, start=0, end=7),
+        PaperXref(xref_id=1, xref_type="figure", contents="Figure 1", text_id=3, start=0, end=8),
+        PaperXref(xref_id=2, xref_type="figure", contents="Figure 2", text_id=4, start=0, end=8),
+        PaperXref(xref_id=7, xref_type="figure", contents="Fig. 7", text_id=5, start=12, end=18),
+    ]
+    kept = _filter_caption_self_xrefs(sents, xrefs)
+    assert [x.text_id for x in kept] == [3, 4, 5]
+
+
+async def test_sentence_initial_gene_ranges_cardinal_with_wide_pairs_and_et_al_mixed_cue():
+    # Sentence-initial gene ranges require grounding; cardinal [12] is not re-accepted by wide_pairs.
+    xrefs, receipt, _ = await _link_numbered(
+        [
+            "Prior evidence.1,2 established this.",
+            "Subsequent reports.3,4 confirmed it.",
+            "Iqgap1-3 were upregulated across tissues.",
+            "Brca1-3 mutations were frequently observed.",
+            "Twelve [12] participants completed follow-up.",
+            "Wide comparison [1, 14] was reported earlier.",
+            "Third study [5] agreed.",
+        ],
+        20,
+    )
+    assert _links(xrefs) == [(0, 1), (0, 2), (1, 3), (1, 4), (5, 1), (5, 14), (6, 5)]
+    twelve = next(c for c in receipt.candidates if c.text_id == 4 and c.raw == "[12]")
+    assert not twelve.accepted and "spelled_cardinal_repeat" in twelve.rejection_reasons
+
+    # "et al. (13)" matches mixed-style cue in a paper with >= 8 bracket citations.
+    bracket_sents = [f"Earlier study {i} established the link [{i}]." for i in range(1, 9)]
+    paren_sents = [
+        "Smith et al. (13) found comparable effect sizes.",
+        "Jones et al. (14) replicated this cohort.",
+        "Brown et al. (15) reported consistent results.",
+    ]
+    mixed_xrefs, _, _ = await _link_numbered(bracket_sents + paren_sents, 20)
+    assert (8, 13) in _links(mixed_xrefs, "paren-numeric")
+    assert (9, 14) in _links(mixed_xrefs, "paren-numeric")
+    assert (10, 15) in _links(mixed_xrefs, "paren-numeric")
+
+    # An unrelated out-of-range count elsewhere in the paper does not drop
+    # citation-backed parentheticals, while still suppressing un-cued counts.
+    twelve_bracket_sents = [f"Earlier study {i} established the link [{i}]." for i in range(1, 13)]
+    unrelated_count_sents = [
+        "We excluded young adults (48).",
+        "Subgroup A included males (6).",
+        "Smith et al. (13) found comparable effect sizes.",
+        "Earlier work cited (14) agreed closely.",
+        "Consistent evidence in Ref. (15) supported this.",
+    ]
+    mixed_with_noise, _, _ = await _link_numbered(twelve_bracket_sents + unrelated_count_sents, 20)
+    paren_links = _links(mixed_with_noise, "paren-numeric")
+    assert (14, 13) in paren_links
+    assert (15, 14) in paren_links
+    assert (16, 15) in paren_links
+    assert all(bib != 6 for _, bib in paren_links)
+
+
+def test_pct_paren_pair_scan_is_linear_on_long_digit_runs():
+    import time
+
+    from bibr.structure.citation_linker import _PCT_PAREN_PAIR_RE
+
+    long_digits = "1" * 20_000 + " 1.7% (6)"
+    started = time.perf_counter()
+    matches = list(_PCT_PAREN_PAIR_RE.finditer(long_digits))
+    elapsed = time.perf_counter() - started
+    assert [m.group(1) for m in matches] == ["6"]
+    assert elapsed < 0.05

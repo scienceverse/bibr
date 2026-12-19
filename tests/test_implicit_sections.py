@@ -2367,3 +2367,309 @@ def test_a_section_that_does_not_print_the_abstract_has_no_abstract_tail():
     printed = [PaperSentence(i + 1, text, 1, 1) for i, text in enumerate(abstract.split(". "))]
     printed += [PaperSentence(i + 4, _prose(i, "decision making"), 1, 2) for i in range(4)]
     assert [s.text_id for s in _split_abstract_tail_for_intro(printed, abstract)] == [4, 5, 6, 7]
+
+
+def test_positional_abstract_inserts_before_methods_skips_byline_and_promotes_page2_intro():
+    from bibr.paper import enforce_section_sanity
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    title = PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    methods = PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    sentences = [
+        PaperSentence(1, "Alice Smith1,2, Bob Jones3", 1, 1, page_number=1),
+        PaperSentence(
+            2,
+            "Background summary of the clinical trial conducted across multiple clinics in Europe.",
+            1,
+            2,
+            page_number=1,
+        ),
+        PaperSentence(
+            3,
+            "We evaluated response rates across 200 adults receiving treatment over 12 weeks.",
+            1,
+            2,
+            page_number=1,
+        ),
+        PaperSentence(4, "*email: alice@example.org", 1, 3, page_number=1),
+        *(
+            PaperSentence(5 + i, _prose(i, "clinical follow-up"), 1, 4 + i, page_number=2)
+            for i in range(4)
+        ),
+        PaperSentence(9, "Participants completed questionnaires.", 2, 10, page_number=2),
+    ]
+    contents = _make_contents([title, methods], sentences)
+
+    _apply_positional_abstract_fallback(contents)
+    _apply_positional_intro_fallback(contents)
+    enforce_section_sanity(contents.sections)
+
+    types_in_order = [(s.section_type, s.header) for s in contents.sections if s.level > 0]
+    assert types_in_order[0][0] == CanonicalSection.TITLE
+    assert CanonicalSection.ABSTRACT in [t for t, _ in types_in_order]
+    assert CanonicalSection.INTRODUCTION in [t for t, _ in types_in_order]
+    assert types_in_order.index((CanonicalSection.ABSTRACT, "Abstract")) < types_in_order.index(
+        (CanonicalSection.METHODS, "Methods")
+    )
+    assert sentences[0].section_id == title.section_id
+    assert sentences[3].section_id == title.section_id
+    abs_sec = next(s for s in contents.sections if s.section_type == CanonicalSection.ABSTRACT)
+    intro_sec = next(
+        s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION
+    )
+    assert [sentences[1].section_id, sentences[2].section_id] == [abs_sec.section_id] * 2
+    assert all(s.section_id == intro_sec.section_id for s in sentences[4:8])
+
+
+def test_commentary_without_methods_abstains_positional_abstract_and_demotes_synthetic_abstract():
+    from bibr.pipeline.stages.post_parse import _gate_non_imrad_section_types
+    from bibr.structure.implicit_sections import (
+        _apply_positional_intro_fallback,
+        _demote_synthetic_non_imrad_abstract,
+    )
+
+    title = PaperSection(1, "Commentary Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    syn_abs = PaperSection(
+        2,
+        "Abstract",
+        1,
+        0,
+        CanonicalSection.ABSTRACT,
+        0.9,
+        "exact_alias",
+        header_is_synthetic=True,
+    )
+    later = PaperSection(3, "System positioning", 1, 0, CanonicalSection.INTRODUCTION, 0.7, "model")
+    refs = PaperSection(4, "References", 1, 0, CanonicalSection.REFERENCES, 1.0, "exact_alias")
+    sentences = [
+        PaperSentence(
+            1,
+            "Access to primary care remains uneven across regions affecting 690 million people1.",
+            2,
+            1,
+            page_number=1,
+        ),
+        PaperSentence(
+            2,
+            "Recent reforms aimed to strengthen clinics in rural districts2,3.",
+            2,
+            1,
+            page_number=1,
+        ),
+        PaperSentence(
+            3,
+            "Further policy coordination is still required across municipal authorities4.",
+            2,
+            1,
+            page_number=1,
+        ),
+        PaperSentence(4, "Local clinics coordinate patient referrals.", 3, 2, page_number=2),
+        PaperSentence(5, "1. World Health Organization. Report 2022.", 4, 3, page_number=3),
+    ]
+    contents = _make_contents([title, syn_abs, later, refs], sentences)
+
+    assert _demote_synthetic_non_imrad_abstract(contents) is True
+    assert syn_abs.section_type == CanonicalSection.INTRODUCTION
+    _gate_non_imrad_section_types(contents.sections, "commentary", review_body=True)
+    assert later.section_type == CanonicalSection.DISCUSSION
+
+    # Positional abstract fallback also abstains when no Methods/Results & inline citations exist.
+    title2 = PaperSection(1, "Commentary Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    disc2 = PaperSection(2, "Policy implications", 1, 0, CanonicalSection.DISCUSSION, 0.8, "model")
+    sents2 = [
+        PaperSentence(i + 1, _prose(i, "care outcomes")[:-1] + "1.", 1, 1 + i, page_number=1)
+        for i in range(4)
+    ] + [PaperSentence(5, "Policy reform remains urgent.", 2, 10, page_number=2)]
+    contents2 = _make_contents([title2, disc2], sents2)
+    _apply_positional_abstract_fallback(contents2)
+    assert all(s.section_type != CanonicalSection.ABSTRACT for s in contents2.sections)
+    _apply_positional_intro_fallback(contents2)
+    assert any(s.section_type == CanonicalSection.INTRODUCTION for s in contents2.sections)
+
+
+def test_resume_body_recovers_disjoint_abstract_run_and_early_limitations_box():
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "1. Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+        PaperSection(
+            3,
+            "Strengths and limitations of this study",
+            1,
+            0,
+            CanonicalSection.DISCUSSION,
+            1.0,
+            "exact_alias",
+        ),
+        PaperSection(4, "2. Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        PaperSentence(1, "Brief abstract sentence one.", 1, 1, page_number=1),
+        PaperSentence(2, "This study examines how preventive programs reduce", 2, 2, page_number=1),
+        PaperSentence(
+            3, "► First key bullet limitation from a large national survey.", 3, 3, page_number=1
+        ),
+        PaperSentence(
+            4, "► Second bullet noting residual confounding in claims.", 3, 4, page_number=1
+        ),
+        PaperSentence(
+            5,
+            "cardiovascular disease across high-risk primary care populations.",
+            3,
+            5,
+            page_number=2,
+        ),
+        PaperSentence(6, _prose(0, "preventive care"), 3, 5, page_number=2),
+        PaperSentence(7, _prose(1, "preventive care"), 3, 6, page_number=2),
+        # Disjoint repeat run misassigned back to Abstract section 1 before Methods
+        PaperSentence(8, _prose(2, "secondary prevention"), 1, 7, page_number=2),
+        PaperSentence(9, _prose(3, "secondary prevention"), 1, 7, page_number=2),
+        PaperSentence(10, _prose(4, "secondary prevention"), 1, 8, page_number=3),
+        PaperSentence(11, "Participants were enrolled between 2020 and 2022.", 4, 9, page_number=3),
+    ]
+    contents = _make_contents(sections, sentences)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 3, 3, 2, 2, 2, 2, 2, 2, 4]
+
+
+def test_positional_intro_fallback_populates_empty_intro_and_unheaded_root_before_refs():
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    # Case B2: Spanish intro after Keywords/copyright inside second Abstract before empty Introducción
+    sections1 = [
+        PaperSection(1, "Resumen", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(3, "Introducción", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+        PaperSection(4, "Desarrollo", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"),
+    ]
+    sents1 = [
+        PaperSentence(1, "Resumen del trabajo en español.", 1, 1, page_number=1),
+        PaperSentence(2, "English summary of the study findings.", 2, 2, page_number=1),
+        PaperSentence(3, "Keywords: law, constitution, rights.", 2, 3, page_number=1),
+        PaperSentence(4, "© 2021 Universidad.", 2, 4, page_number=1),
+        *(
+            PaperSentence(5 + i, _prose(i, "derecho constitucional"), 2, 5 + i, page_number=2)
+            for i in range(4)
+        ),
+        PaperSentence(9, "Análisis jurídico posterior.", 4, 10, page_number=3),
+    ]
+    c1 = _make_contents(sections1, sents1)
+    _apply_positional_intro_fallback(c1)
+    assert [s.section_id for s in sents1[4:8]] == [3, 3, 3, 3]
+
+    # Case C: Unheaded body prose in Root/Title before References (with or without late Abstract)
+    sections2 = [
+        PaperSection(0, "", 0, None, CanonicalSection.UNKNOWN),
+        PaperSection(2, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(3, "References", 1, 0, CanonicalSection.REFERENCES, 1.0, "exact_alias"),
+    ]
+    sents2 = [
+        PaperSentence(1, "UDC 811.161.2", 0, 1, page_number=1),
+        PaperSentence(2, "Author Name", 0, 2, page_number=1),
+        *(
+            PaperSentence(3 + i, _prose(i, "linguistic pragmatics"), 0, 3 + i, page_number=1)
+            for i in range(4)
+        ),
+        PaperSentence(10, "Summary printed at the back of the journal.", 2, 10, page_number=5),
+        PaperSentence(11, "1. Reference entry.", 3, 11, page_number=6),
+    ]
+    c2 = _make_contents(sections2, sents2)
+    _apply_positional_intro_fallback(c2)
+    intro2 = next(s for s in c2.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sents2[:2]] == [0, 0]
+    assert [s.section_id for s in sents2[2:6]] == [intro2.section_id] * 4
+    assert sents2[6].section_id == 2
+
+
+def test_long_multi_author_byline_check_is_linear_time():
+    import time
+
+    from bibr.structure.implicit_sections import _is_front_matter_metadata
+
+    authors = ", ".join(f"Alice Smith {i}, {i + 1}" for i in range(1, 60))
+    failing = authors + ", and narrative tail."
+    started = time.perf_counter()
+    assert _is_front_matter_metadata(failing) is False
+    assert time.perf_counter() - started < 0.05
+
+
+def test_lowercase_biomedical_tokens_do_not_trigger_commentary_abstract_demotion_and_abstention_respected():
+    from bibr.extract.front_matter import FrontMatterResolution
+    from bibr.structure.implicit_sections import (
+        _demote_synthetic_non_imrad_abstract,
+        _has_inline_citation_markers,
+    )
+
+    non_cite_rows = [
+        PaperSentence(1, "The brca1 variant and stat3 pathway were measured at week4.", 2, 1),
+        PaperSentence(2, "Cohort covid19 cases entered phase2 screening across sites.", 2, 1),
+        PaperSentence(3, "Outcomes were recorded over 12 weeks in outpatient clinics.", 2, 1),
+    ]
+    assert _has_inline_citation_markers(non_cite_rows) is False
+
+    # Abstention (selected_block_id is None) prevents demotion even with real citations.
+    title = PaperSection(1, "Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    syn_abs = PaperSection(
+        2, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 0.9, "exact_alias", header_is_synthetic=True
+    )
+    disc = PaperSection(3, "Policy", 1, 0, CanonicalSection.DISCUSSION, 0.8, "model")
+    sents = [
+        PaperSentence(1, "Primary care remains uneven affecting people1.", 2, 1),
+        PaperSentence(2, "Clinics expanded across rural districts2,3.", 2, 1),
+        PaperSentence(3, "Policy reform remains necessary4.", 2, 1),
+        PaperSentence(4, "Follow-up coordination is essential.", 3, 2),
+    ]
+    c = _make_contents([title, syn_abs, disc], sents)
+    c.front_matter_resolution = FrontMatterResolution(
+        candidates=(),
+        blocks=(),
+        selected_block_id=None,
+        selection_method="abstain",
+        reason_flags=(),
+        allowed_text_ids=frozenset(),
+        allowed_section_ids=frozenset(),
+    )
+    assert _demote_synthetic_non_imrad_abstract(c) is False
+    assert syn_abs.section_type == CanonicalSection.ABSTRACT
+
+
+def test_case_c_and_meta_split_preserve_printed_unknown_headings_and_online_abstract_prose():
+    from bibr.structure.implicit_sections import (
+        _apply_positional_intro_fallback,
+        _split_abstract_metadata_tail_for_intro,
+    )
+
+    # Ordinary sentences opening with "Online" or "Published" must not split an Abstract.
+    abs_prose = [
+        PaperSentence(1, "We studied remote instruction during pandemic disruptions.", 1, 1),
+        PaperSentence(
+            2,
+            "Online learning has become essential for university continuity across rural campuses.",
+            1,
+            1,
+        ),
+        PaperSentence(3, _prose(0, "online courses"), 1, 2),
+        PaperSentence(4, _prose(1, "published studies"), 1, 2),
+        PaperSentence(5, _prose(2, "remote learning"), 1, 3),
+    ]
+    assert _split_abstract_metadata_tail_for_intro(abs_prose) == []
+
+    # A section with a printed non-title UNKNOWN heading ("Observations in the field") is untouched by Case C.
+    sections = [
+        PaperSection(1, "Observations in the field", 1, 0, CanonicalSection.UNKNOWN, 0.4, "model"),
+        PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sents = [
+        *(
+            PaperSentence(i + 1, _prose(i, "field ecology"), 1, i + 1, page_number=1)
+            for i in range(4)
+        ),
+        PaperSentence(10, "Samples were collected weekly.", 2, 10, page_number=2),
+    ]
+    contents = _make_contents(sections, sents)
+    _apply_positional_intro_fallback(contents)
+    assert all(s.section_type != CanonicalSection.INTRODUCTION for s in contents.sections)
+    assert all(s.section_id == 1 for s in sents[:4])

@@ -269,7 +269,7 @@ _INTERVAL_UNIT_RE = re.compile(
     r"\s*(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|yrs?|mins?|points?)\b",
     re.IGNORECASE,
 )
-_MEASURE_BEFORE_RE = re.compile(r"(?:^|[\s\[])\d+(?:[.,]\d+)?\s*$")
+_MEASURE_BEFORE_RE = re.compile(r"(?:^|[\s\[(])\d+(?:[.,]\d+)?\s*$")
 _MEASURE_GROUP_RE = re.compile(r"\d{1,3}\s*[-–]\s*\d{1,3}")
 _COUNT_BEFORE_RE = re.compile(
     r"(?:\b(?:Factor|Sample|(?i:age of|rang(?:ed|ing) from))|\d%\)?[,]?\s+(?:and|or)|∈)\s*$"
@@ -288,7 +288,14 @@ def _is_measurement_interval(text: str, match: re.Match) -> bool:
         or _INTERVAL_UNIT_RE.match(text, match.end())
         or (
             _MEASURE_BEFORE_RE.search(before)
-            and (match[0][0] == "(" or re.search(r"\b(?:IQR|median|range)\b|±", before, re.I))
+            and (
+                match[0][0] == "("
+                or re.search(r"\b(?:IQR|median|range)\b|±", before, re.I)
+                or (
+                    re.search(r"\(\s*\d+(?:[.,]\d+)?\s*$", before)
+                    and text[match.end() :].lstrip().startswith(")")
+                )
+            )
         )
         or (
             _AGE_GROUP_RE.search(before)
@@ -298,6 +305,18 @@ def _is_measurement_interval(text: str, match: re.Match) -> bool:
                 or re.match(r"\s+(?:vs\.?|versus)\s+", text[match.end() : match.end() + 12])
                 or re.search(r"\b(?:vs\.?|versus)\s+\w+\s*$", before, re.I)
                 or re.search(r"\b(?:younger|older) adolescent \w+\s*$", before, re.I)
+                or (
+                    match[0][0] == "("
+                    and (
+                        re.search(
+                            r"\b(?:young(?:er)?|older|adolescents?)\s+"
+                            r"(?:adolescents?|girls|boys|women|men|youths?|children)\s*$",
+                            before,
+                            re.I,
+                        )
+                        or re.search(r"\b(?:ages?|aged|age[- ]group|years?)\b", before, re.I)
+                    )
+                )
             )
         )
     )
@@ -352,6 +371,38 @@ _FLATTENED_MODEL_CONTEXT_BEFORE_RE = re.compile(
 _FLATTENED_MODEL_CONTEXT_AFTER_RE = re.compile(
     r"^\s*(?:model|network|architecture|instrument|scale|questionnaire|score)\b",
     re.IGNORECASE,
+)
+_FLATTENED_VAR_NOUN_AFTER_RE = re.compile(
+    r"\s+(?:values?|weights?|labels?|ranks?|metrics?|features?|layers?|folds?|iterations?|batches?|"
+    r"mutations?|isoforms?|subunits?|receptors?|genes?|proteins?|channels?|variants?|alleles?|"
+    r"homologs?|orthologs?|paralogs?|domains?|complexes?)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_INITIAL_CITE_NOUNS = frozenset(
+    {
+        "evidence",
+        "studies",
+        "study",
+        "reports",
+        "report",
+        "findings",
+        "results",
+        "trials",
+        "authors",
+        "others",
+        "works",
+        "work",
+        "experiments",
+        "data",
+        "reviews",
+        "analyses",
+        "analysis",
+        "observations",
+        "estimates",
+        "research",
+        "papers",
+        "articles",
+    }
 )
 _FLATTENED_ENTITY_CONTEXT_BEFORE_RE = re.compile(
     r"\b(?:disease|entity|class|category|variant|strain)\s+label"
@@ -756,7 +807,16 @@ def _is_non_citation_digit_run(text: str, digits: str, end: int) -> bool:
     if end < len(text) and text[end] == "." and end + 1 < len(text) and text[end + 1].isdigit():
         return True
     # measurement units glued after the digits: "28x28", "3×", "5%"
-    return end < len(text) and text[end] in ("x", "×", "%")
+    if end < len(text) and text[end] in ("x", "×", "%"):
+        return True
+    # Space-separated unit range directly after the digits: "five10 – 15 s heating cycles".
+    return bool(
+        re.match(
+            r"^\s*[\u2013-]\s*\d+(?:\.\d+)?\s*(?:[a-zμ°]{1,5}\b|%)",
+            text[end:],
+            re.IGNORECASE,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1683,6 +1743,85 @@ _REFERENCE_WORD_CONTEXT_RE = re.compile(
 )
 
 
+_ICC_CONTEXT_BEFORE_RE = re.compile(r"\bICC\s*$", re.IGNORECASE)
+_SCALE_ENDPOINT_RE = re.compile(
+    r"\b(?:scor(?:ed|es|ing)|rat(?:ed|es|ing)|grad(?:ed|es|ing)|"
+    r"rang(?:ed|es|ing)|scal(?:ed|es|ing)|vari(?:ed|es|ing)|assigned)\b"
+    r"[^.?!()]{0,40}\bfrom\b[^.?!()]{1,60}(\(\d{1,3}\))\s+(?:to|and)\s+[^.?!()]{1,60}(\(\d{1,3}\))",
+    re.IGNORECASE,
+)
+_PCT_PAREN_PAIR_RE = re.compile(r"(?<!\d)\d{1,5}(?:\.\d+)?%\s*\((\d{1,3})\)")
+_PRIMARY_MIXED_PAREN_CUE_RE = re.compile(
+    r"(?:\b(?:stud(?:y|ies)|trials?|meta-?analys[ie]s|reviews?|cited|references?|"
+    r"comparison|replication|as\s+(?:reported|shown|described|noted)|"
+    r"(?:previously|earlier)\s+(?:reported|shown|described))\b|(?:et\s+al|refs?)\.?(?!\w))",
+    re.IGNORECASE,
+)
+_CARDINAL_ONES = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+_CARDINAL_TENS = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+
+
+def _spelled_cardinal_value(word: str) -> int | None:
+    key = word.casefold()
+    if key in _CARDINAL_ONES:
+        return _CARDINAL_ONES[key]
+    if key in _CARDINAL_TENS:
+        return _CARDINAL_TENS[key]
+    if "-" in key:
+        tens, _, ones = key.partition("-")
+        if tens in _CARDINAL_TENS and ones in _CARDINAL_ONES and _CARDINAL_ONES[ones] < 10:
+            return _CARDINAL_TENS[tens] + _CARDINAL_ONES[ones]
+    return None
+
+
+def _is_spelled_cardinal_repeat(text: str, start: int, nums: list[int]) -> bool:
+    if len(nums) != 1 or not (1 <= nums[0] <= 99):
+        return False
+    m = re.search(r"\b([A-Za-z]+(?:-[A-Za-z]+)?)\s+$", text[max(0, start - 32) : start])
+    return m is not None and _spelled_cardinal_value(m.group(1)) == nums[0]
+
+
+def _is_scale_endpoint_parenthetical(text: str, start: int, end: int) -> bool:
+    win_start = max(0, start - 120)
+    win = text[win_start : min(len(text), end + 120)]
+    if "from" not in win.lower():
+        return False
+    rel_span = (start - win_start, end - win_start)
+    for m in _SCALE_ENDPOINT_RE.finditer(win):
+        if m.span(1) == rel_span or m.span(2) == rel_span:
+            return True
+    return False
+
+
 def _numeric_candidates(
     body_sents, valid_bib_ids: set[int], printed_numeric_ids: set[int]
 ) -> list[CitationCandidate]:
@@ -1737,13 +1876,23 @@ def _numeric_candidates(
                     )
                 if _is_statistic_group(sent_text, match.start(), match.end(), require_both=True):
                     reasons.append("statistic_context")
+                if _ICC_CONTEXT_BEFORE_RE.search(
+                    sent_text[max(0, match.start() - 16) : match.start()]
+                ):
+                    reasons.append("statistic_context")
+                if _is_spelled_cardinal_repeat(sent_text, match.start(), nums):
+                    reasons.append("spelled_cardinal_repeat")
                 if _is_measurement_interval(sent_text, match):
                     reasons.append("measurement_interval")
                 bib_ids = tuple(num for num in nums if num in valid_bib_ids)
                 if not bib_ids and "unknown_bib_id" not in reasons:
                     reasons.append("unknown_bib_id")
-                if reasons == ["numeric_interval_guard"] and not _INTERVAL_CONTEXT_BEFORE_RE.search(
-                    sent_text[max(0, match.start() - 32) : match.start()]
+                if (
+                    reasons == ["numeric_interval_guard"]
+                    and len(nums) >= 2
+                    and not _INTERVAL_CONTEXT_BEFORE_RE.search(
+                        sent_text[max(0, match.start() - 32) : match.start()]
+                    )
                 ):
                     wide_pairs.append(len(candidates))
                 candidates.append(
@@ -1969,6 +2118,16 @@ def _parenthetical_local_reasons(
         reasons.append("parenthetical_count")
     if "ranging from (" in window.lower() and window.rstrip().endswith(" to"):
         reasons.append("parenthetical_count")
+    if _is_scale_endpoint_parenthetical(text, start, end):
+        reasons.append("parenthetical_count")
+    if (
+        re.fullmatch(r"\d{1,3}", match.group(1))
+        and "%" in window[-16:]
+        and re.search(r"\d%\s*$", window)
+        and len(_PCT_PAREN_PAIR_RE.findall(text[max(0, start - 160) : min(len(text), end + 160)]))
+        >= 2
+    ):
+        reasons.append("parenthetical_count")
     if match.group(1).startswith("0"):
         reasons.append("leading_zero")
     if (start and text[start - 1] == "/") or text.startswith("/", end):
@@ -1986,6 +2145,12 @@ def _parenthetical_candidates(
     printed_numeric_ids: set[int],
     references_by_number: dict[int, PaperReference] | None = None,
 ) -> tuple[list[CitationCandidate], float]:
+    has_out_of_range_pct_counts = any(
+        int(m.group(1)) not in valid_bib_ids
+        for sent in body_sents
+        if "%" in sent.text
+        for m in _PCT_PAREN_PAIR_RE.finditer(sent.text)
+    )
     candidates: list[CitationCandidate] = []
     for sent in body_sents:
         sentence_matches = list(PAREN_NUMERIC_CITE_RE.finditer(sent.text))
@@ -2001,6 +2166,15 @@ def _parenthetical_candidates(
                     sent.text, match, reversed_text, is_small_contiguous_sequence
                 )
             )
+            if _is_spelled_cardinal_repeat(sent.text, match.start(), nums):
+                reasons.append("parenthetical_count")
+            if (
+                has_out_of_range_pct_counts
+                and len(nums) == 1
+                and re.fullmatch(r"\d{1,3}", match.group(1))
+                and re.search(r"\d%\s*$", sent.text[max(0, match.start() - 16) : match.start()])
+            ):
+                reasons.append("parenthetical_count")
             if not nums:
                 reasons.append("empty_numeric_marker")
             if any(num >= 1900 for num in nums):
@@ -2142,6 +2316,8 @@ def _flattened_candidates(
                     reasons.append("link_identifier")
             if sum(char.isalpha() for char in word) < 2:
                 reasons.append("single_letter_carrier")
+            if match.start(1) > 0 and sent.text[match.start(1) - 1].isdigit():
+                reasons.append("entity_label_context")
             nums = _expand_numeric_range(digits)
             if nums and all(num in valid_bib_ids for num in nums):
                 digits, match_end, nums = _extend_space_separated_superscript(
@@ -2153,33 +2329,41 @@ def _flattened_candidates(
                 reasons.append("unknown_bib_id")
             high_specificity = _flattened_marker_is_high_specificity(word, digits)
             carrier = _flattened_carrier(word)
+            punctuation_attached = len(word.rstrip(".,;:")) < len(word)
+            requires_grounding = _flattened_carrier_requires_grounding(carrier)
+            is_sentence_initial_cite_noun = (
+                match.start(1) == 0
+                and carrier.istitle()
+                and carrier.casefold() in _SENTENCE_INITIAL_CITE_NOUNS
+            )
+            if (
+                high_specificity
+                and not punctuation_attached
+                and requires_grounding
+                and not is_sentence_initial_cite_noun
+            ):
+                high_specificity = False
             if word in _UNIT_EXPONENT_BASES and digits in ("2", "3"):
                 reasons.append("unit_exponent")
             # A wide range glued straight to a name is a poor anchor:
             # e.g. a dataset labelled "Series5–50" would create 46 links
             # each time it was mentioned, proving its own citation style.
-            if (
-                len(nums) > _MAX_NUMBERS_PER_CITED_MARKER
-                and word == carrier
-                and _flattened_carrier_requires_grounding(carrier)
-            ):
+            if len(nums) > _MAX_NUMBERS_PER_CITED_MARKER and word == carrier and requires_grounding:
                 reasons.append("entity_label_context")
             if carrier.casefold() in _FLATTENED_LOCATOR_CARRIERS:
                 reasons.append("locator_abbreviation")
-            grounding_required = (
-                not high_specificity
-                and len(nums) == 1
-                and _flattened_carrier_requires_grounding(carrier)
-            )
-            target = references_by_number.get(nums[0]) if len(nums) == 1 else None
+            grounding_required = not high_specificity and requires_grounding
             grounded = bool(
                 grounding_required
-                and target is not None
-                and _reference_supports_flattened_carrier(
-                    target,
-                    carrier,
-                    source_text=reference_sources.get(nums[0]),
-                    acronym_alias_tokens=acronym_alias_tokens,
+                and any(
+                    (target := references_by_number.get(num)) is not None
+                    and _reference_supports_flattened_carrier(
+                        target,
+                        carrier,
+                        source_text=reference_sources.get(num),
+                        acronym_alias_tokens=acronym_alias_tokens,
+                    )
+                    for num in nums
                 )
             )
             # Model/instrument/entity syntax is candidate-local negative
@@ -2193,6 +2377,12 @@ def _flattened_candidates(
                     match_end,
                 )
             )
+            if (
+                not punctuation_attached
+                and word == carrier
+                and _FLATTENED_VAR_NOUN_AFTER_RE.match(sent.text, match_end)
+            ):
+                reasons.append("model_or_instrument_context")
             if grounding_required and not grounded:
                 reasons.append("reference_carrier_mismatch")
             evidence = [
@@ -2651,6 +2841,56 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
         parenthetical,
         flattened,
     )
+    primary_numeric_sents = {
+        c.text_id
+        for c in numeric
+        if c.accepted and ("bracket_marker" in c.evidence or "superscript_marker" in c.evidence)
+    }
+    if len(primary_numeric_sents) >= 8:
+        paren_eligible = [c for c in parenthetical if c.accepted]
+        paren_sents = {c.text_id for c in paren_eligible}
+        if (
+            paren_eligible
+            and all(
+                len(c.bib_ids) == 1 and re.fullmatch(r"\(\d{1,3}\)", c.raw) for c in paren_eligible
+            )
+            and len(paren_sents) < 0.35 * len(primary_numeric_sents)
+        ):
+            sent_text_by_id = {s.text_id: s.text for s in body_sents}
+            has_out_of_range_single_counts = any(
+                "unknown_bib_id" in c.rejection_reasons
+                and re.fullmatch(r"\(\d{1,3}\)", c.raw)
+                and not (
+                    set(c.rejection_reasons)
+                    & {"year", "equation_tag", "statistic_context", "measurement_interval"}
+                )
+                for c in parenthetical
+            )
+            cued_ids = {
+                id(c)
+                for c in paren_eligible
+                if _PRIMARY_MIXED_PAREN_CUE_RE.search(
+                    sent_text_by_id.get(c.text_id, "")[
+                        max(0, c.start - 64) : min(
+                            len(sent_text_by_id.get(c.text_id, "")), c.end + 48
+                        )
+                    ]
+                )
+            }
+            if has_out_of_range_single_counts or not cued_ids:
+                parenthetical = [
+                    replace(
+                        c,
+                        accepted=False,
+                        confidence=0.0,
+                        rejection_reasons=c.rejection_reasons + ("parenthetical_count",),
+                    )
+                    if c.accepted and id(c) not in cued_ids
+                    else c
+                    for c in parenthetical
+                ]
+                if not any(c.accepted for c in parenthetical):
+                    parenthetical_score = 0.0
 
     from bibr.structure.citation_matcher import match_with_candidates
 

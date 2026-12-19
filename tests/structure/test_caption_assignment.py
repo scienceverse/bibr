@@ -391,3 +391,28 @@ def test_near_contact_bonus_triggers_offset_vote_past_continuation_table():
     assert assigned["t1"].object_id == "table:1"
     assert assigned["t2"].object_id == "table:3"
     assert "explicit_number_match" in assigned["t2"].reasons
+
+
+def test_margin_side_caption_attaches_two_column_side_by_side_figures():
+    """Two-column layouts where a caption column sits beside a figure (wider than
+    the narrow right-margin threshold) attach via margin_side_caption while keeping
+    far cross-column abstention intact."""
+    right_col_caption = _caption(
+        "f5", "Fig. 5 Kaplan-Meier survival curves.", "figure", 6, (500, 120, 880, 220), 4
+    )
+    left_col_figure = _target("figure:5", "figure", 6, (70, 110, 470, 340), 3)
+
+    left_col_caption = _caption(
+        "f4", "Fig. 4 Confocal microscopy panel.", "figure", 5, (70, 420, 440, 520), 2
+    )
+    right_col_figure = _target("figure:4", "figure", 5, (480, 410, 920, 620), 1)
+
+    assigned = _assigned(
+        [right_col_caption, left_col_caption],
+        [left_col_figure, right_col_figure],
+        same_page_only=True,
+    )
+    assert assigned["f5"].object_id == "figure:5"
+    assert "margin_side_caption" in assigned["f5"].reasons
+    assert assigned["f4"].object_id == "figure:4"
+    assert "margin_side_caption" in assigned["f4"].reasons
