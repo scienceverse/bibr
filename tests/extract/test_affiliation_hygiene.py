@@ -1243,3 +1243,19 @@ def test_an_equal_contribution_note_with_a_place_shaped_tail_is_not_an_affiliati
     ]
     CoreMetadataExtractor._normalize_author_affiliations(authors, frame)
     assert authors[0].affiliation == "Lake University, York, UK"
+
+
+def test_parse_affiliation_strips_leading_symbol_prefixed_roles():
+    from bibr.extract.affiliation_rules import parse_affiliation
+
+    p1 = parse_affiliation("†Research Assistant, University of Leeds, Leeds, UK")
+    assert p1["institution"] == "University of Leeds"
+    assert p1["city"] == "Leeds"
+    assert p1["country"] == "UK"
+    assert p1["department"] is None
+
+    p2 = parse_affiliation("*Senior Lecturer, University of Manchester, Manchester, UK")
+    assert p2["institution"] == "University of Manchester"
+    assert p2["city"] == "Manchester"
+    assert p2["country"] == "UK"
+    assert p2["department"] is None

@@ -156,3 +156,25 @@ def test_missing_middle_entries_preserve_contacts_and_links_in_order():
     assert resolved[-1].affiliation == "East College, Leeds"
     authors[-1].family = "Jones"
     assert not reconcile_letter_byline(authors, frame, 1)
+
+
+def test_reconciles_inline_dot_without_space_between_letter_affiliations():
+    frame = _frame(
+        "Nora West a, Jo Reid b",
+        (
+            1,
+            "aDepartment of Pediatrics, Federal University, São Paulo (SP), Brazil."
+            "bHospital Central, Belo Horizonte (MG), Brazil.",
+        ),
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Nora", family="West", affiliation=""),
+        PaperAuthor(author_id=2, given="Jo", family="Reid", affiliation=""),
+    ]
+
+    got = reconcile_letter_byline(authors, frame, 1)
+
+    assert [(a.given, a.family, a.affiliation) for a in got] == [
+        ("Nora", "West", "Department of Pediatrics, Federal University, São Paulo (SP), Brazil"),
+        ("Jo", "Reid", "Hospital Central, Belo Horizonte (MG), Brazil"),
+    ]

@@ -393,3 +393,260 @@ def test_repeated_byline_requires_an_explanation_for_additional_markers(note, co
         ("Mori", "East University"),
         ("Reed", "West University; East University"),
     ]
+
+
+def test_near_duplicate_affiliations_with_postal_code_broadcast_single_address():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Lena Silva, Omar Morn"),
+        ("text", "Department of Medicine, North Hospital, Bristol, BS10 5NB, UK"),
+        ("text", "Department of Medicine, North Hospital, Bristol, UK"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AFFILIATION", "Department of Medicine, North Hospital, Bristol, BS10 5NB, UK"),
+        ("AFFILIATION", "Department of Medicine, North Hospital, Bristol, UK"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert all(
+        a.affiliation == got.byline.authors[0].affiliation and a.affiliation
+        for a in got.byline.authors
+    )
+    assert "North Hospital" in got.byline.authors[0].affiliation
+
+
+def test_inline_numbered_and_symbol_role_affiliations_split_and_clean():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Lena Silva1, Omar Morn2,3"),
+        ("text", "1West University, 2North Hospital, 3East College"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AUTHOR_MARK", "2"),
+        ("AUTHOR_MARK", "3"),
+        ("AFFILIATION", "1West University, 2North Hospital, 3East College"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [
+        ("Silva", "West University"),
+        ("Morn", "North Hospital; East College"),
+    ]
+
+    inp_roles = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Lena Silva*, Omar Morn†"),
+        ("text", "*Senior Lecturer, †Research Assistant, West University, York, UK"),
+    )
+    tags_roles = label(
+        inp_roles,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AFFILIATION", "*Senior Lecturer, †Research Assistant, West University, York, UK"),
+    )
+    got_roles = assemble(inp_roles, tags_roles, [1.0] * len(tags_roles), rules=True)
+    assert [a.affiliation for a in got_roles.byline.authors] == [
+        "West University, York, UK",
+        "West University, York, UK",
+    ]
+
+
+def test_backward_key_expansion_and_glued_digit_ranges():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Lena Silva1, Omar Morn2"),
+        ("text", "1, 2 West University, York"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AUTHOR_MARK", "2"),
+        ("AFFILIATION", "West University, York"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [
+        "West University, York",
+        "West University, York",
+    ]
+
+    inp2 = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Lena Silva1, Omar Morn2"),
+        ("text", "1-2Widyatama University, Bandung"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AUTHOR_MARK", "2"),
+        ("AFFILIATION", "1-2Widyatama University, Bandung"),
+    )
+    got2 = assemble(inp2, tags2, [1.0] * len(tags2), rules=True)
+    assert [a.affiliation for a in got2.byline.authors] == [
+        "Widyatama University, Bandung",
+        "Widyatama University, Bandung",
+    ]
+
+
+def test_shared_email_directory_with_3_plus_authors_does_not_flag_all():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Ada Kell, Bea Moss, Ivo Marn, Tea Roth"),
+        ("text", "Author information: akell@u.edu, bmoss@u.edu, imarn@u.edu, troth@u.edu"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("EMAIL", "akell@u.edu"),
+        ("EMAIL", "bmoss@u.edu"),
+        ("EMAIL", "imarn@u.edu"),
+        ("EMAIL", "troth@u.edu"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert not all(a.corresponding for a in got.byline.authors)
+
+
+def test_sole_author_with_correspondence_cue_flagged_corresponding():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Jennifer Randall"),
+        ("text", "Corresponding author: Department of Education, University of Michigan"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Jennifer"),
+        ("FAMILY", "Randall"),
+        ("AFFILIATION", "Department of Education, University of Michigan"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert len(got.byline.authors) == 1
+    assert got.byline.authors[0].corresponding is True
+
+
+def test_plural_corresponding_authors_flag_following_region_entries():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Ada Kell, Bea Moss, Ivo Marn, Tea Roth"),
+        ("text", "Corresponding authors: Ada Kell, West University. Email: akell@u.edu"),
+        ("text", "Bea Moss, East College. Email: bmoss@u.edu"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("EMAIL", "akell@u.edu"),
+        ("EMAIL", "bmoss@u.edu"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.corresponding for a in got.byline.authors] == [True, True, False, False]
+
+
+def test_uncued_lowercase_prefix_word_like_escience_is_not_stripped_as_key():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Ada Kell, Bea Moss"),
+        ("text", "eScience Institute, University of Washington, Seattle, USA"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("AFFILIATION", "eScience Institute, University of Washington, Seattle, USA"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [
+        "eScience Institute, University of Washington, Seattle, USA",
+        "eScience Institute, University of Washington, Seattle, USA",
+    ]
+
+
+def test_two_author_star_correspondence_disambiguates_when_both_emails_printed():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Ada Kell*, Bea Moss"),
+        ("text", "*Correspondence: akell@u.edu; Bea Moss: bmoss@u.edu"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("AUTHOR_MARK", "*"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("EMAIL", "akell@u.edu"),
+        ("EMAIL", "bmoss@u.edu"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.corresponding for a in got.byline.authors] == [True, False]
+
+
+def test_keyed_near_duplicate_affiliations_resolve_keys_before_dedup():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Ada Kell 1, Bea Moss 2, Ivo Marn 3"),
+        ("text", "1 West University, 12345 York"),
+        ("text", "2 West University, York"),
+        ("text", "3 East College, Leeds"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("AFFILIATION", "West University, 12345 York"),
+        ("AFFILIATION", "West University, York"),
+        ("AFFILIATION", "East College, Leeds"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [
+        ("Kell", "West University, 12345 York"),
+        ("Moss", "West University, York"),
+        ("Marn", "East College, Leeds"),
+    ]

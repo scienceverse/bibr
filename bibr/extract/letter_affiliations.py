@@ -18,7 +18,7 @@ LETTERED_BYLINE = "lettered_byline_reconciled"
 AFFILIATIONS_LABEL_RE = re.compile(r"^\s*(?:authors?['’]?\s+)?affiliations?\s*:\s*", re.I)
 _ENTRY_RE = re.compile(r",\s*(?=(?:and )?[A-ZÀ-Þ])")
 _KEY_RE = re.compile(r"[a-z]|[0-9]{1,2}|[†‡*⁎]+")
-_ADDRESS_RE = re.compile(r"(?:^|[; ])(?:and )?([a-z]) *(?=[A-ZÀ-Þ])")
+_ADDRESS_RE = re.compile(r"(?:^|[; ]|(?<=[a-zà-ÿ]\.) *)(?:and )?([a-z]) *(?=[A-ZÀ-Þ])")
 _NOTE_RE = re.compile(r"([a-z]) *These authors contributed equally\b")
 
 

@@ -886,3 +886,212 @@ def test_one_word_between_cards_over_another_line_is_no_author():
         ("AFFILIATION", "Norland University"),
     )
     assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_separatorless_all_caps_byline_splits_merged_tokens():
+    # Mode A: leading O token absorbed into over-long GIVEN before FAMILY.
+    inp_a = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "LI ZHENG ZHENTAO ZUO"),
+    )
+    tags_a = label(
+        inp_a,
+        ("TITLE", _TITLE),
+        ("GIVEN", "ZHENG ZHENTAO"),
+        ("FAMILY", "ZUO"),
+    )
+    assert _names(inp_a, tags_a) == [("LI", "ZHENG"), ("ZHENTAO", "ZUO")]
+
+    # Mode B: multi-pair all-caps run with over-long GIVEN + trailing O words.
+    inp_b = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JINTAO SONG LI ZHENG ZHENTAO ZUO TIANGANG ZHOU YAN ZHUO"),
+    )
+    tags_b = label(
+        inp_b,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JINTAO SONG LI"),
+        ("FAMILY", "ZHENG"),
+        ("GIVEN", "ZHENTAO"),
+        ("FAMILY", "ZUO"),
+        ("GIVEN", "TIANGANG"),
+        ("FAMILY", "ZHOU"),
+    )
+    assert _names(inp_b, tags_b) == [
+        ("JINTAO", "SONG"),
+        ("LI", "ZHENG"),
+        ("ZHENTAO", "ZUO"),
+        ("TIANGANG", "ZHOU"),
+        ("YAN", "ZHUO"),
+    ]
+
+    # Single 4-token author without O keeps compound given/family intact.
+    inp_c = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JOSE MARIA GARCIA LOPEZ"),
+    )
+    tags_c = label(
+        inp_c,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JOSE MARIA"),
+        ("FAMILY", "GARCIA LOPEZ"),
+    )
+    assert _names(inp_c, tags_c) == [("JOSE MARIA", "GARCIA LOPEZ")]
+
+    # Mode B >=6-token multi-author all-caps with 3-word GIVEN + FAMILY merged.
+    inp_d = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JINTAO SONG LI ZHENG ZHENTAO ZUO"),
+    )
+    tags_d = label(
+        inp_d,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JINTAO SONG LI"),
+        ("FAMILY", "ZHENG"),
+        ("GIVEN", "ZHENTAO"),
+        ("FAMILY", "ZUO"),
+    )
+    assert _names(inp_d, tags_d) == [("JINTAO", "SONG"), ("LI", "ZHENG"), ("ZHENTAO", "ZUO")]
+
+    # Mode B 4-token all-caps: 1 tagged pair + 2 trailing O tokens.
+    inp_e = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "TIANGANG ZHOU YAN ZHUO"),
+    )
+    tags_e = label(
+        inp_e,
+        ("TITLE", _TITLE),
+        ("GIVEN", "TIANGANG"),
+        ("FAMILY", "ZHOU"),
+    )
+    assert _names(inp_e, tags_e) == [("TIANGANG", "ZHOU"), ("YAN", "ZHUO")]
+
+    # 4-token all-caps single author (B-GIVEN I-GIVEN I-GIVEN B-FAMILY, no O tokens) stays whole.
+    inp_f = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "SVEIN ÅGE KJØS JOHNSEN"),
+    )
+    tags_f = label(
+        inp_f,
+        ("TITLE", _TITLE),
+        ("GIVEN", "SVEIN ÅGE KJØS"),
+        ("FAMILY", "JOHNSEN"),
+    )
+    assert _names(inp_f, tags_f) == [("SVEIN ÅGE KJØS", "JOHNSEN")]
+
+    # All-O capitalized banner line without any name tags is never split into fake authors.
+    inp_g = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Ada Kell, Bea Moss"),
+        ("text", "ALL RIGHTS RESERVED WORLDWIDE"),
+    )
+    tags_g = label(
+        inp_g,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+    )
+    assert _names(inp_g, tags_g) == [("Ada", "Kell"), ("Bea", "Moss")]
+
+
+def test_how_to_cite_fixes_compound_surname_boundary():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Rodrigo Moisés de Almeida Leite"),
+        ("text", "Corresponding author: rodrigoleite@uni.edu"),
+        (
+            "text",
+            "How to cite this article: Moisés de Almeida Leite R, "
+            "Tidal patterns of the northern shelf. Cureus 18(1): e121115.",
+        ),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Rodrigo Moisés de Almeida"),
+        ("FAMILY", "Leite"),
+        ("EMAIL", "rodrigoleite@uni.edu"),
+    )
+    assert _names(inp, tags) == [("Rodrigo", "Moisés de Almeida Leite")]
+
+
+def test_email_local_part_fixes_compound_surname_boundary():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Conor Sinclair Smith"),
+        ("text", "Corresponding author: conorsmith@uvic.ca"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Conor"),
+        ("FAMILY", "Sinclair Smith"),
+        ("EMAIL", "conorsmith@uvic.ca"),
+    )
+    assert _names(inp, tags) == [("Conor Sinclair", "Smith")]
+
+    # Multi-word given name whose first letter+middle initial match does NOT shift boundary.
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Jane Mary Doe"),
+        ("text", "Corresponding author: jmdoe@uni.edu"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Jane Mary"),
+        ("FAMILY", "Doe"),
+        ("EMAIL", "jmdoe@uni.edu"),
+    )
+    assert _names(inp2, tags2) == [("Jane Mary", "Doe")]
+
+
+def test_cyrillic_coauthor_recovers_untagged_first_cyrillic_affiliation():
+    # Single untagged Cyrillic affiliation is recognized in untagged_affiliations.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Иванов И. И., Петров П. П."),
+        ("text", "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("FAMILY", "Иванов"),
+        ("GIVEN", "И. И."),
+        ("FAMILY", "Петров"),
+        ("GIVEN", "П. П."),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert len(got.byline.authors) == 2
+    assert got.untagged_affiliations == [
+        "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия"
+    ]
+
+    # When the first author's Cyrillic affiliation is untagged and the second's is tagged,
+    # both authors receive their respective affiliations in order.
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Иванов И. И."),
+        ("text", "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия"),
+        ("text", "Петров П. П."),
+        ("text", "Уральский государственный педагогический университет, Екатеринбург, Россия"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", _TITLE),
+        ("FAMILY", "Иванов"),
+        ("GIVEN", "И. И."),
+        ("FAMILY", "Петров"),
+        ("GIVEN", "П. П."),
+        (
+            "AFFILIATION",
+            "Уральский государственный педагогический университет, Екатеринбург, Россия",
+        ),
+    )
+    got2 = assemble(inp2, tags2, [1.0] * len(tags2), rules=True)
+    assert [a.affiliation for a in got2.byline.authors] == [
+        "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия",
+        "Уральский государственный педагогический университет, Екатеринбург, Россия",
+    ]

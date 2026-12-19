@@ -294,7 +294,7 @@ _NAMED_EMAIL_RE = re.compile(_EMAIL_RE.pattern + r"\s*\(\s*([^()@;:]{3,70}?)\s*\
 # "Correspondence" counts only as a label: followed by ":" or "*", or by "to", "concerning"
 # or "should" ("Correspondence between the two raters was high" is prose).
 _CORRESPONDENCE_PHRASE_RE = re.compile(
-    r"^[\W\d_]*(?:(?:co-?)?corresponding\s+authors?\b"
+    r"^[\W\d_]*(?:(?:co-?)?corresponding\s+authors?(?:hip)?\b"
     r"|(?-i:CONTACT)\b"
     r"|(?:author\s+for\s+|for\s+|address(?:\s+for)?\s+)?correspondence"
     r"(?=\s*[:*]|\s+(?:to|concerning|should)\b)|✉)",
@@ -326,6 +326,19 @@ _CORRESPONDING_HEADING_RE = re.compile(r"\s*corresponding\s+authors?\s*[:.]?\s*"
 _CORRESPONDENCE_WORD_FOLLOW_RE = re.compile(r"correspond", re.IGNORECASE)
 _PLURAL_CORRESPONDENCE_RE = re.compile(
     r"^[\W\d_]*(?:co-?)?corresponding\s+authors\b", re.IGNORECASE | re.MULTILINE
+)
+_AUTHOR_LIST_HEADING_RE = re.compile(
+    r"^\s*(?:authors?(?:\s+and\s+affiliations?)?|author\s+information)\s*[:.]?\s*$",
+    re.I,
+)
+_STAR_AUTHOR_LINE_RE = re.compile(r"^\s*[*∗⁎]\s*(?=[A-ZÀ-Þ])")
+_MARVOSYM_ENVELOPE_RE = re.compile(
+    r"(?:^|[\r\n])\s*B\s+([A-Z][a-zà-ÿ]{1,25}(?:\s+[A-Z][\w'.-]*){1,4})\b"
+)
+_SHARED_CORRESPONDENCE_RE = re.compile(r"\bshares?\s+corresponding\s+authorship\b", re.I)
+_SOLE_AUTHOR_CUE_RE = re.compile(
+    r"\b(?:co-?)?corresponding\s+author\b|^\s*(?:[*∗⁎✉]\s*)?correspondence\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 _NAME_TITLES = frozenset(
     {"prof", "professor", "dr", "mr", "mrs", "ms", "miss", "assoc", "assist", "phd", "md"}
@@ -759,6 +772,43 @@ class AuthorEmailHarvester:
                 out.update(m[1].lower() for m in _EMAIL_RE.finditer(text))
         return out
 
+    def _sole_author_correspondence_cue(self) -> bool:
+        """Whether any scoped or later non-reference section/sentence cues correspondence."""
+        from bibr.paper_contents import CanonicalSection
+
+        sections = getattr(self._document, "sections", None) or ()
+        ref_sids = {s.section_id for s in sections if s.section_type == CanonicalSection.REFERENCES}
+        scoped_sids = {s.section_id for s in (getattr(self.contents, "sections", None) or ())}
+        front = min(
+            (page for s in self.contents.sentences if (page := getattr(s, "page_number", None))),
+            default=1,
+        )
+        for sec in sections:
+            if sec.section_id in ref_sids:
+                continue
+            later_sec = (getattr(sec, "page_number", None) or 0) > front
+            if sec.section_id not in scoped_sids and not later_sec:
+                continue
+            header = (getattr(sec, "header", "") or "").strip()
+            if header and (
+                _CORRESPONDING_HEADING_RE.fullmatch(header)
+                or re.fullmatch(r"correspondence\s*[:.]?", header, re.I)
+            ):
+                return True
+        scoped = {getattr(s, "text_id", id(s)) for s in self.contents.sentences}
+        for sent in getattr(self._document, "sentences", None) or ():
+            if sent.section_id in ref_sids:
+                continue
+            later = (getattr(sent, "page_number", None) or 0) > front
+            if not later and getattr(sent, "text_id", id(sent)) not in scoped:
+                continue
+            txt = sent.text or ""
+            if _NON_CORR_STAR_NOTE_RE.search(txt):
+                continue
+            if _CORRESPONDENCE_PHRASE_RE.search(txt) or _SOLE_AUTHOR_CUE_RE.search(txt):
+                return True
+        return False
+
     @staticmethod
     def _promote_sole_author(authors: list[PaperAuthor]) -> None:
         """A sole author with a contact email is the de-facto corresponding author."""
@@ -821,6 +871,15 @@ class AuthorEmailHarvester:
                 if section_type_by_id.get(s.section_id) != CanonicalSection.REFERENCES
             ]
         )
+
+        # A sole author with an explicit correspondence cue is the corresponding author,
+        # which also lets sole-author fallback attach opaque local-part emails.
+        if (
+            len(authors) == 1
+            and not authors[0].corresponding
+            and self._sole_author_correspondence_cue()
+        ):
+            authors[0].corresponding = True
 
         # A labelled, full-name pairing outranks a nearby surname. It can
         # occur after the article in a dedicated correspondence section.
@@ -1197,19 +1256,46 @@ class AuthorEmailHarvester:
             # "✉ Jane Doe, jane@uni.edu" never pulls in the next author's line.
             head_text = text[cue_m.start() :]
             block_parts = [head_text]
-            if "@" not in head_text and not _authors_named_in_text(head_text, index):
-                for j in range(i + 1, min(len(sentences), i + 4)):
+            is_plural = bool(
+                _PLURAL_CORRESPONDENCE_RE.search(head_text)
+                or _SHARED_CORRESPONDENCE_RE.search(head_text)
+                or re.match(r"[\W\d_]*correspondence\s*:\s*$", head_text, re.I)
+            )
+            if is_plural or ("@" not in head_text and not _authors_named_in_text(head_text, index)):
+                for j in range(i + 1, min(len(sentences), i + 5)):
                     nxt = sentences[j]
                     if nxt.section_id != sent.section_id:
                         break
                     nxt_text = (nxt.text or "").strip()
-                    if not nxt_text or len(nxt_text) > 260:
+                    if not nxt_text or len(nxt_text) > 300:
                         break
-                    if _CORRESPONDENCE_PHRASE_RE.search(nxt_text):
+                    if _CORRESPONDENCE_PHRASE_RE.search(nxt_text) or _NON_CORR_STAR_NOTE_RE.search(
+                        nxt_text
+                    ):
                         break
-                    block_parts.append(nxt_text)
-                    if "@" in nxt_text and _authors_named_in_text("\n".join(block_parts), index):
-                        break
+                    if "@" not in head_text and not _authors_named_in_text(head_text, index):
+                        block_parts.append(nxt_text)
+                        if (
+                            not is_plural
+                            and "@" in nxt_text
+                            and _authors_named_in_text("\n".join(block_parts), index)
+                        ):
+                            break
+                    else:
+                        # Plural block: absorb follow-up contact entries in the same section.
+                        has_email_soon = (
+                            "@" in nxt_text
+                            or bool(_EMAIL_LABEL_RE.search(nxt_text))
+                            or (
+                                j + 1 < len(sentences)
+                                and sentences[j + 1].section_id == sent.section_id
+                                and "@" in (sentences[j + 1].text or "")
+                                and bool(_EMAIL_LABEL_RE.search(sentences[j + 1].text or ""))
+                            )
+                        )
+                        if not has_email_soon:
+                            break
+                        block_parts.append(nxt_text)
             block_text = "\n".join(block_parts)
             # Guard against a merged paragraph containing the entire byline.
             named = _authors_named_in_text(block_text, index)
@@ -1366,10 +1452,17 @@ class AuthorEmailHarvester:
             if sent.section_id in ref_sids:
                 continue
             text = sent.text or ""
-            if "correspondence" not in text.lower():
+            if "correspond" not in text.lower():
                 continue
             m = _BACK_MATTER_ADDRESSED_RE.search(text)
             if not m:
+                if _SHARED_CORRESPONDENCE_RE.search(text):
+                    shared = _authors_named_in_text(text, index)
+                    if len(shared) < len(authors) or len(authors) < 3:
+                        for auth in shared:
+                            if id(auth) not in chosen_ids:
+                                chosen_ids.add(id(auth))
+                                chosen.append(auth)
                 continue
             clause = m.group(1).strip()
             # Cut at a sentence-ending period (not an initial like "C." or title like "Dr.").
@@ -1420,6 +1513,21 @@ class AuthorEmailHarvester:
             if _CORRESPONDING_HEADING_RE.fullmatch(getattr(s, "header", "") or "")
         }
         sentences = self._document.sentences
+        non_corr_star_sids = {
+            s.section_id for s in sentences if _NON_CORR_STAR_NOTE_RE.search(s.text or "")
+        }
+        star_counts_by_sid: dict[int, int] = {}
+        for s in sentences:
+            if _STAR_AUTHOR_LINE_RE.match(s.text or ""):
+                star_counts_by_sid[s.section_id] = star_counts_by_sid.get(s.section_id, 0) + 1
+        author_list_headings = {
+            s.section_id
+            for s in sections
+            if s.section_id not in references
+            and s.section_id not in non_corr_star_sids
+            and _AUTHOR_LIST_HEADING_RE.fullmatch(getattr(s, "header", "") or "")
+            and (len(authors) < 3 or star_counts_by_sid.get(s.section_id, 0) < len(authors))
+        }
         scoped = {getattr(s, "text_id", id(s)) for s in self.contents.sentences}
         # A selected block can itself contain a late "Authors" list.
         # It is the opening page that can hold competing title blocks.
@@ -1429,23 +1537,147 @@ class AuthorEmailHarvester:
         )
         claimed = {a.email.lower() for a in authors if a.email}
         chosen: list[PaperAuthor] = []
+        index = _index_authors_by_family(authors)
+        _UNSET = object()
+        corr_block_sid: object = _UNSET
+        corr_block_page: int | None = None
+        corr_block_plural = False
+        corr_block_last_idx = -1
+        skip_until_idx = -1
         for i, sent in enumerate(sentences):
-            text = sent.text or ""
-            if sent.section_id in references or (
-                "@" not in text and sent.section_id not in headings
+            if i < skip_until_idx:
+                continue
+            raw_text = sent.text or ""
+            text = raw_text
+            is_corr_cue = bool(_CORRESPONDENCE_PHRASE_RE.match(raw_text))
+            is_plural_cue = is_corr_cue and bool(
+                _PLURAL_CORRESPONDENCE_RE.search(raw_text)
+                or _SHARED_CORRESPONDENCE_RE.search(raw_text)
+                or re.match(r"[\W\d_]*correspondence\s*:\s*", raw_text, re.I)
+            )
+            is_star_entry = bool(
+                sent.section_id in author_list_headings and _STAR_AUTHOR_LINE_RE.match(raw_text)
+            )
+            sent_page = getattr(sent, "page_number", None)
+            in_corr_block = (
+                corr_block_sid is not _UNSET
+                and sent.section_id == corr_block_sid
+                and (sent.section_id is not None or sent_page == corr_block_page)
+                and (i - corr_block_last_idx) <= 4
+                and not _NON_CORR_STAR_NOTE_RE.search(raw_text)
+            )
+            if sent.section_id in references:
+                corr_block_sid = _UNSET
+                corr_block_plural = False
+                continue
+            if not is_corr_cue and not is_star_entry and not in_corr_block:
+                corr_block_sid = _UNSET
+                corr_block_plural = False
+            # Late "Authors and Affiliations" standalone email line preceded by a
+            # starred byline line in the same section ("* Henrik Cam" / "Henrik Cam*1"),
+            # strictly respecting selected front-page record boundaries.
+            prev_sent = sentences[i - 1] if i > 0 else None
+            sent_in_scope = (sent_page or 0) > front or getattr(sent, "text_id", id(sent)) in scoped
+            prev_in_scope = prev_sent is not None and (
+                (getattr(prev_sent, "page_number", None) or 0) > front
+                or getattr(prev_sent, "text_id", id(prev_sent)) in scoped
+            )
+            if (
+                sent.section_id in author_list_headings
+                and _STANDALONE_EMAIL_LINE_RE.match(raw_text)
+                and prev_sent is not None
+                and prev_sent.section_id == sent.section_id
+                and sent_in_scope
+                and prev_in_scope
+            ):
+                starred = _starred_byline_authors([prev_sent], index)
+                if len(starred) == 1:
+                    email_m = _EMAIL_RE.search(raw_text)
+                    if email_m:
+                        local = re.sub(r"[^a-z0-9]", "", email_m.group(1).split("@", 1)[0].lower())
+                        if _email_name_affinity(starred[0].given, starred[0].family, local):
+                            if self._attach_email(starred[0], email_m.group(1), claimed):
+                                chosen.append(starred[0])
+                            continue
+            if (
+                "@" not in text
+                and sent.section_id not in headings
+                and not is_corr_cue
+                and not is_star_entry
+                and not (in_corr_block and len(text) <= 220)
             ):
                 continue
-            # An unselected item on the front page may have its own contacts.
-            later = (getattr(sent, "page_number", None) or 0) > front
-            if not later and getattr(sent, "text_id", id(sent)) not in scoped:
+            # An unselected item on the front page may have its own contacts,
+            # unless it continues an active plural correspondence block from a scoped line.
+            later = (sent_page or 0) > front
+            if (
+                not later
+                and not (in_corr_block and corr_block_plural)
+                and getattr(sent, "text_id", id(sent)) not in scoped
+            ):
                 continue
-            if later and "@" not in text and i + 1 < len(sentences):
-                nxt = sentences[i + 1]
-                if nxt.section_id == sent.section_id and _EMAIL_LABEL_RE.match(nxt.text or ""):
-                    text += " " + nxt.text
-            pair = printed_contact(text, under_heading=sent.section_id in headings)
+            if "@" not in text and (
+                later
+                or is_corr_cue
+                or sent.section_id in headings
+                or is_star_entry
+                or in_corr_block
+            ):
+                parts = [text]
+                found_at = False
+                end_j = i + 1
+                for j in range(i + 1, min(len(sentences), i + 4)):
+                    nxt = sentences[j]
+                    nxt_text = nxt.text or ""
+                    nxt_later = (getattr(nxt, "page_number", None) or 0) > front
+                    nxt_in_scope = nxt_later or getattr(nxt, "text_id", id(nxt)) in scoped
+                    if (
+                        nxt.section_id != sent.section_id
+                        or (
+                            not nxt_in_scope
+                            and not (is_plural_cue or (in_corr_block and corr_block_plural))
+                        )
+                        or len(nxt_text) > 220
+                        or _CORRESPONDENCE_PHRASE_RE.match(nxt_text)
+                        or _NON_CORR_STAR_NOTE_RE.search(nxt_text)
+                    ):
+                        break
+                    parts.append(nxt_text)
+                    end_j = j + 1
+                    if "@" in nxt_text:
+                        found_at = True
+                        break
+                if found_at:
+                    text = " ".join(parts)
+                    skip_until_idx = end_j
+                elif "@" not in text and i + 1 < len(sentences):
+                    nxt = sentences[i + 1]
+                    if (
+                        later
+                        and nxt.section_id == sent.section_id
+                        and _EMAIL_LABEL_RE.match(nxt.text or "")
+                    ):
+                        text += " " + nxt.text
+                        skip_until_idx = i + 2
+            parse_text = re.sub(r"^\s*[*∗⁎]+\s*", "", text) if is_star_entry else text
+            under_heading = (not is_corr_cue) and (
+                sent.section_id in headings
+                or is_star_entry
+                or (in_corr_block and bool(_EMAIL_LABEL_RE.search(text)))
+            )
+            pair = printed_contact(parse_text, under_heading=under_heading)
+            if is_corr_cue:
+                corr_block_sid = sent.section_id
+                corr_block_page = sent_page
+                corr_block_plural = is_plural_cue
+                corr_block_last_idx = max(i, skip_until_idx - 1)
             if not pair:
+                if in_corr_block and "@" in text:
+                    corr_block_sid = _UNSET
+                    corr_block_plural = False
                 continue
+            if in_corr_block:
+                corr_block_last_idx = max(i, skip_until_idx - 1)
             name, email = pair
             folded = _fold(name)
             matches = [
@@ -1658,8 +1890,25 @@ class AuthorEmailHarvester:
         strict_emails = self._marker_sentence_emails(sentences, flags_only=True)
 
         section_meta = {s.section_id: s for s in self.contents.sections}
+        footnote_emails_by_sid: dict[int, set[str]] = {}
+        footnote_non_corr_sids: set[int] = set()
+        for s in sentences:
+            sec = section_meta.get(s.section_id)
+            st = (
+                sec.section_type.value
+                if sec and hasattr(sec.section_type, "value")
+                else (sec.section_type if sec else "")
+            )
+            if st == "footnote":
+                s_txt = s.text or ""
+                if _NON_CORR_STAR_NOTE_RE.search(s_txt):
+                    footnote_non_corr_sids.add(s.section_id)
+                footnote_emails_by_sid.setdefault(s.section_id, set()).update(
+                    m.group(1).lower() for m in _EMAIL_RE.finditer(s_txt)
+                )
 
         promoted = 0
+        affinity_only_promoted: list[PaperAuthor] = []
         for i, sent in enumerate(sentences):
             if "@" not in sent.text:
                 continue
@@ -1684,6 +1933,11 @@ class AuthorEmailHarvester:
                 _CORRESPONDING_MARKER_RE.search(sentences[j].text) for j in window_indices
             )
             anchor_in_header = bool(_CORRESPONDING_MARKER_RE.search(section_header))
+            marvosym_names = (
+                [_fold(m.group(1)) for m in _MARVOSYM_ENVELOPE_RE.finditer(sent.text)]
+                if section_type == "footnote"
+                else []
+            )
 
             for m in _EMAIL_RE.finditer(sent.text):
                 email = m.group(1).lower()
@@ -1691,8 +1945,21 @@ class AuthorEmailHarvester:
                 if author is None:
                     continue
 
+                marvosym_hit = False
+                if marvosym_names and author.given and author.family:
+                    g_fold = _fold(author.given)
+                    full_fold = _fold(f"{author.given} {author.family}")
+                    if len(g_fold) >= 2 and full_fold in marvosym_names:
+                        marvosym_hit = True
+
                 footnote_affinity = False
-                if section_type == "footnote" and author.family:
+                if (
+                    section_type == "footnote"
+                    and author.family
+                    and len(footnote_emails_by_sid.get(sent.section_id, ())) < 2
+                    and sent.section_id not in footnote_non_corr_sids
+                    and not _NON_CORR_STAR_NOTE_RE.search(joined_window)
+                ):
                     family_pat = re.compile(r"\b" + re.escape(author.family) + r"\b", re.IGNORECASE)
                     if family_pat.search(joined_window):
                         footnote_affinity = True
@@ -1704,13 +1971,28 @@ class AuthorEmailHarvester:
                 if strict_emails:
                     promote = email in strict_emails
                 else:
-                    promote = anchor_in_window or anchor_in_header or footnote_affinity
+                    promote = (
+                        anchor_in_window or anchor_in_header or marvosym_hit or footnote_affinity
+                    )
                 if promote:
                     author.corresponding = True
                     email_to_author.pop(email, None)
                     promoted += 1
+                    if (
+                        not strict_emails
+                        and not anchor_in_window
+                        and not anchor_in_header
+                        and not marvosym_hit
+                        and footnote_affinity
+                    ):
+                        affinity_only_promoted.append(author)
             if not email_to_author:
                 break
+
+        if len(authors) >= 3 and affinity_only_promoted and all(a.corresponding for a in authors):
+            for author in affinity_only_promoted:
+                author.corresponding = False
+                promoted -= 1
 
         if promoted:
             logger.info(
