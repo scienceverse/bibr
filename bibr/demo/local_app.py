@@ -6,8 +6,10 @@ their text layer); ``bibr demo --help`` lists the options.
 """
 
 import asyncio
+import contextvars
 import copy
 import csv
+import functools
 import io
 import json
 import logging
@@ -432,7 +434,9 @@ def _extract_paper_for_zerogpu(
     return {"status": "ok", "paper_json": paper_json}
 
 
-def _warm_up_pipeline(pipeline: Any, *, text_layer_route: bool) -> float:
+def _warm_up_pipeline(
+    pipeline: Any, *, text_layer_route: bool, max_workers: int | None = None
+) -> float:
     """Load the Standard models directly onto *pipeline* and return the seconds it took.
 
     Warms *pipeline*'s own ``ResourceManager`` in place (layout, sentence
@@ -507,7 +511,11 @@ def _warm_up_pipeline(pipeline: Any, *, text_layer_route: bool) -> float:
         lambda: rm.preload_standard_models(text_layer_route=text_layer_route),
         _preload_ref_models,
     ]
-    workers = 2 if available_cpu_count() >= 2 else 1
+    workers = (
+        max(1, int(max_workers))
+        if max_workers is not None
+        else (2 if available_cpu_count() >= 2 else 1)
+    )
     if workers == 1:
         for task in primary_tasks:
             task()
@@ -1583,6 +1591,11 @@ class _GradioProgress:
         self._progress = progress
         self._text_layer_only = text_layer_only
         self._last_desc: str | None = None
+        self._context = contextvars.copy_context()
+        try:
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
         if not first_run:
             self._suffix = ""
         elif downloading:
@@ -1605,13 +1618,24 @@ class _GradioProgress:
         self._progress(frac, desc=full_desc)
 
     def layout_progress(self, done: int, total: int) -> None:
-        """Advance the bar smoothly across pages during ``LayoutStage``."""
+        """Advance the bar smoothly across pages during ``LayoutStage``.
+
+        Called from ``LayoutDetector``'s worker thread, which does not inherit
+        Gradio's ``LocalContext`` contextvars; scheduling onto the request loop
+        inside the captured context lets Gradio emit live SSE progress updates.
+        """
         if total <= 1:
             return
         frac = 0.15 + 0.25 * min(done, total) / total
         desc = f"Finding the page layout… (page {done} of {total}){self._suffix}"
         self._last_desc = desc
-        self._progress(frac, desc=desc)
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(
+                self._context.run, functools.partial(self._progress, frac, desc=desc)
+            )
+        else:
+            self._progress(frac, desc=desc)
 
     def stage_end(self, name: str) -> None:
         pass
@@ -1997,6 +2021,7 @@ def create_local_demo(
     presets_enabled: bool = False,
     refs: str | None = None,
     mode: str | None = None,
+    defer_warmup: bool = False,
 ) -> gr.Blocks:
     """Create a Gradio demo that runs the bibr pipeline locally.
 
@@ -2579,6 +2604,7 @@ def create_local_demo(
                 _check_file_size(file_path)
                 await asyncio.to_thread(_check_page_count, file_path)
                 if not warmup_done.is_set():
+                    start_background_warmup()
                     progress(0.02, desc="Warming up models (first startup)…")
                     await asyncio.to_thread(warmup_done.wait)
                 progress(0.0, desc="Starting…")
@@ -2666,12 +2692,32 @@ def create_local_demo(
         demo.warm_up_seconds = warm_up_seconds
         demo.warmup_done = warmup_done
 
-        if pipeline_state["warming"]:
+        warmup_start_lock = threading.Lock()
+        warmup_started = False
+
+        def start_background_warmup() -> bool:
+            """Start the ``DEMO_WARMUP=background`` loader thread once, idempotently.
+
+            Call after ``demo.launch(..., prevent_thread_lock=True)`` when
+            ``defer_warmup=True`` so ONNX model loading never starves Gradio's
+            startup localhost probe on 2-vCPU containers.
+            """
+            nonlocal warmup_started
+            if not pipeline_state["warming"]:
+                return False
+            with warmup_start_lock:
+                if warmup_started:
+                    return False
+                warmup_started = True
 
             def _bg_warmup() -> None:
                 try:
+                    # Single worker keeps a CPU core free for Gradio HTTP traffic
+                    # while warming models on 2-vCPU containers.
                     elapsed = _warm_up_pipeline(
-                        pipeline, text_layer_route=(effective_ocr == "text-layer")
+                        pipeline,
+                        text_layer_route=(effective_ocr == "text-layer"),
+                        max_workers=1,
                     )
                 except Exception:  # noqa: BLE001 — first paper loads models instead
                     logger.warning(
@@ -2686,6 +2732,11 @@ def create_local_demo(
                     warmup_done.set()
 
             threading.Thread(target=_bg_warmup, name="bibr-demo-bg-warmup", daemon=True).start()
+            return True
+
+        demo.start_background_warmup = start_background_warmup
+        if pipeline_state["warming"] and not defer_warmup:
+            start_background_warmup()
 
         if zerogpu_active:
             gpu_config_state = gr.State(

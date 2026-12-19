@@ -262,6 +262,7 @@ def main():
             presets_enabled=args.presets,
             refs=args.refs,
             mode="standard" if args.standard else "xl" if args.xl else None,
+            defer_warmup=True,
         )
     except ValueError as e:
         # --standard together with --llm or --refs llm.
@@ -290,6 +291,9 @@ def main():
                 hint=f"Stop the other one, or pick another port: bibr demo --port {args.port + 1}",
             )
             sys.exit(2)
+        start_warmup = getattr(demo, "start_background_warmup", None)
+        if callable(start_warmup):
+            start_warmup()
         _print_banner(demo, args, username if password else None)
         _wait_until_stopped(demo)
     except KeyboardInterrupt:

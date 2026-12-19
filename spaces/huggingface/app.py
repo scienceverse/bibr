@@ -191,7 +191,7 @@ def build_space_demo():
 
     from bibr.demo.local_app import create_local_demo
 
-    demo = create_local_demo(mode="standard", memory_mode="balanced")
+    demo = create_local_demo(mode="standard", memory_mode="balanced", defer_warmup=True)
     warm_up = getattr(demo, "warm_up_seconds", None)
     warmup_done = getattr(demo, "warmup_done", None)
     if warm_up is not None:
@@ -224,4 +224,11 @@ if __name__ == "__main__":
         footer_links=["gradio", "settings"],
         max_file_size=f"{_max_file_size_mb()}mb",
         ssr_mode=False,
+        prevent_thread_lock=True,
     )
+    # Start background model warmup only after port 7860 is bound and Gradio's
+    # localhost startup check has succeeded (prevents CPU starvation on 2 vCPU).
+    start_warmup = getattr(demo, "start_background_warmup", None)
+    if callable(start_warmup):
+        start_warmup()
+    demo.block_thread()

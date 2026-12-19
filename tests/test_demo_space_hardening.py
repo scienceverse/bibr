@@ -632,6 +632,44 @@ def test_gradio_progress_reports_layout_pages_and_deduplicates_text_layer_ocr():
     assert events[4][1] == "Reading tables and formulas…"
 
 
+async def test_gradio_progress_propagates_contextvar_from_worker_thread():
+    import contextvars
+
+    var: contextvars.ContextVar[str | None] = contextvars.ContextVar("req_id", default=None)
+    token = var.set("evt-42")
+    seen: list[tuple[str | None, str]] = []
+
+    def _progress(_frac, desc=""):
+        seen.append((var.get(), desc))
+
+    try:
+        tracker = local_app._GradioProgress(_progress, text_layer_only=True, first_run=False)
+    finally:
+        var.reset(token)
+
+    # Simulate LayoutDetector invoking layout_progress from a worker thread without contextvars.
+    await asyncio.to_thread(tracker.layout_progress, 2, 10)
+    await asyncio.sleep(0.01)
+
+    assert seen == [("evt-42", "Finding the page layout… (page 2 of 10)")]
+
+
+async def test_deferred_background_warmup_waits_until_explicit_start(monkeypatch):
+    monkeypatch.setenv("DEMO_WARMUP", "background")
+    events = _recording_pipeline(monkeypatch)
+
+    demo = local_app.create_local_demo(mode="standard", memory_mode="balanced", defer_warmup=True)
+    await asyncio.sleep(0.02)
+    assert [e for e in events if e[0] != "init"] == []
+    assert not demo.warmup_done.is_set()
+
+    assert demo.start_background_warmup() is True
+    assert demo.start_background_warmup() is False  # idempotent
+    await asyncio.to_thread(demo.warmup_done.wait, 5.0)
+    assert demo.warmup_done.is_set()
+    assert ("run", "sample_paper.pdf", b"%PDF-") in events
+
+
 def test_warmup_is_off_by_default_and_skipped_with_zerogpu(monkeypatch):
     events = _recording_pipeline(monkeypatch)
     demo = local_app.create_local_demo(mode="standard")
