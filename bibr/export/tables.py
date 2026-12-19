@@ -201,8 +201,16 @@ _PAPER_COLUMNS: list[tuple[str, tuple[str, ...], Any]] = [
     ("ref_parse", ("extraction", "settings", "ref_parse"), str | None),
     ("crossref_enrich", ("extraction", "settings", "crossref_enrich"), bool | None),
     ("consolidate", ("extraction", "settings", "consolidate"), str | None),
-    ("native_text_header_footer", ("extraction", "settings", "native_text_header_footer"), bool | None),
-    ("native_text_formula_number", ("extraction", "settings", "native_text_formula_number"), bool | None),
+    (
+        "native_text_header_footer",
+        ("extraction", "settings", "native_text_header_footer"),
+        bool | None,
+    ),
+    (
+        "native_text_formula_number",
+        ("extraction", "settings", "native_text_formula_number"),
+        bool | None,
+    ),
     ("mode", ("extraction", "settings", "mode"), str | None),
     ("total_seconds", ("extraction", "timings", "total_seconds"), float | None),
     ("enrichment_complete", ("extraction", "enrichment", "complete"), bool | None),
@@ -359,7 +367,9 @@ def _format_timestamp(value: Any) -> str | None:
     if isinstance(value, str):
         return value
     if isinstance(value, _dt.datetime):
-        dt = value.astimezone(_dt.UTC) if value.tzinfo is not None else value.replace(tzinfo=_dt.UTC)
+        dt = (
+            value.astimezone(_dt.UTC) if value.tzinfo is not None else value.replace(tzinfo=_dt.UTC)
+        )
         return dt.isoformat().replace("+00:00", "Z")
     return str(value)
 
@@ -536,7 +546,11 @@ class _Table:
 
         if self.writer is None:
             writer_kwargs: dict[str, Any] = {"compression": self.compression}
-            if self.compression_level is not None and self.compression in ("zstd", "gzip", "brotli"):
+            if self.compression_level is not None and self.compression in (
+                "zstd",
+                "gzip",
+                "brotli",
+            ):
                 writer_kwargs["compression_level"] = self.compression_level
             self.writer = pq.ParquetWriter(self.path, self.schema, **writer_kwargs)
         batch_len = self.buffered_rows
@@ -1099,7 +1113,11 @@ def _read_table_rows(
         return list(dataset.to_table(filter=filt).to_pylist())
 
     parts = sorted(
-        (p for p in src.iterdir() if p.is_file() and p.suffix == ".parquet" and not p.name.startswith(".")),
+        (
+            p
+            for p in src.iterdir()
+            if p.is_file() and p.suffix == ".parquet" and not p.name.startswith(".")
+        ),
         key=lambda p: (
             int(match.group(1)) if (match := _PART_FILE_RE.match(p.name)) else 0,
             p.name,
@@ -1287,7 +1305,11 @@ def _reconstruct_paper(
         )
         diag["ref_seg_fallback_used"] = bool(paper_row.get("ref_seg_fallback_used") or False)
         for sub_key, tname, model in (
-            ("section_classification", "extraction_section_classification", m.SectionClassificationExport),
+            (
+                "section_classification",
+                "extraction_section_classification",
+                m.SectionClassificationExport,
+            ),
             ("xref_tier", "extraction_xref_tier", m.XrefTierExport),
             ("consolidation", "extraction_consolidation", m.ConsolidationExport),
             ("verification", "extraction_verification", m.VerificationExport),
@@ -1295,9 +1317,7 @@ def _reconstruct_paper(
             raw_sub = table_rows.get(tname, ())
             if raw_sub or f"diagnostics.{sub_key}" in present:
                 diag[sub_key] = [
-                    _strip_omitted_row(
-                        {k: v for k, v in r.items() if k != "paper_id"}, model
-                    )
+                    _strip_omitted_row({k: v for k, v in r.items() if k != "paper_id"}, model)
                     for r in raw_sub
                 ]
         if (
@@ -1394,7 +1414,11 @@ def list_paper_ids_from_tables(tables_dir: str | Path) -> list[str]:
         col = ds.dataset(src, format="parquet").to_table(columns=["paper_id"]).column("paper_id")
         return list(dict.fromkeys(col.to_pylist()))
     parts = sorted(
-        (p for p in src.iterdir() if p.is_file() and p.suffix == ".parquet" and not p.name.startswith(".")),
+        (
+            p
+            for p in src.iterdir()
+            if p.is_file() and p.suffix == ".parquet" and not p.name.startswith(".")
+        ),
         key=lambda p: (
             int(match.group(1)) if (match := _PART_FILE_RE.match(p.name)) else 0,
             p.name,
@@ -1420,9 +1444,7 @@ def read_paper_from_tables(tables_dir: str | Path, paper_id: str) -> dict[str, A
     if not paper_rows:
         raise KeyError(f"paper_id {paper_id!r} not found in {root}")
     paper_row = paper_rows[-1]
-    table_rows = {
-        tname: _read_table_rows(root, tname, paper_id=paper_id) for tname in TABLES
-    }
+    table_rows = {tname: _read_table_rows(root, tname, paper_id=paper_id) for tname in TABLES}
     return _reconstruct_paper(paper_row, table_rows)
 
 

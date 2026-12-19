@@ -23,7 +23,9 @@ def _zstd_codec(level: int):
     return pa.Codec("zstd", compression_level=level)
 
 
-def zstd_compress(data: bytes | bytearray | memoryview, *, level: int = DEFAULT_ZSTD_LEVEL) -> bytes:
+def zstd_compress(
+    data: bytes | bytearray | memoryview, *, level: int = DEFAULT_ZSTD_LEVEL
+) -> bytes:
     """Compress *data* into a standard RFC-8878 Zstandard frame."""
     return bytes(_zstd_codec(level).compress(data, asbytes=True))
 
@@ -46,7 +48,9 @@ def is_gzip(data: bytes | bytearray | memoryview) -> bool:
     return len(data) >= 2 and bytes(data[:2]) == GZIP_MAGIC
 
 
-def gzip_compress(data: bytes | bytearray | memoryview, *, level: int = DEFAULT_GZIP_LEVEL) -> bytes:
+def gzip_compress(
+    data: bytes | bytearray | memoryview, *, level: int = DEFAULT_GZIP_LEVEL
+) -> bytes:
     """Compress *data* into an RFC-1952 gzip frame."""
     return gzip.compress(data, compresslevel=level)
 
