@@ -11,8 +11,12 @@ sentences, tables, figures, equations and a parsed reference list. Every sentenc
 its page number and every row an ID, so you can check each field against the source.
 It runs on a laptop with no API key.
 
-To try one paper without installing anything, upload it at
-[try.bibr.org](https://try.bibr.org).
+To try bibr without installing anything, upload one paper at
+[try.bibr.org](https://try.bibr.org) (or the public Standard-mode
+[Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) for non-confidential
+born-digital papers), or open the
+[Google Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+to run single papers or Google Drive batches on a free GPU.
 
 To run it on your machine, install [uv](https://docs.astral.sh/uv/getting-started/installation/)
 and run:
@@ -81,6 +85,8 @@ models only. The first run downloads about 1.5 GB of models once.
 | You want to… | Go to |
 |---|---|
 | Process your first paper | [Quickstart](getting-started/quickstart.md) |
+| Try on a free GPU or batch Google Drive | [Google Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb) |
+| Try in a browser or host the web demo | [Web demo](guides/demo.md) · [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) |
 | Understand the JSON | [What you get](getting-started/output.md) / [JSON schema](reference/schema.md) |
 | Fix an error or a slow first run | [Troubleshooting](getting-started/troubleshooting.md) |
 | Pick extras, a GPU build, update or uninstall | [Installation](getting-started/install.md) / [Windows and GPU setups](guides/windows-gpu.md) |

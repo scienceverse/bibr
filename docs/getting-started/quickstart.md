@@ -4,6 +4,13 @@ Install bibr, extract a first paper and look at the result. With uv already inst
 this takes a few minutes, most of it one-time downloads. There is nothing to configure
 first.
 
+!!! tip "Try without installing"
+    Upload a single paper at [try.bibr.org](https://try.bibr.org) (reads scans too) or the
+    public [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) (Standard
+    mode, non-confidential papers only), or open the
+    [Google Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+    to extract single files or batch a Google Drive folder on a free T4 GPU.
+
 ## 1. Install
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which also
