@@ -372,17 +372,63 @@ def _rotation(visible: Sequence[Glyph]) -> int:
     typical = _median([max(g[3] - g[1], g[4] - g[2]) for g in visible])
     visible = [g for g in visible if max(g[3] - g[1], g[4] - g[2]) >= 0.5 * typical]
     up = down = across = 0
+    h_word_ys: list[float] = []
+    h_run_len = 1 if visible else 0
+    h_run_y = (visible[0][2] + visible[0][4]) / 2.0 if visible else 0.0
+
+    def _flush_h_run() -> None:
+        if h_run_len >= 3:
+            h_word_ys.append(h_run_y)
+
     for a, b in zip(visible, visible[1:], strict=False):
+        same_glyph = all(
+            abs(ca - cb) <= _SAME_GLYPH_TOLERANCE for ca, cb in zip(a[1:], b[1:], strict=True)
+        )
+        if same_glyph:
+            continue
         dx = (b[1] + b[3]) / 2.0 - (a[1] + a[3]) / 2.0
         dy = (b[2] + b[4]) / 2.0 - (a[2] + a[4]) / 2.0
         size = max(a[3] - a[1], a[4] - a[2], b[3] - b[1], b[4] - b[2])
         if abs(dx) > 2 * size or abs(dy) > 2 * size or (dx == 0 and dy == 0):
+            _flush_h_run()
+            h_run_len = 1
+            h_run_y = (b[2] + b[4]) / 2.0
             continue
         if abs(dy) > abs(dx):
             up += dy < 0
             down += dy > 0
+            _flush_h_run()
+            h_run_len = 1
+            h_run_y = (b[2] + b[4]) / 2.0
         else:
             across += 1
+            y_ov = min(a[4], b[4]) - max(a[2], b[2])
+            min_h = min(a[4] - a[2], b[4] - b[2])
+            if (
+                dx > 0
+                and b[1] - a[3] <= _WORD_GAP * size
+                and min_h > 0
+                and y_ov >= _SAME_LINE_OVERLAP * min_h
+            ):
+                h_run_len += 1
+                h_run_y = (h_run_y * (h_run_len - 1) + (b[2] + b[4]) / 2.0) / h_run_len
+            else:
+                _flush_h_run()
+                h_run_len = 1
+                h_run_y = (b[2] + b[4]) / 2.0
+    _flush_h_run()
+
+    # An upright table with rotated/vertical column headers and sparse or
+    # symbolic body cells still prints genuine >=3-glyph horizontal words across
+    # multiple row bands; a genuinely turned table (even with 2-glyph
+    # subscripts) prints its words vertically.
+    h_ybands: list[float] = []
+    for y in sorted(h_word_ys):
+        if not h_ybands or y - h_ybands[-1] >= 0.5 * typical:
+            h_ybands.append(y)
+    if len(h_ybands) >= 2:
+        return 0
+
     pairs = up + down + across
     if pairs < 8 or across > 0.4 * pairs:
         return 0
@@ -1353,9 +1399,9 @@ def _collapse_vertical_header_runs(
     In dense upright tables whose column headers are printed vertically (text
     running up the page in text-layer order), leaving the glyphs as-is turns
     each header word into a stack of single-letter rows. When >=2 distinct
-    upward vertical runs of >=3 letters sit in the header band strictly above
-    the first horizontal multi-glyph row, each run is replaced by a single
-    upright glyph token centered on its x-column at the header band's bottom y.
+    upward vertical runs of >=3 letters sit in header band(s) alongside upright
+    body/stub text, each run is replaced by a single upright glyph token on its
+    x-column within its horizontal band.
     """
     visible_indices = [
         i
@@ -1365,37 +1411,52 @@ def _collapse_vertical_header_runs(
     if len(visible_indices) < 6:
         return list(chars)
 
-    # Identify upward vertical runs in text-layer order: same x column, dy < 0.
+    step_limit = max(width, height)
+    # Identify upward vertical runs in text-layer order: same x column, dy > 0 upward.
     runs: list[list[int]] = []
     cur_run: list[int] = []
+    last_tall_idx: int | None = None
     for ci in visible_indices:
         g = chars[ci]
+        is_small = max(g[3] - g[1], g[4] - g[2]) < 0.5 * height
         if cur_run:
-            prev = chars[cur_run[-1]]
+            ref_idx = last_tall_idx if last_tall_idx is not None else cur_run[-1]
+            prev = chars[ref_idx]
             dx = abs((g[1] + g[3]) / 2.0 - (prev[1] + prev[3]) / 2.0)
             dy = (prev[2] + prev[4]) / 2.0 - (g[2] + g[4]) / 2.0  # > 0 when running upward
-            if dx <= 0.65 * max(width, height) and 0.0 < dy <= 1.8 * max(width, height):
+            x_ov = min(g[3], prev[3]) - max(g[1], prev[1]) > 0
+            x_ok = dx <= (1.2 * step_limit if is_small and x_ov else 0.65 * step_limit)
+            y_ok = (
+                0.0
+                < dy
+                <= (
+                    2.5 * step_limit if last_tall_idx is not None and is_small else 1.8 * step_limit
+                )
+            )
+            # Also allow small word spaces (a single space glyph between two upward glyphs)
+            # within ~2.6 * step_limit when there is a space in chars[cur_run[-1]+1 : ci].
+            if not y_ok and not is_small and 0.0 < dy <= 2.6 * step_limit:
+                between = chars[cur_run[-1] + 1 : ci]
+                if any(c[0] and c[0].isspace() for c in between):
+                    y_ok = True
+            if x_ok and y_ok:
                 cur_run.append(ci)
+                if not is_small:
+                    last_tall_idx = ci
                 continue
             if len(cur_run) >= 3:
                 runs.append(cur_run)
         cur_run = [ci]
+        last_tall_idx = None if is_small else ci
     if len(cur_run) >= 3:
         runs.append(cur_run)
 
     if len(runs) < 2:
         return list(chars)
 
-    # Only keep runs sitting in the top header band (no upright multi-char word above them).
     run_idx_set = {ci for run in runs for ci in run}
-    # Find lowest bottom y of all vertical runs and check that upright body sits below them.
-    run_y_max = max(chars[ci][4] for ci in run_idx_set)
     body_glyphs = [chars[ci] for ci in visible_indices if ci not in run_idx_set]
     if not body_glyphs:
-        return list(chars)
-    # Require that most body glyphs sit below the vertical header band.
-    below_count = sum(1 for g in body_glyphs if (g[2] + g[4]) / 2.0 >= run_y_max - 0.5 * height)
-    if below_count < 0.7 * len(body_glyphs):
         return list(chars)
 
     # Require >=2 distinct x-columns among the vertical runs.
@@ -1403,17 +1464,87 @@ def _collapse_vertical_header_runs(
     if max(run_xs) - min(run_xs) < 1.5 * width:
         return list(chars)
 
-    # Replace each vertical run with one horizontal token at the bottom of the header band.
-    band_y1 = run_y_max
-    band_y0 = band_y1 - height
-    run_start_map = {run[0]: run for run in runs}
+    # Require either that most body glyphs sit below the vertical header band OR
+    # that body glyphs contain horizontal multi-glyph words (upright stub/body
+    # alongside multi-row vertical headers).
+    run_y_max = max(chars[ci][4] for ci in run_idx_set)
+    below_count = sum(1 for g in body_glyphs if (g[2] + g[4]) / 2.0 >= run_y_max - 0.5 * height)
+    if below_count < 0.7 * len(body_glyphs):
+        h_pairs = 0
+        for a, b in zip(body_glyphs, body_glyphs[1:], strict=False):
+            dx = (b[1] + b[3]) / 2.0 - (a[1] + a[3]) / 2.0
+            dy = (b[2] + b[4]) / 2.0 - (a[2] + a[4]) / 2.0
+            sz = max(a[3] - a[1], a[4] - a[2], b[3] - b[1], b[4] - b[2])
+            if 0 < dx <= 2 * sz and abs(dy) <= abs(dx) and min(a[4], b[4]) > max(a[2], b[2]):
+                h_pairs += 1
+        if h_pairs < 3:
+            return list(chars)
+
+    # Group runs into horizontal row bands by y-interval overlap so multi-level
+    # vertical rows stay in separate bands without collapsing across tiers.
+    run_boxes = [
+        (
+            min(chars[ci][1] for ci in run),
+            min(chars[ci][2] for ci in run),
+            max(chars[ci][3] for ci in run),
+            max(chars[ci][4] for ci in run),
+        )
+        for run in runs
+    ]
+    bands: list[tuple[float, float]] = []
+    run_band = [0] * len(runs)
+    for idx in sorted(range(len(runs)), key=lambda i: run_boxes[i][1]):
+        _, y0, _, y1 = run_boxes[idx]
+        matched = None
+        for b_idx, (by0, by1) in enumerate(bands):
+            if min(y1, by1) - max(y0, by0) > 0:
+                matched = b_idx
+                bands[b_idx] = (min(by0, y0), max(by1, y1))
+                break
+        if matched is None:
+            matched = len(bands)
+            bands.append((y0, y1))
+        run_band[idx] = matched
+
+    # Merge consecutive runs in the same band and x-column (e.g. a wrapped or
+    # space-separated multi-word vertical header cell).
+    merged_runs: list[tuple[list[int], int]] = []
+    for r_idx, run in enumerate(runs):
+        b_idx = run_band[r_idx]
+        xc = sum((chars[ci][1] + chars[ci][3]) / 2.0 for ci in run) / len(run)
+        if merged_runs and merged_runs[-1][1] == b_idx:
+            prev_run, _ = merged_runs[-1]
+            prev_xc = sum((chars[ci][1] + chars[ci][3]) / 2.0 for ci in prev_run) / len(prev_run)
+            prev_top = min(chars[ci][2] for ci in prev_run)
+            cur_bot = max(chars[ci][4] for ci in run)
+            if (
+                abs(xc - prev_xc) <= 0.65 * step_limit
+                and 0.0 <= prev_top - cur_bot <= 3.5 * step_limit
+            ):
+                prev_run.extend(run)
+                continue
+        merged_runs.append((list(run), b_idx))
+
+    run_idx_set = {ci for run, _ in merged_runs for ci in run}
+    run_start_map = {run[0]: (run, b_idx) for run, b_idx in merged_runs}
     out: list[Glyph] = []
     for i, g in enumerate(chars):
         if i in run_start_map:
-            run = run_start_map[i]
-            text = "".join(chars[ci][0] for ci in run)
+            run, b_idx = run_start_map[i]
+            parts: list[str] = []
+            for pos, ci in enumerate(run):
+                if pos > 0:
+                    prev_ci = run[pos - 1]
+                    if any(c[0] and c[0].isspace() for c in chars[prev_ci + 1 : ci]) or (
+                        chars[prev_ci][2] - chars[ci][4] > 0.6 * step_limit
+                    ):
+                        parts.append(" ")
+                parts.append(chars[ci][0])
+            text = "".join(parts)
             x0 = min(chars[ci][1] for ci in run)
             x1 = max(chars[ci][3] for ci in run)
+            band_y1 = bands[b_idx][1]
+            band_y0 = band_y1 - height
             out.append((text, x0, band_y0, x1, band_y1))
         elif i in run_idx_set:
             continue

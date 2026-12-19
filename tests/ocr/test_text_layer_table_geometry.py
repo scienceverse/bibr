@@ -233,3 +233,63 @@ def test_a_few_dots_in_a_cell_are_text():
     chars = _upright(chars)
 
     assert _drop_leader_rules(chars) == chars
+
+
+def test_upright_table_with_dense_vertical_headers_and_sparse_body_is_not_turned():
+    # Six rotated vertical headers (including decimal dots) outweigh the sparse
+    # upright stub words and single-symbol body cells by raw step count, yet
+    # the table is upright and must collapse into Law 1.23 .. Law 6.78 headers.
+    headers = [
+        ("Law 1.23", 180.0),
+        ("Law 2.34", 220.0),
+        ("Law 3.45", 260.0),
+        ("Law 4.56", 300.0),
+        ("Law 5.67", 340.0),
+        ("Law 6.78", 380.0),
+    ]
+    chars: list = []
+    for text, x in headers:
+        y = 160.0
+        for ch in text:
+            if ch == " ":
+                chars.append(_SPACE)
+                y -= _ADVANCE
+                continue
+            if ch == ".":
+                chars.append((".", x - _MARK, y - _MARK, x, y))
+                y -= _MARK_ADVANCE
+                continue
+            chars.append((ch, x - _X_HEIGHT, y - _ADVANCE + 0.5, x, y))
+            y -= _ADVANCE
+        chars.append(_SPACE)
+    # Short horizontal stub labels plus single-symbol body cells under each header.
+    chars += _cell("ZoneA", 60.0, 190.0)
+    chars += _cell("ZoneB", 60.0, 210.0)
+    for _, x in headers:
+        chars += _cell("x", x - 2.0, 190.0)
+        chars += _cell("-", x - 2.0, 210.0)
+    grid = _grid(_upright(chars))
+
+    assert grid[0] == ["", "Law 1.23", "Law 2.34", "Law 3.45", "Law 4.56", "Law 5.67", "Law 6.78"]
+    assert grid[1] == ["ZoneA", "x", "x", "x", "x", "x", "x"]
+    assert grid[2] == ["ZoneB", "-", "-", "-", "-", "-", "-"]
+
+
+def test_turned_table_with_two_glyph_horizontal_subscripts_still_rotates():
+    # Two 2-glyph horizontal tokens on distinct y-bands inside a genuinely
+    # turned table must not trigger upright classification.
+    chars = _table(_NUMBER_ROWS)
+    turned = _turned(chars)
+    # Add two tiny 2-glyph horizontal subscripts in layout coordinates at distinct y-bands.
+    turned += [
+        ("i", 120.0, 210.0, 124.0, 215.0),
+        ("j", 124.5, 210.0, 128.5, 215.0),
+        _SPACE,
+        ("a", 120.0, 310.0, 124.0, 315.0),
+        ("b", 124.5, 310.0, 128.5, 315.0),
+        _SPACE,
+    ]
+    from bibr.ocr.text_layer_tables import _rotation
+
+    vis = [g for g in turned if g[0] and not g[0].isspace()]
+    assert _rotation(vis) == 1

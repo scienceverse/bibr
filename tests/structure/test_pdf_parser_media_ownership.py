@@ -420,7 +420,12 @@ def test_continued_html_table_keeps_each_pages_source_markup():
     (table,) = _parse(pages).tables
 
     assert len(table.parts) == 2
-    assert table.tbl_html == f"{first}\n{second}"
+    assert table.parts[0].tbl_html == first
+    assert table.parts[1].tbl_html == second
+    assert 'rowspan="2"' in table.tbl_html
+    assert "Action" in table.tbl_html and "20" in table.tbl_html
+    assert table.tbl_html.count("Domain") == 1
+    assert table.tbl_html.count("<tr") == len(table.contents) == 4
     assert "dataframe" not in table.tbl_html
 
 
@@ -1550,3 +1555,272 @@ def test_owned_caption_copy_with_a_trailing_doi_is_not_replayed():
 
     assert contents.figures[0].caption == "Figure 1. Mean reaction times by condition."
     assert [e.text for e in parser.assembler.entries] == ["The effect was large."]
+
+
+def test_unowned_side_caption_recovers_empty_table_as_figure():
+    """An empty `table` region (raster diagram mislabeled by layout) next to an
+    unowned explicit figure caption promotes to a PaperFigure instead of replaying."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(
+                    0,
+                    "figure_title",
+                    "Fig. 4 Overview of geographical regions.",
+                    bbox=[47, 412, 158, 444],
+                ),
+                _region(1, "table", "", bbox=[176, 412, 545, 710]),
+                _region(2, "text", "See Fig. 4 for details.", bbox=[47, 740, 545, 780]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    body = _body_sentence_texts(parser, contents)
+
+    assert len(contents.figures) == 1
+    assert contents.figures[0].figure_id == 4
+    assert contents.figures[0].label == "4"
+    assert contents.figures[0].caption == "Fig. 4 Overview of geographical regions."
+    assert not any("Overview of geographical regions" in s for s in body)
+
+
+def test_unowned_table_caption_recovers_adjacent_footnote_rows_as_table():
+    """A table whose rows were labeled `footnote` beside an unowned explicit
+    table caption materializes a PaperTable and leaves those rows out of footnotes."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(
+                    0,
+                    "figure_title",
+                    "Table 1 Strengths and limitations of wearables",
+                    bbox=[46, 588, 163, 610],
+                ),
+                _region(
+                    1,
+                    "footnote",
+                    "+ - Measurement of individual exposure",
+                    bbox=[176, 595, 324, 608],
+                ),
+                _region(2, "footnote", "- Low price", bbox=[190, 612, 240, 625]),
+                _region(3, "footnote", "- Battery limits", bbox=[190, 629, 345, 642]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    body = _body_sentence_texts(parser, contents)
+
+    assert len(contents.tables) == 1
+    assert contents.tables[0].table_id == 1
+    assert contents.tables[0].label == "1"
+    assert contents.tables[0].caption == "Table 1 Strengths and limitations of wearables"
+    assert len(contents.tables[0].contents) == 3
+    assert list(parser._footnotes) == []
+    assert not any("Strengths and limitations" in s for s in body)
+
+
+def test_unowned_wide_side_margin_caption_binds_to_uncaptioned_same_page_figure():
+    """A 2-column side caption wider than caption_matcher's narrow margin limit
+    binds to the uncaptioned figure directly beside it instead of replaying."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(
+                    0,
+                    "figure_title",
+                    "Figure 5: Diverse CTC subtypes possess variable sensitivities.",
+                    bbox=[88, 500, 475, 725],
+                ),
+                _region(1, "chart", bbox=[535, 520, 890, 725], image_b64="fig5"),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    body = _body_sentence_texts(parser, contents)
+
+    assert len(contents.figures) == 1
+    assert contents.figures[0].figure_id == 5
+    assert contents.figures[0].label == "5"
+    assert contents.figures[0].caption.startswith("Figure 5:")
+    assert body == []
+
+
+def test_competing_figure_captions_do_not_consume_each_others_empty_table_regions():
+    """Two stacked empty `table` regions each followed by its own explicit figure
+    caption within 60 units must become two independent single-part figures."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(0, "table", "", bbox=[100, 100, 500, 220]),
+                _region(1, "figure_title", "Fig. 1 First diagram.", bbox=[100, 230, 480, 250]),
+                _region(2, "table", "", bbox=[100, 270, 500, 390]),
+                _region(3, "figure_title", "Fig. 2 Second diagram.", bbox=[100, 400, 480, 420]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    body = _body_sentence_texts(parser, contents)
+
+    assert len(contents.figures) == 2
+    assert [f.label for f in contents.figures] == ["1", "2"]
+    assert contents.figures[0].caption == "Fig. 1 First diagram."
+    assert contents.figures[1].caption == "Fig. 2 Second diagram."
+    assert [len(f.parts) for f in contents.figures] == [1, 1]
+    assert body == []
+
+
+def test_competing_table_captions_do_not_double_claim_one_footnote_stack():
+    """Two unowned table captions sharing a page with one footnote stack must not
+    both materialize a table from the same stack; only the closer caption claims it."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(0, "figure_title", "Table 1 First summary.", bbox=[100, 100, 450, 120]),
+                _region(1, "footnote", "+ - Metric A", bbox=[100, 130, 450, 145]),
+                _region(2, "footnote", "- Metric B", bbox=[100, 150, 450, 165]),
+                _region(3, "figure_title", "Table 2 Second summary.", bbox=[100, 90, 450, 108]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+
+    assert len(contents.tables) == 1
+    assert contents.tables[0].label == "1"
+    assert contents.tables[0].caption == "Table 1 First summary."
+    assert list(parser._footnotes) == []
+
+
+def test_numbered_prose_footnotes_are_not_recovered_as_table():
+    """Adjacent numbered prose footnotes must not be turned into a table just because
+    they sit near an unowned table caption."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(
+                    0, "figure_title", "Table 1 Summary of outcomes.", bbox=[100, 100, 450, 120]
+                ),
+                _region(
+                    1,
+                    "footnote",
+                    "1 The full set of variables is reported in the supplementary appendix.",
+                    bbox=[100, 135, 500, 152],
+                ),
+                _region(
+                    2,
+                    "footnote",
+                    "2 The survey included patients across three outpatient clinics.",
+                    bbox=[100, 158, 500, 175],
+                ),
+            ]
+        ]
+    )
+    contents = parser.parse()
+
+    assert contents.tables == []
+    assert len(list(parser._footnotes)) == 2
+
+
+def test_recovered_footnote_table_uses_full_text_over_200_chars_and_clears_footnote():
+    """Rows longer than RegionSummary.content[:200] must keep full text in the
+    recovered table and be removed cleanly from the footnote buffer."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    long_row = (
+        "+ - Detailed wearable protocol covering continuous ambulatory accelerometry, "
+        "electrodermal monitoring, heart-rate variability telemetry, GPS geolocation, "
+        "ambient light logging, and multi-day participant compliance verification "
+        "TAIL_MARKER_BEYOND_200"
+    )
+    assert len(long_row) > 200
+    parser = PDFParser(
+        [
+            [
+                _region(0, "figure_title", "Table 1 Protocol items.", bbox=[46, 588, 163, 610]),
+                _region(1, "footnote", long_row, bbox=[176, 595, 500, 620]),
+                _region(2, "footnote", "- Short row", bbox=[176, 625, 320, 640]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+
+    assert len(contents.tables) == 1
+    assert "TAIL_MARKER_BEYOND_200" in contents.tables[0].tbl_html
+    assert "TAIL_MARKER_BEYOND_200" in str(contents.tables[0].df.columns[0])
+    assert list(parser._footnotes) == []
+
+
+def test_recovered_figures_and_tables_preserve_source_reading_order():
+    """Recovered figures and tables must be inserted in source reading order rather
+    than appended after later normally detected floats."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(
+                    0, "figure_title", "Fig. 1 Early raster diagram.", bbox=[50, 100, 160, 130]
+                ),
+                _region(1, "table", "", bbox=[180, 100, 500, 220]),
+                _region(2, "chart", bbox=[180, 260, 500, 380], image_b64="fig2"),
+                _region(3, "figure_title", "Fig. 2 Later chart.", bbox=[180, 390, 500, 410]),
+                _region(4, "figure_title", "Table 1 Early summary.", bbox=[50, 450, 160, 475]),
+                _region(5, "footnote", "+ - Early item A", bbox=[180, 450, 380, 465]),
+                _region(6, "footnote", "- Early item B", bbox=[180, 470, 380, 485]),
+                _region(7, "figure_title", "Table 2 Later table.", bbox=[180, 520, 500, 540]),
+                _region(
+                    8,
+                    "table",
+                    "<table><thead><tr><th>Col</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>",
+                    bbox=[180, 545, 500, 620],
+                ),
+            ]
+        ]
+    )
+    contents = parser.parse()
+
+    assert [f.label for f in contents.figures] == ["1", "2"]
+    assert [f.figure_id for f in contents.figures] == [1, 2]
+    assert [t.label for t in contents.tables] == ["1", "2"]
+    assert [t.table_id for t in contents.tables] == [1, 2]
+
+
+def test_recovering_footnote_table_preserves_replay_footnote_offsets():
+    """Removing footnote rows for a recovered table must update saved capture
+    ordinals so later unowned-caption replay shifts following footnotes cleanly."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(0, "figure_title", "Table 1 Summary list.", bbox=[46, 100, 160, 120]),
+                _region(1, "footnote", "+ - Item A", bbox=[180, 100, 340, 115]),
+                _region(2, "footnote", "- Item B", bbox=[180, 120, 340, 135]),
+                _region(3, "text", "Opening body sentence.", bbox=[50, 200, 500, 220]),
+                _region(4, "figure_title", "Fig. 9 Isolated caption.", bbox=[50, 230, 500, 250]),
+                _region(5, "footnote", "1 Later note after Fig. 9.", bbox=[50, 700, 500, 720]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    body = _body_sentence_texts(parser, contents)
+
+    assert len(contents.tables) == 1
+    assert "Fig. 9 Isolated caption." in body
+    later = [rec for rec in parser._footnotes if "Later note after Fig. 9." in rec[0]]
+    assert len(later) == 1
+    # Body has "Opening body sentence." (0) and replayed "Fig. 9 Isolated caption." (1);
+    # because Fig. 9 was captured before the note at the same deferred index,
+    # replaying Fig. 9 at index 1 must shift the later note's deferred index from 1 to 2.
+    assert later[0][3] == 2

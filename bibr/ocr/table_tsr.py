@@ -61,6 +61,7 @@ _NMS_1D_IOU = 0.45
 _TR_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.IGNORECASE | re.DOTALL)
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _SIGNIFICANCE_MARKS = re.compile(r"[*∗†‡]+$")
+_PAREN_CONT_CELL_RE = re.compile(r"^\s*(?:(?:\([^)]+\)|\[[^\]]+\])(?:\s*[*∗†‡a-z])*\s*)+$")
 _Word = tuple[str, float, float, float, float]
 
 
@@ -614,6 +615,122 @@ def decode_tatr_predictions(
             cell_html_map[rect] = join_cell_words_html(
                 cell_text_map[rect], ws, [html_by_word_id.get(id(w)) for w in ws]
             )
+
+    # Collapse phantom empty body rows inside a rowspan (or overlapping an
+    # adjacent row) and merge stacked parenthesized/bracketed continuation
+    # lines (e.g. "(SD)", "(t-stat)") covered by a col-0 stub rowspan back into
+    # the measurement row above them.
+    if nrows > n_hdr + 1:
+        drop_rows: set[int] = set()
+        for r in range(n_hdr, nrows):
+            has_own_text = any(
+                owner.get((r, c), (r, r, c, c))[0] == r
+                and bool(cell_text_map.get(owner.get((r, c), (r, r, c, c)), ""))
+                for c in range(ncols)
+            )
+            if not has_own_text:
+                covered_by_span = any(owner.get((r, c), (r, r, c, c))[0] < r for c in range(ncols))
+                if covered_by_span:
+                    drop_rows.add(r)
+
+        merge_candidates: list[tuple[int, list[int]]] = []
+        for r in range(n_hdr, nrows - 1):
+            if r in drop_rows or (r + 1) in drop_rows:
+                continue
+            c0_rect = owner.get((r + 1, 0), (r + 1, r + 1, 0, 0))
+            if not (
+                c0_rect[0] <= r and c0_rect[1] >= r + 1 and c0_rect[2] == 0 and c0_rect[3] == 0
+            ):
+                continue
+            if any(
+                owner.get((r + 1, c), (r + 1, r + 1, c, c)) != (r + 1, r + 1, c, c)
+                for c in range(1, ncols)
+            ):
+                continue
+            cont_cols = [c for c in range(1, ncols) if cell_text_map.get((r + 1, r + 1, c, c), "")]
+            if not cont_cols:
+                continue
+            if not all(
+                _PAREN_CONT_CELL_RE.match(cell_text_map[(r + 1, r + 1, c, c)]) for c in cont_cols
+            ):
+                continue
+            can_merge = True
+            for c in cont_cols:
+                p_rect = owner.get((r, c), (r, r, c, c))
+                if p_rect != (r, r, c, c):
+                    can_merge = False
+                    break
+                p_txt = cell_text_map.get(p_rect, "")
+                if (
+                    not p_txt
+                    or "(" in p_txt
+                    or "[" in p_txt
+                    or not any(ch.isdigit() for ch in p_txt)
+                ):
+                    can_merge = False
+                    break
+            if can_merge:
+                merge_candidates.append((r, cont_cols))
+
+        if merge_candidates:
+            candidate_cont_rows = {r + 1 for r, _ in merge_candidates}
+            unspanned_paren_rows = 0
+            for rr in range(n_hdr, nrows):
+                if rr in drop_rows or rr in candidate_cont_rows:
+                    continue
+                row_vals = [
+                    cell_text_map.get((rr, rr, c, c), "")
+                    for c in range(1, ncols)
+                    if owner.get((rr, c), (rr, rr, c, c)) == (rr, rr, c, c)
+                    and cell_text_map.get((rr, rr, c, c), "")
+                ]
+                if row_vals and all(_PAREN_CONT_CELL_RE.match(v) for v in row_vals):
+                    unspanned_paren_rows += 1
+            if unspanned_paren_rows == 0 or len(merge_candidates) >= 2 * unspanned_paren_rows:
+                for r, cont_cols in merge_candidates:
+                    for c in cont_cols:
+                        p_rect = (r, r, c, c)
+                        c_rect = (r + 1, r + 1, c, c)
+                        p_orig = cell_text_map[p_rect]
+                        c_orig = cell_text_map[c_rect]
+                        if cell_html_map and (p_rect in cell_html_map or c_rect in cell_html_map):
+                            p_html = cell_html_map.get(p_rect, html_lib.escape(p_orig))
+                            c_html = cell_html_map.get(c_rect, html_lib.escape(c_orig))
+                            cell_html_map[p_rect] = f"{p_html} {c_html}"
+                        cell_text_map[p_rect] = f"{p_orig} {c_orig}"
+                    drop_rows.add(r + 1)
+
+        if drop_rows:
+            kept_after = [r for r in range(nrows) if r not in drop_rows]
+            if kept_after:
+                remap = {old_r: new_r for new_r, old_r in enumerate(kept_after)}
+                new_owner = {}
+                new_text_map: dict[tuple[int, int, int, int], str] = {}
+                new_html_map: dict[tuple[int, int, int, int], str] = {}
+                new_unique: list[tuple[int, int, int, int]] = []
+                seen_new: set[tuple[int, int, int, int]] = set()
+                for old_r in kept_after:
+                    nr = remap[old_r]
+                    for c in range(ncols):
+                        old_rect = owner.get((old_r, c), (old_r, old_r, c, c))
+                        r0, r1, c0, c1 = old_rect
+                        span_kept = [remap[rr] for rr in range(r0, r1 + 1) if rr in remap]
+                        if not span_kept:
+                            continue
+                        new_rect = (min(span_kept), max(span_kept), c0, c1)
+                        new_owner[(nr, c)] = new_rect
+                        if new_rect not in seen_new:
+                            seen_new.add(new_rect)
+                            new_unique.append(new_rect)
+                            new_text_map[new_rect] = cell_text_map.get(old_rect, "")
+                            if old_rect in cell_html_map:
+                                new_html_map[new_rect] = cell_html_map[old_rect]
+                rows = [rows[r] for r in kept_after]
+                nrows = len(rows)
+                owner = new_owner
+                unique_cells = new_unique
+                cell_text_map = new_text_map
+                cell_html_map = new_html_map
 
     # Build expanded rectangular grid (matches parse_table's span expansion 1:1).
     grid: list[list[str]] = [
