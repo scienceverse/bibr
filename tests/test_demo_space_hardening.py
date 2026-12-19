@@ -459,9 +459,9 @@ def _recording_pipeline(monkeypatch, *, fail: bool = False) -> list[tuple]:
     return events
 
 
-async def test_warmup_reads_the_sample_before_the_page_is_served(monkeypatch):
-    # Called from a running event loop, as a test or a notebook does: the warm-up
-    # runs on a loop of its own, on a pipeline of its own.
+async def test_warmup_warms_the_demo_pipeline_directly(monkeypatch):
+    # Called from a running event loop, as a test or a notebook does: sync warm-up
+    # warms the demo's own pipeline in place without creating or closing a throwaway one.
     monkeypatch.setenv("DEMO_WARMUP", "true")
     monkeypatch.setenv("OCR_BACKEND", "anthropic")
     events = _recording_pipeline(monkeypatch)
@@ -469,31 +469,167 @@ async def test_warmup_reads_the_sample_before_the_page_is_served(monkeypatch):
     demo = local_app.create_local_demo(mode="standard", memory_mode="balanced")
 
     inits = [kwargs for kind, kwargs in (e for e in events if e[0] == "init")]
-    assert len(inits) == 2  # the demo's pipeline, then the warm-up's own
-    # The warm-up never calls an OCR service, whatever the demo is set to use.
-    assert inits[1]["ocr_backend"] == "text-layer"
-    assert inits[1]["mode"] == "standard"
-    assert inits[1]["memory_mode"] == "balanced"
+    assert len(inits) == 1  # only the demo's own pipeline (no throwaway clone)
     assert [e for e in events if e[0] != "init"] == [
         ("run", "sample_paper.pdf", b"%PDF-"),
-        ("close",),
     ]
     assert demo.warm_up_seconds is not None and demo.warm_up_seconds >= 0
+    assert demo.warmup_done.is_set()
     # Nothing is left to load, so the page shows no first-run notice.
     assert demo.first_run_notice == ""
 
 
+async def test_warmup_direct_resource_manager_loads_models_in_place(monkeypatch):
+    """Real pipelines (with _resources) warm every Standard model directly without unloading."""
+    monkeypatch.setenv("DEMO_WARMUP", "true")
+    called: list[str] = []
+
+    class _RM:
+        def ensure_layout(self):
+            called.append("layout")
+
+        def ensure_segmenter(self):
+            called.append("segmenter")
+
+        def ensure_front_role(self):
+            called.append("front_role")
+
+        def ensure_front_tagger(self, settings=None):
+            called.append(f"front_tagger:{getattr(settings.ml, 'front_tagger_mode', None)}")
+
+        async def start_classifiers(self):
+            called.append("classifiers")
+
+        def preload_standard_models(self, *, text_layer_route: bool = False):
+            called.append(f"preload:{text_layer_route}")
+
+    class _Pipeline:
+        def __init__(self, **_kwargs):
+            self.ocr_backend = "text-layer"
+            self.mode = "standard"
+            self.llm_backend = None
+            self.settings = bibr.config.GlobalSettings()
+            self._resources = _RM()
+
+        async def aclose(self):
+            called.append("close")
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    monkeypatch.setattr("bibr.extract.ref_extractor._get_geom_segmenter", lambda _s: None)
+    monkeypatch.setattr("bibr.extract.ref_extractor._get_geom_tagger", lambda _s: None)
+    monkeypatch.setattr("bibr.extract.ref_extractor._get_text_segmenter", lambda _s: None)
+
+    demo = local_app.create_local_demo(mode="standard", memory_mode="balanced")
+
+    assert demo.warm_up_seconds is not None and demo.warm_up_seconds >= 0
+    assert set(called) == {
+        "layout",
+        "segmenter",
+        "front_role",
+        "front_tagger:only",
+        "classifiers",
+        "preload:True",
+    }
+    assert "close" not in called
+
+
+async def test_background_warmup_returns_immediately_and_blocks_first_request_until_ready(
+    monkeypatch, tmp_path
+):
+    import threading
+
+    monkeypatch.setenv("DEMO_WARMUP", "background")
+    gate = threading.Event()
+    order: list[str] = []
+    export = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    class _Pipeline:
+        def __init__(self, **_kwargs):
+            self.ocr_backend = "text-layer"
+            self.mode = "standard"
+            self.llm_backend = None
+
+        async def process_file(self, path, progress=None):
+            if Path(path).name == "sample_paper.pdf":
+                order.append("warmup_start")
+                gate.wait(timeout=5.0)
+                order.append("warmup_done")
+                return {}
+            order.append("request")
+            return export
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    demo = local_app.create_local_demo(mode="standard", memory_mode="balanced")
+
+    assert demo.first_run_notice == ""
+    assert not demo.warmup_done.is_set()
+
+    handler = next(
+        f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "_process_file"
+    )
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 stand-in")
+    seen_progress: list[str] = []
+
+    def _progress(_frac, desc=""):
+        seen_progress.append(desc)
+
+    req_task = asyncio.create_task(handler(str(pdf), progress=_progress))
+    await asyncio.sleep(0.05)
+    gate.set()
+    await req_task
+
+    assert order == ["warmup_start", "warmup_done", "request"]
+    assert any("Warming up models" in msg for msg in seen_progress)
+    assert demo.warmup_done.is_set()
+    assert demo.warm_up_seconds is not None
+
+
 def test_warmup_failure_leaves_the_demo_to_load_on_the_first_paper(monkeypatch, caplog):
     monkeypatch.setenv("DEMO_WARMUP", "true")
-    events = _recording_pipeline(monkeypatch, fail=True)
+    _recording_pipeline(monkeypatch, fail=True)
 
     with caplog.at_level(logging.WARNING, logger="bibr.demo.local_app"):
         demo = local_app.create_local_demo(mode="standard")
 
     assert demo.warm_up_seconds is None
-    assert ("close",) in events
     assert "could not load its models ahead of time" in caplog.text
     assert "no model for you" in caplog.text
+
+
+def test_public_locked_standard_hides_disabled_mode_toggle_and_cli_hint(monkeypatch):
+    monkeypatch.setenv("DEMO_PUBLIC_NOTICE", "true")
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", lambda **_: object())
+
+    demo = local_app.create_local_demo(mode="standard")
+
+    radios = [b for b in demo.blocks.values() if isinstance(b, gr.Radio)]
+    assert len(radios) == 1
+    assert radios[0].visible is False
+    markdowns = [str(b.value or "") for b in demo.blocks.values() if isinstance(b, gr.Markdown)]
+    assert not any("bibr demo --help" in text for text in markdowns)
+
+
+def test_gradio_progress_reports_layout_pages_and_deduplicates_text_layer_ocr():
+    events: list[tuple[float, str]] = []
+
+    def _progress(frac, desc=""):
+        events.append((frac, desc))
+
+    tracker = local_app._GradioProgress(_progress, text_layer_only=True, first_run=False)
+    tracker.stage_start("layout")
+    tracker.layout_progress(3, 10)
+    tracker.layout_progress(10, 10)
+    tracker.stage_start("native_text")
+    tracker.stage_start("ocr")
+
+    assert events[1][1] == "Finding the page layout… (page 3 of 10)"
+    assert 0.15 < events[1][0] < events[2][0] <= 0.40
+    assert events[3][1] == "Reading the PDF text…"
+    assert events[4][1] == "Reading tables and formulas…"
 
 
 def test_warmup_is_off_by_default_and_skipped_with_zerogpu(monkeypatch):

@@ -90,6 +90,7 @@ def _configure_space_defaults(*, zerogpu: bool) -> Path:
         "PIPELINE_MODE": "standard",
         "ML_RUNTIME": "onnx",
         "PIPELINE_MEMORY_MODE": "balanced",
+        "HF_XET_HIGH_PERFORMANCE": "1",
         "GRADIO_ANALYTICS_ENABLED": "False",
         "DEMO_PUBLIC_NOTICE": "true",
         "DEMO_MAX_FILE_SIZE_MB": "10",
@@ -97,9 +98,10 @@ def _configure_space_defaults(*, zerogpu: bool) -> Path:
         "DEMO_CACHE_TTL_SECONDS": "300",
         "DEMO_QUEUE_MAX_SIZE": "16",
         "DEMO_ZEROGPU_DURATION": "120",
-        # The CPU route loads the models before the page is served. The ZeroGPU
-        # route must not: its serving process stays model-free for the fork.
-        "DEMO_WARMUP": "false" if zerogpu else "true",
+        # The CPU route starts serving immediately so a sleeping Space wakes fast,
+        # and loads all Standard models directly onto the demo's pipeline in the
+        # background. The ZeroGPU route must keep the serving process model-free.
+        "DEMO_WARMUP": "false" if zerogpu else "background",
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)
@@ -191,9 +193,16 @@ def build_space_demo():
 
     demo = create_local_demo(mode="standard", memory_mode="balanced")
     warm_up = getattr(demo, "warm_up_seconds", None)
+    warmup_done = getattr(demo, "warmup_done", None)
+    if warm_up is not None:
+        warm_status = f"models loaded in {warm_up:.1f}s"
+    elif warmup_done is not None and not warmup_done.is_set():
+        warm_status = "warming models in background"
+    else:
+        warm_status = "models load on demand"
     print(
         f"bibr Space ready: route={'zerogpu' if zerogpu else 'cpu'}, cpus={_cpu_count()}, "
-        + (f"models loaded in {warm_up:.1f}s" if warm_up is not None else "models load on demand"),
+        + warm_status,
         flush=True,
     )
     return demo

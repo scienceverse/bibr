@@ -33,7 +33,7 @@ preload_from_hub:
   - scienceverse/bibr-front-tagger onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 3af857ad9ba4821f5e7033389a7b565d2a1d9107
   - scienceverse/bibr-statement-tagger-v2 onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 2c6cf05ab6f120a3accdec7db77df041eae66173
   - scienceverse/bibr-layout-onnx onnx/bibr_onnx.json,onnx/model.onnx 4b2f0ed6ff146a92f59bace402c0666e636d80aa
-  - strangelab/pix2text-mfr-1.5-onnx-cache LICENSE,README.md,benchmark-followups.json,benchmark.json,config.json,decoder_model_merged.onnx,encoder_model.onnx,generation_config.json,preprocessor_config.json,special_tokens_map.json,tokenizer.json,tokenizer_config.json 876b9db2c04562782a112fa036f8e2abec20e431
+  - strangelab/pix2text-mfr-1.5-onnx-cache decoder_model_merged.onnx,encoder_model.onnx,tokenizer.json 876b9db2c04562782a112fa036f8e2abec20e431
   - Xenova/table-transformer-structure-recognition-v1.1-all onnx/model.onnx 76c3afa174a0f36bafa9438934f57dcdb6e486a5
   - segment-any-text/sat-6l-sm config.json,model_optimized.onnx d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905
 ---
@@ -52,8 +52,10 @@ into structured JSON, BibTeX/RIS references, and relational Parquet tables.
 ## What this Space runs
 
 - **Standard mode** (local ONNX models only, no LLM and no API key).
-- The models are in the Space's image and are loaded once, when the Space starts. A paper
-  then takes its reading time only: a few seconds for a short one.
+- The models are baked into the Space image and warm directly onto the shared CPU
+  pipeline in the background on startup (so waking a sleeping Space is fast and every
+  paper pays inference time only: ~5 seconds for the 2-page sample, ~34 seconds for a
+  15-page paper on free 2-vCPU hardware).
 - Reads born-digital PDFs (from their text layer), plus Word, JATS XML, HTML, and ePub files.
 - Limits uploads to **10 MB** and **50 PDF pages** to keep the shared demo responsive.
 

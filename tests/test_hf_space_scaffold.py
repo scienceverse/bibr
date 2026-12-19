@@ -84,7 +84,7 @@ def test_space_app_imports_spaces_first_and_sets_public_hardening():
         '"DEMO_CACHE_TTL_SECONDS": "300"',
         '"DEMO_QUEUE_MAX_SIZE": "16"',
         '"DEMO_ZEROGPU_DURATION": "120"',
-        '"DEMO_WARMUP": "false" if zerogpu else "true"',
+        '"DEMO_WARMUP": "false" if zerogpu else "background"',
     ):
         assert setting in src, f"Missing expected Space setting in app.py: {setting}"
 
@@ -93,6 +93,7 @@ _SPACE_ENV = (
     "PIPELINE_MODE",
     "ML_RUNTIME",
     "PIPELINE_MEMORY_MODE",
+    "HF_XET_HIGH_PERFORMANCE",
     "GRADIO_ANALYTICS_ENABLED",
     "DEMO_PUBLIC_NOTICE",
     "DEMO_MAX_FILE_SIZE_MB",
@@ -106,6 +107,23 @@ _SPACE_ENV = (
 )
 
 
+@pytest.fixture
+def _clean_space_env(monkeypatch):
+    """Ensure Space defaults mutated directly on ``os.environ`` never leak across tests."""
+    saved = {name: os.environ.get(name) for name in _SPACE_ENV}
+    for name in _SPACE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@pytest.mark.usefixtures("_clean_space_env")
 @pytest.mark.parametrize(
     ("hardware", "asked", "has_spaces", "route"),
     [
@@ -123,8 +141,6 @@ _SPACE_ENV = (
 def test_space_app_runs_on_the_cpu_unless_zerogpu_is_asked_for(
     monkeypatch, tmp_path, hardware, asked, has_spaces, route
 ):
-    for name in _SPACE_ENV:
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path / "gradio"))
     if hardware is not None:
         monkeypatch.setenv("SPACES_ZERO_GPU", hardware)
@@ -137,16 +153,15 @@ def test_space_app_runs_on_the_cpu_unless_zerogpu_is_asked_for(
     temp_dir = app._configure_space_defaults(zerogpu=route)
 
     assert temp_dir == tmp_path / "gradio" and temp_dir.is_dir()
-    # The library reads these two: the CPU route loads the models before the
-    # page is served, and the ZeroGPU route must not load any in that process.
+    # The library reads these two: the CPU route warms the models in the background,
+    # and the ZeroGPU route must not load any in that process.
     assert app.os.environ["DEMO_ZEROGPU"] == ("true" if route else "false")
-    assert app.os.environ["DEMO_WARMUP"] == ("false" if route else "true")
+    assert app.os.environ["DEMO_WARMUP"] == ("false" if route else "background")
     assert app.os.environ["PIPELINE_MODE"] == "standard"
 
 
+@pytest.mark.usefixtures("_clean_space_env")
 def test_space_app_keeps_an_operators_settings(monkeypatch, tmp_path):
-    for name in _SPACE_ENV:
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path / "gradio"))
     monkeypatch.setenv("DEMO_MAX_PAGES", "20")
     monkeypatch.setenv("DEMO_WARMUP", "false")

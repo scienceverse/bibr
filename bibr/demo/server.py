@@ -195,7 +195,7 @@ def main():
         (_max_file_size_mb, "Leave it unset for the 10 MB default."),
         (_max_pages, "Leave it unset or set 0 for no page limit."),
         (_queue_max_size, "Leave it unset or set 0 for Gradio's default queue."),
-        (_warmup_enabled, "Leave it unset to load the models with the first paper."),
+        (_warmup_enabled, "Leave it unset, or set true, false, or background."),
         (_zerogpu_enabled, "Leave it unset to run on this machine, or set true/false."),
         (_zerogpu_duration, "Leave it unset for the 60-second ZeroGPU default."),
     ):

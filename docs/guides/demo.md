@@ -159,10 +159,12 @@ starts the demo. In PowerShell, for example: `$env:DEMO_CACHE_TTL_SECONDS="1800"
   file uploader and redacts uploaded filenames in server logs (logging only the file
   extension, such as `uploaded .pdf file`). Set it to `true` (or `1` / `default`) for
   bibr's built-in confidentiality warning, or to any custom Markdown text.
-- `DEMO_WARMUP` (unset by default) loads the Standard models before the page is served,
-  by reading the bundled sample paper once. The demo starts more slowly (about 20 seconds
-  on two CPU cores with the models downloaded), and its first visitor waits no longer than
-  the others. It is ignored in XL mode and with `DEMO_ZEROGPU`.
+- `DEMO_WARMUP` (unset by default) loads the Standard models directly onto the demo's
+  pipeline ahead of the first paper. Set `true` to finish loading before the page is
+  served (~7 seconds on two CPU cores with cached graphs), or `background` to bind the
+  web port immediately and warm the pipeline in a background thread (faster cold wakeups
+  on Spaces; a request arriving mid-warmup waits seamlessly for it to finish). Ignored in
+  XL mode and with `DEMO_ZEROGPU`.
 - `DEMO_ZEROGPU` (unset by default) runs paper extraction inside Hugging Face ZeroGPU's
   `@spaces.GPU`, in a step that keeps CUDA out of the process that serves the page. It
   is off on ZeroGPU hardware too unless you set it to `true`: see
@@ -241,11 +243,11 @@ The repository includes a ready-to-deploy Gradio SDK Space scaffold under
 for hosting a public, Standard-mode demo on Hugging Face's free CPU basic tier or any
 larger one:
 
-- Loads the models once, while the Space starts (`DEMO_WARMUP=true`), and keeps them
-  loaded on the CPU, so a paper takes its reading time only. Pinned to two CPU cores of a
-  laptop, the Space's `app.py` read the one-page sample in 5 to 7 seconds and a 12-page
-  paper in 36 seconds; with eight cores the same pipeline took 2 and 12 seconds. Hugging
-  Face's CPU basic tier has 2 vCPU and CPU upgrade has 8.
+- Loads the models once directly onto the shared CPU pipeline in the background while the
+  Space serves the page (`DEMO_WARMUP=background`), so waking a sleeping Space takes ~15
+  seconds instead of waiting for every model first, and each paper takes its reading time
+  only (~5 seconds for the 2-page sample and ~34 seconds for a 15-page paper on free
+  2-vCPU hardware; ~3x faster on 8-vCPU CPU upgrade).
 - Keeps the model files in the Space's image: `README.md` lists the files Standard mode
   loads, at the commits bibr pins, under `preload_from_hub`, and Hugging Face downloads
   them when it builds the image. It accepts at most 10 repositories, so the list has the

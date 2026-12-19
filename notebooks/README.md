@@ -2,10 +2,10 @@
 
 - [Google Colab quickstart](colab_quickstart.ipynb)
   ([Open in Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)):
-  zero-setup official notebook that installs released `bibr` in an isolated Python 3.13
-  `uv` environment (on the runtime's GPU when it has one that works), extracts the
-  sample paper or an uploaded file, and runs resumable `bibr batch` over a Google Drive
-  folder with DuckDB Parquet queries.
+  zero-setup official notebook that installs released `bibr` in an isolated `uv`
+  environment (reusing Colab's Python and CUDA GPU), keeps a warm local `bibr serve`
+  worker for ~1–3 s/paper extraction on T4, supports single or multi-file uploads, and
+  runs resumable `bibr batch` over a Google Drive folder with DuckDB Parquet queries.
 - [Python library](python_library_demo.ipynb): `await bibr.achew_file()` in
   Jupyter on the bundled sample paper, then the metadata, tables and references.
 - [Python REST client](python_api_demo.ipynb): call your local `bibr serve` instance.

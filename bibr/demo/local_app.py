@@ -44,6 +44,7 @@ _CACHE_SWEEP_SECONDS = 300
 
 _BOOL_TRUE = frozenset({"1", "true", "yes", "on"})
 _BOOL_FALSE = frozenset({"", "0", "false", "no", "off"})
+_WARMUP_BACKGROUND = frozenset({"background", "bg", "async"})
 _PUBLIC_NOTICE_TRUE = _BOOL_TRUE | {"default"}
 _PUBLIC_NOTICE_FALSE = _BOOL_FALSE
 
@@ -308,13 +309,32 @@ def _zerogpu_enabled() -> bool:
     return _bool_setting("DEMO_ZEROGPU")
 
 
-def _warmup_enabled() -> bool:
-    """Whether to load the models before the page is served (``DEMO_WARMUP``, default off).
+def _warmup_mode() -> str:
+    """How to warm the Standard models (``DEMO_WARMUP``): ``"off"``, ``"sync"``, or ``"background"``.
 
-    For a hosted demo: the server starts more slowly, and its first visitor
-    waits no longer than the others.
+    - Unset / ``false`` / ``0``: load lazily on the first paper (default).
+    - ``true`` / ``1``: load directly onto the demo's pipeline before the page
+      is served, so the first visitor waits no longer than the others.
+    - ``background``: return immediately so the web server binds its port right
+      away (fast cold wakes on Spaces), while warming the demo's pipeline in a
+      background daemon thread.
     """
-    return _bool_setting("DEMO_WARMUP")
+    raw = os.environ.get("DEMO_WARMUP")
+    if raw is None:
+        return "off"
+    lowered = raw.strip().lower()
+    if lowered in _BOOL_FALSE:
+        return "off"
+    if lowered in _BOOL_TRUE:
+        return "sync"
+    if lowered in _WARMUP_BACKGROUND:
+        return "background"
+    raise ValueError(f"DEMO_WARMUP must be a boolean (true/false/1/0) or 'background'; got {raw!r}")
+
+
+def _warmup_enabled() -> bool:
+    """Whether to warm the Standard models (``DEMO_WARMUP``, default off)."""
+    return _warmup_mode() != "off"
 
 
 def _zerogpu_duration() -> int:
@@ -412,47 +432,90 @@ def _extract_paper_for_zerogpu(
     return {"status": "ok", "paper_json": paper_json}
 
 
-def _warm_up_models(*, memory_mode: str | None, refs: str | None) -> float:
-    """Load the Standard models by reading the bundled sample paper; the seconds it took.
+def _warm_up_pipeline(pipeline: Any, *, text_layer_route: bool) -> float:
+    """Load the Standard models directly onto *pipeline* and return the seconds it took.
 
-    Runs on a pipeline of its own, in a thread with its own event loop. The
-    demo's pipeline belongs to the loop Gradio runs it on, so it cannot be run
-    here first; the models are loaded once per process, so it starts warm. The
-    sample is read from its text layer whatever OCR the demo uses: warming up
-    must not call an OCR service.
+    Warms *pipeline*'s own ``ResourceManager`` in place (layout, sentence
+    segmenter, front-role classifier, paper/section classifiers, front-matter
+    tagger, statement tagger, NER parser, reference segmenters, and on the
+    text-layer route the table/formula specialists) rather than creating and
+    closing a throwaway pipeline that would unload its owned models.
+
+    Safe to call from a thread with no event loop or when the caller already
+    has a running event loop: ``ClassifierResources.start()`` binds no loop
+    resources until the first ``submit()`` call.
     """
-    from bibr.local.pipeline import LocalPipeline
+    rm = getattr(pipeline, "_resources", None)
+    if rm is None:
+        # Lightweight test/mock pipeline without a ResourceManager: fall back
+        # to running the bundled sample paper in a dedicated thread.
+        failure: list[BaseException] = []
 
-    async def _run(path: str) -> None:
-        pipeline = LocalPipeline(
-            memory_mode=memory_mode,
-            ocr_backend="text-layer",
-            ref_parse_strategy=refs,
-            mode="standard",
-        )
+        def _run_fake(path: str) -> None:
+            try:
+                asyncio.run(pipeline.process_file(path))
+            except BaseException as exc:  # noqa: BLE001 — re-raised in caller
+                failure.append(exc)
+
+        started = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="bibr_warmup_") as folder:
+            path = os.path.join(folder, "sample_paper.pdf")
+            with open(path, "wb") as fh:
+                fh.write(_sample_paper_bytes())
+            thread = threading.Thread(target=_run_fake, args=(path,), name="bibr-demo-warmup-fake")
+            thread.start()
+            thread.join()
+        if failure:
+            raise failure[0]
+        return time.perf_counter() - started
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    from bibr.run_mode import standard_settings
+    from bibr.utils.onnx_providers import available_cpu_count
+
+    effective_settings = standard_settings(pipeline.settings)
+
+    def _start_classifiers() -> None:
+        asyncio.run(rm.start_classifiers())
+
+    def _preload_ref_models() -> None:
         try:
-            await pipeline.process_file(path)
-        finally:
-            await pipeline.aclose()
+            from bibr.extract.ref_extractor import (
+                _get_geom_segmenter,
+                _get_geom_tagger,
+                _get_text_segmenter,
+            )
 
-    failure: list[BaseException] = []
-
-    def _target(path: str) -> None:
-        try:
-            asyncio.run(_run(path))
-        except BaseException as exc:  # noqa: BLE001 — re-raised in the caller's thread
-            failure.append(exc)
+            for fn in (_get_geom_segmenter, _get_geom_tagger, _get_text_segmenter):
+                try:
+                    fn(effective_settings)
+                except Exception:  # noqa: BLE001 — best-effort warmup
+                    logger.debug("Demo warmup skipped %s", fn.__name__, exc_info=True)
+        except Exception:  # noqa: BLE001 — best-effort warmup
+            logger.debug("Demo warmup skipped ref segmenters", exc_info=True)
 
     started = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="bibr_warmup_") as folder:
-        path = os.path.join(folder, "sample_paper.pdf")
-        with open(path, "wb") as fh:
-            fh.write(_sample_paper_bytes())
-        thread = threading.Thread(target=_target, args=(path,), name="bibr-demo-warmup")
-        thread.start()
-        thread.join()
-    if failure:
-        raise failure[0]
+    # Load layout + segmenter + classifiers first (largest models); on 2+ CPUs,
+    # load independent ONNX sessions two at a time to speed up cold container boots.
+    primary_tasks = [
+        rm.ensure_layout,
+        rm.ensure_segmenter,
+        _start_classifiers,
+        lambda: rm.ensure_front_tagger(effective_settings),
+        rm.ensure_front_role,
+        lambda: rm.preload_standard_models(text_layer_route=text_layer_route),
+        _preload_ref_models,
+    ]
+    workers = 2 if available_cpu_count() >= 2 else 1
+    if workers == 1:
+        for task in primary_tasks:
+            task()
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="bibr-warmup") as pool:
+            futures = [pool.submit(task) for task in primary_tasks]
+            for fut in futures:
+                fut.result()
     return time.perf_counter() - started
 
 
@@ -1487,11 +1550,11 @@ _STAGE_PROGRESS: dict[str, tuple[float, str]] = {
     "jats": (0.10, "Reading the JATS XML…"),
     "html": (0.10, "Reading the HTML or ePub…"),
     "layout": (0.15, "Finding the page layout…"),
-    "native_text": (0.30, "Reading the PDF text…"),
-    "ocr": (0.35, "Reading the text with OCR…"),
-    "parse": (0.55, "Finding sections and references…"),
-    "extract": (0.70, "Extracting the title, authors and references…"),
-    "enrich": (0.85, "Looking up references on Crossref…"),
+    "native_text": (0.42, "Reading the PDF text…"),
+    "ocr": (0.48, "Reading the text with OCR…"),
+    "parse": (0.60, "Finding sections and references…"),
+    "extract": (0.75, "Extracting the title, authors and references…"),
+    "enrich": (0.88, "Looking up references on Crossref…"),
     "export": (0.95, "Writing the results…"),
 }
 
@@ -1519,6 +1582,7 @@ class _GradioProgress:
     ):
         self._progress = progress
         self._text_layer_only = text_layer_only
+        self._last_desc: str | None = None
         if not first_run:
             self._suffix = ""
         elif downloading:
@@ -1532,7 +1596,22 @@ class _GradioProgress:
         frac, desc = _STAGE_PROGRESS[name]
         if name == "ocr" and self._text_layer_only:
             desc = _STAGE_PROGRESS["native_text"][1]
-        self._progress(frac, desc=desc + self._suffix)
+        full_desc = desc + self._suffix
+        # Avoid flashing a duplicate label when ``native_text`` hands off straight
+        # into the text-layer ``ocr`` stage (table/formula specialists).
+        if name == "ocr" and self._text_layer_only and self._last_desc == full_desc:
+            full_desc = "Reading tables and formulas…" + self._suffix
+        self._last_desc = full_desc
+        self._progress(frac, desc=full_desc)
+
+    def layout_progress(self, done: int, total: int) -> None:
+        """Advance the bar smoothly across pages during ``LayoutStage``."""
+        if total <= 1:
+            return
+        frac = 0.15 + 0.25 * min(done, total) / total
+        desc = f"Finding the page layout… (page {done} of {total}){self._suffix}"
+        self._last_desc = desc
+        self._progress(frac, desc=desc)
 
     def stage_end(self, name: str) -> None:
         pass
@@ -1937,7 +2016,7 @@ def create_local_demo(
     max_pages = _max_pages()
     queue_max_size = _queue_max_size()
     public_notice = _public_notice()
-    warmup_requested = _warmup_enabled()
+    warmup_mode = _warmup_mode()
     zerogpu_requested = _zerogpu_enabled()
     zerogpu_duration = _zerogpu_duration()
     zerogpu_decorator = _resolve_zerogpu_decorator(
@@ -2026,20 +2105,28 @@ def create_local_demo(
     status_summary = _build_status_summary(effective_ocr, run_mode, effective_llm_backend)
     pipeline_state["loop"] = None  # the event loop the runs use, once one has run
     pipeline_state["warm"] = False  # models load during the first run
+    pipeline_state["warming"] = False
+    warmup_done = threading.Event()
+    warmup_done.set()
     warm_up_seconds: float | None = None
-    if warmup_requested and zerogpu_active:
+    if warmup_mode != "off" and zerogpu_active:
         # The process that serves the page must not load a model before ZeroGPU forks it.
         logger.info("DEMO_WARMUP is ignored with DEMO_ZEROGPU: the GPU worker loads the models")
-    elif warmup_requested and run_mode != "standard":
+    elif warmup_mode != "off" and run_mode != "standard":
         logger.info("DEMO_WARMUP is ignored in XL mode: it would start the OCR and LLM routes")
-    elif warmup_requested:
+    elif warmup_mode == "sync":
         try:
-            warm_up_seconds = _warm_up_models(memory_mode=memory_mode, refs=refs)
+            warm_up_seconds = _warm_up_pipeline(
+                pipeline, text_layer_route=(effective_ocr == "text-layer")
+            )
         except Exception:  # noqa: BLE001 — the first paper loads the models instead
             logger.warning("The demo could not load its models ahead of time", exc_info=True)
         else:
             pipeline_state["warm"] = True
             logger.info("Models loaded ahead of the first paper in %.1fs", warm_up_seconds)
+    elif warmup_mode == "background":
+        warmup_done.clear()
+        pipeline_state["warming"] = True
     limit_mb = _max_file_size_mb()
 
     def _current_mode() -> str:
@@ -2058,7 +2145,7 @@ def create_local_demo(
         )
 
     def _notice_text() -> str:
-        if pipeline_state["warm"]:
+        if pipeline_state["warm"] or pipeline_state["warming"]:
             return ""
         return _build_first_run_notice(_current_pending(), warm=False)
 
@@ -2073,6 +2160,9 @@ def create_local_demo(
         current_mode=run_mode,
         locked_standard=locked_standard,
     )
+    # On a public hosted demo whose mode is fixed (e.g. a Standard-mode Space),
+    # hide the disabled local-CLI mode toggle so the uploader sits above the fold.
+    show_mode_toggle = bool(can_toggle or not public_notice)
 
     with gr.Blocks(title="bibr demo", delete_cache=cache_lifetime) as demo:
         gr.Markdown(_HEADER_MD, elem_classes="bibr-header")
@@ -2091,6 +2181,7 @@ def create_local_demo(
             label="Extraction mode",
             info=mode_info,
             interactive=can_toggle,
+            visible=show_mode_toggle,
             elem_classes="bibr-mode",
         )
 
@@ -2110,14 +2201,20 @@ def create_local_demo(
                 current_mode=cur_mode,
                 locked_standard=pipeline_state["locked_standard"],
             )
-            return gr.Radio(value=cur_mode, interactive=interactive, info=info)
+            return gr.Radio(
+                value=cur_mode,
+                interactive=interactive,
+                info=info,
+                visible=bool(interactive or not public_notice),
+            )
 
         with gr.Accordion("Settings in use", open=False):
             status_display = gr.Markdown(status_md)
-            gr.Markdown(
-                "These are set when the demo starts; `bibr demo --help` lists the options.",
-                elem_classes="bibr-hint",
-            )
+            if not public_notice:
+                gr.Markdown(
+                    "These are set when the demo starts; `bibr demo --help` lists the options.",
+                    elem_classes="bibr-hint",
+                )
 
             if presets_enabled:
                 from bibr.presets import PresetManager, effective_env_file
@@ -2481,6 +2578,9 @@ def create_local_demo(
             try:
                 _check_file_size(file_path)
                 await asyncio.to_thread(_check_page_count, file_path)
+                if not warmup_done.is_set():
+                    progress(0.02, desc="Warming up models (first startup)…")
+                    await asyncio.to_thread(warmup_done.wait)
                 progress(0.0, desc="Starting…")
                 first_run = not pipeline_state["warm"]
                 downloading = bool(_current_pending()) if first_run else False
@@ -2536,6 +2636,8 @@ def create_local_demo(
                 )
 
         async def _aclose_pipeline() -> None:
+            if not warmup_done.is_set():
+                await asyncio.to_thread(warmup_done.wait, 30.0)
             await pipeline_state["pipeline"].aclose()
 
         def _close_pipeline(timeout: float = 120.0) -> None:
@@ -2562,6 +2664,28 @@ def create_local_demo(
         demo.zerogpu_enabled = zerogpu_active
         # Seconds the models took to load ahead of time (DEMO_WARMUP), else None.
         demo.warm_up_seconds = warm_up_seconds
+        demo.warmup_done = warmup_done
+
+        if pipeline_state["warming"]:
+
+            def _bg_warmup() -> None:
+                try:
+                    elapsed = _warm_up_pipeline(
+                        pipeline, text_layer_route=(effective_ocr == "text-layer")
+                    )
+                except Exception:  # noqa: BLE001 — first paper loads models instead
+                    logger.warning(
+                        "The demo could not load its models in the background", exc_info=True
+                    )
+                else:
+                    pipeline_state["warm"] = True
+                    demo.warm_up_seconds = elapsed
+                    logger.info("Models loaded in the background in %.1fs", elapsed)
+                finally:
+                    pipeline_state["warming"] = False
+                    warmup_done.set()
+
+            threading.Thread(target=_bg_warmup, name="bibr-demo-bg-warmup", daemon=True).start()
 
         if zerogpu_active:
             gpu_config_state = gr.State(

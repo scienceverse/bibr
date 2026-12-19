@@ -47,8 +47,12 @@ def standard_model_files(settings: GlobalSettings | None = None) -> list[ModelFi
         (ml.front_tagger_model_id, ml.front_tagger_revision, _ONNX_BUNDLE),
         (ml.statement_tagger_model_id, ml.statement_tagger_revision, _ONNX_BUNDLE),
         (settings.layout.onnx_model_id, settings.layout.onnx_revision, _ONNX_BUNDLE),
-        # Every file: the formula model is an encoder, a decoder and their configs.
-        (ocr.formula_specialist_model_id, ocr.formula_specialist_revision, None),
+        # Only the three files formula_mfr.py actually opens (encoder, decoder, tokenizer).
+        (
+            ocr.formula_specialist_model_id,
+            ocr.formula_specialist_revision,
+            ("encoder_model.onnx", "decoder_model_merged.onnx", "tokenizer.json"),
+        ),
         # One of seven exports of the table model in this repo.
         (ocr.table_specialist_model_id, ocr.table_specialist_revision, ("onnx/model.onnx",)),
         (ml.front_role_model_id, ml.front_role_revision, ("front_role.json", "front_role.npz")),
