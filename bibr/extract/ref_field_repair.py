@@ -1510,7 +1510,12 @@ def lone_container_as_title(fields: dict[str, Any], segment: str | None = None) 
     if fields.get("bib_type") == "book_chapter":
         return False
     if segment:
-        cleaned_segment = _URL_RE.sub(" ", segment)
+        cleaned_segment = _URL_RE.sub(
+            lambda m: (
+                f" {m.group(0)[-1]}" if m.group(0).endswith((".", "?", "!", ",", ";")) else " "
+            ),
+            segment,
+        )
         if _EDITED_VOLUME_CUE_RE.search(cleaned_segment):
             return False
         if re.search(

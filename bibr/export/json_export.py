@@ -576,6 +576,16 @@ _LICENSE_VIEW_SENTENCE_RE = re.compile(
     r"^\s*(?:to\s+view|see)\s+a\s+copy\s+of\s+this\s+licen[cs]e,\s*visit\s+https?://creativecommons\.org/\S+\.?\s*$",
     re.IGNORECASE,
 )
+_EXPLICIT_PUBLISHER_NOTICE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:this\s+is\s+an\s+open\s+access\s+article\s+distributed|esta\s+obra\s+est[aá]\s+bajo\s+una\s+licencia\s+creative\s+commons).*?https?://\S+"
+    r"|(?:for\s+)?reprints\s+and\s+permissions?\s+(?:information|queries)\b.*?(?:https?://|www\.)\S+"
+    r"|received\s+\d{1,2}\s+\w+\s+\d{4};\s*received\s+in\s+revised\s+form\b.*?(?:©|https?://creativecommons\.org/\S+)"
+    r"|published,?\s+.*papers?\s+in\s+press\b.*?https?://\S+"
+    r"|(?:first|latest)\s+published\s*:.*?https?://\S+"
+    r")",
+    re.IGNORECASE,
+)
 _COPYRIGHT_URL_BOILERPLATE_RE = re.compile(
     r"^\s*(?:"
     r"(?:\d{4}-\d{3}[\dX]\s*/\s*)?(?:©|\(c\)|copyright)\s*(?:\d{4}|the\s+author).*?https?://\S+"
@@ -710,6 +720,8 @@ def _is_furniture_boilerplate_sentence(
         return False
     if _SUBSTANTIVE_DECLARATION_RE.search(txt):
         return False
+    if _EXPLICIT_PUBLISHER_NOTICE_RE.match(txt):
+        return True
     if header == "declarations" and _has_non_furniture_url(txt):
         return False
     own_l = own_doi.lower() if own_doi else ""
@@ -824,7 +836,10 @@ def _prepare_export_contents(paper: Paper) -> tuple[Any, set[int], dict[int, str
 def _url_dedup_key(url: str) -> str:
     """Normalize scheme and host case while preserving case-sensitive paths/queries."""
     norm = _normalize_export_url(url)
-    parts = urlsplit(norm)
+    try:
+        parts = urlsplit(norm)
+    except ValueError:
+        return norm
     return parts._replace(scheme=parts.scheme.lower(), netloc=parts.netloc.lower()).geturl()
 
 

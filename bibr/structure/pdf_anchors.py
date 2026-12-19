@@ -290,11 +290,11 @@ def _locate(
     return best
 
 
-_NARRATIVE_SUPPL_PREDICATE = re.compile(
-    r"\b(?:describes?|shows?|presents?|summarizes?|contains?|includes?|provides?|lists?|details?|reports?|gives?|is|are|was|were|can\s+be|may\s+be|has|have)\b",
+_SUPPL_NARRATIVE_AFTER_PERIOD = re.compile(
+    r"^\s*(?:the\s+supporting\s+information\b|(?:describes?|shows?|presents?|summarizes?|contains?|includes?|provides?|lists?)\b)",
     re.I,
 )
-_SUPPL_LISTING_DELIM = re.compile(r"^(?:\s*\([^)]+\))?\s*(?:$|[:.\u2013\u2014-])")
+_SUPPL_LISTING_DELIM = re.compile(r"^(?:\s*\([^)]+\))?\s*(?:$|([:.\u2013\u2014-]))")
 
 
 def _is_outside_supplement_listing(text: str) -> bool:
@@ -302,8 +302,11 @@ def _is_outside_supplement_listing(text: str) -> bool:
         return bool(_SUPPL_LISTING_DELIM.match(text[m.end() :]))
     if (m := _SUPPLEMENT_SECTION.match(text)) and _FILE_INFO.search(text):
         tail = text[m.end() :]
-        return bool(_SUPPL_LISTING_DELIM.match(tail)) and not _NARRATIVE_SUPPL_PREDICATE.search(
-            text
+        delim = _SUPPL_LISTING_DELIM.match(tail)
+        if not delim:
+            return False
+        return not (
+            delim.group(1) == "." and _SUPPL_NARRATIVE_AFTER_PERIOD.search(tail[delim.end() :])
         )
     return False
 

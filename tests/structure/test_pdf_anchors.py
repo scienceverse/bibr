@@ -347,6 +347,16 @@ def test_clickable_suppl_file_url_routes_generic_anchors_to_supplements_only():
         ("Supporting Information", 1, "Supporting Information: Trial protocols (PDF).")
     ]
 
+    listing_with_details = _contents(
+        "Supporting Information: Experimental details (PDF).",
+        _row("Supporting Information", si_pdf),
+        header="Results",
+    )
+    assert _add(listing_with_details) == 0
+    assert [(s.label, s.text_id, s.caption) for s in listing_with_details.supplements] == [
+        ("Supporting Information", 1, "Supporting Information: Experimental details (PDF).")
+    ]
+
     specific = _contents(
         "See Movie 1 and Figure S4.",
         _row("Movie 1", si_mov),

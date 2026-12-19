@@ -2783,3 +2783,74 @@ def test_case_c_protects_abstract_span_and_demote_sees_later_body_outside_front_
     )
     assert _demote_synthetic_non_imrad_abstract(c2) is True
     assert syn_abs.section_type == CanonicalSection.INTRODUCTION
+
+    # 3. _demote_synthetic_non_imrad_abstract stops at the next competing record on the same page
+    # so an unselected second article's TITLE + UNKNOWN section does not demote the selected abstract.
+    c3_title = PaperSection(1, "Selected Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    c3_abs = PaperSection(
+        2,
+        "Abstract",
+        1,
+        0,
+        CanonicalSection.ABSTRACT,
+        0.9,
+        "exact_alias",
+        header_is_synthetic=True,
+    )
+    other_title = PaperSection(
+        3, "Adjacent Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"
+    )
+    other_body = PaperSection(4, "Notes", 1, 0, CanonicalSection.UNKNOWN, 0.4, "model")
+    c3_sents = [
+        PaperSentence(1, "Primary care gaps affect millions of people1.", 2, 1, page_number=1),
+        PaperSentence(2, "District clinics scaled up screening programs2,3.", 2, 1, page_number=1),
+        PaperSentence(3, "Sustained funding remains critical for equity4.", 2, 1, page_number=1),
+        PaperSentence(4, "Unrelated second article body note.", 4, 2, page_number=1),
+    ]
+    c3 = _make_contents([c3_title, c3_abs, other_title, other_body], c3_sents)
+    sel_cand = FrontMatterCandidate(
+        candidate_id="sel-abs",
+        source_kind="paragraph",
+        reading_order=1,
+        page=1,
+        bbox=None,
+        region_label="text",
+        font_size=None,
+        font_bold=None,
+        section_id=2,
+        text_ids=(1, 2, 3),
+        paragraph_id=1,
+        raw_text=" ".join(s.text for s in c3_sents[:3]),
+        normalized_text=" ".join(s.text.casefold() for s in c3_sents[:3]),
+        roles=frozenset(),
+    )
+    comp_cand = FrontMatterCandidate(
+        candidate_id="other-body",
+        source_kind="paragraph",
+        reading_order=2,
+        page=1,
+        bbox=None,
+        region_label="text",
+        font_size=None,
+        font_bold=None,
+        section_id=4,
+        text_ids=(4,),
+        paragraph_id=2,
+        raw_text=c3_sents[3].text,
+        normalized_text=c3_sents[3].text.casefold(),
+        roles=frozenset(),
+    )
+    c3.front_matter_resolution = FrontMatterResolution(
+        candidates=(sel_cand, comp_cand),
+        blocks=(
+            FrontMatterBlock(block_id="b1", candidate_ids=("sel-abs",), title_candidate_ids=()),
+            FrontMatterBlock(block_id="b2", candidate_ids=("other-body",), title_candidate_ids=()),
+        ),
+        selected_block_id="b1",
+        selection_method="test",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1, 2, 3}),
+        allowed_section_ids=frozenset({1, 2}),
+    )
+    assert _demote_synthetic_non_imrad_abstract(c3) is False
+    assert c3_abs.section_type == CanonicalSection.ABSTRACT

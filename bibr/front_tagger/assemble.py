@@ -4641,9 +4641,11 @@ def assemble(
             for idx in range(author.last_word + 1, stop):
                 if inp.words[idx].region != inp.words[author.last_word].region:
                     break
-                tok = inp.words[idx].text
-                if _NUMBER_KEY_RE.fullmatch(tok):
-                    byline_digits.add(tok)
+                norm = unicodedata.normalize("NFKC", inp.words[idx].text)
+                if all(c.isdigit() or c in ",-–—;" for c in norm):
+                    for d in re.findall(r"[1-9]\d?", norm):
+                        if _NUMBER_KEY_RE.fullmatch(d):
+                            byline_digits.add(d)
         confirmed_keys = (
             {k for a in authors for k in a.marks if _LONE_LETTER_RE.fullmatch(k)}
             | _key_chain(inp, tags)
@@ -4850,6 +4852,11 @@ def _split_inline_affiliations(
         ):
             keys = [m_num.group(1)]
             text = text[m_num.end() :].strip()
+        elif (m_sp_num := re.match(r"^([1-9]\d?)\s+(?=[A-ZÀ-ÞА-ЯЁ])", text)) and m_sp_num.group(
+            1
+        ) in confirmed_keys:
+            keys = [m_sp_num.group(1)]
+            text = text[m_sp_num.end() :].strip()
         elif (m_let := re.match(r"^([a-h])(?=[A-ZÀ-Þ][a-zà-ÿ]{2,})", text)) and (
             m_let.group(1) in confirmed_keys
             or _INLINE_LETTER_SPLIT_RE.search(text[m_let.end() :])

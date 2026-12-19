@@ -336,6 +336,12 @@ _MARVOSYM_ENVELOPE_RE = re.compile(
     r"(?:^|[\r\n])\s*B\s+([A-Z][a-zà-ÿ]{1,25}(?:\s+[A-Z][\w'.-]*){1,4})\b"
 )
 _SHARED_CORRESPONDENCE_RE = re.compile(r"\bshares?\s+corresponding\s+authorship\b", re.I)
+_NON_CORR_DECLARATION_RE = re.compile(
+    r"^\s*[\W\d_]*(?:funding|acknowledg?ments?|competing\s+interests?|conflicts?\s+of\s+interest|"
+    r"ethics(?:\s+(?:approval|statement))?|author\s+contributions?|data\s+availability|"
+    r"supplementary|financial\s+support|disclosure|declarations?|publisher'?s?\s+note)\b\s*[:.]?",
+    re.IGNORECASE,
+)
 _SOLE_AUTHOR_CUE_RE = re.compile(
     r"\b(?:co-?)?corresponding\s+author\b|^\s*(?:[*∗⁎✉]\s*)?correspondence\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -1269,8 +1275,10 @@ class AuthorEmailHarvester:
                     nxt_text = (nxt.text or "").strip()
                     if not nxt_text or len(nxt_text) > 300:
                         break
-                    if _CORRESPONDENCE_PHRASE_RE.search(nxt_text) or _NON_CORR_STAR_NOTE_RE.search(
-                        nxt_text
+                    if (
+                        _CORRESPONDENCE_PHRASE_RE.search(nxt_text)
+                        or _NON_CORR_STAR_NOTE_RE.search(nxt_text)
+                        or _NON_CORR_DECLARATION_RE.match(nxt_text)
                     ):
                         break
                     block_so_far = "\n".join(block_parts)
@@ -1291,7 +1299,10 @@ class AuthorEmailHarvester:
                                 j + 1 < len(sentences)
                                 and sentences[j + 1].section_id == sent.section_id
                                 and "@" in (sentences[j + 1].text or "")
-                                and bool(_EMAIL_LABEL_RE.search(sentences[j + 1].text or ""))
+                                and (
+                                    bool(_EMAIL_LABEL_RE.search(sentences[j + 1].text or ""))
+                                    or bool(_authors_named_in_text(nxt_text, index))
+                                )
                             )
                         )
                         if not has_email_soon:
@@ -1568,13 +1579,18 @@ class AuthorEmailHarvester:
                 sent.section_id in author_list_headings and _STAR_AUTHOR_LINE_RE.match(raw_text)
             )
             sent_page = getattr(sent, "page_number", None)
-            in_corr_block = (
-                corr_block_sid is not _UNSET
-                and sent.section_id == corr_block_sid
-                and (sent.section_id is not None or sent_page == corr_block_page)
-                and (i - corr_block_last_idx) <= 4
-                and not _NON_CORR_STAR_NOTE_RE.search(raw_text)
-            )
+            if is_corr_cue:
+                corr_block_sid = _UNSET
+                corr_block_plural = False
+                in_corr_block = False
+            else:
+                in_corr_block = (
+                    corr_block_sid is not _UNSET
+                    and sent.section_id == corr_block_sid
+                    and (sent.section_id is not None or sent_page == corr_block_page)
+                    and (i - corr_block_last_idx) <= 4
+                    and not _NON_CORR_STAR_NOTE_RE.search(raw_text)
+                )
             if sent.section_id in references:
                 corr_block_sid = _UNSET
                 corr_block_plural = False

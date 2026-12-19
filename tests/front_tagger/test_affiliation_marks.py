@@ -672,3 +672,30 @@ def test_unmarked_street_number_range_is_not_stripped_as_affiliation_keys():
         "12-14 High Street, West University, Oxford, UK",
         "12-14 High Street, West University, Oxford, UK",
     ]
+
+
+def test_superscript_byline_marks_confirm_leading_digit_range_affiliation():
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", "Lena Silva¹, Omar Morn², Bea Moss³"),
+        ("text", "1-2 West University, York"),
+        ("text", "3 East College, Leeds"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+        ("AFFILIATION", "1-2 West University, York"),
+        ("AFFILIATION", "3 East College, Leeds"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [
+        ("Silva", "West University, York"),
+        ("Morn", "West University, York"),
+        ("Moss", "East College, Leeds"),
+    ]

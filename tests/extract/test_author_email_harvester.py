@@ -2515,3 +2515,85 @@ def test_bare_correspondence_block_stops_at_unrelated_funding_sentence():
     ]
     AuthorEmailHarvester(contents).harvest(authors)
     assert [a.corresponding for a in authors] == [True, False]
+
+
+def test_named_plural_correspondence_without_email_stops_at_funding_declaration():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Study Title",
+            "Ada Kell, Bea Moss, Rita Smith",
+            "Corresponding authors: Ada Kell and Rita Smith",
+            "Funding: Bea Moss was supported by an NIH grant.",
+        ]
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Rita", family="Smith", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False, True]
+
+
+def test_plural_correspondence_alternating_name_and_standalone_email_lines():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Study Title",
+            "Ada Kell, Bea Moss, Ivo Marn",
+            "Corresponding authors:",
+            "Ada Kell",
+            "x123@u.edu",
+            "Bea Moss",
+            "z432@u.edu",
+        ]
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, True, False]
+    assert [a.email for a in authors] == ["x123@u.edu", "z432@u.edu", None]
+
+
+def test_fresh_explicit_cue_after_plural_heading_still_enforces_front_page_scope():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    front = [
+        SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(text="For correspondence:", section_id=2, page_number=1, text_id=2),
+    ]
+    unselected = [
+        SimpleNamespace(
+            text="Correspondence: Ada Kell, Email: outside@other.edu",
+            section_id=2,
+            page_number=1,
+            text_id=3,
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=sections, sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + unselected),
+    ).harvest(authors)
+    assert authors[0].email is None
+    assert authors[0].corresponding is False

@@ -1611,19 +1611,52 @@ def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
         return False
     if _has_opening_introduction(contents):
         return False
+    competing_section_ids: set[int] = set()
+    competing_text_ids: set[int] = set()
+    if resolution is not None:
+        unselected_cids = {
+            cid
+            for block in getattr(resolution, "blocks", ())
+            if block.block_id != resolution.selected_block_id
+            for cid in block.candidate_ids
+        }
+        for cand in getattr(resolution, "candidates", ()):
+            if cand.candidate_id not in unselected_cids:
+                continue
+            if cand.section_id is not None and (
+                allowed_section_ids is None or cand.section_id not in allowed_section_ids
+            ):
+                competing_section_ids.add(cand.section_id)
+            for tid in cand.text_ids:
+                if allowed_text_ids is None or tid not in allowed_text_ids:
+                    competing_text_ids.add(tid)
+
+    section_tids: dict[int, set[int]] = {}
+    if competing_text_ids:
+        for sent in contents.sentences:
+            if sent.section_id is not None:
+                section_tids.setdefault(sent.section_id, set()).add(sent.text_id)
+
     abs_idx = body.index(abs_sec)
-    later_body = any(
-        sec.section_type
-        in (
+    later_body = False
+    for sec in body[abs_idx + 1 :]:
+        if sec.section_type == CanonicalSection.TITLE and (
+            allowed_section_ids is None or sec.section_id not in allowed_section_ids
+        ):
+            break
+        if sec.section_id in competing_section_ids:
+            break
+        if competing_text_ids and (section_tids.get(sec.section_id, set()) & competing_text_ids):
+            break
+        if sec.section_type in (
             CanonicalSection.INTRODUCTION,
             CanonicalSection.DISCUSSION,
             CanonicalSection.METHODS,
             CanonicalSection.RESULTS,
             CanonicalSection.UNKNOWN,
-        )
-        for sec in body[abs_idx + 1 :]
-        if sec.section_type != CanonicalSection.TITLE
-    )
+        ):
+            later_body = True
+            break
     if not later_body:
         return False
     abs_sents = [

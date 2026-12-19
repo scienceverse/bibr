@@ -1312,3 +1312,15 @@ def test_lone_container_as_title_ignores_org_urls():
     org_fields = {"title": "", "container": "Coletânea temática", "year": 2020}
     assert not lone_container_as_title(org_fields, org_segment)
     assert org_fields["container"] == "Coletânea temática"
+
+    # A sentence-ending period on a URL before "In: <Container>" preserves the boundary.
+    in_proc_segment = (
+        "Liu Y. (2019). Analysis of www.example.com. In: Proceedings of the Web Conference."
+    )
+    in_proc_fields = {
+        "title": "",
+        "container": "Proceedings of the Web Conference",
+        "year": 2019,
+    }
+    assert not lone_container_as_title(in_proc_fields, in_proc_segment)
+    assert in_proc_fields["container"] == "Proceedings of the Web Conference"

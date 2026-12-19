@@ -939,6 +939,58 @@ def test_declarations_code_availability_and_case_sensitive_furniture_dedup():
     assert (case_furn, "furniture", None) in url_rows
 
 
+def test_url_dedup_key_handles_malformed_url_and_declarations_reprints():
+    from bibr.export.json_export import _export_paper_payload, _url_dedup_key
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperSentence,
+        PaperURLLink,
+    )
+    from tests.export.conftest import _input_file
+
+    malformed = "https://[example.org/"
+    assert _url_dedup_key(malformed) == malformed
+
+    reprints_url = "https://www.nature.com/reprints"
+    reprints_line = f"Reprints and permissions information is available at {reprints_url}."
+    body_line = f"Broken reference URL {malformed}."
+
+    sections = [
+        PaperSection(1, "Declarations", 1, 0, CanonicalSection.UNKNOWN),
+        PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS),
+    ]
+    sentences = [
+        PaperSentence(text_id=1, text=reprints_line, page_number=1, paragraph_id=1, section_id=1),
+        PaperSentence(text_id=2, text=body_line, page_number=1, paragraph_id=2, section_id=2),
+    ]
+    links = [
+        PaperURLLink(url=reprints_url, section_id=1, paragraph_id=1, text_id=1),
+        PaperURLLink(url=malformed, section_id=2, paragraph_id=2, text_id=2),
+        PaperURLLink(url=malformed, section_id=1, paragraph_id=1, text_id=1),
+    ]
+    contents = PaperContents(
+        sentences=sentences,
+        sections=sections,
+        sections_text={1: reprints_line, 2: body_line},
+        links=links,
+        tables=[],
+    )
+    paper = Paper(
+        input_file=_input_file(),
+        contents=contents,
+        metadata=PaperMetadata(doi="10.1234/example.2026.203", title="Test Paper"),
+    )
+    payload = _export_paper_payload(paper)
+
+    assert [item["text"] for item in payload["text"]] == [body_line]
+    url_rows = {(u["href"], u["where"], u["text_id"]) for u in payload["url"]}
+    assert url_rows == {(reprints_url, "furniture", None)}
+
+
 def test_furniture_boilerplate_and_tail_strip_are_linear_time():
     import time
 
