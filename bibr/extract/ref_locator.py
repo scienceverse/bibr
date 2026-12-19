@@ -128,7 +128,7 @@ _ORCID_BARE_INLINE_RE = re.compile(r"\b\d{4}-\d{4}-\d{4}-\d{3}[\dX]\b")
 
 
 def _looks_like_complete_entry_start(text: str) -> bool:
-    s = _ENTRY_NUMBERING_RE.sub("", text.lstrip(), count=1)
+    s = _ENTRY_NUMBERING_RE.sub("", text.lstrip(), count=1).lstrip("*∗†‡•▪◦ ")
     return bool(s) and s[0].isupper() and bool(YEARISH_RE.search(text))
 
 

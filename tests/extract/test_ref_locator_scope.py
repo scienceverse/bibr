@@ -875,3 +875,37 @@ def test_numbered_footnotes_that_do_not_complete_the_list_are_left(kwargs):
 
     assert len(ref_df) == 8
     assert "list_head_reclaimed" not in contents.reference_boundary_reason_flags
+
+
+def test_asterisk_marked_first_reference_does_not_reclaim_publisher_note() -> None:
+    """Meta-analysis entries marked with a leading asterisk are already complete starts."""
+    contents = _contents(
+        [
+            ("Publisher’s note", CanonicalSection.ENDNOTE),
+            ("References", CanonicalSection.REFERENCES),
+        ],
+        [
+            (
+                1,
+                11,
+                "Any product that may be evaluated in this article is not guaranteed by the publisher.",
+            ),
+            (
+                2,
+                11,
+                "∗Ada, E. (2016). Creative drama in early childhood. Kastamonu University.",
+            ),
+            (
+                2,
+                11,
+                "Alexander, P. A. (2020). Quality systematic reviews. Rev. Educ. Res. 90, 6–23.",
+            ),
+        ],
+    )
+
+    ref_df = RefLocator(contents).collect_reference_rows()
+
+    assert _texts(ref_df) == [
+        "∗Ada, E. (2016). Creative drama in early childhood. Kastamonu University.",
+        "Alexander, P. A. (2020). Quality systematic reviews. Rev. Educ. Res. 90, 6–23.",
+    ]

@@ -51,7 +51,13 @@ from bibr.extract.footnote_citations import (
     usable_reference,
     year_led_title,
 )
-from bibr.extract.merge_split import _onset_finder_for_bibliography, split_merged_refs
+from bibr.extract.merge_split import (
+    _entries_by_marker,
+    _onset_finder_for_bibliography,
+    _repeats_listed_entry,
+    _unnumbered_entries,
+    split_merged_refs,
+)
 from bibr.extract.ref_field_repair import (
     _IN_PRESS_RE,
     lone_container_as_title,
@@ -1550,6 +1556,39 @@ def _resolve_repeated_authors(refs: list[PaperReference]) -> None:
         prev = resolved
 
 
+_HYPHENATED_CONTAINER_WORD_RE = re.compile(r"\b([^\W\d_]{2,})[-\u2010\u2011]([^\W\d_]{2,})\b")
+
+
+def _restore_container_dehyphenation(refs: list[PaperReference], source_ref_text: str) -> None:
+    """Restore dehyphenated words in ``container`` from the source sentence text.
+
+    The line-stream path parses raw region lines where a line-wrap hyphen like
+    ``Hand-\\nbook`` can survive as ``Hand-book``, whereas the sentence-stream
+    ``source_ref_text`` already dehyphenated it with full document context
+    (``Handbook``). Only closes a hyphen when the joined word appears verbatim
+    in ``source_ref_text`` and the hyphenated form does not.
+    """
+    if not source_ref_text:
+        return
+    for ref in refs:
+        container = ref.container
+        if not container or (
+            "-" not in container and "\u2010" not in container and "\u2011" not in container
+        ):
+            continue
+
+        def _dehyphenate(m: re.Match[str]) -> str:
+            joined = f"{m.group(1)}{m.group(2)}"
+            hyphenated = m.group(0)
+            if joined in source_ref_text and hyphenated not in source_ref_text:
+                return joined
+            return hyphenated
+
+        updated = _HYPHENATED_CONTAINER_WORD_RE.sub(_dehyphenate, container)
+        if updated != container:
+            ref.container = updated
+
+
 # The "same author" dash convention: an entry that opens with a dash run and
 # then its year and title ("-1931b. The cytological theory …") or a co-author
 # ("- and Dark, S. O. S. 1932.") repeats the byline of the entry above. When
@@ -2199,7 +2238,8 @@ class ReferenceExtractor:
         source_rows = ref_df["text"].astype(str).tolist()
         source_record_count = sum(bool(collapse_ws(row)) for row in source_rows)
         self._source_record_count = source_record_count
-        ref_text = _build_ref_text(source_rows)
+        source_ref_text = _build_ref_text(source_rows)
+        ref_text = source_ref_text
         logger.info(
             f"Reference extraction: {len(ref_text)} chars "
             f"(seg={seg_strategy}, parse={parse_strategy})"
@@ -2331,6 +2371,7 @@ class ReferenceExtractor:
         # Resolve the em-dash "same author as above" convention on the fully
         # ordered list — a cross-reference step every parse strategy shares.
         _resolve_repeated_authors(all_refs)
+        _restore_container_dehyphenation(all_refs, source_ref_text)
         # A later work of a numbered entry gets no row: its entry's row opens
         # with the entry's printed number, which the citation linker would
         # then find on two references and link to neither.
@@ -4010,7 +4051,7 @@ class ReferenceExtractor:
                 },
                 ref_text,
             )
-            if lone_container_as_title(ref_fields):
+            if lone_container_as_title(ref_fields, ref_text):
                 # The type was inferred from a container the entry does not have.
                 ref_fields["bib_type"] = migrate_bib_type(
                     _infer_bibtype(None, None, ref_text or ref_fields["title"])
@@ -4241,11 +4282,13 @@ class ReferenceExtractor:
         if not self._settings.REF_SPLIT_MERGED_REFS or not entries:
             return entries, protected, dois, 0
         find_onsets = _onset_finder_for_bibliography(entries)
+        listed = _entries_by_marker(entries)
+        unnumbered = _unnumbered_entries(entries)
         split_entries: list[str] = []
         split_protected: list[bool] = []
         split_dois: list[str | None] = []
         added = 0
-        for entry, numbered, doi in zip(entries, protected, dois, strict=True):
+        for idx, (entry, numbered, doi) in enumerate(zip(entries, protected, dois, strict=True)):
             try:
                 offsets = find_onsets(entry)
             except Exception:  # noqa: BLE001 — never fail extraction over a split
@@ -4253,10 +4296,16 @@ class ReferenceExtractor:
             bounds = [0, *offsets, len(entry)]
             pieces = [entry[a:b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
             if len(pieces) > 1 and all(pieces):
-                split_entries.extend(pieces)
-                split_protected.extend([numbered] + [False] * (len(pieces) - 1))
-                split_dois.extend([None] * len(pieces))
-                added += len(pieces) - 1
+                kept_pieces = [pieces[0]]
+                kept_pieces.extend(
+                    piece
+                    for piece in pieces[1:]
+                    if not _repeats_listed_entry(piece, listed, unnumbered, source_index=idx)
+                )
+                split_entries.extend(kept_pieces)
+                split_protected.extend([numbered] + [False] * (len(kept_pieces) - 1))
+                split_dois.extend([None] * len(kept_pieces))
+                added += len(kept_pieces) - 1
             else:
                 split_entries.append(entry)
                 split_protected.append(numbered)

@@ -10,9 +10,10 @@ from bibr.extract.ref_extractor import (
     ReferenceExtractor,
     _distinct_count,
     _map_bib_text_ids,
+    _restore_container_dehyphenation,
     _run_on_length,
 )
-from bibr.extract.ref_line_stream import LineStream, StreamLine
+from bibr.extract.ref_line_stream import LineStream, StreamLine, StreamSegmentation
 from bibr.paper import PaperReference
 from bibr.paper_contents import (
     CanonicalSection,
@@ -264,3 +265,63 @@ def test_tagger_run_on_keeps_the_tagger_when_the_stream_does_not_resolve_it() ->
     assert choice is not None and choice.selected is False
     assert choice.ref_strings == cascade
     assert ex._segmentation_attempts[-1].reason_flags[0] == "tagger_run_on"
+
+
+def test_post_process_stream_entries_drops_carried_over_duplicates() -> None:
+    ex = ReferenceExtractor(_dummy_contents(), llm_client=MagicMock())
+    entries = (
+        "Goris, J., Braem, S., & Todd, J. (2022). Reduced primacy bias in autism. "
+        "Journal of Neuroscience, 42, 3989–3999. Goschke, T. (2000). 14 Intentional "
+        "Reconfiguration and Involuntary Persistence in Task Set Switching.",
+        "Goschke, T. (2000). 14 Intentional Reconfiguration and Involuntary Persistence "
+        "in Task Set Switching. Control of Cognitive Processes, 18, 331.",
+    )
+    seg = StreamSegmentation(
+        entries=entries,
+        text="\n".join(entries),
+        spans=(),
+        numbered=(False, False),
+        numbered_style=False,
+        link_dois=(None, None),
+        section_key="",
+        reason_flags=(),
+    )
+    out, _, _, added = ex._post_process_stream_entries(seg)
+    assert added == 0
+    assert out == [
+        (
+            "Goris, J., Braem, S., & Todd, J. (2022). Reduced primacy bias in autism. "
+            "Journal of Neuroscience, 42, 3989–3999."
+        ),
+        entries[1],
+    ]
+
+
+def test_restore_container_dehyphenation_uses_source_ref_text() -> None:
+    refs = [
+        PaperReference(
+            bib_id=1,
+            title="Communication Rights",
+            authors="Abad, L.",
+            year=2021,
+            container="Hand-book of Communication Rights",
+            volume=None,
+            first_page="47",
+        ),
+        PaperReference(
+            bib_id=2,
+            title="Cross-Cultural Study",
+            authors="Lee, K.",
+            year=2020,
+            container="Cross-Cultural Psychology",
+            volume="12",
+            first_page="1",
+        ),
+    ]
+    source_text = (
+        "Abad, L. (2021). Communication Rights. Handbook of Communication Rights, 47-56.\n"
+        "Lee, K. (2020). Cross-Cultural Study. Cross-Cultural Psychology, 12, 1-9."
+    )
+    _restore_container_dehyphenation(refs, source_text)
+    assert refs[0].container == "Handbook of Communication Rights"
+    assert refs[1].container == "Cross-Cultural Psychology"
