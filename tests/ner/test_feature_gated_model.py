@@ -75,10 +75,12 @@ def test_predict_with_none_features_matches_base():
 
 
 @pytest.mark.parametrize("constrained", [True, False])
-def test_decode_keeps_boolean_padding_mask_and_restores_bio_constraints(monkeypatch, constrained):
-    from bibr.ner.model import EncoderCRFModel
+@pytest.mark.parametrize("gated", [True, False])
+def test_decode_keeps_boolean_mask_and_restores_bio_constraints(monkeypatch, constrained, gated):
+    from bibr.ner.model import EncoderCRFModel, FeatureGatedEncoderCRF
 
-    model = EncoderCRFModel("stub", num_tags=len(BIO), bio_tags=BIO if constrained else None)
+    model_class = FeatureGatedEncoderCRF if gated else EncoderCRFModel
+    model = model_class("stub", num_tags=len(BIO), bio_tags=BIO if constrained else None)
     with torch.no_grad():
         # Simulate a checkpoint that overwrites the constrained scores.
         model.crf.start_transitions.zero_()

@@ -136,8 +136,19 @@ def test_tag_rejects_broadcastable_scores_without_a_probe(tmp_path, monkeypatch)
         tagger.tag(tagger_input(("text", "memory")))
 
 
-@pytest.mark.parametrize(("key", "value"), [("bio_tags", []), ("max_length", 0)])
-def test_tagger_rejects_empty_tag_sets_and_windows(tmp_path, key, value):
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("bio_tags", []),
+        ("bio_tags", None),
+        ("bio_tags", ["O", " "]),
+        ("max_length", 0),
+        ("max_length", True),
+        ("max_length", 4.5),
+        ("max_length", None),
+    ],
+)
+def test_tagger_rejects_invalid_tag_sets_and_windows(tmp_path, key, value):
     from bibr.exceptions import ConfigurationError
     from bibr.front_tagger.runtime import OnnxFrontTagger
 
@@ -147,6 +158,24 @@ def test_tagger_rejects_empty_tag_sets_and_windows(tmp_path, key, value):
     manifest[key] = value
     path.write_text(json.dumps(manifest))
     with pytest.raises(ConfigurationError, match=key):
+        OnnxFrontTagger(bundle)
+
+
+@pytest.mark.parametrize("key", ["start_transitions", "end_transitions", "transitions"])
+def test_tagger_checks_crf_at_construction_without_a_probe(tmp_path, key):
+    from bibr.exceptions import ConfigurationError
+    from bibr.front_tagger.runtime import OnnxFrontTagger
+
+    bundle = _bundle(tmp_path)
+    path = bundle / "bibr_onnx.json"
+    manifest = json.loads(path.read_text())
+    values = manifest["crf"][key]
+    if key == "transitions":
+        values[0][0] = 1e100  # Non-finite when read as float32.
+    else:
+        values.pop()
+    path.write_text(json.dumps(manifest))
+    with np.errstate(over="ignore"), pytest.raises(ConfigurationError, match=f"crf.{key}"):
         OnnxFrontTagger(bundle)
 
 

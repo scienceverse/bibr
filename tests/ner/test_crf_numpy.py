@@ -75,15 +75,17 @@ def test_rejects_a_gap_in_the_mask():
 
 
 @pytest.mark.parametrize("length", [0, 3])
-def test_crf_parameters_cannot_broadcast_across_tags(length):
+@pytest.mark.parametrize("parameter", ["start_transitions", "end_transitions", "transitions"])
+def test_crf_parameters_cannot_broadcast_across_tags(length, parameter):
     from bibr.ner.crf_numpy import marginals
 
     emissions = np.zeros((length, 2))
     crf = {
-        "start_transitions": np.zeros(1),
+        "start_transitions": np.zeros(2),
         "end_transitions": np.zeros(2),
         "transitions": np.zeros((2, 2)),
     }
+    crf[parameter] = crf[parameter][:1]
     with pytest.raises(ValueError, match="2 tags"):
         viterbi_decode(emissions[None], np.ones((1, length), bool), **crf)
     with pytest.raises(ValueError, match="2 tags"):

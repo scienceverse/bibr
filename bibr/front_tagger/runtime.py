@@ -121,17 +121,23 @@ class OnnxFrontTagger:
                 f"contract (version {self.manifest.get('contract_version')!r}); this bibr "
                 f"builds version {CONTRACT_VERSION}"
             )
-        self.tags: list[str] = [str(t) for t in self.manifest["bio_tags"]]
-        if not self.tags:
-            raise ConfigurationError(f"{self.bundle_dir}: bio_tags must contain at least one tag")
+        tags = self.manifest.get("bio_tags")
+        if (
+            not isinstance(tags, list)
+            or not tags
+            or not all(isinstance(tag, str) and tag.strip() for tag in tags)
+        ):
+            raise ConfigurationError(f"{self.bundle_dir}: bio_tags must list non-empty tag names")
+        self.tags: list[str] = tags
+        max_length = self.manifest.get("max_length", 4096)
+        if type(max_length) is not int or max_length <= 0:
+            raise ConfigurationError(f"{self.bundle_dir}: max_length must be a positive integer")
+        self.max_length = max_length
         crf = self.manifest["crf"]
         self.start = np.asarray(crf["start_transitions"], dtype=np.float32)
         self.end = np.asarray(crf["end_transitions"], dtype=np.float32)
         self.transitions = np.asarray(crf["transitions"], dtype=np.float32)
         check_crf(self.bundle_dir, self.tags, self.start, self.end, self.transitions)
-        self.max_length = int(self.manifest.get("max_length", 4096))
-        if self.max_length <= 0:
-            raise ConfigurationError(f"{self.bundle_dir}: max_length must be positive")
         self.tokenizer = load_tokenizer(self.bundle_dir, self.manifest)
         # Whole-input encoding: the windows below do the cutting.
         self.tokenizer.no_truncation()
