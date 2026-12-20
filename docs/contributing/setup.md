@@ -2,7 +2,7 @@
 
 ## Clone and install
 
-Use Python 3.11–3.14 and [uv](https://docs.astral.sh/uv/). The checkout and
+Use Python 3.11.5–3.14 and [uv](https://docs.astral.sh/uv/). The checkout and
 primary CI jobs default to Python 3.13. Some optional model-serving runtimes
 have narrower Python and platform support.
 

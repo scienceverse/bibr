@@ -57,7 +57,7 @@ if TYPE_CHECKING:
 
 EXTRAS = {
     "ml": "PyTorch for bibr's local models: runs them on an NVIDIA or Apple GPU and adds the torch-only reference splitter (the default ONNX models run without it)",
-    "vllm": "Managed vLLM runtime for PaddleOCR-VL OCR and the local LLM on Linux/CUDA (Python 3.11-3.13)",
+    "vllm": "Managed vLLM runtime for PaddleOCR-VL OCR and the local LLM on Linux/CUDA (Python 3.11.5-3.13)",
     "local": "In-process local OCR/LLM runtime (vllm-mlx) for Apple Silicon",
     "local-mlx": "Local OCR optimized for Apple Silicon Macs",
     "cache": "Response caching for the HTTP API (requires Redis)",
@@ -827,9 +827,8 @@ def _build_recommended_setup(
             extras.add("gpu")
         if "vllm" in extras and sys.version_info >= (3, 14):
             runtime += (
-                " Python 3.14 has no vLLM wheels yet, so the vllm extra installs nothing; "
-                "bibr runs vLLM through uv with a managed Python 3.13 instead (or use a "
-                "3.11-3.13 interpreter for this project)."
+                " The vllm extra installs nothing on Python 3.14. "
+                "bibr runs vLLM through uv with a managed Python 3.13 instead."
             )
         return RecommendedSetup(
             tier="fully_local",

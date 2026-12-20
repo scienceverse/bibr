@@ -20,7 +20,7 @@ uv run bibr setup
 
 ### Prerequisites
 
-- Python 3.11–3.14. The checkout and primary CI jobs use 3.13 by default.
+- Python 3.11.5–3.14. The checkout and primary CI jobs use 3.13 by default.
   Optional serving runtimes may require a narrower version range.
 - [uv](https://docs.astral.sh/uv/) package manager
 - Live extraction works out of the box in standard mode (local models, no LLM, no key).

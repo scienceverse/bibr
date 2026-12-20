@@ -641,14 +641,10 @@ def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
         # (several GB), and on Python 3.14 — where the vllm extra installs
         # nothing (it is marked python_version < 3.14) — inside a managed
         # Python 3.13.
-        hint = "Install with: uv sync --extra vllm, or install uv (https://astral.sh/uv)"
         note = "uv-managed vLLM runner; the first run downloads several GB"
         if sys.version_info >= (3, 14):
-            note += (
-                " into a managed Python 3.13 (vllm has no 3.14 wheels, so "
-                "`uv sync --extra vllm` installs nothing on this interpreter)"
-            )
-        ok(f"LLM backend: {backend} ({note}, model={model}) — {hint}")
+            note += " into a managed Python 3.13 (the vllm extra installs nothing on Python 3.14)"
+        ok(f"LLM backend: {backend} ({note}, model={model})")
         return
     if backend == "llama-cpp":
         from bibr.local.llama_cpp import (
@@ -804,6 +800,15 @@ def _check_run_mode(settings, backend_setting: str, ok, fail) -> str | None:
     return mode
 
 
+def _check_python(ok, fail) -> None:
+    version = sys.version_info[:3]
+    label = "Python " + ".".join(map(str, version))
+    if (3, 11, 5) <= version < (3, 15):
+        ok(label)
+    else:
+        fail(label, hint="bibr requires Python 3.11.5 through 3.14")
+
+
 def _run_doctor() -> None:
     """Validate the bibr setup and print a diagnostic report."""
     from rich.console import Console
@@ -828,12 +833,7 @@ def _run_doctor() -> None:
     # --- Environment (Settings-free) ----------------------------------------
     ui.section(console, "Environment")
 
-    v = sys.version_info
-    py_ver = f"{v.major}.{v.minor}.{v.micro}"
-    if (v.major, v.minor) >= (3, 11):
-        ok(f"Python {py_ver}")
-    else:
-        fail(f"Python {py_ver}", hint="bibr requires Python 3.11+")
+    _check_python(ok, fail)
 
     import shutil
 
