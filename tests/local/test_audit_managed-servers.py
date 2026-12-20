@@ -160,7 +160,7 @@ async def test_closed_client_does_not_start_a_new_server(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-_PADDLE_MLX = "olragon/PaddleOCR-VL-1.6-8bit"
+_PADDLE_MLX = "mlx-community/PaddleOCR-VL-1.8-8bit"
 # A Rapid-MLX (vllm-mlx) /health; MLX-VLM's reports a loaded_model instead.
 _RAPID_MLX_HEALTH = {"status": "healthy", "model_loaded": True, "engine_type": "batched"}
 _MLX_VLM_HEALTH = {"status": "healthy", "loaded_model": _PADDLE_MLX}

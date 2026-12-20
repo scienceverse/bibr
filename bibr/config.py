@@ -1009,14 +1009,14 @@ class OcrOptions(_BibrSettings):
         None, description="OCR generation temperature override for the resolved model profile."
     )
     paddle_model: str = Field(
-        "PaddlePaddle/PaddleOCR-VL-1.6", description="PaddleOCR-VL HuggingFace model id."
+        "PaddlePaddle/PaddleOCR-VL-1.8", description="PaddleOCR-VL HuggingFace model id."
     )
     paddle_revision: str = Field(
-        "66317acc4c9fc17bd154591ce650735cd2855f3e",
+        "7ce6ff8e4aac449e61f6086641912161b09216ae",
         description="Pinned revision for the PaddleOCR-VL HuggingFace model.",
     )
     paddle_served_model: str = Field(
-        "paddle-ocr-vl-1.6", description="Served model name expected from Paddle OCR HTTP servers."
+        "paddle-ocr-vl-1.8", description="Served model name expected from Paddle OCR HTTP servers."
     )
     paddle_vllm_port: int = Field(8774, description="Port for the managed Paddle vLLM OCR server.")
     paddle_vllm_startup_timeout: int = Field(
@@ -1026,7 +1026,7 @@ class OcrOptions(_BibrSettings):
         "", description="Extra CLI args appended to the managed Paddle vLLM OCR server command."
     )
     paddle_mlx_model: str = Field(
-        "olragon/PaddleOCR-VL-1.6-8bit",
+        "mlx-community/PaddleOCR-VL-1.8-8bit",
         description="Model id for the managed Paddle MLX OCR server.",
     )
     paddle_mlx_port: int = Field(
@@ -1044,7 +1044,7 @@ class OcrOptions(_BibrSettings):
         "never runs them at the same time.",
     )
     paddle_rapid_mlx_model: str = Field(
-        "olragon/PaddleOCR-VL-1.6-8bit",
+        "mlx-community/PaddleOCR-VL-1.8-8bit",
         description="Model id for the managed Paddle Rapid-MLX OCR server.",
     )
     paddle_rapid_mlx_extra_args: str = Field(

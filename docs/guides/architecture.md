@@ -308,7 +308,7 @@ PDF OCR starts with PP-DocLayoutV4 regions. A standard run that names no OCR rou
 reads them from the text layer and starts no OCR runtime. In XL mode (or when an
 OCR route is chosen), `OCR_BACKEND=paddle` selects a
 concrete runtime transactionally at startup: Linux x86_64 tries
-`paddle-vllm` (PaddleOCR-VL-1.6) when an NVIDIA GPU with at least 8 GB VRAM
+`paddle-vllm` (PaddleOCR-VL-1.8) when an NVIDIA GPU with at least 8 GB VRAM
 is detected, then `glm-llama`; without that GPU it uses `glm-llama` directly.
 Apple Silicon tries
 `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`.
