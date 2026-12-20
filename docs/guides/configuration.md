@@ -338,13 +338,17 @@ with an error that names the fix. The `google` provider likewise needs the
 `google` extra (google-genai).
 
 `CACHE_LLM=true` keeps structured LLM responses on disk (`CACHE_LLM_DIR`,
-default `~/.cache/bibr/llm`), readable by your user only. An entry is reused
-only for the same provider, endpoint, model, call parameters (temperature,
-output cap, reasoning effort, thinking budget) and prompt, so changing any of
-them calls the model again; for `--llm llmster`, so does changing
-`LLM_LLMSTER_MODEL`. Another endpoint that serves different weights under the
-same model name and URL cannot be told apart: clear the directory after
-swapping the model behind it.
+default `~/.cache/bibr/llm`), readable by your user only. Reuse requires
+the same provider, endpoint, model, call parameters, response schema,
+system prompt and ordered messages. Message roles, individual content
+blocks and their order all matter. A request with unsupported values
+such as binary objects in a message goes straight to the provider.
+The first run with the new keys ignores older entries and may incur
+provider charges.
+
+Changing `LLM_LLMSTER_MODEL`, `LLM_MODEL_REVISION` or `LLM_JINJA_SHA256`
+also changes the key. If you replace weights behind an unchanged model
+name and URL, update the revision or clear the cache directory.
 
 ## References
 
@@ -387,6 +391,9 @@ Reference parsing has its own strategy knob, `--refs` (or `REF_PARSE_STRATEGY`):
   batches when available.
 - **`llm-chunked`** (experimental) — lets the LLM find reference boundaries and
   fields inside region-aligned chunks instead of requiring one entry per input.
+  In a JATS reference list the XML already defines the boundaries. For those
+  entries bibr uses the numbered batches from `llm` so it can identify a
+  skipped reference and keep the remaining citations aligned.
 - **`ref-llm`** — sends one printed reference at a time to a
   dedicated fine-tuned Qwen3.5-0.8B server using the `ref-llm-sft@1` prompt
   and 14-field JSON contract. It retains the entry's language and year suffix.

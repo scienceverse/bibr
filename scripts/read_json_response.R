@@ -2,8 +2,9 @@
 #
 # The main record tables and paper metadata are:
 #   paper_id, metadata, source, author, affiliation, funding, text, section, url, bib,
-#   bib_author, xref, figure, table, footnote, supplement, equation, stat, review,
-#   review_text, metadata_match, affiliation_match, funding_match, bib_match
+#   bib_author, xref, figure, table, footnote, supplement, subject, contributor,
+#   equation, stat, review, review_text, metadata_match, affiliation_match,
+#   funding_match, bib_match
 #
 # Each listed key except paper_id, metadata, and source contains an array of objects.
 # The "metadata" key ("info" in legacy exports) is a single object with paper-level metadata. Other top-level
@@ -16,7 +17,8 @@ library(jsonlite)
 #' @param json_path Path to a bibr JSON file on disk
 #' @return A named list with paper_id, metadata (named list),
 #'   and data.frames for author, affiliation, funding, text, section, url, bib, bib_author,
-#'   bib_match, xref, figure, table, footnote, supplement, equation, stat, review, review_text
+#'   xref, figure, table, footnote, supplement, subject, contributor, equation, stat,
+#'   review, review_text, metadata_match, affiliation_match, funding_match, bib_match
 #' @export
 read_bibr_json <- function(json_path) {
   raw <- fromJSON(json_path, simplifyVector = TRUE, flatten = TRUE)
@@ -49,7 +51,7 @@ read_bibr_response <- function(json_bytes) {
   # Preserve other fields, including provenance and validation receipts.
   table_names <- c("author", "affiliation", "funding", "text", "section", "url", "bib",
                    "bib_author", "xref", "figure", "table", "footnote", "supplement",
-                   "equation", "stat", "review", "review_text", "eq",
+                   "subject", "contributor", "equation", "stat", "review", "review_text", "eq",
                    "metadata_match", "affiliation_match", "funding_match", "bib_match")
   for (name in table_names) {
     if (!name %in% names(raw)) {
@@ -92,6 +94,8 @@ read_bibr_response <- function(json_bytes) {
 # data$xref               # data.frame of cross-references
 # data$figure             # data.frame of figures
 # data$table              # data.frame of tables
+# data$subject            # data.frame of subject classifications
+# data$contributor        # data.frame of non-author contributors
 # data$equation           # data.frame of display/inline mathematical formulas
 # data$stat               # data.frame of reported statistical comparisons
 #

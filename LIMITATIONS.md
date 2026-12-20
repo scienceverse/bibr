@@ -283,11 +283,11 @@ Known caveats:
   should tolerate missing links and verify important links against the source
   text or PDF.
 
-## Equations are exported, not deeply validated
+## Equation fidelity
 
-bibr can emit equation/formula regions in `eq` and preserve formula-like text in
-the surrounding text stream. This is currently a structural extraction feature,
-not a mature mathematical OCR or semantic equation understanding system.
+bibr exports mathematical expressions in `equation`. Reported comparisons
+such as `p < .05` have their own `stat` rows linked to the source sentence.
+Extraction preserves structure where possible. It does not verify the math.
 
 Known caveats:
 
@@ -299,8 +299,10 @@ Known caveats:
 - Local OCR/model choices can affect equation quality. Smaller or heavily
   quantized local models may be faster or cheaper while losing table/equation
   fidelity.
-- If equations matter for your workflow, verify `eq`, nearby `text`, and page
-  provenance manually before relying on them.
+- MathML in JATS and Word equations in DOCX may become plain text. An
+  image-only formula may have no extractable expression.
+- If equations matter for your workflow, compare `equation`, nearby `text`
+  and any page information with the original document.
 
 ## Tables and figures still need task-specific checking
 

@@ -55,19 +55,19 @@ models only. The first run downloads about 1.5 GB of models once.
 
     ---
 
-    One JSON file per paper (schema v{{ schema_version }}): metadata, authors,
-    affiliations, sections, sentences, tables, figures, equations and references,
-    each a table of rows linked by IDs. Reference lists export to BibTeX, RIS or
-    CSL-JSON, and whole corpora to Parquet.
+    `bibr chew` exports each paper as JSON (schema v{{ schema_version }}).
+    IDs link authors, affiliations, sections, sentences, tables, figures,
+    equations, statistics and references. Export reference lists to BibTeX,
+    RIS or CSL-JSON, and whole corpora to Parquet.
     [Tour the output](getting-started/output.md).
 
 -   **Check every field**
 
     ---
 
-    Sentences carry page numbers, equations and citations point at the sentence they
-    came from, and every result carries a validation block and coded warnings that
-    say what to double-check. [Known limitations](limitations.md).
+    Trace reported statistics and citations to their sentences, and display
+    equations to their paragraphs. Use validation issues and coded warnings
+    to decide what to double-check. [Known limitations](limitations.md).
 
 -   **bibr XL: OCR + LLM for hard papers**
 

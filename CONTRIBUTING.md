@@ -100,8 +100,9 @@ uv run pre-commit install
 - **Public API**: use `bibr.chew()` / `bibr.achew()` for one-off extraction and
   `bibr.Chewer` for a reusable session. The typed `chew_file()` / `chew_many()`
   helpers and their async equivalents provide fixed single/batch return types.
-  `Result.model` exposes the validated `PaperExport`; batch failures retain
-  their input position as `ChewFailure`. `LocalPipeline`, `Pipeline`,
+  `Result.model` exposes the validated `PaperExport`. A `BatchResults` list
+  holds one `Result` or `ChewFailure` per paper. Use `results.by_input` for
+  each input path, including paired PDFs. `LocalPipeline`, `Pipeline`,
   `GlobalSettings`, and `Settings` remain available for lower-level control.
   Top-level exports use lazy `__getattr__` so imports stay light.
 - **Lazy `__getattr__` imports** in `__init__.py` files for subpackages with heavy dependencies (transformers, torch). Follow this pattern when adding new subpackages.

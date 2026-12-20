@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -173,6 +174,101 @@ async def test_library_notebook_uses_public_async_api(monkeypatch, tmp_path, use
     assert len(displayed) == (1 if use_supplied_path else 2)
 
 
+def _example_export():
+    """Export a reported statistic and a linked display equation on the same page."""
+    from bibr.export.json_export import export_paper_to_json
+    from bibr.export.models import PaperExport
+    from bibr.paper_contents import PaperSentence, PaperXref
+    from tests.export.conftest import _demo_paper
+
+    paper = _demo_paper(with_refs=True)
+    paper.extraction["settings"]["mode"] = "standard"
+    paper.contents.sentences[1].text += " Equation (1) gave t(28) = 3.42."
+    paper.contents.sentences.append(
+        PaperSentence(
+            text_id=3,
+            text="x=y",
+            section_id=2,
+            paragraph_id=3,
+            page_number=2,
+            is_display_formula=True,
+            formula_label="1",
+        )
+    )
+    paper.contents.xrefs.append(
+        PaperXref(1, "equation", "Equation (1)", text_id=2, native_target_id=3)
+    )
+    payload = export_paper_to_json(paper)
+    PaperExport.model_validate(payload)
+    return payload
+
+
+def _fenced_examples(path, language):
+    doc = (ROOT / path).read_text(encoding="utf-8")
+    return re.findall(rf"^```{language}\n(.*?)^```", doc, re.MULTILINE | re.DOTALL)
+
+
+def test_readme_excerpt_uses_exported_fields_and_exact_stat_span():
+    example = json.loads(_fenced_examples("README.md", "json")[0])
+    payload = _example_export()
+    assert example["schema_version"] == payload["schema_version"]
+    assert example.keys() <= payload.keys()
+    for name, rows in example.items():
+        if isinstance(rows, list) and rows:
+            assert rows[0].keys() <= payload[name][0].keys()
+    assert example["metadata"].keys() <= payload["metadata"].keys()
+    for name, fields in example["extraction"].items():
+        assert fields.keys() <= payload["extraction"][name].keys()
+    stat = example["stat"][0]
+    sentence = next(row for row in example["text"] if row["text_id"] == stat["text_id"])
+    assert sentence["text"][stat["start"] : stat["end"]] == stat["verbatim"]
+
+
+def test_output_guide_reads_real_json_and_flat_tables(tmp_path, monkeypatch, capsys):
+    import bibr
+
+    monkeypatch.chdir(tmp_path)
+    result = bibr.Result(_example_export())
+    result.save("sample.json")
+    bibr.write_tables([result], "tables/")
+    namespace = {}
+    for code in _fenced_examples("docs/getting-started/output.md", "python"):
+        # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        exec(code, namespace)  # noqa: S102 - committed guide with temporary exports
+    output = capsys.readouterr().out
+    assert "t(28) = 3.42 | page 2" in output
+    assert "Equation (1) x=y Results" in output
+    assert "A Prior Study" in output
+
+
+def test_colab_batch_queries_only_use_current_paper_parts(tmp_path):
+    pytest.importorskip("duckdb")
+    from bibr.export.tables import StreamingTablesWriter
+
+    payload = _example_export()
+    with StreamingTablesWriter(
+        tmp_path / "tables", papers_per_shard=1, allow_duplicate_ids=True
+    ) as writer:
+        writer.add(payload)
+        writer.add({**payload, "paper_id": "other"})
+        writer.add({**payload, "stat": [], "url": []})
+
+    frames = []
+    namespace = {"DRIVE_OUTPUT_DIR": tmp_path, "display": frames.append}
+    code = next(
+        cell
+        for cell in _notebook_code("notebooks/colab_quickstart.ipynb")
+        if "Explore the batch Parquet corpus" in cell
+    )
+    # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+    exec(code, namespace)  # noqa: S102 - committed notebook with temporary Parquet files
+    overview, _, stats, urls = frames
+    assert overview["papers"].sum() == 2
+    assert stats["paper_id"].tolist() == ["other"]
+    assert "t(28) = 3.42" in stats["text"][0]
+    assert urls["links"].sum() == 1
+
+
 def test_r_helper_preserves_nullable_metadata_and_current_media(tmp_path):
     rscript = shutil.which("Rscript")
     if rscript is None:
@@ -191,6 +287,10 @@ def test_r_helper_preserves_nullable_metadata_and_current_media(tmp_path):
                 "paper_id": "synthetic",
                 "metadata": {"title": "Example", "doi": None, "keywords": []},
                 "figure": [{"figure_id": 1}],
+                "subject": [],
+                "contributor": [],
+                "stat": [{"stat_id": 1}],
+                "equation": [],
                 "bib": [],
                 "validation": {"errors": 0},
             }
@@ -203,6 +303,8 @@ def test_r_helper_preserves_nullable_metadata_and_current_media(tmp_path):
             (
                 "args <- commandArgs(TRUE); source(args[1]); x <- read_bibr_json(args[2]); "
                 'stopifnot(x$paper_id == "synthetic", x$metadata$title == "Example", is.null(x$metadata$doi), '
+                "is.data.frame(x$subject), is.data.frame(x$contributor), "
+                "nrow(x$stat) == 1, nrow(x$equation) == 0, "
                 "nrow(x$figure) == 1, nrow(x$bib) == 0, x$validation$errors == 0)"
             ),
             str(ROOT / "scripts/read_json_response.R"),
