@@ -6,9 +6,7 @@ survives restarts). Entries are reconstructible public metadata, so every
 operation degrades gracefully — a Redis outage silently falls back to the
 upstream fetch rather than failing enrichment.
 
-Subclasses ``bibr.cache.ResponseCache`` (the shared core: connection setup,
-TTL'd set, error-swallowing get/set, close) to add JSON (de)serialization
-and hit/miss bookkeeping on top.
+Shares the Redis transport with the byte cache in ``bibr.cache``.
 """
 
 from __future__ import annotations
@@ -19,12 +17,12 @@ import logging
 import threading
 from typing import Any
 
-from bibr.cache import _REDIS_ERROR, ResponseCache
+from bibr.cache import _REDIS_ERROR, _RedisCache
 
 logger = logging.getLogger(__name__)
 
 
-class RedisResponseCache(ResponseCache):
+class RedisResponseCache(_RedisCache[str]):
     """JSON response cache over Redis. Best-effort: never raises on Redis errors."""
 
     _decode_responses = True
@@ -91,24 +89,33 @@ class RedisResponseCache(ResponseCache):
     def _log_close_error(self, exc: Exception) -> None:
         logger.debug("Redis cache close failed: %s", exc)
 
-    async def get(self, key: str) -> dict[str, Any] | None:
-        raw = await self._get_raw(key)
+    def _decode(self, key: str, raw: object) -> dict[str, Any] | None:
+        # Redis errors bypass the cache. Corrupt entries count as misses,
+        # including valid JSON scalars or lists that cannot be Crossref records.
         if raw is _REDIS_ERROR:
             return None
-        if raw is None:
-            self.misses += 1
-            return None
-        try:
-            value = json.loads(raw)
-        except (ValueError, TypeError) as exc:
-            logger.debug("Redis cache decode failed for %s: %s", key, exc)
-            self.misses += 1
-            return None
-        self.hits += 1
-        return value
+        if isinstance(raw, (str, bytes, bytearray)):
+            try:
+                value = json.loads(raw)
+            except (ValueError, RecursionError) as exc:
+                logger.debug("Redis cache decode failed for %s: %s", key, exc)
+            else:
+                if isinstance(value, dict):
+                    self.hits += 1
+                    return value
+        self.misses += 1
+        return None
+
+    async def get(self, key: str) -> dict[str, Any] | None:
+        return self._decode(key, await self._get_raw(key))
 
     async def set(self, key: str, value: dict[str, Any], *, ttl_seconds: int | None = None) -> None:
-        await self._set_raw(key, json.dumps(value), ttl_seconds=ttl_seconds)
+        try:
+            raw = json.dumps(value)
+        except (ValueError, TypeError, RecursionError) as exc:
+            self._log_set_error(key, exc)
+            return
+        await self._set_raw(key, raw, ttl_seconds=ttl_seconds)
 
     async def get_many(self, keys: list[str]) -> dict[str, dict[str, Any]]:
         """Fetch multiple JSON entries in a single Redis ``MGET`` round-trip."""
@@ -122,17 +129,9 @@ class RedisResponseCache(ResponseCache):
             return {}
         found: dict[str, dict[str, Any]] = {}
         for key, raw in zip(keys, raws, strict=True):
-            if raw is None:
-                self.misses += 1
-                continue
-            try:
-                value = json.loads(raw)
-            except (ValueError, TypeError) as exc:
-                logger.debug("Redis cache decode failed for %s: %s", key, exc)
-                self.misses += 1
-                continue
-            self.hits += 1
-            found[key] = value
+            value = self._decode(key, raw)
+            if value is not None:
+                found[key] = value
         return found
 
     async def set_many(

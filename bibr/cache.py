@@ -1,23 +1,14 @@
-"""
-Redis Response Cache
+"""Best-effort Redis caches for serialized responses and Crossref metadata.
 
-Optional caching layer for API responses. Gracefully skips when Redis is
-unavailable.
-
-``ResponseCache`` also serves as the shared core for
-``bibr.clients.response_cache.RedisResponseCache`` (the JSON-level cache
-used by the CrossRef client's tier-2 cache). Connection setup, the TTL'd
-Redis ``set``, error-swallowing ``get``/``set``, and ``close`` all live here
-in exactly one place; subclasses override ``_connect``, ``_full_key``, the
-``_log_*`` hooks, and/or the public ``get``/``set``/``close`` methods to
-layer serialization or bookkeeping on top without duplicating the
-Redis-handling logic.
+The byte and JSON caches share the Redis transport and lease operations.
+Each implements its own get/set interface for the values it accepts.
 """
 
 import inspect
 import logging
 import uuid
 from dataclasses import dataclass
+from typing import Generic, Protocol, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +32,25 @@ return 0
 """
 
 
+_Raw = TypeVar("_Raw", bytes, str)
+
+
+class _LeaseClient(Protocol):
+    async def eval(self, script: str, numkeys: int, /, *args: str | int) -> object: ...
+
+
+class _LeaseScript(Protocol):
+    async def __call__(self, *, keys: list[str], args: list[str | int]) -> object: ...
+
+
 @dataclass(frozen=True)
 class RedisLease:
-    redis: object
+    redis: _LeaseClient
     key: str
     token: str
     ttl_seconds: int
-    renew_script: object | None = None
-    release_script: object | None = None
+    renew_script: _LeaseScript | None = None
+    release_script: _LeaseScript | None = None
 
     async def renew(self) -> bool:
         if self.renew_script is not None:
@@ -67,8 +69,8 @@ class RedisLease:
         return bool(result)
 
 
-class ResponseCache:
-    """Async Redis wrapper for caching serialized API responses (bytes-level)."""
+class _RedisCache(Generic[_Raw]):
+    """Redis operations shared by raw-byte and decoded-text clients."""
 
     _decode_responses: bool = False
 
@@ -97,11 +99,11 @@ class ResponseCache:
         self._redis = self._connect(redis_url)
         self._ttl = ttl_seconds
         self._prefix = prefix
-        self._renew_script: object | None = None
-        self._release_script: object | None = None
+        self._renew_script: _LeaseScript | None = None
+        self._release_script: _LeaseScript | None = None
         self._scripts_registered = False
 
-    def _ensure_lease_scripts(self, redis) -> tuple[object | None, object | None]:
+    def _ensure_lease_scripts(self, redis) -> tuple[_LeaseScript | None, _LeaseScript | None]:
         if not getattr(self, "_scripts_registered", False):
             self._scripts_registered = True
             self._renew_script = None
@@ -112,11 +114,11 @@ class ResponseCache:
                 release = register(_RELEASE_LEASE_SCRIPT)
                 if inspect.iscoroutine(renew):
                     renew.close()
-                else:
+                elif callable(renew):
                     self._renew_script = renew
                 if inspect.iscoroutine(release):
                     release.close()
-                else:
+                elif callable(release):
                     self._release_script = release
         return getattr(self, "_renew_script", None), getattr(self, "_release_script", None)
 
@@ -153,7 +155,7 @@ class ResponseCache:
     def _log_close_error(self, exc: Exception) -> None:
         pass  # ResponseCache silently swallows close errors.
 
-    async def _get_raw(self, key: str):
+    async def _get_raw(self, key: str) -> object:
         """Fetch the raw value stored for ``key``.
 
         Returns the stored value, ``None`` on a genuine cache miss, or the
@@ -166,7 +168,7 @@ class ResponseCache:
             self._log_get_error(key, e)
             return _REDIS_ERROR
 
-    async def _set_raw(self, key: str, raw, *, ttl_seconds: int | None = None) -> None:
+    async def _set_raw(self, key: str, raw: _Raw, *, ttl_seconds: int | None = None) -> None:
         """Store ``raw`` for ``key`` with TTL (the cache's own unless *ttl_seconds*).
 
         A non-positive TTL means "no expiry" and is sent without ``ex`` —
@@ -179,15 +181,6 @@ class ResponseCache:
             await self._client().set(self._full_key(key), raw, ex=ttl if ttl > 0 else None)
         except Exception as e:
             self._log_set_error(key, e)
-
-    async def get(self, key: str) -> bytes | None:
-        """Return cached bytes, or None on miss / error."""
-        raw = await self._get_raw(key)
-        return None if raw is _REDIS_ERROR else raw
-
-    async def set(self, key: str, value: bytes) -> None:
-        """Store bytes with TTL. Silently ignores errors."""
-        await self._set_raw(key, value)
 
     async def delete(self, key: str) -> None:
         """Delete cached bytes. Silently ignores errors."""
@@ -227,8 +220,8 @@ class ResponseCache:
         """
         return bool(await self._client().exists(self._flight_key(key)))
 
-    async def get_and_lease_alive(self, key: str) -> tuple[bytes | None, bool]:
-        """Fetch cached bytes and flight-lease liveness in a single Redis RTT."""
+    async def get_and_lease_alive(self, key: str) -> tuple[_Raw | None, bool]:
+        """Fetch the raw value and flight-lease liveness in a single Redis RTT."""
         client = self._client()
         pipeline_fn = getattr(client, "pipeline", None)
         if callable(pipeline_fn):
@@ -247,3 +240,16 @@ class ResponseCache:
             await self._client().aclose()
         except Exception as e:
             self._log_close_error(e)
+
+
+class ResponseCache(_RedisCache[bytes]):
+    """Async Redis wrapper for serialized API responses."""
+
+    async def get(self, key: str) -> bytes | None:
+        """Return cached bytes, or None on miss / error."""
+        raw = await self._get_raw(key)
+        return raw if isinstance(raw, bytes) else None
+
+    async def set(self, key: str, value: bytes) -> None:
+        """Store bytes with TTL. Silently ignores errors."""
+        await self._set_raw(key, value)

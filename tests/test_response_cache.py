@@ -67,6 +67,25 @@ async def test_get_decode_failure_counts_as_miss():
     assert cache.hits == 0
 
 
+@pytest.mark.parametrize("raw", ["null", "true", "42", '"text"', "[{}]", "[" * 2000 + "]" * 2000])
+async def test_non_object_and_over_nested_responses_are_misses(raw):
+    mock_redis = AsyncMock()
+    mock_redis.get.return_value = raw
+    mock_redis.mget.return_value = [raw, '{"message":"ok"}', None]
+    cache = _make_cache(mock_redis)
+
+    assert await cache.get("bad") is None
+    assert await cache.get_many(["bad", "good", "absent"]) == {"good": {"message": "ok"}}
+    assert (cache.hits, cache.misses) == (1, 3)
+
+
+async def test_unserializable_response_does_not_break_enrichment():
+    mock_redis = AsyncMock()
+    cache = _make_cache(mock_redis)
+    await cache.set("works:10.1/x", {"message": object()})
+    mock_redis.set.assert_not_called()
+
+
 async def test_set_swallows_redis_error():
     mock_redis = AsyncMock()
     mock_redis.set = AsyncMock(side_effect=ConnectionError("redis down"))

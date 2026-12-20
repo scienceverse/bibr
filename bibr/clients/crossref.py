@@ -203,7 +203,7 @@ class CrossrefClient:
         self._cb_reset_timeout = self._settings.cb.reset_timeout_seconds
 
         # Tier-2 shared cache (created lazily on first request when enabled).
-        self._response_cache_backend: object | None = None
+        self._response_cache_backend: RedisResponseCache | None = None
         self._response_cache_init = False
 
         if self.mailto:
@@ -551,12 +551,16 @@ class CrossrefClient:
             else:
                 from bibr.clients.response_cache import RedisResponseCache
 
-                self._response_cache_backend = RedisResponseCache(
-                    redis_url=url,
-                    ttl_seconds=self._settings.crossref.cache_ttl_seconds,
-                    connect_timeout=self._settings.redis.connect_timeout_seconds,
-                    socket_timeout=self._settings.redis.socket_timeout_seconds,
-                )
+                try:
+                    self._response_cache_backend = RedisResponseCache(
+                        redis_url=url,
+                        ttl_seconds=self._settings.crossref.cache_ttl_seconds,
+                        connect_timeout=self._settings.redis.connect_timeout_seconds,
+                        socket_timeout=self._settings.redis.socket_timeout_seconds,
+                    )
+                except (ImportError, ValueError) as exc:
+                    # The cache is optional. URL parse errors may contain credentials.
+                    logger.warning("Crossref shared cache disabled (%s)", type(exc).__name__)
         return self._response_cache_backend
 
     async def _cached(
