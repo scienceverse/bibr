@@ -27,9 +27,9 @@ import io
 import logging
 import re
 from bisect import bisect_left
+from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -145,6 +145,7 @@ _INLINE_WRAPPERS: frozenset[str] = frozenset(
     )
 )
 _W_R = f"{{{_NS['w']}}}r"
+_DELETED_RUNS = frozenset(f"{{{_NS['w']}}}{tag}" for tag in ("del", "moveFrom"))
 _W_DRAWING = f"{{{_NS['w']}}}drawing"
 _A_BLIP = f"{{{_NS['a']}}}blip"
 _M_OMATH = f"{{{_NS['m']}}}oMath"
@@ -272,6 +273,9 @@ _W_INSTR = f"{{{_NS['w']}}}instr"
 @dataclass(slots=True)
 class _ParagraphBlock:
     paragraph: Paragraph
+    # None means no picture. An empty list marks a linked or dropped
+    # picture that participates in caption placement but emits no figure.
+    images: list[Part] | None = None
 
 
 @dataclass(slots=True)
@@ -340,20 +344,6 @@ def _run_children(run_el):
             chosen = next(child.iterchildren(_MC_FALLBACK), None)
         if chosen is not None:
             yield from chosen.iterchildren()
-
-
-def _image_parts(paragraph: Paragraph) -> Iterator[Part]:
-    """The image parts shown by a paragraph's inline ``<w:drawing>`` pictures,
-    in order; a part shown twice is listed twice."""
-    related = paragraph.part.related_parts
-    for blip in _visible_picture_blips(paragraph._element):
-        rid = blip.get(f"{{{_NS['r']}}}embed")
-        if rid is None:
-            continue
-        image_part = related.get(rid)
-        if image_part is None or not getattr(image_part, "blob", None):
-            continue
-        yield image_part
 
 
 def _decimal(el, default: int) -> int:
@@ -669,23 +659,36 @@ def _style_name(style) -> str | None:
 
 
 def _visible_picture_blips(p: CT_P) -> Iterator[_Element]:
-    """Visit each visible run's drawings once, skipping deleted runs and fallbacks.
+    """Visit visible pictures once, including raster fallbacks for native charts."""
+    if next(p.iter(_A_BLIP), None) is None:
+        return
 
-    Nested drawings share an outer drawing. Iterating all descendants of
-    every drawing separately would list inner pictures repeatedly.
-    """
+    def walk(el: _Element, in_drawing: bool) -> Iterator[_Element]:
+        for child in el.iterchildren():
+            tag = child.tag
+            if tag in _DELETED_RUNS:
+                continue
+            if tag == _MC_ALTERNATE_CONTENT:
+                # A chart or 3D model can have its only image in the fallback.
+                # If both branches have a picture, emit just the preferred one.
+                choice = next(child.iterchildren(_MC_CHOICE), None)
+                if choice is not None:
+                    pictures = walk(choice, in_drawing)
+                    first = next(pictures, None)
+                    if first is not None:
+                        yield first
+                        yield from pictures
+                        continue
+                fallback = next(child.iterchildren(_MC_FALLBACK), None)
+                if fallback is not None:
+                    yield from walk(fallback, in_drawing)
+            elif tag == _A_BLIP and in_drawing:
+                yield child
+            elif in_drawing or tag == _W_DRAWING:
+                yield from walk(child, True)
+
     for run in _wrapped_runs(p):
-        for child in _run_children(run):
-            if child.tag == _W_DRAWING:
-                yield from child.iter(_A_BLIP)
-
-
-def _has_picture(paragraph: Paragraph) -> bool:
-    # Even an unresolved or deleted drawing can have a neighbouring caption.
-    return any(
-        next(blip.iterancestors(_W_DRAWING), None) is not None
-        for blip in paragraph._p.iter(_A_BLIP)
-    )
+        yield from walk(run, False)
 
 
 def _display_math_text(omath_para_el) -> str:
@@ -775,7 +778,7 @@ def _nearest_block(blocks: list[_Block], index: int, step: int) -> int | None:
         if not (
             isinstance(block, _ParagraphBlock)
             and not _paragraph_text(block.paragraph._p).strip()
-            and not _has_picture(block.paragraph)
+            and block.images is None
         ):
             return index
         index += step
@@ -790,7 +793,7 @@ def _caption_candidate(
     if not isinstance(block, _ParagraphBlock):
         return None
     paragraph = block.paragraph
-    if not styles.of(paragraph)[1] or _has_picture(paragraph):
+    if not styles.of(paragraph)[1] or block.images is not None:
         return None
     text = _paragraph_text(paragraph._p).strip()
     if not text:
@@ -804,7 +807,7 @@ def _caption_candidate(
         previous = _nearest_block(blocks, index, -1)
         if previous is not None:
             prior = blocks[previous]
-            if isinstance(prior, _ParagraphBlock) and _has_picture(prior.paragraph):
+            if isinstance(prior, _ParagraphBlock) and prior.images:
                 return None
     return paragraph._p
 
@@ -920,8 +923,9 @@ class DocxParser:
         # Hyperlink captures awaiting text_id resolution at segmentation time.
         # Each entry: (url, link_text, section_id, deferred_text_index, offset)
         self._pending_url_links: list[tuple[str, str, int, int, int]] = []
-        # Figures awaiting a Caption-styled paragraph immediately after
-        self._unfilled_caption_figures: list[PaperFigure] = []
+        # Figures still awaiting captions in the latest picture group.
+        self._unfilled_caption_figures: deque[PaperFigure] = deque()
+        self._adjacent_to_picture = False
 
         # Resource limits: each image part is encoded once and shared by the
         # figures showing it; the counters feed the warnings parse() records.
@@ -1029,6 +1033,7 @@ class DocxParser:
             for index, block in enumerate(blocks)
             if isinstance(block, _TableBlock)
         }
+        pictures = self._prepare_pictures(blocks)
         # A dropped table (no cells or too large) leaves its caption in the body.
         caption_paragraphs: set[CT_P] = set()
         table_captions = _pair_captions(
@@ -1038,28 +1043,32 @@ class DocxParser:
             for_table=True,
             taken=caption_paragraphs,
         )
-        pictures = {
-            index: block.paragraph
-            for index, block in enumerate(blocks)
-            if isinstance(block, _ParagraphBlock) and _has_picture(block.paragraph)
-        }
         figure_captions = _pair_captions(
             blocks, pictures, self._styles, for_table=False, taken=caption_paragraphs
         )
-        orphaned = self._orphaned_figure_captions(pictures, figure_captions)
+        # Missing or over-limit images still vote for the side of the
+        # caption, but their text must remain in the document body.
+        orphaned = {cap for i, cap in figure_captions.items() if not pictures[i].images}
         caption_paragraphs.difference_update(orphaned)
         for index, block in enumerate(blocks):
             if isinstance(block, _ParagraphBlock):
                 if block.paragraph._p not in caption_paragraphs:
                     self._handle_paragraph(
                         block.paragraph,
-                        paired_figure_caption_p=figure_captions.get(index),
+                        images=block.images,
+                        paired_figure_caption_p=figure_captions.get(index)
+                        if block.images
+                        else None,
                         orphaned_caption=block.paragraph._p in orphaned,
                     )
             elif isinstance(block, _TableBlock):
+                self._adjacent_to_picture = False
                 cells = table_cells[index]
                 if cells is None:
+                    self._unfilled_caption_figures.clear()
                     continue
+                # Word can place a table between a picture and its explicitly
+                # labelled figure caption. The table owns its own paired caption.
                 self._end_generated_list()
                 caption_p = table_captions.get(index)
                 caption = None
@@ -1068,6 +1077,7 @@ class DocxParser:
                     self._remember_paragraph_style(caption, caption_p)
                 self._handle_table(cells, caption=caption)
             else:
+                self._unfilled_caption_figures.clear()
                 self._handle_math_para(block.element)
         self._record_limit_warnings()
         native_refs, reason = reference_entries(self._reference_paragraphs)
@@ -1097,35 +1107,41 @@ class DocxParser:
             native_ref_strings=native_refs,
         )
 
-    def _orphaned_figure_captions(
-        self, pictures: dict[int, Paragraph], captions: dict[int, CT_P]
-    ) -> set[CT_P]:
-        """Keep captions in the body when the paired picture cannot make a figure.
-
-        A caption may precede its picture. Count only the image parts the
-        paragraph handler will emit, including figures without captions.
-        """
-        orphaned: set[CT_P] = set()
-        if not captions:
-            return orphaned
+    def _prepare_pictures(self, blocks: list[_Block]) -> dict[int, _ParagraphBlock]:
+        """Resolve drawings once so pairing and rendering use the same image budget."""
+        pictures: dict[int, _ParagraphBlock] = {}
         remaining = _MAX_FIGURES
-        for index, paragraph in pictures.items():
+        for index, block in enumerate(blocks):
+            if not isinstance(block, _ParagraphBlock):
+                continue
+            paragraph = block.paragraph
             p = paragraph._p
-            level = _heading_level(
-                paragraph,
-                self._styles.traits(paragraph),
-                self._cached_plain(p).strip(),
-                title_page=p in self._title_page,
-            )
-            count = (
-                0
-                if level is not None
-                else sum(1 for _ in islice(_image_parts(paragraph), remaining))
-            )
-            if not count and index in captions:
-                orphaned.add(captions[index])
-            remaining -= count
-        return orphaned
+            for blip in _visible_picture_blips(p):
+                if block.images is None:
+                    if (
+                        _heading_level(
+                            paragraph,
+                            self._styles.traits(paragraph),
+                            self._cached_plain(p).strip(),
+                            title_page=p in self._title_page,
+                        )
+                        is not None
+                    ):
+                        break
+                    pictures[index] = block
+                    block.images = []
+                rid = blip.get(f"{{{_NS['r']}}}embed")
+                if not rid:
+                    continue
+                part = paragraph.part.related_parts.get(rid)
+                if part is None or not getattr(part, "blob", None):
+                    continue
+                if remaining:
+                    block.images.append(part)
+                    remaining -= 1
+                else:
+                    self._figures_dropped += 1
+        return pictures
 
     def _paragraph_styled(self, p) -> str | None:
         """A ``w:p``'s text with its runs' inline formatting, as a styled source."""
@@ -1421,6 +1437,7 @@ class DocxParser:
         self,
         paragraph: Paragraph,
         *,
+        images: list[Part] | None = None,
         paired_figure_caption_p: CT_P | None = None,
         orphaned_caption: bool = False,
     ) -> None:
@@ -1442,8 +1459,15 @@ class DocxParser:
         level = _heading_level(
             paragraph, traits, plain, title_page=paragraph._p in self._title_page
         )
-        if level is None and plain and not (caption_style or bibliography):
+        if level is None and plain and images is None and not (caption_style or bibliography):
             level = self._unstyled_heading_level(paragraph, traits, plain, previous_text)
+        # A new picture group or section ends the previous group's captions.
+        # After intervening prose, require an explicit figure label.
+        if images is not None or level is not None:
+            self._unfilled_caption_figures.clear()
+            self._adjacent_to_picture = bool(images)
+        elif plain and not caption_style:
+            self._adjacent_to_picture = False
         if level is not None:
             if plain:
                 self._handle_heading(plain, level, style_name)
@@ -1467,10 +1491,10 @@ class DocxParser:
             and plain
             and caption_style
             and not orphaned_caption
-            and not _has_picture(paragraph)
+            and (self._adjacent_to_picture or _FIGURE_CAPTION_START_RE.match(plain))
             and not _TABLE_CAPTION_START_RE.match(plain)
         ):
-            fig = self._unfilled_caption_figures.pop(0)
+            fig = self._unfilled_caption_figures.popleft()
             fig.caption = plain
             self._remember_paragraph_style(plain, paragraph._p)
             fig.label = caption_label(plain, "figure")
@@ -1494,7 +1518,6 @@ class DocxParser:
         pending_display: DeferredText | None = None
         prefix = CollapsedLength()
         measured = 0
-        had_image = False
         w = _NS["w"]
         m = _NS["m"]
 
@@ -1564,7 +1587,7 @@ class DocxParser:
             mirrored into it — used so a ``w:hyperlink`` wrapper can capture
             its display text without re-implementing this walk.
             """
-            nonlocal had_image, pending_display
+            nonlocal pending_display
 
             def emit_separator() -> None:
                 """Space for markup that ends a run of text, if not already spaced."""
@@ -1613,7 +1636,6 @@ class DocxParser:
                     inline_math(run_child, extra_buf)
                 elif rt == f"{{{w}}}drawing" or rt == _W_PICT:
                     pending_display = None
-                    had_image = had_image or rt != _W_PICT
                     # A drawing can be a text box rather than a picture, and
                     # its paragraphs are real document text — pull quotes,
                     # boxed methods notes, poster-style layouts. Nothing walked
@@ -1708,7 +1730,7 @@ class DocxParser:
         walk_content(paragraph._element)
 
         # Images: extract after the text walk so we know section context
-        if had_image:
+        if images:
             paired_caption_text = (
                 _paragraph_text(paired_figure_caption_p).strip()
                 if paired_figure_caption_p is not None
@@ -1716,10 +1738,7 @@ class DocxParser:
             )
             if paired_caption_text:
                 self._remember_paragraph_style(paired_caption_text, paired_figure_caption_p)
-            for img_pos, image_part in enumerate(_image_parts(paragraph)):
-                if len(self.figures) >= _MAX_FIGURES:
-                    self._figures_dropped += 1
-                    continue
+            for img_pos, image_part in enumerate(images):
                 image_b64 = self._figure_image(image_part)
                 cap_for_fig = paired_caption_text if img_pos == 0 and paired_caption_text else None
                 fig = PaperFigure(
@@ -1770,11 +1789,9 @@ class DocxParser:
         equation, or a line of a table of contents.
         """
         p = paragraph._p
-        if (
-            (traits.name or "").lower().startswith("toc")
-            or _has_picture(paragraph)
-            or next(p.iter(_M_OMATH), None) is not None
-        ):
+        if (traits.name or "").lower().startswith("toc") or next(
+            p.iter(_M_OMATH), None
+        ) is not None:
             return None
         if reads_as_reference_heading(plain):
             return 1

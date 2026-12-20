@@ -65,8 +65,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a duplicate batch can be submitted.
 - LLM calls tolerate malformed provider usage counters, propagate cancellation
   across concurrent requests and close HTTP pools even if limiter shutdown fails.
-- DOCX keeps captions in the text when the corresponding picture is missing
-  or exceeds the figure limit. EPUB prefers the package's own attributes over
+- DOCX uses chart fallback images, skips deleted pictures, keeps panel captions
+  with their picture group and preserves captions for missing or dropped images.
+  EPUB prefers the package's own attributes over
   duplicates from extensions. OCR preserves unbalanced LaTeX text wrappers.
 - Model provenance reports explicit overrides per run, even when the selected
   revision matches a cached default. Tree models reject malformed index arrays

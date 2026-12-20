@@ -281,6 +281,32 @@ def _picture() -> str:
     return '<w:drawing><a:blip r:embed="rIdImg"/></w:drawing>'
 
 
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("raster_choice", [False, True])
+def test_alternate_chart_has_one_raster_figure(nested, raster_choice):
+    choice = _picture() if raster_choice else "<w:drawing><w:chart/></w:drawing>"
+    alternate = (
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        f'<mc:Choice Requires="cx">{choice}</mc:Choice>'
+        f"<mc:Fallback>{_picture()}</mc:Fallback></mc:AlternateContent>"
+    )
+    run = f"<w:r>{alternate}</w:r>"
+    if nested:
+        run = f"<w:r><w:drawing><w:txbxContent><w:p>{run}</w:p></w:txbxContent></w:drawing></w:r>"
+    _, contents = _run(_docx(f"<w:p>{run}</w:p>"))
+    assert len(contents.figures) == 1
+
+
+def test_deleted_image_in_a_text_box_is_not_emitted():
+    body = (
+        "<w:p><w:r><w:drawing><w:txbxContent><w:p>"
+        f"<w:del><w:r>{_picture()}</w:r></w:del>"
+        "</w:p></w:txbxContent></w:drawing></w:r></w:p>"
+    )
+    _, contents = _run(_docx(body))
+    assert contents.figures == []
+
+
 def test_a_picture_in_a_text_box_is_one_figure():
     body = (
         "<w:p><w:r><w:t>Before.</w:t></w:r><w:r><w:drawing><w:txbxContent><w:p><w:r>"

@@ -341,6 +341,78 @@ def _png_bytes() -> bytes:
 
 
 class TestDocxParserImages:
+    def test_deleted_drawing_is_not_a_barrier_to_a_caption(self):
+        from docx.oxml import OxmlElement
+
+        def build(doc):
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            p = doc.paragraphs[-1]._p
+            deleted = OxmlElement("w:del")
+            deleted.append(p.r_lst[0])
+            p.append(deleted)
+            doc.add_paragraph("Figure 1. Updated", style="Caption")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        (figure,) = parser.parse().figures
+        assert figure.caption == "Figure 1. Updated"
+        assert not _body_texts(parser)
+
+    def test_heading_image_cannot_claim_a_following_figure_caption(self):
+        def build(doc):
+            doc.add_heading("Results", level=1).add_run().add_picture(io.BytesIO(_png_bytes()))
+            for n in (1, 2):
+                doc.add_paragraph(f"Figure {n}. Curve", style="Caption")
+                doc.add_picture(io.BytesIO(_png_bytes()))
+
+        figures = DocxParser(_make_docx_bytes(build)).parse().figures
+        assert [f.caption for f in figures] == ["Figure 1. Curve", "Figure 2. Curve"]
+
+    def test_extra_panel_captions_stay_with_their_own_picture_paragraph(self):
+        def add_pair(doc):
+            p = doc.add_paragraph()
+            for _ in range(2):
+                p.add_run().add_picture(io.BytesIO(_png_bytes()))
+
+        def build(doc):
+            add_pair(doc)
+            doc.add_paragraph("Figure 1. Both panels", style="Caption")
+            doc.add_paragraph("Body prose.")
+            add_pair(doc)
+            doc.add_paragraph("Figure 2a. Left", style="Caption")
+            doc.add_paragraph("Figure 2b. Right", style="Caption")
+
+        figures = DocxParser(_make_docx_bytes(build)).parse().figures
+        assert [f.caption for f in figures] == [
+            "Figure 1. Both panels",
+            None,
+            "Figure 2a. Left",
+            "Figure 2b. Right",
+        ]
+
+    def test_explicit_figure_caption_can_follow_prose(self):
+        def build(doc):
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Source data are from 2025.")
+            doc.add_paragraph("Figure 1. Plot", style="Caption")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        (figure,) = parser.parse().figures
+        assert figure.caption == "Figure 1. Plot"
+        assert _body_texts(parser) == ["Source data are from 2025."]
+
+    def test_distant_unnumbered_table_caption_stays_in_body_if_table_dropped(self):
+        def build(doc):
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Some text.")
+            doc.add_paragraph("Demographics", style="Caption")
+            doc.add_table(rows=0, cols=1)
+
+        parser = DocxParser(_make_docx_bytes(build))
+        (figure,) = parser.parse().figures
+        assert figure.caption is None
+        assert _body_texts(parser) == ["Some text.", "Demographics"]
+
     def test_external_image_still_votes_for_captions_above(self):
         def build(doc):
             doc.add_paragraph("Figure 1. First", style="Caption")
