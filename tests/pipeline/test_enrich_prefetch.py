@@ -403,7 +403,8 @@ async def test_post_parse_does_not_start_prefetch_when_not_wanted(kwargs, reason
     assert _pending_tasks() == []
 
 
-async def test_post_parse_failure_after_prefetch_started_cancels_it():
+@pytest.mark.parametrize("failure", ["extract", "assembly"])
+async def test_post_parse_failure_after_prefetch_started_cancels_it(failure):
     from bibr.exceptions import ProcessingError
     from bibr.pipeline.stages.post_parse import post_parse
 
@@ -418,7 +419,9 @@ async def test_post_parse_failure_after_prefetch_started_cancels_it():
     async def extract(contents, file_hash, no_llm, llm_client, **kwargs):  # noqa: ARG001
         kwargs["on_references_ready"]([_ref(1)])
         await asyncio.sleep(0)
-        raise ProcessingError("extraction died", error_code="extraction_failed")
+        if failure == "extract":
+            raise ProcessingError("extraction died", error_code="extraction_failed")
+        return PaperMetadata(doi="", title="T")
 
     a, b, c, d, e = _post_parse_patches(extract)
     with (
@@ -429,8 +432,12 @@ async def test_post_parse_failure_after_prefetch_started_cancels_it():
         e,
         patch(PREFETCH, await _fake_prefetch(10.0)),
         patch("bibr.pipeline.enrich_prefetch.start_enrichment_prefetch", recording_start),
+        patch(
+            "bibr.pipeline.stages.post_parse._build_paper",
+            side_effect=ProcessingError("assembly died"),
+        ),
     ):
-        with pytest.raises(ProcessingError):
+        with pytest.raises(ProcessingError, match=failure):
             await post_parse(
                 contents=_contents(),
                 file_name="x.pdf",
@@ -851,3 +858,52 @@ async def test_ror_prefetch_cancelled_on_enrichment_skip_and_post_parse_failure(
         # Allow cancelled tasks one loop tick to finish unwinding.
         await asyncio.sleep(0)
     assert _pending_tasks() == []
+
+
+async def test_chunk_cancellation_reaches_prefetch_of_already_completed_sibling():
+    from bibr.pipeline.pipeline import Pipeline
+    from bibr.pipeline.stages.post_parse import PostParseStage
+
+    completed = asyncio.Event()
+    blocked = asyncio.Event()
+    settings = _settings()
+    settings.pipeline.max_concurrent_post_parse = 2
+    files = [FileState(Path(name), contents=_contents()) for name in ("early.pdf", "late.pdf")]
+
+    async def extract(*, file_name, **_kw):
+        if file_name == "late.pdf":
+            blocked.set()
+            await asyncio.Event().wait()
+        completed.set()
+        return MagicMock(enrichment_prefetch=handle)
+
+    class _Parsed:
+        name = "parse"
+        produces = PostParseStage.requires
+
+        async def run(self, _ctx):
+            pass
+
+    pipeline = Pipeline(
+        stages=[_Parsed(), PostParseStage()],
+        resources=MagicMock(),
+        config=RunConfig(crossref=True),
+        settings=settings,
+    )
+    with (
+        patch(PREFETCH, await _fake_prefetch(10)),
+        patch("bibr.pipeline.stages.post_parse.post_parse", extract),
+    ):
+        handle = start_enrichment_prefetch([_ref()], settings=settings)
+        task = asyncio.create_task(pipeline.process_chunk(files))
+        try:
+            await asyncio.wait_for(asyncio.gather(completed.wait(), blocked.wait()), timeout=3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            assert handle.task.cancelled()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await handle.discard()

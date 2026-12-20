@@ -264,3 +264,48 @@ async def test_optional_preload_failure_defers_to_ocr_without_aborting_layout():
     assert fs.error is None
     assert fs.layout_results == [[]]
     assert context.signals.preloading_ocr is False
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_interruption_stops_the_next_render_before_it_can_publish_pages(monkeypatch, cancel):
+    class StageInterrupted(BaseException):
+        pass
+
+    interrupt = asyncio.Event()
+    first = FileState(path=Path("a.pdf"), pdf_bytes=b"a")
+    second = FileState(path=Path("b.pdf"), pdf_bytes=b"b")
+    started, release, detecting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    preparing = None
+
+    async def render(data, **_kwargs):
+        nonlocal preparing
+        if data == b"b":
+            preparing = asyncio.current_task()
+            started.set()
+            await release.wait()
+        return [(0, MagicMock())], []
+
+    async def detect(_images):
+        detecting.set()
+        await interrupt.wait()
+        raise StageInterrupted
+
+    monkeypatch.setattr("bibr.ocr.pdfium_pool.pdfium_pool_active", lambda: True)
+    monkeypatch.setattr("bibr.ocr.pdfium_pool.render_pdf_pages_in_pool", render)
+    rm = MagicMock()
+    rm.layout.detect_batch = detect
+    stage = asyncio.create_task(LayoutStage().run(_ctx([first, second], resources=rm)))
+    try:
+        await asyncio.wait_for(asyncio.gather(started.wait(), detecting.wait()), timeout=3)
+        if cancel:
+            stage.cancel()
+        else:
+            interrupt.set()
+        with pytest.raises(asyncio.CancelledError if cancel else StageInterrupted):
+            await stage
+        assert preparing.done()
+    finally:
+        release.set()
+        if preparing is not None:
+            await asyncio.gather(preparing, return_exceptions=True)
+    assert second.page_images is second.page_indices is None

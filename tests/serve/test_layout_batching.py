@@ -286,3 +286,14 @@ def test_torch_warmup_uses_effective_batch_on_cpu(monkeypatch):
     det._run_warmup()
 
     assert seen["n"] == 1
+
+
+async def test_batcher_before_model_installation_uses_plain_images():
+    det = object.__new__(LayoutDetector)
+    det._runtime = "onnx"
+    det._settings = GlobalSettings()
+    batcher = det._build_batcher()
+    try:
+        assert batcher._fn == det._detect_images
+    finally:
+        await batcher.close()

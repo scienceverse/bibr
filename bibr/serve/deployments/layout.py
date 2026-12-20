@@ -203,7 +203,7 @@ class LayoutDetector(BaseLayoutDetector):
             getattr(self, "_runtime", None) == "onnx"
             and getattr(self._detect_images, "__func__", None) is BaseLayoutDetector._detect_images
         ):
-            model = self._model
+            model = getattr(self, "_model", None)
             if getattr(model, "supports_gpu_preprocess", False) and hasattr(model, "run_u8_pages"):
                 return _GpuU8Batcher(self._run_u8_gpu, **options)
             if callable(getattr(model, "preprocess", None)) and hasattr(model, "run_preprocessed"):

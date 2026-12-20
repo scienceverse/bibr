@@ -702,3 +702,44 @@ class TestFrontHalfDone:
         hold.set()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
         assert all(fs.result_json is not None for fs in first + second)
+
+
+async def test_callers_handled_exception_does_not_cancel_healthy_backhalf():
+    fs = _mk("ok.pdf")
+    try:
+        raise ValueError("use the fallback")
+    except ValueError:
+        await _stage().run(_ctx([fs], _cfg()))
+    assert fs.result_json == {"paper_id": "ok.pdf"}
+
+
+async def test_repeated_cancellation_waits_for_backhalf_cleanup():
+    started, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    child = None
+
+    class _ParseWithCleanup(_FakeParse):
+        async def run(self, ctx):
+            nonlocal child
+            child = asyncio.current_task()
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+
+    stage = _stage(parse=_ParseWithCleanup())
+    task = asyncio.create_task(stage.run(_ctx([_mk("waiting.pdf")], _cfg())))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        task.cancel()
+        await asyncio.wait_for(cleaning.wait(), timeout=3)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        if child is not None:
+            await asyncio.gather(child, return_exceptions=True)
+    assert task.cancelled()

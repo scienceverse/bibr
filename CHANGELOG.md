@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Custom clients implementing the `LlmClient` protocol need
+  `extract_research_integrity`, the method used for integrity statements.
+
 - Enrichment replay now checks the ordered resolver sources and lookup
   budgets. Regenerate older enrichment sidecars before replaying them
   with current settings.
@@ -51,6 +54,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   try OpenVINO for layout detection. ONNX Runtime remains the default.
 
 ### Fixed
+
+- Bulk job polling works with custom stores that delegate or disable the
+  optional `get_many` method.
+- Standalone paper and section classifiers now honor changes to the model,
+  revision, device and runtime between calls, including re-enabling a model.
+- Appendix subsections attach only to preceding roots. Introduction recovery
+  respects the selected front-matter record, and corrected header links no
+  longer duplicate body URLs.
+- Cancelling layout, streaming OCR or paper assembly now settles outstanding
+  work and releases prefetch handles. A caller handling an unrelated exception
+  can still finish streaming OCR.
+- Per-run OCR profile overrides select the matching served model. ONNX layout
+  retains fixed-batch padding when GPU preprocessing falls back to CPU resize.
 
 - Reference detection handles repeated row labels and missing page numbers.
   Front matter selection tolerates sections with unknown confidence.

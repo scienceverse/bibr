@@ -197,7 +197,7 @@ def resolve_runtime(
     settings,
     bundle: Callable[[], Path | None],
     bundle_hint: str,
-) -> tuple[Runtime, Path | None]:
+) -> tuple[Literal["onnx"], Path] | tuple[Literal["torch"], None]:
     """Apply the ``ML_RUNTIME`` rule for one model.
 
     ``bundle`` is called at most once (only when ONNX is a candidate) and

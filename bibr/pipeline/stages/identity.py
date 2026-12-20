@@ -71,7 +71,7 @@ def _pdf_doi_evidence(fs: FileState) -> PdfDoiEvidence | None:
         pages = sorted(p for p in processed if isinstance(p, int))[: len(_EVIDENCE_PAGES)]
     if not pages:
         return None
-    cached = getattr(fs, "pdf_doi_evidence", None)
+    cached = fs.pdf_doi_evidence
     if cached is not None and set(pages).issubset(cached.pages):
         if tuple(pages) == cached.pages:
             return cached

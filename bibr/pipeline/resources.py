@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from bibr.ocr.backend import OcrBackend
     from bibr.ocr.formula_mfr import Pix2TextMfrRecognizer
     from bibr.ocr.profiles import OcrRuntimeIdentity
+    from bibr.ocr.registry import OcrBackendCandidate
     from bibr.ocr.table_tsr import TatrTableRecognizer
     from bibr.pipeline.context import RunConfig
 
@@ -432,8 +433,9 @@ class ResourceManager:
         )
         return self.ocr_text_layer_fallback
 
-    def _resolve_ocr_candidates(self):
+    def _resolve_ocr_candidates(self) -> tuple[OcrBackendCandidate, ...]:
         """Resolve startup candidates, retaining explicit request overrides."""
+        from bibr.ocr.profiles import resolve_ocr_profile
         from bibr.ocr.registry import resolve_backend_candidates, resolve_url_backend, url_request
 
         requested = self._requested_ocr_backend
@@ -455,6 +457,11 @@ class ResourceManager:
             # No model runs: a configured model or profile names nothing here.
             return candidates
         candidate = candidates[0]
+        if candidate.backend == "serve-http":
+            # The registry only knows the configured defaults. Resolve per-run
+            # overrides before those defaults can force the wrong server family.
+            identity = self._ocr_identity()
+            return (replace(candidate, model=identity.model, profile=identity.profile),)
         # A concrete backend is an explicit user choice: preserve its model
         # and profile through construction, identity, cache, and export. The
         # vLLM Paddle endpoint is intentionally addressed by its served alias;
@@ -464,10 +471,35 @@ class ResourceManager:
             if candidate.backend == "paddle-vllm"
             else self._requested_ocr_model or candidate.model
         )
-        profile = self._requested_ocr_profile or self._settings.ocr.profile or candidate.profile
+        profile = self._settings.ocr.profile or candidate.profile
+        if self._requested_ocr_profile:
+            profile = resolve_ocr_profile(
+                explicit=self._requested_ocr_profile, backend=candidate.backend, model=model
+            ).name
         return (replace(candidate, model=model, profile=profile),)
 
-    def _ocr_kwargs(self, backend_name: str | None = None, candidate=None) -> dict:
+    def _ocr_identity(self, candidate: OcrBackendCandidate | None = None) -> OcrRuntimeIdentity:
+        """Resolve the request or the selected candidate using the cache identity rules."""
+        from bibr.ocr.profiles import resolve_ocr_runtime_identity
+        from bibr.pipeline.context import RunConfig
+
+        return resolve_ocr_runtime_identity(
+            RunConfig(
+                ocr_backend=candidate.backend
+                if candidate is not None
+                else self._requested_ocr_backend,
+                ocr_url=self.ocr_url,
+                ocr_model=candidate.model if candidate is not None else self._requested_ocr_model,
+                ocr_profile=candidate.profile
+                if candidate is not None
+                else self._requested_ocr_profile,
+            ),
+            self._settings,
+        )
+
+    def _ocr_kwargs(
+        self, backend_name: str | None = None, candidate: OcrBackendCandidate | None = None
+    ) -> dict:
         """Pack constructor kwargs shared across OCR backends.
 
         Each backend consumes only the subset it cares about (the rest land
@@ -492,24 +524,9 @@ class ResourceManager:
             "paddle-mlx-vlm",
             "serve-http",
         }:
-            from bibr.ocr.profiles import resolve_ocr_profile, resolve_ocr_runtime_identity
-            from bibr.pipeline.context import RunConfig
+            from bibr.ocr.profiles import resolve_ocr_profile
 
-            identity = resolve_ocr_runtime_identity(
-                RunConfig(
-                    ocr_backend=(
-                        candidate.backend if candidate is not None else self._requested_ocr_backend
-                    ),
-                    ocr_url=self.ocr_url,
-                    ocr_model=(
-                        candidate.model if candidate is not None else self._requested_ocr_model
-                    ),
-                    ocr_profile=(
-                        candidate.profile if candidate is not None else self._requested_ocr_profile
-                    ),
-                ),
-                self._settings,
-            )
+            identity = self._ocr_identity(candidate)
             kwargs["model"] = identity.model
             kwargs["profile"] = resolve_ocr_profile(
                 explicit=identity.profile,

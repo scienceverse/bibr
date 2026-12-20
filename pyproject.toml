@@ -358,9 +358,9 @@ skip_covered = true
 [tool.mypy]
 python_version = "3.13"
 plugins = ["pydantic.mypy"]
-# Default targets for the required CI check. The serving check passes its
-# targets explicitly with the serve and mcp extras installed. Maintenance
-# checks the whole package in that environment.
+# Required core check. Keep these targets clean without serving or Torch
+# extras. CI also checks all of structure and pipeline with the full ML
+# environment, and serving and MCP with their own framework dependencies.
 files = [
     "bibr/models.py",
     "bibr/exceptions.py",
@@ -379,6 +379,8 @@ files = [
     "bibr/segmenter_base.py",
     "bibr/utils/heap.py",
     "bibr/utils/onnx_providers.py",
+    "bibr/utils/ml_runtime.py",
+    "bibr/layout_onnx.py",
     "bibr/layout_utils.py",
     "bibr/ocr/",
     "bibr/structure/assembler.py",

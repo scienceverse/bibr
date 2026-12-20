@@ -171,6 +171,9 @@ jobs:
       - name: Install the canonical full environment
         run: uv sync --locked --extra all --extra mcp
 
+      - name: Type check document structure and pipeline with Torch installed
+        run: uv run --locked --extra all --extra mcp mypy bibr/structure bibr/pipeline
+
       - name: Run the non-slow suite once with coverage
         run: >-
           uv run --locked --extra all --extra mcp pytest -m "not slow"

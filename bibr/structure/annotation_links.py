@@ -107,7 +107,7 @@ def clean_target(uri: str) -> str | None:
     return uri if _SCHEME_RE.match(uri) and len(_rest(uri)) >= _MIN_TARGET else None
 
 
-def _clean_targets(targets: Iterable[str]) -> list[str]:
+def _clean_targets(targets: Iterable[object]) -> list[str]:
     cleaned = (clean_target(uri) for uri in targets if isinstance(uri, str))
     return list(dict.fromkeys(uri for uri in cleaned if uri))
 
@@ -206,14 +206,17 @@ def add_annotated_links(
 ) -> int:
     """Add (or complete) a link for each target a sentence prints; returns how many."""
     found = [_key(link.url) for link in links]
-    sentence_text = {
-        sent.text_id: _INVISIBLE_OR_SPACE_RE.sub("", sent.text).casefold() for sent in sentences
+    excluded_ids = {
+        sent.text_id
+        for sent in sentences
+        if in_reference_list(sent.section_id) or sent.is_display_formula
     }
     compact: list[tuple[PaperSentence, str]] = [
         (sent, _INVISIBLE_OR_SPACE_RE.sub("", sent.text).casefold())
         for sent in sentences
-        if not in_reference_list(sent.section_id) and not sent.is_display_formula
+        if sent.text_id not in excluded_ids
     ]
+    sentence_text = {sent.text_id: text for sent, text in compact}
     added = 0
     seen: set[str] = set()
     for uri in _clean_targets(targets):
@@ -230,19 +233,21 @@ def add_annotated_links(
             continue  # found already, or a longer link on its path ("…/abc/files")
         # A link cut short of the target, in a sentence that prints the whole of
         # it ("…?view_only=80b0" for the full key): the target is its end.
-        short = [
-            i
-            for i, other in enumerate(found)
-            if key.startswith(other)
-            and links[i].table_id is None
-            and any(f in sentence_text.get(links[i].text_id, "") for f in forms)
-        ]
-        if short:
-            links[short[0]].url = uri
-            found[short[0]] = key
-            added += 1
-            continue
-        if any(key.startswith(other) for other in found):
+        prefix_found = False
+        for i, link in enumerate(links):
+            if not key.startswith(found[i]):
+                continue
+            text_id = link.text_id if link.table_id is None and link.where is None else None
+            # A reference or formula cannot claim a target printed in the body.
+            if text_id in excluded_ids:
+                continue
+            prefix_found = True
+            if text_id is not None and any(f in sentence_text.get(text_id, "") for f in forms):
+                link.url = uri
+                found[i] = key
+                added += 1
+                break
+        if prefix_found:
             continue
         for sent, text in compact:
             form = next((f for f in forms if f in text and _printed_separately(text, f)), None)
@@ -290,9 +295,7 @@ def add_furniture_links(contents: PaperContents) -> int:
 
     seen = {_key(link.url) for link in contents.links}
     uri_targets = _clean_targets(
-        link.get("uri")
-        for link in (contents.pdf_uri_links or ())
-        if isinstance(link, dict) and isinstance(link.get("uri"), str)
+        link.get("uri") for link in (contents.pdf_uri_links or ()) if isinstance(link, dict)
     )
     compact_lines = [_INVISIBLE_OR_SPACE_RE.sub("", line).casefold() for line in furniture_lines]
     new_links: list[PaperURLLink] = []
@@ -360,8 +363,18 @@ def add_furniture_links(contents: PaperContents) -> int:
 
     if not new_links:
         return 0
-    if uri_targets:
-        repair_links(new_links, uri_targets, lambda _sid: False)
+    if uri_targets and repair_links(new_links, uri_targets, lambda _sid: False):
+        # Two OCR spellings can resolve to one target, including a body URL.
+        seen = {_key(link.url) for link in contents.links}
+        unique = []
+        for link in new_links:
+            key = _key(link.url)
+            if key not in seen:
+                seen.add(key)
+                unique.append(link)
+        if not unique:
+            return 0
+        new_links = unique
     contents.links.extend(new_links)
     contents.invalidate_text_caches()
     return len(new_links)

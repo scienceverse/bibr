@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -764,6 +765,44 @@ def _poll_until(client: TestClient, job_id: str, target: str, tries: int = 100) 
 
 
 class TestJobRoutes:
+    @pytest.mark.parametrize("disable_bulk", [False, True])
+    def test_bulk_routes_resolve_optional_get_many_on_store_proxy(self, monkeypatch, disable_bulk):
+        store = MemoryJobStore()
+        job = asyncio.run(store.create(filename="a.pdf"))
+        asyncio.run(store.set_succeeded(job.job_id, {"paper_id": "paper-a"}))
+        read_many = AsyncMock(wraps=store.get_many)
+        monkeypatch.setattr(store, "get_many", read_many)
+
+        class StoreProxy:
+            def __getattr__(self, name):
+                return getattr(store, name)
+
+        proxy = StoreProxy()
+        if disable_bulk:
+            proxy.get_many = False
+
+        ids = [job.job_id, "missing"]
+        client = _client(proxy)
+        try:
+            with client:
+                status = client.post("/papers/jobs/status", json={"job_ids": ids})
+                results = client.post(
+                    "/papers/jobs/results", json={"job_ids": ids, "format": "jsonl"}
+                )
+        finally:
+            asyncio.run(client.app.state.upload_store.close())
+
+        assert status.json()["jobs"][job.job_id]["status"] == "succeeded"
+        assert status.json()["missing"] == ["missing"]
+        assert results.json() == {"paper_id": "paper-a"}
+        if disable_bulk:
+            read_many.assert_not_awaited()
+        else:
+            assert read_many.await_args_list == [
+                call(ids, include_result=False),
+                call(ids, include_result=True),
+            ]
+
     def test_submission_openapi_documents_202_multipart_contract(self):
         """Catches explicit parsing losing the async route's documented status/body."""
         store = MemoryJobStore()
