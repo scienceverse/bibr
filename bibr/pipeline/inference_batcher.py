@@ -32,10 +32,7 @@ class InferenceBatcher(Generic[T, R]):
         *,
         executor: Executor | None = None,
     ) -> None:
-        if max_batch_size < 1:
-            raise ValueError("max_batch_size must be >= 1")
-        if timeout_ms < 0:
-            raise ValueError("timeout_ms must be >= 0")
+        self.validate_options(max_batch_size, timeout_ms)
         self._fn = fn
         self._max_batch_size = max_batch_size
         self._timeout_seconds = timeout_ms / 1000.0
@@ -45,6 +42,14 @@ class InferenceBatcher(Generic[T, R]):
         self._collector: asyncio.Task[None] | None = None
         self._pending: set[asyncio.Future[R]] = set()
         self._closed = False
+
+    @staticmethod
+    def validate_options(max_batch_size: int, timeout_ms: float) -> None:
+        """Allow resource owners to validate before loading any models."""
+        if max_batch_size < 1:
+            raise ValueError("max_batch_size must be >= 1")
+        if timeout_ms < 0:
+            raise ValueError("timeout_ms must be >= 0")
 
     async def start(self) -> None:
         if self._closed:

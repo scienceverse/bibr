@@ -191,6 +191,13 @@ class ClassifierResources:
             if self._started:
                 self._note_use()
                 return
+            # A bad batch size is a configuration error, even for an optional
+            # classifier. Fail before starting a sibling or allocating a pool.
+            for classifier in (self._paper, self._section):
+                if classifier.model_id:
+                    InferenceBatcher.validate_options(
+                        classifier.batch_size, classifier.batch_timeout_ms
+                    )
             if self._cuda_available is None:
                 (
                     self._cuda_available,
@@ -206,11 +213,15 @@ class ClassifierResources:
             all_cpu = not self._cuda_available and all(
                 r.explicit_device in (None, "cpu") for r in ordered
             )
+            # A worker thread cannot be interrupted. Finish installing each
+            # started model under the lock before a retry or close can enter.
             if all_cpu:
-                await asyncio.gather(*(self._start_one(r, placed_vram_bytes=0) for r in ordered))
+                await await_owned(
+                    asyncio.gather(*(self._start_one(r, placed_vram_bytes=0) for r in ordered))
+                )
             else:
                 for resource in ordered:
-                    await self._start_one(resource, placed_vram_bytes=placed)
+                    await await_owned(self._start_one(resource, placed_vram_bytes=placed))
                     if resource.model is not None and _on_measured_device(resource.status.device):
                         placed += resource.estimated_peak_bytes
             self._started = True
@@ -292,6 +303,8 @@ class ClassifierResources:
                 self._executor = None
 
     async def _start_one(self, resource: _Paper | _Section, *, placed_vram_bytes: int) -> None:
+        if resource.status.state is ClassifierState.READY:
+            return  # A previous start was cancelled after installing this model.
         if not resource.model_id:
             resource.status = ClassifierStatus(ClassifierState.UNCONFIGURED)
             return

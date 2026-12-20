@@ -867,13 +867,27 @@ def test_explicit_ocr_profile_is_validated_and_normalized_before_startup():
         invalid._resolve_ocr_candidates()
 
 
-def test_serve_http_custom_model_preserves_inferred_paddle_profile():
+@pytest.mark.parametrize(
+    ("configured", "requested", "expected"),
+    [
+        (None, "custom-paddle-ocr", "paddle"),
+        (None, "PaddleOCR-VL-1.5", "paddle"),
+        ("PaddleOCR-VL-1.5", "glm-ocr", "glm"),
+    ],
+)
+def test_serve_http_model_overrides_preserve_inferred_profile(configured, requested, expected):
     from bibr.config import GlobalSettings
+    from bibr.ocr.profiles import resolve_ocr_runtime_identity
+    from bibr.pipeline.context import RunConfig
 
     settings = GlobalSettings()
     settings.ocr.profile = None
-    rm = ResourceManager(ocr_backend="serve-http", ocr_model="custom-paddle-ocr", settings=settings)
+    settings.ocr.model = configured
+    rm = ResourceManager(ocr_backend="serve-http", ocr_model=requested, settings=settings)
+    identity = resolve_ocr_runtime_identity(
+        RunConfig(ocr_backend="serve-http", ocr_model=requested), settings
+    )
     (candidate,) = rm._resolve_ocr_candidates()
-    assert candidate.model == "custom-paddle-ocr"
-    assert candidate.profile == "paddle"
-    assert rm._ocr_kwargs(candidate.backend, candidate)["profile"].name == "paddle"
+    assert candidate.model == identity.model == requested
+    assert candidate.profile == identity.profile == expected
+    assert rm._ocr_kwargs(candidate.backend, candidate)["profile"].name == expected
