@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from bibr.document.harvest import LayerBuilder, RenderBudget
     from bibr.document.model import DocumentLayer
     from bibr.ocr.text_layer import TextLayerStream
+    from bibr.ocr.types import PageTextCache
 
 logger = logging.getLogger(__name__)
 
@@ -217,12 +218,12 @@ def inspect_pdf(
                 furniture: list[tuple] = []
                 walk: list[tuple] | None = None
                 trace = records = page_chars = doi_printed = None
-                page_cache: dict[str, object] = {}
+                page_cache: PageTextCache = {}
                 page_links_raw: list[PdfUriLink] | None = None
                 uri_links_failed = False
                 page_link_targets: LinkTargets | None = None
                 fill_cache_ready = False
-                fallback_cache: dict[str, object] | None = None
+                fallback_cache: PageTextCache | None = None
                 capture_ref = False
 
                 page = doc[page_index]
@@ -284,15 +285,12 @@ def inspect_pdf(
                                     or collect_doi_page
                                 )
                             ):
-                                raw_out: dict[str, object] = {}
-                                has_legacy = page_cache.get("has_legacy_math_font")
+                                raw_out: PageTextCache = {}
                                 try:
                                     records = _build_page_char_records(
                                         textpage,
                                         raw_out=raw_out,
-                                        has_legacy_math_font=(
-                                            has_legacy if isinstance(has_legacy, bool) else None
-                                        ),
+                                        has_legacy_math_font=page_cache.get("has_legacy_math_font"),
                                     )
                                     if "codes" in raw_out:
                                         page_cache["codes"] = raw_out["codes"]
@@ -374,15 +372,12 @@ def inspect_pdf(
                                         if _REF_HEADER_RE.search(full_text):
                                             header_page = page_index
                                     capture_ref = header_page is not None
-                                    has_legacy = page_cache.get("has_legacy_math_font")
                                     page_chars = _extract_page_chars(
                                         textpage,
-                                        codes=page_cache.get("codes"),  # type: ignore[arg-type]
-                                        char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
+                                        codes=page_cache.get("codes"),
+                                        char_boxes=page_cache.get("boxes"),
                                         codes_repaired=bool(page_cache.get("codes_repaired")),
-                                        has_legacy_math_font=(
-                                            has_legacy if isinstance(has_legacy, bool) else None
-                                        ),
+                                        has_legacy_math_font=page_cache.get("has_legacy_math_font"),
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"ref_geometry:{page_index}"] = _error_text(
@@ -401,9 +396,9 @@ def inspect_pdf(
                                             page_cache["has_invisible_text"] = has_inv
                                     doi_printed = _printed_char_records(
                                         textpage,
-                                        codes=page_cache.get("codes"),  # type: ignore[arg-type]
-                                        char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
-                                        has_invisible_text=has_inv,  # type: ignore[arg-type]
+                                        codes=page_cache.get("codes"),
+                                        char_boxes=page_cache.get("boxes"),
+                                        has_invisible_text=has_inv,
                                     )
                                 except Exception:  # noqa: BLE001
                                     doi_evidence_failed = True

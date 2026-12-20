@@ -120,8 +120,10 @@ def _extract_page_chars(
     raw = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
     get_text_idx = pdfium_c.FPDFText_GetTextIndexFromCharIndex
-    use_codes = codes is not None and len(codes) == n_chars
-    use_boxes = char_boxes is not None and len(char_boxes) == n_chars
+    if codes is not None and len(codes) != n_chars:
+        codes = None
+    if char_boxes is not None and len(char_boxes) != n_chars:
+        char_boxes = None
 
     # Bulk-read the page's UCS-2 text buffer once instead of calling
     # textpage.get_text_range(i, 1) (which allocates a ctypes buffer and decodes
@@ -153,7 +155,7 @@ def _extract_page_chars(
                     t_start == 0 and l_passive == 0 and r_passive == 0 and bulk_len == n_chars
                 )
 
-    if is_real_tp and not use_boxes:
+    if is_real_tp and char_boxes is None:
         _c_l = ctypes.c_double()
         _c_r = ctypes.c_double()
         _c_b = ctypes.c_double()
@@ -164,21 +166,15 @@ def _extract_page_chars(
         _b_t = ctypes.byref(_c_t)
         _get_box = pdfium_c.FPDFText_GetCharBox
 
-        def _box(idx: int) -> tuple[float, float, float, float]:
-            if _get_box(raw, idx, _b_l, _b_r, _b_b, _b_t):
-                return (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
-            return textpage.get_charbox(idx)
-    elif use_boxes:
-
-        def _box(idx: int) -> tuple[float, float, float, float]:
+    def _box(idx: int) -> tuple[float, float, float, float]:
+        if char_boxes is not None:
             cached = char_boxes[idx]
             if cached is not None:
                 return cached
-            return textpage.get_charbox(idx)
-    else:
-
-        def _box(idx: int) -> tuple[float, float, float, float]:
-            return textpage.get_charbox(idx)
+        elif is_real_tp and _get_box(raw, idx, _b_l, _b_r, _b_b, _b_t):
+            return (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
+        left, bottom, right, top = textpage.get_charbox(idx)
+        return left, bottom, right, top
 
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     out_append = out.append
@@ -188,10 +184,10 @@ def _extract_page_chars(
         # get_text_range is UCS-2: it drops a char beyond the BMP, whether
         # pdfium holds it as one code or as a UTF-16 surrogate pair. Read
         # those from the codes, as the native char records do.
-        code = codes[i] if use_codes else get_unicode(raw, i)
+        code = codes[i] if codes is not None else get_unicode(raw, i)
         width = 1
         if 0xD800 <= code <= 0xDBFF and i + 1 < n_chars:
-            low = codes[i + 1] if use_codes else get_unicode(raw, i + 1)
+            low = codes[i + 1] if codes is not None else get_unicode(raw, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
                 code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
                 width = 2
@@ -222,7 +218,7 @@ def _extract_page_chars(
                 ch = ascii_chars[u] if u < 128 else chr(u)
                 if ch in spacing_accents:
                     has_spacing_accent = True
-                if use_boxes:
+                if char_boxes is not None:
                     b = char_boxes[i]
                     box = b if b is not None else textpage.get_charbox(i)
                 else:
@@ -240,7 +236,7 @@ def _extract_page_chars(
                             ch = ascii_chars[u] if u < 128 else chr(u)
                             if ch in spacing_accents:
                                 has_spacing_accent = True
-                            if use_boxes:
+                            if char_boxes is not None:
                                 b = char_boxes[i]
                                 box = b if b is not None else textpage.get_charbox(i)
                             else:

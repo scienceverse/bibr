@@ -87,6 +87,44 @@ def test_lexical_profile_matches_naive_unicodedata_reference():
     assert letters >= tlq.MIN_LEXICAL_LETTERS
 
 
+def test_page_measurements_are_shared_with_text_layer_even_when_empty(monkeypatch):
+    from bibr.ocr import char_styles, text_layer_tables
+
+    crop = (0.0, 0.0, 612.0, 792.0)
+    cache = {"char_styles": {}, "ruling_lines": ()}
+    page = object()
+    textpage = SimpleNamespace(count_chars=lambda: 1)
+    images = MagicMock(return_value=[crop])
+    share = MagicMock(return_value=None)
+    monkeypatch.setattr(nt, "_page_image_boxes", images)
+    monkeypatch.setattr(nt, "_invisible_text_share", share)
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("A cached empty result was measured a second time")
+
+    monkeypatch.setattr(char_styles, "page_char_styles", unexpected_call)
+    monkeypatch.setattr(text_layer_tables, "extract_page_ruling_lines", unexpected_call)
+    assert not nt._is_invisible_text_layer_page_cached(page, textpage, crop, cache)
+    read = tl._page_text(
+        page,
+        textpage,
+        0,
+        crop,
+        0,
+        read_ocr_layer=True,
+        records=[("A", 10.0, 12.0, False)],
+        chars=[("A", (9.0, 10.0, 11.0, 14.0))],
+        page_cache=cache,
+        defer_lines=True,
+    )
+    assert not read.invisible
+    assert not read.ocr_layer
+    assert read.char_styles is cache["char_styles"]
+    assert cache["image_boxes"] == [crop]
+    images.assert_called_once_with(page)
+    share.assert_called_once()
+
+
 def test_judge_calls_covered_regions_once(monkeypatch):
     calls = 0
     real_covered = tlq.covered_regions
