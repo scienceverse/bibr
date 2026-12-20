@@ -103,13 +103,20 @@ class GpuBatcher(Generic[T, R]):
 
     async def _run(self, queue: asyncio.Queue[_Entry[T, R]]) -> None:
         loop = asyncio.get_running_loop()
-        while True:
-            first = await queue.get()
-            batch = [first]
-            self._gather_more_nowait(queue, batch)
-            if self._batch_timeout > 0 and len(batch) < self._max_batch_size:
-                await self._gather_more_timed(queue, batch, loop)
-            await self._run_batch(loop, batch)
+        batch: list[_Entry[T, R]] = []
+        try:
+            while True:
+                batch.append(await queue.get())
+                self._gather_more_nowait(queue, batch)
+                if self._batch_timeout > 0 and len(batch) < self._max_batch_size:
+                    await self._gather_more_timed(queue, batch)
+                await self._run_batch(loop, batch)
+                batch.clear()
+        finally:
+            # close() can only drain the queue. These entries already left it,
+            # and cancel() leaves completed retries and cancelled callers alone.
+            for entry in batch:
+                entry.future.cancel()
 
     def _gather_more_nowait(
         self, queue: asyncio.Queue[_Entry[T, R]], batch: list[_Entry[T, R]]
@@ -119,21 +126,17 @@ class GpuBatcher(Generic[T, R]):
             batch.append(queue.get_nowait())
 
     async def _gather_more_timed(
-        self,
-        queue: asyncio.Queue[_Entry[T, R]],
-        batch: list[_Entry[T, R]],
-        loop: asyncio.AbstractEventLoop,
+        self, queue: asyncio.Queue[_Entry[T, R]], batch: list[_Entry[T, R]]
     ) -> None:
         """Keep gathering until the batch fills or the timeout window closes."""
-        deadline = loop.time() + self._batch_timeout
-        while len(batch) < self._max_batch_size:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                break
-            try:
-                batch.append(await asyncio.wait_for(queue.get(), remaining))
-            except asyncio.TimeoutError:  # noqa: UP041
-                break
+        # Keep dequeue and append in this task so cancellation cannot strand
+        # an entry in a separate wait_for task on Python 3.11.
+        try:
+            async with asyncio.timeout(self._batch_timeout):
+                while len(batch) < self._max_batch_size:
+                    batch.append(await queue.get())
+        except TimeoutError:
+            pass
 
     async def _run_batch(self, loop: asyncio.AbstractEventLoop, batch: list[_Entry[T, R]]) -> None:
         """Run ``fn`` on one batch and resolve every caller's future."""
@@ -183,9 +186,11 @@ class GpuBatcher(Generic[T, R]):
         return results
 
     async def close(self) -> None:
-        """Cancel the collector and fail any still-pending submissions."""
+        """Cancel pending submissions. A later submit starts a fresh collector.
+
+        A synchronous call already running in the executor can still finish.
+        """
         collector = self._collector
-        self._collector = None
         if collector is not None:
             collector.cancel()
             try:
@@ -194,9 +199,12 @@ class GpuBatcher(Generic[T, R]):
                 pass
             except Exception:  # noqa: BLE001
                 logger.debug("batcher %s collector raised during close", self._name, exc_info=True)
+        # Keep submissions on the same queue until we can drain and detach
+        # it without yielding. Another close may have already done this.
+        if self._collector is not collector:
+            return
         if self._queue is not None:
             while not self._queue.empty():
-                entry = self._queue.get_nowait()
-                if not entry.future.done():
-                    entry.future.cancel()
+                self._queue.get_nowait().future.cancel()
+        self._collector = None
         self._queue = None

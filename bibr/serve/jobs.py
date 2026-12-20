@@ -264,6 +264,8 @@ class JobStore(Protocol):
 
     Implementations: :class:`MemoryJobStore` (one process) and
     :class:`bibr.serve.jobs_redis.RedisJobStore` (shared between replicas).
+    Only queued or running jobs can finish. A second completion leaves the
+    first verdict, result and retention window intact.
     Every method reads the retention knobs from ``Settings.jobs`` at call time.
     ``create`` raises :class:`JobCapacityError` past ``max_active``; shared
     stores raise :class:`JobStoreUnavailableError` from ``create``/``get`` when
@@ -522,7 +524,7 @@ class MemoryJobStore:
 
         async with self._lock:
             job = self._jobs.get(job_id)
-            if job is None:
+            if job is None or job.status not in _ACTIVE_STATUSES:
                 return
             job.status = "succeeded"
             job.result_json = result_json
@@ -537,7 +539,11 @@ class MemoryJobStore:
     ) -> None:
         async with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or (required and job.status != required):
+            if (
+                job is None
+                or job.status not in _ACTIVE_STATUSES
+                or (required and job.status != required)
+            ):
                 return
             job.status = "failed"
             job.http_status = http_status
@@ -833,17 +839,16 @@ class JobDispatcher:
         unreachable store cannot stall shutdown (or a worker).
         """
 
-        async def fail(job_id: str, statuses: tuple[str, ...]) -> None:
-            # Only from these states: a held job's last transition may have landed
-            # before its worker was cancelled, and another replica may have cancelled
-            # a waiting one.
-            for status in statuses:
-                await self._store.set_failed(
-                    job_id, http_status=http_status, error=error, required=status
-                )
-
-        calls = [fail(job_id, ("running", "queued")) for job_id in held]
-        calls += [fail(job_id, ("queued",)) for job_id in waiting]
+        # A heartbeat can confirm a held job's claim during shutdown. Fail it
+        # from either active state in one transition, preserving any verdict
+        # that already landed. Waiting jobs may only be failed from queued.
+        calls = [
+            self._store.set_failed(job_id, http_status=http_status, error=error) for job_id in held
+        ]
+        calls.extend(
+            self._store.set_failed(job_id, http_status=http_status, error=error, required="queued")
+            for job_id in waiting
+        )
         if not calls:
             return
 
