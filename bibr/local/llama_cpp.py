@@ -30,9 +30,9 @@ from bibr.local.http_runtime import (
     unregister_server_key,
 )
 
-try:
+if sys.platform == "win32":
     import winreg
-except ImportError:  # pragma: no cover - only present on Windows
+else:
     winreg = None
 
 logger = logging.getLogger(__name__)
@@ -1054,7 +1054,7 @@ class LlamaCppServer:
             "stderr": self._stderr_fh,
             "env": env_with_api_key("LLAMA_API_KEY", self.api_key),
         }
-        if os.name == "nt":
+        if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             popen_kwargs["start_new_session"] = True
@@ -1170,7 +1170,7 @@ class LlamaCppServer:
             unregister_server_key(self.base_url, self.api_key)
         try:
             if proc is not None and proc.poll() is None:
-                if os.name == "nt":
+                if os.name == "nt" or not hasattr(os, "killpg"):
                     proc.terminate()
                 else:
                     try:
@@ -1180,7 +1180,11 @@ class LlamaCppServer:
                 try:
                     proc.wait(timeout=_TERM_GRACE_S)
                 except subprocess.TimeoutExpired:
-                    if os.name == "nt":
+                    if (
+                        os.name == "nt"
+                        or not hasattr(os, "killpg")
+                        or not hasattr(signal, "SIGKILL")
+                    ):
                         proc.kill()
                     else:
                         try:

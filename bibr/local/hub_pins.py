@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 
 from bibr.exceptions import UpstreamServiceError
@@ -71,7 +73,9 @@ def _download_files(
     ]
 
 
-def _run_stoppable(fn, stop_event: threading.Event | None, server_label: str):
+def _run_stoppable(
+    fn: Callable[[], list[str]], stop_event: threading.Event | None, server_label: str
+) -> list[str]:
     """Run *fn* and return its result; stop waiting once *stop_event* is set.
 
     The download runs in a daemon thread so a stopped startup (Ctrl-C, a
@@ -80,13 +84,13 @@ def _run_stoppable(fn, stop_event: threading.Event | None, server_label: str):
     """
     if stop_event is None:
         return fn()
-    outcome: dict[str, object] = {}
+    outcome: Future[list[str]] = Future()
 
     def _target() -> None:
         try:
-            outcome["value"] = fn()
+            outcome.set_result(fn())
         except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
-            outcome["error"] = exc
+            outcome.set_exception(exc)
 
     thread = threading.Thread(target=_target, name=f"bibr-hub-download-{server_label}", daemon=True)
     thread.start()
@@ -94,9 +98,7 @@ def _run_stoppable(fn, stop_event: threading.Event | None, server_label: str):
         check_startup_stop(stop_event, server_label)
         thread.join(_STOP_POLL_S)
     check_startup_stop(stop_event, server_label)
-    if "error" in outcome:
-        raise outcome["error"]  # type: ignore[misc]
-    return outcome["value"]
+    return outcome.result()
 
 
 def fetch_pinned_build(

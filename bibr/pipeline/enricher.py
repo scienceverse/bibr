@@ -221,10 +221,13 @@ class CrossrefEnricher:
                 _references(prefetched),
                 return_exceptions=True,
             )
+            reports: list[EnrichmentReport] = []
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
-            return [result for result in results if result is not None]
+                if result is not None:
+                    reports.append(result)
+            return reports
 
         try:
             reports = await asyncio.wait_for(_run(), timeout=timeout)

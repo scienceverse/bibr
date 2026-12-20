@@ -31,9 +31,6 @@ class LayoutDetector(BaseLayoutDetector):
     _variant = "local"
     name = "local"
 
-    def __init__(self, *args, settings=None, **kwargs):
-        super().__init__(*args, settings=settings, **kwargs)
-
     def _install_model(self, model) -> None:
         self._model = model
         self._loaded = True
@@ -56,7 +53,9 @@ class LayoutDetector(BaseLayoutDetector):
             logger.info("LayoutDetector unloaded (runtime=onnx, device=%s)", self._device.type)
             return
 
-        import torch
+        from bibr.utils.device import _torch_module
+
+        torch = _torch_module()
 
         del self._model
         del self._image_processor

@@ -104,6 +104,16 @@ def test_registry_missing_name_raises():
         registry.register(_NoName)
 
 
+def test_registry_rejects_non_string_name():
+    from bibr.ocr import registry
+
+    class _BadName:
+        name = 42
+
+    with pytest.raises(ValueError, match="class-level `name` attribute"):
+        registry.register(_BadName)
+
+
 @pytest.mark.parametrize(
     "class_path,expected_name",
     [

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Never
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
@@ -382,7 +382,7 @@ class VllmMlxServer:
         logger.info("vllm-mlx server shut down (port=%d)", self._port)
 
 
-def raise_vllm_mlx_ocr_disabled(backend_name: str) -> None:
+def raise_vllm_mlx_ocr_disabled(backend_name: str) -> Never:
     """Refuse to construct the disabled vllm-mlx-backed GLM OCR client.
 
     The vllm-mlx ``--mllm`` OCR path is disabled entirely, not just warned
@@ -411,7 +411,7 @@ class VllmMlxOcrClient:
 
     name: ClassVar[str] = "glm-mlx"
 
-    def __init__(self, **_kw: object):
+    def __init__(self, **_kw: object) -> Never:
         raise_vllm_mlx_ocr_disabled(self.name)
 
 
