@@ -437,7 +437,8 @@ def _title_evidence_rows(contents, pages: tuple[int, ...]):
         headers[section.section_id] = None if reference else header
     for sentence in getattr(contents, "sentences", ()) or ():
         if sentence.page_number in pages and sentence.text:
-            header = headers.get(getattr(sentence, "section_id", None), "")
+            section_id = getattr(sentence, "section_id", None)
+            header = headers.get(section_id, "") if section_id is not None else ""
             if header is not None:
                 yield sentence, header
 

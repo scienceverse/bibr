@@ -255,18 +255,14 @@ class MetadataExtractor:
             settings=self._settings,
             memory_mode=memory_mode,
         )
-        core_kwargs = {}
-        if settings is not None:
-            core_kwargs["settings"] = self._settings
-        if classifier_resources is not None:
-            core_kwargs["classifier_resources"] = classifier_resources
         self.core = CoreMetadataExtractor(
             contents,
             file_hash=file_hash,
             llm_client=self.llm_client,
             locator=self.locator,
             front_matter_resolution=front_matter_resolution,
-            **core_kwargs,
+            settings=settings,
+            classifier_resources=classifier_resources,
         )
         # Back-compatible facade handle. Core owns construction because only it
         # knows whether the harvester must be scoped to selected text IDs.

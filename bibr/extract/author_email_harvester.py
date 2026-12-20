@@ -712,8 +712,8 @@ def _byline_stars(sentences: list, index: dict[str, list]) -> tuple[set[int], se
             author = entries[0][0]
             seen.add(id(author))
             # the run of non-letters right after the surname: "1,*," or "\\(^{1,*}\\)" or " "
-            after = _BYLINE_MARKS_RE.match(text, word.end()).group()
-            if _STAR_RE.search(after):
+            after = _BYLINE_MARKS_RE.match(text, word.end())
+            if after and _STAR_RE.search(after.group()):
                 starred.add(id(author))
     return starred, seen - starred
 

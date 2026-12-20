@@ -8,7 +8,10 @@ are internal LLMClient mechanics and not stable extension points.
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from bibr.schemas import ResearchIntegrityLLM
 
 
 @runtime_checkable
@@ -40,6 +43,15 @@ class LlmClient(Protocol):
     async def label_paper_type(
         self, title: str, abstract: str, file_hash: str = "unknown"
     ) -> Any: ...
+    async def extract_research_integrity(
+        self,
+        funding_text: str,
+        contributions_text: str,
+        author_names: list[tuple[str, str]],
+        *,
+        affiliation_list: list[str],
+        file_hash: str = "unknown",
+    ) -> ResearchIntegrityLLM: ...
     async def resolve_citations(
         self,
         ambiguous_citations: list[tuple[int, str]],

@@ -424,7 +424,7 @@ def _llm_rhs_is_grounded(rhs: str | None, source_text: str) -> bool:
         return False
 
     def _compact(value: str) -> str:
-        return re.sub(r"\s+", "", value.translate(str.maketrans({"−": "-", "–": "-"})))
+        return re.sub(r"\s+", "", value.translate(str.maketrans("−–", "--")))
 
     compact_rhs = _compact(rhs)
     compact_source = _compact(source_text)

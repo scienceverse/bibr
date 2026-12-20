@@ -1181,23 +1181,21 @@ def _build_legacy_snapshot_candidates(
                     )
                     break
             continue
-        section = section_by_id.get(rows[0].section_id)
+        source = section_by_id.get(rows[0].section_id)
         text_ids, paragraph_ids, pages = _candidate_location(rows)
         candidates.append(
             IntegrityStatementCandidate(
                 field=field,
                 method="legacy_lexical_capture",
-                heading=section.header if section is not None else None,
+                heading=source.header if source is not None else None,
                 section_ids=(rows[0].section_id,),
                 text_ids=text_ids,
                 paragraph_ids=paragraph_ids,
                 pages=pages,
                 classification_source=(
-                    section.classification_source if section is not None else None
+                    source.classification_source if source is not None else None
                 ),
-                classification_score=(
-                    section.classification_score if section is not None else None
-                ),
+                classification_score=(source.classification_score if source is not None else None),
                 reason_flags=("legacy_snapshot", "lexical_anchor"),
                 accepted=True,
             )

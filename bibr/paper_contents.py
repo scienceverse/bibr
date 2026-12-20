@@ -752,7 +752,8 @@ class PaperSection:
     level: int  # 1–6 (numbering-aware); 0 reserved for Root. Internal-only.
     parent_section_id: int | None  # Points to the containing section
     section_type: CanonicalSection = CanonicalSection.UNKNOWN
-    classification_score: float = 0.0
+    # A positional reference section has no classifier score.
+    classification_score: float | None = 0.0
     # Provenance of the classification decision — which tier produced
     # ``section_type``/``classification_score``: "exact_alias", "substring_alias",
     # "alias_prior", "model", "llm", "parent_context", "title", "implicit",
