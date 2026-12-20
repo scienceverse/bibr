@@ -141,6 +141,16 @@ def test_bundle_naming_an_unknown_feature_is_refused(tmp_path):
         bundle_from_files(manifest, arrays)
 
 
+@pytest.mark.parametrize("column", ["feature_idx", "tree_class"])
+def test_index_columns_must_be_one_dimensional(tmp_path, column):
+    manifest, arrays = _export(_fit_bundle(tmp_path, 2), tmp_path / "out")
+    with np.load(arrays) as npz:
+        reshaped = npz[column][:, None]
+    _rewrite(manifest, arrays, **{column: reshaped})
+    with pytest.raises(GbmBundleError, match="one-dimensional"):
+        bundle_from_files(manifest, arrays)
+
+
 def test_manifest_must_name_a_sibling_npz(tmp_path):
     manifest, arrays = _export(_fit_bundle(tmp_path, 2), tmp_path / "out")
     meta = json.loads(manifest.read_text())

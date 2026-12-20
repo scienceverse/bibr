@@ -551,7 +551,8 @@ class _OnnxInit:
         return _enc_tensor(self.name, self._arr)
 
     @classmethod
-    def from_array(cls, name: str, arr: np.ndarray) -> _OnnxInit:
+    def from_array(cls, name: str, arr: np.ndarray | np.generic) -> _OnnxInit:
+        arr = np.asarray(arr)  # Scalar constants are rank-zero tensors.
         dt = _NP_TO_ONNX[np.dtype(arr.dtype)]
         return cls(
             name=name,

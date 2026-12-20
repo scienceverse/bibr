@@ -16,6 +16,19 @@ from PIL import Image
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("value", [np.float32(0.5), np.int8(0)])
+def test_scalar_onnx_initializer_is_a_rank_zero_array(value):
+    from bibr.utils.onnx_graph_opt import _decode_tensor, _OnnxInit
+
+    init = _OnnxInit.from_array("constant", value)
+    arr = init.to_array()
+    assert isinstance(arr, np.ndarray)
+    assert arr.shape == () and arr.dtype == value.dtype
+    assert init.encode() == _OnnxInit.from_array("constant", np.asarray(value)).encode()
+    _, _, decoded, _ = _decode_tensor(init.encode())
+    assert decoded.shape == () and decoded.item() == value
+
+
 def _build_synthetic_transformer_model() -> bytes:
     """Build a small valid ONNX graph via onnx_graph_opt's own wire encoder (no onnx dep)."""
     from bibr.utils.onnx_graph_opt import (
@@ -718,6 +731,9 @@ def test_gbm_leaf_values_chunked_bit_exact_with_and_without_nans():
     # NaN-free path
     vals_clean = ens._leaf_values(x[:2])
     np.testing.assert_array_equal(vals_clean, np.array([[1.5, 0.25], [2.0, -0.75]]))
+    # Ensembles too large for the int32 tables take the same paths.
+    ens._walk_i32 = None
+    np.testing.assert_array_equal(ens._leaf_values(x), vals)
 
 
 def test_pdfium_pool_lifecycle_and_render():

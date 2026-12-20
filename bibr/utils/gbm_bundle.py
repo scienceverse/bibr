@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
+import numpy.typing as npt
 
 logger = logging.getLogger(__name__)
 _ORT_TREE_MIN_TREES = 500
@@ -152,6 +153,8 @@ class TreeEnsemble:
         value = np.asarray(arrays["value"], dtype=np.float64)
         offsets = np.asarray(arrays["tree_offsets"], dtype=np.int64)
         tree_class = np.asarray(arrays["tree_class"], dtype=np.int64)
+        if feature.ndim != 1 or tree_class.ndim != 1:
+            raise GbmBundleError("feature_idx and tree_class must be one-dimensional")
         n_nodes = feature.shape[0]
         if any(
             a.shape != (n_nodes,) for a in (threshold, missing_left, left, right, is_leaf, value)
@@ -190,7 +193,6 @@ class TreeEnsemble:
         self._roots = offsets[:-1]
         self._tree_class = tree_class
         self._max_steps = int(sizes.max())
-        self._can_i32 = n_nodes < (1 << 30) and n_features < (1 << 30)
         # Pre-build branchless self-looping leaf tables: at a leaf node, both
         # children point back to the leaf itself and feature index is 0, so the
         # walk never needs per-step active-index masking or array compaction.
@@ -200,17 +202,18 @@ class TreeEnsemble:
         child_loop = self._children.copy()
         child_loop[leaf_ids << 1] = leaf_ids
         child_loop[(leaf_ids << 1) + 1] = leaf_ids
-        self._feature_loop = feat_loop
-        self._children_loop = child_loop
-        self._feature_i32 = feat_loop.astype(np.int32) if self._can_i32 else None
-        self._children_i32 = child_loop.astype(np.int32) if self._can_i32 else None
-        self._roots_i32 = self._roots.astype(np.int32) if self._can_i32 else None
+        self._walk_i64 = feat_loop, child_loop, self._roots
+        self._walk_i32 = (
+            (feat_loop.astype(np.int32), child_loop.astype(np.int32), self._roots.astype(np.int32))
+            if n_nodes < (1 << 30) and n_features < (1 << 30)
+            else None
+        )
         # Optional ORT C++ ai.onnx.ml::TreeEnsemble (opset 5, exact float64)
         # accelerator for large ensembles (e.g., 11,000-tree front_role: ~30x
         # faster and GIL-free). Compiled in a background daemon thread so
         # single-paper CLI runs pay zero init penalty; fails closed to NumPy.
         self._ort_session: Any = None
-        self._ort_bias: np.ndarray | None = None
+        self._ort_bias: npt.NDArray[np.float64] | None = None
         self._ort_all_const: bool = False
         self._ort_ready = threading.Event()
         if self.n_trees >= _ORT_TREE_MIN_TREES and os.environ.get(
@@ -397,19 +400,23 @@ class TreeEnsemble:
 
         # Chunk rows so per-step arrays stay L2-cache resident (<= ~32k walks).
         chunk_rows = max(1, min(n, 32768 // max(1, n_trees)))
-        use_i32 = self._can_i32 and (chunk_rows * n_features) < (1 << 30)
-        feature = self._feature_i32 if use_i32 else self._feature_loop
-        children = self._children_i32 if use_i32 else self._children_loop
-        roots = self._roots_i32 if use_i32 else self._roots
-        idx_dtype = np.int32 if use_i32 else np.int64
+        feature, children, roots = (
+            self._walk_i32
+            if self._walk_i32 is not None and (chunk_rows * n_features) < (1 << 30)
+            else self._walk_i64
+        )
 
         out = np.empty((n, n_trees), dtype=np.float64)
         for lo in range(0, n, chunk_rows):
             hi = min(lo + chunk_rows, n)
             m = hi - lo
             flat_x = x_contig[lo:hi].ravel()
-            cur = np.broadcast_to(roots, (m, n_trees)).ravel().copy()
-            row_start = np.repeat(np.arange(m, dtype=idx_dtype) * n_features, n_trees)
+            chunk_roots: npt.NDArray[np.int32 | np.int64] = np.empty(
+                (m, n_trees), dtype=roots.dtype
+            )
+            chunk_roots[:] = roots
+            cur = chunk_roots.ravel()
+            row_start = np.repeat(np.arange(m, dtype=roots.dtype) * n_features, n_trees)
             if not is_leaf[cur].all():
                 for step in range(max_steps):
                     data = flat_x[row_start + feature[cur]]
@@ -445,7 +452,7 @@ class TreeEnsemble:
         ort_sess = self._ort_session
         if ort_sess is not None and self._ort_bias is not None:
             out = ort_sess.run(None, {"X": np.ascontiguousarray(x, dtype=np.float64)})[0]
-            return out + self._ort_bias
+            return np.asarray(out, dtype=np.float64) + self._ort_bias
         # The layout and order of HistGradientBoosting._raw_predict: a
         # Fortran-ordered array holding the baseline, each tree's leaf values
         # added in training order.

@@ -29,19 +29,25 @@ import logging
 import re
 import threading
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
+_FileStat = tuple[str, int | None, int | None]
+_FileIdentity = tuple[_FileStat, ...]
+_RowKey = tuple[str, str, str | None, _FileIdentity | None]
+_SatSpec = tuple[str, str | None, bool]
+
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _LOCK = threading.Lock()
-# (setting, value, revision, local file identity) -> row; a row is built once per process.
-_ROWS: dict[tuple, dict[str, Any]] = {}
+# (setting, value, revision, local file identity) -> row without the per-run override flag.
+_ROWS: dict[_RowKey, dict[str, Any]] = {}
 # (setting, value) -> (root, files) of a local model; listed once per process.
 _FILES: dict[tuple[str, str], tuple[Path, list[Path]]] = {}
 # (WTPSPLIT_MODEL, revision) -> ((value, revision, is_local), bundle file identity).
-_SAT: dict[tuple[str, str | None], tuple[tuple[str, str | None, bool], tuple | None]] = {}
+_SAT: dict[tuple[str, str | None], tuple[_SatSpec, _FileIdentity | None]] = {}
 # The short name of a local model whose own name is empty or private.
 _NEUTRAL_NAME = "local-model"
 # The directories that hold one directory per user (compared without case:
@@ -156,8 +162,8 @@ def _list_local_files(env: str, value: str) -> tuple[Path, list[Path]]:
     return path, []
 
 
-def _file_identity(files: list[Path]) -> tuple:
-    out = []
+def _file_identity(files: list[Path]) -> _FileIdentity:
+    out: list[_FileStat] = []
     for f in files:
         try:
             st = f.stat()
@@ -184,7 +190,7 @@ def _model_row(
     row: dict[str, Any] = {"setting": env, "model": label}
     if not local:
         repo_id = value.partition(":")[0]
-        key = (env, value, revision, None)
+        key: _RowKey = (env, value, revision, None)
         with _LOCK:
             cached = _ROWS.get(key)
         if cached is None:
@@ -193,11 +199,11 @@ def _model_row(
                 "id": value,
                 "revision": _resolved_revision(repo_id, revision),
                 "files": None,
-                "override": override,
             }
             with _LOCK:
                 _ROWS[key] = cached
-        return dict(cached)
+        # A default and an explicit pin can resolve to the same revision.
+        return {**cached, "override": override}
     root, files = _local_files(env, value)
     key = (env, value, revision, _file_identity(files))
     with _LOCK:
@@ -215,14 +221,13 @@ def _model_row(
             "id": _short_name(Path(value), rows),
             "revision": None,
             "files": rows,
-            "override": override,
         }
         with _LOCK:
             _ROWS[key] = cached
-    return dict(cached)
+    return {**cached, "files": [dict(f) for f in cached["files"]], "override": override}
 
 
-def _layout_spec(settings: Any) -> tuple[str, str, str | None, str | None, bool]:
+def _layout_spec(settings: Any) -> tuple[str, str, str | None, str | None, str | None]:
     """``(setting, value, revision, default value, default revision)`` of the layout model."""
     layout = settings.layout
     from bibr.config import LayoutOptions
@@ -238,7 +243,7 @@ def _layout_spec(settings: Any) -> tuple[str, str, str | None, str | None, bool]
     return "LAYOUT_MODEL_ID", value, revision, *default
 
 
-def _sat_spec(model: str, revision: str | None) -> tuple[str, str | None, bool]:
+def _sat_spec(model: str, revision: str | None) -> _SatSpec:
     """The sentence splitter's ``(value, revision, is_local)``.
 
     Resolving a sealed local bundle hashes every file in it (both ONNX graphs,
@@ -267,7 +272,7 @@ def _sat_spec(model: str, revision: str | None) -> tuple[str, str | None, bool]:
     return spec
 
 
-def _bundle_identity(root: str) -> tuple:
+def _bundle_identity(root: str) -> _FileIdentity:
     return _file_identity(sorted(p for p in Path(root).rglob("*") if p.is_file()))
 
 
@@ -282,13 +287,9 @@ def _rows(settings: Any, *, layout: bool, extraction: bool) -> list[Callable[[],
 
     builders: list[Callable[[], dict[str, Any]]] = []
     if layout:
-        env, value, revision, default_value, default_revision = _layout_spec(settings)
-        override = (value, revision) != (default_value, default_revision)
-        builders.append(
-            lambda env=env, value=value, revision=revision, override=override: _model_row(
-                env, "layout model", value, revision, override
-            )
-        )
+        env, layout_value, revision, default_value, default_revision = _layout_spec(settings)
+        override = (layout_value, revision) != (default_value, default_revision)
+        builders.append(partial(_model_row, env, "layout model", layout_value, revision, override))
     from bibr.config import GlobalSettings
 
     sat_value, sat_revision, sat_local = _sat_spec(
@@ -297,7 +298,8 @@ def _rows(settings: Any, *, layout: bool, extraction: bool) -> list[Callable[[],
     sat_default = GlobalSettings.model_fields["WTPSPLIT_MODEL"].default
     sat_override = sat_default != settings.WTPSPLIT_MODEL or bool(settings.WTPSPLIT_MODEL_REVISION)
     builders.append(
-        lambda: _model_row(
+        partial(
+            _model_row,
             "WTPSPLIT_MODEL",
             "sentence splitter",
             sat_value,
@@ -316,11 +318,7 @@ def _rows(settings: Any, *, layout: bool, extraction: bool) -> list[Callable[[],
         if value is None:
             continue
         override = is_model_override(settings, spec.env)
-        builders.append(
-            lambda spec=spec, value=value, revision=revision, override=override: _model_row(
-                spec.env, spec.label, value, revision, override
-            )
-        )
+        builders.append(partial(_model_row, spec.env, spec.label, value, revision, override))
     return builders
 
 
