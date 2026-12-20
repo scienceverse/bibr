@@ -125,7 +125,7 @@ See the [Architecture docs](https://bibr.org/guides/architecture/) for details.
 
 ## Pull request guidelines
 
-1. Branch from `main`; use descriptive branch names without `codex/` or `claude/` prefixes
+1. Branch from `dev` and open pull requests against `dev` (`dev` is validated and promoted to `main` for releases); use descriptive branch names without `codex/` or `claude/` prefixes
 2. Write tests for new functionality
 3. Run the relevant non-slow tests, Ruff checks, and strict docs build before submitting
 4. Use descriptive commit messages without `Co-authored-by` trailers
