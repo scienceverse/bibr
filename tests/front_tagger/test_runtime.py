@@ -104,6 +104,52 @@ def test_windows_decode_like_one_pass(tmp_path):
     np.testing.assert_allclose(whole[1], windowed[1], rtol=1e-5)
 
 
+def test_probe_rejects_an_extra_batch_row(tmp_path, monkeypatch):
+    from bibr.exceptions import ConfigurationError
+    from bibr.front_tagger.runtime import OnnxFrontTagger
+
+    tagger = OnnxFrontTagger(_bundle(tmp_path, max_length=64))
+    run = tagger.session.run
+
+    def duplicate_output(names, feeds):
+        (emissions,) = run(names, feeds)
+        return [np.repeat(emissions, 2, axis=0)]
+
+    monkeypatch.setattr(tagger.session, "run", duplicate_output)
+    with pytest.raises(ConfigurationError, match=r"emissions of shape \(2, 64,"):
+        tagger.check_graph()
+
+
+def test_tag_rejects_broadcastable_scores_without_a_probe(tmp_path, monkeypatch):
+    from bibr.exceptions import ConfigurationError
+    from bibr.front_tagger.runtime import OnnxFrontTagger
+
+    tagger = OnnxFrontTagger(_bundle(tmp_path))
+    run = tagger.session.run
+
+    def single_score(names, feeds):
+        (emissions,) = run(names, feeds)
+        return [emissions[:, :, :1]]
+
+    monkeypatch.setattr(tagger.session, "run", single_score)
+    with pytest.raises(ConfigurationError, match="one score per tag"):
+        tagger.tag(tagger_input(("text", "memory")))
+
+
+@pytest.mark.parametrize(("key", "value"), [("bio_tags", []), ("max_length", 0)])
+def test_tagger_rejects_empty_tag_sets_and_windows(tmp_path, key, value):
+    from bibr.exceptions import ConfigurationError
+    from bibr.front_tagger.runtime import OnnxFrontTagger
+
+    bundle = _bundle(tmp_path)
+    path = bundle / "bibr_onnx.json"
+    manifest = json.loads(path.read_text())
+    manifest[key] = value
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ConfigurationError, match=key):
+        OnnxFrontTagger(bundle)
+
+
 def test_a_bundle_from_another_contract_is_refused(tmp_path):
     from bibr.exceptions import ConfigurationError
     from bibr.front_tagger.runtime import OnnxFrontTagger

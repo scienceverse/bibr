@@ -63,6 +63,33 @@ def test_rejects_masked_first_step():
         )
 
 
+def test_rejects_a_gap_in_the_mask():
+    with pytest.raises(ValueError, match="right padding"):
+        viterbi_decode(
+            np.zeros((1, 3, 2)),
+            np.array([[True, False, True]]),
+            start_transitions=np.zeros(2),
+            end_transitions=np.zeros(2),
+            transitions=np.zeros((2, 2)),
+        )
+
+
+@pytest.mark.parametrize("length", [0, 3])
+def test_crf_parameters_cannot_broadcast_across_tags(length):
+    from bibr.ner.crf_numpy import marginals
+
+    emissions = np.zeros((length, 2))
+    crf = {
+        "start_transitions": np.zeros(1),
+        "end_transitions": np.zeros(2),
+        "transitions": np.zeros((2, 2)),
+    }
+    with pytest.raises(ValueError, match="2 tags"):
+        viterbi_decode(emissions[None], np.ones((1, length), bool), **crf)
+    with pytest.raises(ValueError, match="2 tags"):
+        marginals(emissions, **crf)
+
+
 def test_single_step_sequence():
     emissions = np.array([[[0.1, 5.0, -1.0]]], dtype=np.float32)
     got = viterbi_decode(
