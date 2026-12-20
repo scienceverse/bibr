@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Custom clients implementing the `LlmClient` protocol need
+  `extract_research_integrity`, the method used for integrity statements.
+
 - Enrichment replay now checks the ordered resolver sources and lookup
   budgets. Regenerate older enrichment sidecars before replaying them
   with current settings.
@@ -52,6 +55,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Bulk job polling works with custom stores that delegate or disable the
+  optional `get_many` method.
 - Standalone paper and section classifiers now honor changes to the model,
   revision, device and runtime between calls, including re-enabling a model.
 - Appendix subsections attach only to preceding roots. Introduction recovery

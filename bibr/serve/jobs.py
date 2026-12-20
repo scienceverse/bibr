@@ -63,7 +63,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from fastapi import HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -321,12 +321,11 @@ class JobStore(Protocol):
     async def close(self) -> None: ...
 
 
-@runtime_checkable
 class _BulkJobReader(Protocol):
-    """Stores with bulk reads can answer a poll in one lock or Redis round trip."""
+    """Optional bound ``get_many`` method for polling in one lock or Redis round trip."""
 
-    async def get_many(
-        self, job_ids: Sequence[str], *, include_result: bool = False
+    async def __call__(
+        self, job_ids: Sequence[str], /, *, include_result: bool
     ) -> dict[str, Job]: ...
 
 
@@ -1083,8 +1082,11 @@ def register_job_routes(
         )
 
     async def _fetch_many(job_ids: list[str], *, include_result: bool) -> dict[str, Job]:
-        if isinstance(store, _BulkJobReader):
-            return await store.get_many(job_ids, include_result=include_result)
+        # Proxies may delegate get_many via __getattr__ or disable it with a flag.
+        reader = getattr(store, "get_many", None)
+        if callable(reader):
+            get_many: _BulkJobReader = reader
+            return await get_many(job_ids, include_result=include_result)
         found: dict[str, Job] = {}
         for jid in job_ids:
             job = await store.get(jid, include_result=include_result)
