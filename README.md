@@ -151,12 +151,24 @@ web demo on your machine ([Web demo](https://bibr.org/guides/demo/)).
 
 ![The bibr web demo showing an extracted paper](https://raw.githubusercontent.com/scienceverse/bibr/main/docs/assets/demo.png)
 
-## bibr XL: OCR + LLM for hard papers (optional)
+## Optional OCR and LLM checks
 
-Standard bibr reads titles, authors, abstracts and references with its own local models
-on any laptop. **bibr XL** (`--xl`) adds OCR and an LLM for scanned PDFs, complex tables
-and LaTeX equations, DOCX authors, and maximum front-matter accuracy. Run `bibr setup`
-and answer **No** to keeping standard mode to pick what fits your machine:
+Standard bibr reads a PDF's text layer and extracts metadata with local models.
+Add OCR for scans and complex tables, an LLM to check uncertain fields, or
+both for **bibr XL**. With the default settings, these commands select each combination.
+
+| Command | PDF reader | Metadata extraction |
+| --- | --- | --- |
+| `bibr chew paper.pdf` | Text layer | Local models |
+| `bibr chew scan.pdf --ocr` | Configured OCR or automatic Paddle | Local models |
+| `bibr chew paper.pdf --llm` | Text layer | With LLM checks |
+| `bibr chew scan.pdf --xl` | Same as `--ocr --llm` | With LLM checks |
+
+You can name a backend, for example `--llm local` or `--ocr paddle`.
+A saved `OCR_BACKEND` also applies to LLM runs. Use `--no-ocr` to force the
+text layer. The older `--no-llm` requests structure only and skips authors
+and references. Run `bibr setup` and answer **No** to keeping standard mode
+to configure one of the XL options.
 
 - bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
   Apple Silicon;

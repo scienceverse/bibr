@@ -29,23 +29,39 @@ scanned PDF has no usable text layer and fails with the error code
 `scan_needs_ocr` until you pass `mode="xl"` or choose an OCR backend with `ocr=`
 or `ocr_url=` (see [Errors](#errors)).
 
-Pass `mode="xl"` (or configure `PIPELINE_MODE=xl` via `bibr setup`) to run
-**bibr XL** (OCR + LLM). Even if an API key such as `GOOGLE_API_KEY` is in your
-environment, `chew()` stays in standard mode unless `mode="xl"` (or
-`PIPELINE_MODE=xl`/`auto`) or an LLM option like `llm="local"` is given. Pass
-`mode="standard"` to force local-only mode whatever `.env` sets;
-`ocr="text-layer"` reads the text layer in either mode.
+Choose the PDF reader and LLM checks independently. These examples use the
+default settings and work with `achew()` and `Chewer` too.
 
 ```python
-result = bibr.chew("paper.pdf")                # standard mode (default)
-result.extraction["ocr"]["backend"]            # "text-layer"
-xl_result = bibr.chew("scan.pdf", mode="xl")   # bibr XL (OCR + LLM)
+result = bibr.chew("paper.pdf")                  # local models and PDF text
+scan = bibr.chew("scan.pdf", ocr=True)           # --ocr
+checked = bibr.chew("paper.pdf", llm="local")   # --llm local
+xl = bibr.chew("scan.pdf", ocr=True, llm=True)  # --xl or mode="xl"
 ```
+
+- `ocr=True` selects `OCR_BACKEND` or automatic `paddle` if the setting is
+  absent or `text-layer`. An explicit OCR backend, model, profile or server
+  also opts into that route. A configured cloud OCR backend can send page
+  images to its provider. Use `ocr=False` or `ocr="text-layer"` to force
+  the text layer, even with XL.
+- `llm=True` selects `LLM_BACKEND` (default `cloud`). A key by itself leaves
+  the default run unchanged. `llm=False` keeps local metadata and reference
+  extraction. The older `no_llm=True` requests structure only.
+- `PIPELINE_MODE=xl` enables both by default. `auto` retains the historical
+  choice of XL when an LLM is configured. An explicit LLM request can
+  override a saved standard preset and does not by itself start OCR.
+  `mode="standard"` refuses conflicting LLM requests. Pass `ocr=False,
+  llm=False` to disable both regardless of saved routes.
+
+Schema 13 keeps its existing `extraction.settings.mode` values. OCR alone
+uses `standard`. LLM checks use `xl` even with the text layer. Read
+`extraction.ocr.backend` for the actual PDF reader. A structure-only run
+continues to record `xl` with `extraction.llm` set to null.
 
 ## What a Result holds
 
 `chew()` returns a `Result`, an attribute-based view over the export dict
-with a validated v12 `PaperExport` model available as `result.model`.
+with a validated v13 `PaperExport` model available as `result.model`.
 Table-shaped keys (`author`, `affiliation`, `funding`, `text`, `section`,
 `url`, `bib`, `xref`, `figure`, `table`, `footnote`, `eq`, `metadata_match`,
 `affiliation_match`, `funding_match`, `bib_match`, plus the optional 12.6
@@ -170,8 +186,8 @@ chew` CLI flags:
 | Option | CLI equivalent | Description |
 |---|---|---|
 | `mode` | `--standard` / `--xl` | `"standard"` (default): local models only, no LLM call and no key; `"xl"`: adds OCR and the configured LLM (raises when none is configured); `"auto"`: `"xl"` when an LLM is configured, else `"standard"`; omitted follows `PIPELINE_MODE` |
-| `ocr` | `--ocr` | OCR backend: `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
-| `llm` | `--llm` | LLM backend: `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
+| `ocr` | `--ocr` / `--no-ocr` | `True` selects configured OCR or `paddle`, `False` reads PDF text. Backend names include `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
+| `llm` | `--llm` | `True` selects the configured backend, `False` keeps local metadata extraction. Backend names include `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
 | `refs` | `--refs` | Reference parser: `"ner"` (default), `"llm"` (batched LLM), `"llm-chunked"` (region-aligned chunk parsing), `"ref-llm"` (dedicated fine-tuned parser), or `"off"` / `False` to skip references |
 | `ref_seg` | `--ref-seg` | Reference segmentation strategy: `"geom"` (default), `"region"`, `"llm"`, `"crf"` |

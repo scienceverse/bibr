@@ -30,7 +30,6 @@ if TYPE_CHECKING:
         MemoryMode,
         RefParseStrategy,
         RefSegStrategy,
-        RunMode,
     )
 
 logger = logging.getLogger(__name__)
@@ -453,7 +452,7 @@ class LocalPipeline(Pipeline):
     def __init__(
         self,
         memory_mode: MemoryMode | None = None,
-        ocr_backend: str | None = None,
+        ocr_backend: str | bool | None = None,
         ocr_url: str | None = None,
         ocr_model: str | None = None,
         ocr_profile: str | None = None,
@@ -462,7 +461,7 @@ class LocalPipeline(Pipeline):
         equations: bool = True,
         start_page: int | None = None,
         end_page: int | None = None,
-        llm_backend: str | None = None,
+        llm_backend: str | bool | None = None,
         no_llm: bool = False,
         figure_images: bool | None = None,
         include_regions: bool = False,
@@ -474,6 +473,9 @@ class LocalPipeline(Pipeline):
         settings: GlobalSettings | None = None,
         mode: str | None = None,
         ocr_requested: bool | None = None,
+        *,
+        ocr: str | bool | None = None,
+        llm: str | bool | None = None,
     ):
         from bibr.config import snapshot_settings
         from bibr.local.vllm_share import llm_share_user_set
@@ -484,43 +486,58 @@ class LocalPipeline(Pipeline):
         from bibr.ocr.registry import (
             CLOUD_VISION_OCR_BACKENDS,
             TEXT_LAYER_BACKEND,
-            ocr_route_chosen,
             resolve_backend_name,
-            resolve_url_backend,
-            url_request,
         )
         from bibr.pipeline.context import RunConfig
         from bibr.pipeline.enricher import CrossrefEnricher, RorEnricher
         from bibr.pipeline.plans import build_stage_plan
         from bibr.pipeline.resources import ResourceManager
-        from bibr.run_mode import resolve_mode
+        from bibr.run_mode import (
+            LLM_PARSE_STRATEGIES,
+            normalize_mode,
+            resolve_ocr_request,
+            resolve_run_mode,
+        )
 
         settings_snapshot = snapshot_settings(settings)
 
-        # ``paddle`` is the automatic startup selector, not a concrete
-        # backend: ResourceManager must retain it to try its ordered runtime
-        # candidates and record the one that actually starts. Other aliases
-        # still resolve eagerly for compatibility with concrete callers.
-        configured_ocr = settings_snapshot.ocr
-        configured_backend = (
-            configured_ocr.backend if "backend" in configured_ocr.model_fields_set else None
+        if ocr is not None:
+            if ocr_backend is not None:
+                raise TypeError("pass ocr or ocr_backend, not both")
+            ocr_backend = ocr
+        if llm is not None:
+            if llm_backend is not None:
+                raise TypeError("pass llm or llm_backend, not both")
+            llm_backend = llm
+        # A pre-resolved standard pipeline can carry a nominal cloud backend
+        # for memory planning. Only a user request opts into LLM extraction.
+        llm_flags = []
+        if llm_backend and (llm is not None or normalize_mode(mode) != "standard"):
+            llm_flags.append(f"llm={llm_backend!r}")
+        if ref_parse_strategy in LLM_PARSE_STRATEGIES:
+            llm_flags.append(f"refs={ref_parse_strategy!r}")
+        if ref_seg_strategy == "llm":
+            llm_flags.append("ref_seg='llm'")
+        run_mode = resolve_run_mode(
+            settings_snapshot,
+            explicit=mode,
+            llm_backend=llm_backend,
+            llm_flags=llm_flags,
+            no_llm=no_llm,
+            standard_label="mode='standard'",
         )
-        if ocr_requested is None:
-            ocr_requested = ocr_route_chosen(
-                settings_snapshot,
-                backend=ocr_backend,
-                url=ocr_url,
-                model=ocr_model,
-                profile=ocr_profile,
-            )
+        ocr_backend, _ = resolve_ocr_request(
+            settings_snapshot,
+            explicit=mode,
+            ocr=ocr_backend,
+            url=ocr_url,
+            model=ocr_model,
+            profile=ocr_profile,
+            no_llm=no_llm,
+            requested=ocr_requested,
+            llm_requested=llm_backend is not None or bool(llm_flags),
+        )
         if ocr_url:
-            # A URL names one OCR server. The shared rule (as for
-            # ``bibr chew --ocr-url``) picks its backend — Paddle unless GLM
-            # was asked for — before the automatic selector can attach a
-            # local runtime's identity or cache provenance to the request.
-            # Only an explicit ``ocr_backend`` keeps a cloud vision backend: a
-            # configured cloud OCR_BACKEND never replaces the named server.
-            ocr_backend = resolve_url_backend(url_request(ocr_backend, configured_backend), ocr_url)
             if ocr_backend in CLOUD_VISION_OCR_BACKENDS:
                 logger.warning(
                     "ocr_url is ignored by the %s OCR backend, which calls its provider's "
@@ -535,34 +552,16 @@ class LocalPipeline(Pipeline):
                     "embedded text layer and runs no OCR model."
                 )
                 ocr_url = None
-        else:
-            automatic_paddle = ocr_backend == "paddle" or (
-                ocr_backend is None
-                and (configured_ocr.backend == "paddle" or configured_backend is None)
-            )
-            if automatic_paddle:
-                ocr_backend = "paddle"
-            else:
-                ocr_backend = resolve_backend_name(ocr_backend, settings=settings_snapshot)
-        # None → LLM_BACKEND setting (default "cloud"); explicit values pass through.
+        elif ocr_backend != "paddle":
+            # Keep the automatic selector for ResourceManager's fallback chain.
+            ocr_backend = resolve_backend_name(ocr_backend, settings=settings_snapshot)
         llm_backend = resolve_llm_backend(
-            llm_backend or settings_snapshot.llm.backend, settings=settings_snapshot
+            llm_backend if isinstance(llm_backend, str) else settings_snapshot.llm.backend,
+            settings=settings_snapshot,
         )
-        # ``mode`` is "standard", "xl" or "auto"/None (PIPELINE_MODE, default
-        # "standard"; legacy "lite"/"fast" → "standard", "full" → "xl").
-        # ``no_llm`` is a structure-only run and stays "xl":
-        # it skips the LLM stages itself and never takes the standard overlay.
-        run_mode = "xl" if no_llm else resolve_mode(settings_snapshot, mode, llm_backend)
         if run_mode == "standard":
-            # No LLM call and no managed LLM server: the memory plan, OCR chain
-            # and streamed back half follow the cloud backend's.
+            # No managed server, so memory planning follows the cloud backend.
             llm_backend = "cloud"
-        if run_mode == "standard" and not ocr_requested:
-            # No OCR route was chosen, so a standard run reads each PDF's own text
-            # layer whatever the machine has: no GPU, server or multi-GB bootstrap
-            # is needed to start. A route the caller chose (``--ocr``, a server URL,
-            # OCR_BACKEND, a model or profile) is kept; a scan needs one of those.
-            ocr_backend = TEXT_LAYER_BACKEND
         # None → PIPELINE_MEMORY_MODE, else hardware auto-detect (which looks
         # at whether a managed LLM server shares the card) — same resolution
         # ladder as the CLI, so the library API behaves identically.
@@ -604,7 +603,7 @@ class LocalPipeline(Pipeline):
             consolidate=consolidate,
             ref_seg_strategy=ref_seg_strategy,
             ref_parse_strategy=ref_parse_strategy,
-            mode=cast("RunMode", run_mode),
+            mode=run_mode,
         )
         # Read the user's choice before the plan below writes a cap onto the
         # snapshot, which would then read as one the user set.

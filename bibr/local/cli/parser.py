@@ -27,7 +27,9 @@ examples:
   bibr chew paper.pdf --dry-run                # show the plan, process nothing
   cat paper.pdf | bibr chew -                  # read from stdin
 
-  bibr chew paper.pdf --xl                     # XL mode: add OCR and the configured LLM
+  bibr chew scan.pdf --ocr                     # read pages with OCR
+  bibr chew paper.pdf --llm                    # check uncertain fields with the LLM
+  bibr chew paper.pdf --xl                     # bibr XL (same as --ocr --llm)
   bibr chew paper.pdf --standard               # standard mode: local models only (default)
   bibr chew paper.pdf --refs off               # skip the reference list
   bibr chew paper.pdf --refs llm               # parse references with the LLM
@@ -94,6 +96,28 @@ class _BibrParser(argparse.ArgumentParser):
     not a landing page). Command rows are collected from the subparsers
     action's pseudo-actions, so the screen stays in sync as commands change.
     """
+
+    def parse_known_args(self, args=None, namespace=None):
+        # nargs="?" alone eagerly consumes the next input as a backend. Bind
+        # only known names, leaving files, directories, stdin and "--" to
+        # argparse. Explicit --ocr=... / --llm=... still get choice validation.
+        if self.prog in {"bibr chew", "bibr batch", "bibr mcp"}:
+            args = list(sys.argv[1:] if args is None else args)
+            choices = {
+                "--ocr": (*OCR_BACKEND_CHOICES, "auto"),
+                "--llm": (*LLM_BACKEND_CHOICES, "auto"),
+            }
+            for i, flag in enumerate(args):
+                if flag == "--":
+                    break
+                if flag in choices and (i + 1 == len(args) or args[i + 1] not in choices[flag]):
+                    args[i] = flag + "=auto"
+            namespace, extras = super().parse_known_args(args, namespace)
+            for name in ("ocr", "llm"):
+                if getattr(namespace, name, None) == "auto":
+                    setattr(namespace, name, True)
+            return namespace, extras
+        return super().parse_known_args(args, namespace)
 
     def format_help(self) -> str:
         if self.prog != "bibr":
@@ -217,7 +241,7 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
     """
     mode = parser.add_argument_group(
         "run mode",
-        "Default: standard (local models only, no LLM). Pass --xl or run 'bibr setup' for OCR + LLM.",
+        "Default: standard (local models and PDF text). Add --ocr, --llm or both (--xl).",
     )
     run_mode = mode.add_mutually_exclusive_group()
     run_mode.add_argument(
@@ -225,7 +249,8 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Standard mode (default): local models read the title, authors, abstract and "
-            "references with no LLM call and no API key. Overrides PIPELINE_MODE."
+            "references with no LLM call and no API key. Overrides PIPELINE_MODE and saved "
+            "OCR_BACKEND unless --ocr is passed."
         ),
     )
     run_mode.add_argument(
@@ -246,7 +271,7 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         "--xl",
         action="store_true",
         help=(
-            "XL mode: adds OCR and the configured LLM for scanned PDFs, complex tables and "
+            "bibr XL (--ocr --llm) adds OCR and the configured LLM for scanned PDFs, complex tables and "
             "equations, and uncertain front matter (see bibr setup). Overrides PIPELINE_MODE."
         ),
     )
@@ -367,18 +392,29 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         "With no OCR setting, a standard run reads the PDF's own text layer, and a scan\n"
         "needs one of these (or --xl). 'bibr doctor' shows what this machine can run.",
     )
-    ocr.add_argument(
+    ocr_route = ocr.add_mutually_exclusive_group()
+    ocr_route.add_argument(
         "--ocr",
-        choices=OCR_BACKEND_CHOICES,
+        nargs="?",
+        const="auto",
+        choices=[*OCR_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         default=None,
         help=(
+            "Use OCR_BACKEND or paddle. Does not enable the LLM. "
             "text-layer: no OCR model, born-digital PDFs only. paddle: PaddleOCR-VL on "
             "the runtime that fits this machine. anthropic, gemini, openai: a cloud "
             "vision model (page images leave this machine). A specific runtime: "
             "paddle-vllm, paddle-rapid-mlx, paddle-mlx-vlm, paddle-http, glm, glm-llama, "
             "glm-rapid-mlx, glm-http."
         ),
+    )
+    ocr_route.add_argument(
+        "--no-ocr",
+        dest="ocr",
+        action="store_const",
+        const="text-layer",
+        help="Read the PDF text layer even with --xl (same as --ocr text-layer)",
     )
     ocr.add_argument(
         "--ocr-url",
@@ -397,13 +433,16 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         help="OCR model family for a custom --ocr-model alias",
     )
 
-    llm = parser.add_argument_group("LLM (XL mode)")
+    llm = parser.add_argument_group("LLM (metadata and references)")
     llm.add_argument(
         "--llm",
-        choices=LLM_BACKEND_CHOICES,
+        nargs="?",
+        const="auto",
+        choices=[*LLM_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         default=None,
         help=(
+            "Use LLM_BACKEND without changing the OCR route. "
             "cloud: the provider in LLM_PROVIDER. local: a server bibr starts for this "
             "machine (vllm-mlx or rapid-mlx on Apple Silicon, llama-cpp on Windows or a "
             "small NVIDIA card, vllm on a larger one); name one of those to force it. "
@@ -468,7 +507,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "\n"
             "The JSON goes to stdout unless -o is given; progress and messages go to\n"
             "stderr. By default bibr runs in standard mode: local models only, no LLM\n"
-            "and no API key. Pass --xl or run 'bibr setup' for OCR + LLM (bibr XL)."
+            "and no API key. Add --ocr or --llm independently, or --xl for both."
         ),
         epilog=_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -804,25 +843,22 @@ def _build_parser() -> argparse.ArgumentParser:
             "current directory)"
         ),
     )
-    mcp_parser.add_argument(
+    mcp_ocr = mcp_parser.add_mutually_exclusive_group()
+    mcp_ocr.add_argument(
         "--ocr",
-        choices=[
-            "paddle",
-            "paddle-vllm",
-            "paddle-rapid-mlx",
-            "paddle-mlx-vlm",
-            "paddle-http",
-            "glm",
-            "glm-llama",
-            "glm-rapid-mlx",
-            "glm-http",
-            "gemini",
-            "openai",
-            "anthropic",
-            "text-layer",
-        ],
+        nargs="?",
+        const="auto",
+        choices=[*OCR_BACKEND_CHOICES, "auto"],
+        metavar="BACKEND",
         default=None,
         help="OCR backend (as for 'bibr chew')",
+    )
+    mcp_ocr.add_argument(
+        "--no-ocr",
+        dest="ocr",
+        action="store_const",
+        const="text-layer",
+        help="Read the PDF text layer even with --xl (same as --ocr text-layer)",
     )
     mcp_parser.add_argument(
         "--ocr-url",
@@ -842,7 +878,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mcp_parser.add_argument(
         "--llm",
-        choices=["cloud", "local", "vllm", "vllm-mlx", "rapid-mlx", "llama-cpp", "llmster"],
+        nargs="?",
+        const="auto",
+        choices=[*LLM_BACKEND_CHOICES, "auto"],
+        metavar="BACKEND",
         default=None,
         help="LLM backend (as for 'bibr chew')",
     )
@@ -896,7 +935,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_run_mode.add_argument(
         "--xl",
         action="store_true",
-        help="XL mode: adds OCR and the configured LLM for uncertain fields (as for 'bibr chew')",
+        help="bibr XL (--ocr --llm) adds OCR and the configured LLM for uncertain fields (as for 'bibr chew')",
     )
     mcp_run_mode.add_argument(
         "--full",
