@@ -127,6 +127,36 @@ def test_short_link_in_an_excluded_sentence_is_not_completed(section_id, formula
     assert links[0].url == short
 
 
+@pytest.mark.parametrize(("section_id", "formula"), [(9, False), (0, True)])
+def test_excluded_prefix_does_not_hide_a_target_printed_in_the_body(section_id, formula):
+    short = "https://osf.io/abcd?view_only=80b0"
+    target = short + "123456789abc"
+    excluded = _sent(0, short + " 123456789abc", section_id)
+    excluded.is_display_formula = formula
+    body = _sent(1, f"See {target}.", section_id=2)
+    links = [_link(short, section_id=section_id)]
+
+    assert add_annotated_links(links, [excluded, body], [target], _not_refs) == 1
+    assert [(link.url, link.text_id) for link in links] == [(short, 0), (target, 1)]
+    assert add_annotated_links(links, [excluded, body], [target], _not_refs) == 0
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        _link("https://example.org/shared"),
+        _link("https://example.org/shared", text_id=None, table_id=1),
+        PaperURLLink(url="https://example.org/shared", section_id=0, where="furniture"),
+    ],
+)
+def test_body_and_non_sentence_prefixes_still_cover_a_longer_target(prefix):
+    target = "https://example.org/shared/data"
+    sentences = [_sent(0, prefix.url), _sent(1, target)]
+    links = [prefix]
+    assert add_annotated_links(links, sentences, [target], _not_refs) == 0
+    assert [link.url for link in links] == ["https://example.org/shared"]
+
+
 @pytest.mark.parametrize(
     ("sentences", "links"),
     [
