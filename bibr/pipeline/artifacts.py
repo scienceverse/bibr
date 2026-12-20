@@ -26,7 +26,9 @@ CORE_SCHEMA_VERSION = "13.0"
 # Each major is a clean break: a v12 core cannot be replayed into a v13
 # payload, so the gate accepts only the current schema version.
 SUPPORTED_CORE_SCHEMA_VERSIONS = frozenset({CORE_SCHEMA_VERSION})
-CROSSREF_ENRICHMENT_SCHEMA_REVISION = "crossref-v1"
+# v1 did not identify the resolver corpora. A current replay must reject
+# those digests even when today's configuration uses the default sources.
+CROSSREF_ENRICHMENT_SCHEMA_REVISION = "crossref-v2"
 
 
 class RunState(StrEnum):
@@ -133,6 +135,7 @@ def enrichment_settings_digest(ctx: PipelineContext) -> str:
         "enabled": ctx.config.enrichment_enabled(ctx.settings),
         "consolidate": ctx.config.consolidate or crossref.consolidate,
         "verify": crossref.verify,
+        "bulk_doi_lookup": crossref.bulk_doi_lookup,
         "enrich_concurrency": crossref.enrich_concurrency,
         "enrich_timeout": crossref.enrich_timeout,
         "request_timeout": crossref.request_timeout,
@@ -140,20 +143,30 @@ def enrichment_settings_digest(ctx: PipelineContext) -> str:
         "cache_size": crossref.cache_size,
         "redis_cache": crossref.redis_cache,
         "cache_ttl_seconds": crossref.cache_ttl_seconds,
+        "not_found_ttl_seconds": crossref.not_found_ttl_seconds,
         "resolver": {
             "url": resolver.url,
             "enabled": bool(resolver.enrich),
             "timeout": resolver.timeout,
             "retries": resolver.retries,
+            "retry_backoff": resolver.retry_backoff,
+            "max_concurrency": resolver.max_concurrency,
             "limit": resolver.limit,
             "search_concurrency": resolver.search_concurrency,
             "authoritative": resolver.authoritative,
+            "sources": resolver.sources,
+            "fallback_sources": resolver.effective_fallback_sources,
+            "fallback_search_concurrency": resolver.fallback_search_concurrency,
+            "fallback_timeout": resolver.fallback_timeout,
             "raw_search": resolver.raw_search,
         },
         "ror": {
             "enabled": bool(ror.enrich),
             "url": ror.url,
+            "requests_per_5min": ror.requests_per_5min,
+            "request_timeout": ror.request_timeout,
             "enrich_timeout": ror.enrich_timeout,
+            "cache_size": ror.cache_size,
         },
     }
     return canonical_json_sha256(settings)

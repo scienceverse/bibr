@@ -53,14 +53,21 @@ def _doi_key(value) -> str | None:
     return (normalize_doi(value) or value.strip()).casefold()
 
 
-def _is_same_work(bib: dict, match: dict) -> bool:
-    """Whether *match* is the work the reference's printed DOI names.
+def consolidation_fields(diagnostics: dict | None) -> dict[int, list[str]]:
+    """Index a copy of the receipt by reference, preserving field order.
 
-    A score cannot decide this: a fuzzy title match can also score 1, and
-    ``bib_match`` rows do not record how they were found.
+    Treat any recorded DOI as supplied by a match. Older receipts cannot
+    distinguish a filled DOI from a change of spelling.
     """
-    printed = _doi_key(bib.get("doi"))
-    return printed is not None and printed == _doi_key(match.get("doi"))
+    if not isinstance(diagnostics, dict):
+        return {}
+    by_bib: dict[int, list[str]] = {}
+    for row in diagnostics.get("consolidation") or []:
+        if not isinstance(row, dict) or row.get("bib_id") is None:
+            continue
+        fields = by_bib.setdefault(row["bib_id"], [])
+        fields.extend(f for f in row.get("fields") or [] if f not in fields)
+    return by_bib
 
 
 def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> int:
@@ -73,7 +80,10 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
     so a near-miss search hit never rewrites what the paper printed. The field
     names taken per row are recorded in ``extraction.diagnostics.consolidation``
     (see :func:`record_consolidation`), never on the bib rows themselves.
-    Returns the number of modified rows.
+
+    An export with an ``extraction`` block and no receipt is a fresh export.
+    A partial payload without that block cannot keep a receipt across calls,
+    so both modes only fill gaps there. Returns the number of modified rows.
     """
     if mode not in ("fill", "replace"):
         raise ValueError(f"consolidate mode must be 'fill' or 'replace', got {mode!r}")
@@ -83,13 +93,28 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
         matches_by_bib.setdefault(m["bib_id"], []).append(m)
 
     rank = {s: i for i, s in enumerate(SERVICE_PRECEDENCE)}
+    extraction = data.get("extraction")
+    prior = (
+        consolidation_fields(extraction.get("diagnostics"))
+        if mode == "replace" and isinstance(extraction, dict)
+        else None
+    )
     taken_by_bib: dict[int, list[str]] = {}
+    modified = 0
     for bib in data.get("bib") or []:
         matches = matches_by_bib.get(bib.get("bib_id"))
         if not matches:
             continue
-        matches = sorted(matches, key=lambda m: rank.get(m.get("service"), len(rank)))
-        same_work = [m for m in matches if _is_same_work(bib, m)] if mode == "replace" else []
+        matches = sorted(matches, key=lambda m: rank.get(m.get("service", ""), len(rank)))
+        # A fuzzy title match can also score 1. Only a DOI that predates
+        # consolidation can identify a work, even across a save and reload.
+        printed = (
+            _doi_key(bib.get("doi"))
+            if prior is not None and "doi" not in prior.get(bib["bib_id"], ())
+            else None
+        )
+        same_work = [m for m in matches if _doi_key(m.get("doi")) == printed] if printed else []
+        normalized_doi = False
         taken: list[str] = []
         for field in CONSOLIDATABLE_FIELDS:
             current = bib.get(field)
@@ -107,7 +132,12 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
             if value is None or value == current:
                 continue
             bib[field] = value
-            taken.append(field)
+            if field == "doi" and not empty:
+                # Only a matching DOI can reach here. Count the change of
+                # spelling but keep the identifier's printed provenance.
+                normalized_doi = True
+            else:
+                taken.append(field)
         # When `year` is taken from a match, its printed-entry companions no
         # longer describe the row: a matched work carries no disambiguating
         # suffix, and a concrete year means the ref is no longer "in press".
@@ -123,17 +153,22 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
             # ``published_date`` restates the year. The loop above already took
             # a match's fuller date where the mode allows; when the record dates
             # the work only by year, the year stands in, filling a gap in either
-            # mode and replacing a stale date only in ``replace``.
+            # mode and replacing a stale date only for a trusted year.
             year, published = bib.get("year"), bib.get("published_date")
-            stale = not (isinstance(published, str) and published.startswith(f"{year:04d}"))
-            if isinstance(year, int) and stale and (mode == "replace" or not published):
-                bib["published_date"] = f"{year:04d}"
-                if "published_date" not in taken:
-                    taken.append("published_date")
+            if isinstance(year, int) and (
+                not published or any(m.get("year") == year for m in same_work)
+            ):
+                iso_year = f"{year:04d}"
+                if not isinstance(published, str) or not published.startswith(iso_year):
+                    bib["published_date"] = iso_year
+                    if "published_date" not in taken:
+                        taken.append("published_date")
+        if taken or normalized_doi:
+            modified += 1
         if taken:
             taken_by_bib[bib["bib_id"]] = taken
     record_consolidation(data, taken_by_bib)
-    return len(taken_by_bib)
+    return modified
 
 
 def record_consolidation(data: dict, taken_by_bib: dict[int, list[str]]) -> None:
@@ -141,10 +176,8 @@ def record_consolidation(data: dict, taken_by_bib: dict[int, list[str]]) -> None
 
     The receipt is processing provenance, so it lives under ``extraction``
     rather than on the content rows. A repeated consolidation (e.g. after an
-    enrichment replay) unions field names per ``bib_id``. A payload without an
-    ``extraction`` block (a Paper exported outside the pipeline) has nowhere to
-    record it; the merged ``bib`` values are then indistinguishable from
-    printed ones except by comparing against ``bib_match``.
+    enrichment replay) unions field names per ``bib_id``. A partial payload
+    without an ``extraction`` block has nowhere to record the receipt.
     """
     extraction = data.get("extraction")
     if not isinstance(extraction, dict):
@@ -152,9 +185,7 @@ def record_consolidation(data: dict, taken_by_bib: dict[int, list[str]]) -> None
     diagnostics = extraction.get("diagnostics")
     if not isinstance(diagnostics, dict):
         diagnostics = extraction["diagnostics"] = {}
-    merged: dict[int, list[str]] = {
-        row["bib_id"]: list(row["fields"]) for row in diagnostics.get("consolidation") or []
-    }
+    merged = consolidation_fields(diagnostics)
     for bib_id, fields in taken_by_bib.items():
         existing = merged.setdefault(bib_id, [])
         existing.extend(f for f in fields if f not in existing)

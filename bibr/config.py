@@ -1804,7 +1804,7 @@ class ResolverOptions(_BibrSettings):
     # Assert the resolver is backed by the same corpus as CrossRef. When True, a
     # *clean* resolver miss (queried OK, no accepted match) skips the redundant
     # CrossRef fallback — it would only re-query the same data. A resolver *error*
-    # (transient transport failure) still falls through to CrossRef.
+    # (including an invalid response) still falls through to CrossRef.
     authoritative: bool = Field(
         False,
         description="Treat a clean resolver miss (queried OK, no accepted match) as final, skipping "
@@ -1865,6 +1865,12 @@ class ResolverOptions(_BibrSettings):
         # working alongside the comma-separated form the field descriptions
         # prescribe; ``lower=True`` keeps the previous lowercasing.
         return _split_csv_env(v, lower=True)
+
+    @property
+    def effective_fallback_sources(self) -> list[str]:
+        """Corpora the fallback pass queries, in order, excluding primary searches."""
+        primary = set(self.sources)
+        return [s for s in dict.fromkeys(self.fallback_sources) if s not in primary]
 
 
 class CacheOptions(_BibrSettings):
@@ -1930,17 +1936,17 @@ class CacheOptions(_BibrSettings):
         description="Directory for the OCR disk cache. Null = $XDG_CACHE_HOME/bibr/ocr "
         "(else ~/.cache/bibr/ocr).",
     )
-    # Opt-in disk cache for structured LLM responses, keyed on model + schema +
-    # system + user text. A hit costs no tokens and no rate-limit slot. This is
+    # Opt-in disk cache for structured LLM responses, keyed on model, options,
+    # schema and messages. A hit costs no tokens and no rate-limit slot. This is
     # not written by the offline Message Batches path (bibr/clients/batch.py
     # has no CLI or pipeline caller), so nothing prefills it today.
     # Off by default — like the OCR cache, it never silently changes
     # results unless opted in. Env: CACHE_LLM.
     llm: bool = Field(
         False,
-        description="Opt-in disk cache for structured LLM responses, keyed on model, schema, "
-        "system prompt and user text. Not written by the offline batch layer. Off by "
-        "default.",
+        description="Opt-in disk cache for structured LLM responses, keyed on provider, model, "
+        "options, schema, system prompt and ordered messages. Not written by the offline batch "
+        "layer. Off by default.",
     )
     # Directory for the LLM response cache. None → $XDG_CACHE_HOME/bibr/llm
     # (else ~/.cache/bibr/llm). Env: CACHE_LLM_DIR.
@@ -2944,7 +2950,7 @@ class GlobalSettings(_BibrSettings):
     )
     FIGURE_IMAGES: bool = Field(False, description="Extract figure images from PDFs.")
     # Reference extraction strategy — DECOUPLED segmentation + parsing axes
-    # (resolved in bibr.extract.ref_extractor._resolve_ref_strategies; per-run
+    # (resolved in bibr.run_mode.resolve_ref_strategies; per-run
     # overrides ride RunConfig via chew(refs=...) / CLI --refs/--ref-seg).
     # The local encoder-CRF parser ("ner") is the default: reference parsing
     # is the bulk of bibr's LLM tokens, so doing it locally cuts most of the

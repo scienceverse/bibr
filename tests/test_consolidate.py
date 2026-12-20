@@ -107,6 +107,53 @@ def test_replace_only_fills_when_no_doi_was_printed():
     assert _taken(data) == {1: ["doi"]}
 
 
+@pytest.mark.parametrize("first_mode", ["fill", "replace"])
+def test_repeated_replace_only_trusts_the_printed_doi_per_reference(first_mode):
+    printed = {
+        "title": "The influence of weather on the growth of trees",
+        "volume": "12",
+        "year": 2019,
+        "year_suffix": "a",
+        "published_date": "2019-05",
+    }
+    data = _data(
+        bib=[{"bib_id": 1, **printed}, {"bib_id": 2, "doi": "10.1234/printed", **printed}],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "doi": "10.1234/near",
+                "title": "The influence of weather on the growth of tree species",
+                "volume": "13",
+                "year": 2020,
+            },
+            {"bib_id": 2, "service": "crossref", "doi": "10.1234/printed"},
+        ],
+    )
+    assert consolidate_bibs(data, first_mode) == 1
+    data["bib_match"][0]["issue"] = "2"
+    data["bib_match"][1]["volume"] = "14"
+    assert consolidate_bibs(data, "replace") == 2
+    assert data["bib"][0] == {"bib_id": 1, **printed, "doi": "10.1234/near", "issue": "2"}
+    assert data["bib"][1]["volume"] == "14"
+    assert _taken(data) == {1: ["doi", "issue"], 2: ["volume"]}
+    assert consolidate_bibs(data, "replace") == 0
+
+
+def test_normalizing_a_printed_doi_alone_keeps_it_printed_on_replay():
+    data = _data(
+        bib=[{"bib_id": 1, "doi": "https://doi.org/10.1037/ABC.123", "volume": "1"}],
+        bib_match=[{"bib_id": 1, "service": "crossref", "doi": "10.1037/abc.123"}],
+    )
+    assert consolidate_bibs(data, "replace") == 1
+    assert data["bib"][0]["doi"] == "10.1037/abc.123"
+    assert _taken(data) == {}
+    data["bib_match"][0]["volume"] = "2"
+    assert consolidate_bibs(data, "replace") == 1
+    assert data["bib"][0]["volume"] == "2"
+    assert _taken(data) == {1: ["volume"]}
+
+
 def test_replace_matches_the_printed_doi_case_and_prefix_insensitively():
     data = _data(
         bib=[{"bib_id": 1, "doi": "https://doi.org/10.1037/ABC.123", "volume": "1"}],
@@ -163,6 +210,19 @@ def test_consolidation_without_an_extraction_block_records_nothing():
     }
     assert consolidate_bibs(data, mode="fill") == 1
     assert data["bib"][0] == {"bib_id": 1, "doi": "10.1/x"}
+    assert "extraction" not in data
+
+
+def test_replace_without_an_extraction_block_can_only_fill():
+    data = {
+        "bib": [{"bib_id": 1, "title": "Printed"}],
+        "bib_match": [
+            {"bib_id": 1, "service": "crossref", "doi": "10.1234/x", "title": "From record"}
+        ],
+    }
+    assert consolidate_bibs(data, "replace") == 1
+    assert consolidate_bibs(data, "replace") == 0
+    assert data["bib"] == [{"bib_id": 1, "doi": "10.1234/x", "title": "Printed"}]
     assert "extraction" not in data
 
 
@@ -340,10 +400,15 @@ def _exportable(bib_match=None):
 def test_export_hook_consolidates_when_runconfig_set():
     from bibr.pipeline.context import RunConfig
 
-    data = _exportable(bib_match=[{"bib_id": 1, "service": "crossref", "doi": "10.1/x"}])
+    data = _exportable(
+        bib_match=[{"bib_id": 1, "service": "crossref", "doi": "10.1/x", "volume": "13"}]
+    )
+    data["bib"][0]["volume"] = "12"
     out = _run_export(data, RunConfig(consolidate="fill"))
     assert out["bib"][0]["doi"] == "10.1/x"
     assert _taken(out) == {1: ["doi"]}
+    assert consolidate_bibs(out, mode="replace") == 0
+    assert out["bib"][0]["volume"] == "12"
 
 
 def test_export_hook_falls_back_to_settings():
@@ -407,7 +472,8 @@ def test_a_taken_year_carries_published_date_with_it():
     assert _taken(data) == {1: ["year", "published_date"]}
 
 
-def test_fill_never_rewrites_a_printed_date_for_a_taken_year():
+@pytest.mark.parametrize("mode", ["fill", "replace"])
+def test_a_search_match_never_rewrites_a_printed_date_for_a_taken_year(mode):
     # The printed entry dates the work May 2019 but lost its year; filling the
     # year from the match must not overwrite what the entry printed.
     data = _data(
@@ -416,7 +482,7 @@ def test_fill_never_rewrites_a_printed_date_for_a_taken_year():
             {"bib_id": 1, "service": "crossref", "year": 2020, "published_date": "2020-01-15"}
         ],
     )
-    consolidate_bibs(data, mode="fill")
+    consolidate_bibs(data, mode=mode)
     row = data["bib"][0]
     assert (row["year"], row["published_date"], row["date"]) == (2020, "2019-05", "May 2019")
     assert _taken(data) == {1: ["year"]}

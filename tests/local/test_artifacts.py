@@ -85,6 +85,17 @@ def test_atomic_writer_preserves_prior_destination_on_pre_replace_failure(tmp_pa
     assert list(tmp_path.glob(".*.tmp")) == []
 
 
+def test_read_core_rejects_non_object_checkpoint(tmp_path):
+    from bibr.local.artifacts import LocalArtifactSink
+    from bibr.pipeline.state import FileState
+
+    fs = FileState(path=tmp_path / "paper.pdf")
+    sink = LocalArtifactSink(tmp_path / "paper.json")
+    sink.core_path(fs).write_text("[]")
+    with pytest.raises(ValueError, match="core checkpoint must be a JSON object"):
+        sink.read_core(fs)
+
+
 def test_disposition_precedence_prefers_source_then_identity_then_references():
     from bibr.pipeline.artifacts import ArtifactDisposition, disposition_for_issues
     from bibr.validation import ValidationIssue
@@ -472,59 +483,96 @@ def test_sidecar_warnings_must_be_coded():
         EnrichmentSidecar.from_dict({**sidecar.to_dict(), "warnings": ["prose"]})
 
 
-def test_enrichment_settings_digest_includes_resolver_result_settings():
+@pytest.fixture
+def enrichment_context():
     from unittest.mock import MagicMock
 
-    from bibr.pipeline.artifacts import enrichment_settings_digest
+    from bibr.config import GlobalSettings
     from bibr.pipeline.context import PipelineContext, RunConfig
     from bibr.pipeline.progress import NullProgress
 
-    def context(*, url, authoritative, limit, raw_search=True):
-        settings = MagicMock()
-        settings.crossref.enrich = True
-        settings.crossref.consolidate = "off"
-        settings.crossref.verify = True
-        settings.crossref.enrich_concurrency = 4
-        settings.crossref.enrich_timeout = 30
-        settings.crossref.request_timeout = 10
-        settings.crossref.rate_limit_rpm = 50
-        settings.crossref.cache_size = 100
-        settings.crossref.redis_cache = False
-        settings.crossref.cache_ttl_seconds = 60
-        settings.resolver.url = url
-        settings.resolver.enrich = True
-        settings.resolver.timeout = 10
-        settings.resolver.retries = 3
-        settings.resolver.limit = limit
-        settings.resolver.search_concurrency = 8
-        settings.resolver.authoritative = authoritative
-        settings.resolver.raw_search = raw_search
-        settings.ror.enrich = True
-        settings.ror.url = "https://api.ror.org/v2"
-        settings.ror.enrich_timeout = 60.0
-        return PipelineContext(
-            file_states=[],
-            progress=NullProgress(),
-            resources=MagicMock(),
-            config=RunConfig(crossref=True),
-            settings=settings,
-        )
+    settings = GlobalSettings(_env_file=None)
+    settings.resolver.url = "https://resolver.invalid"
+    settings.resolver.sources = ["crossref"]
+    settings.resolver.fallback_sources = ["openalex"]
+    return PipelineContext(
+        file_states=[],
+        progress=NullProgress(),
+        resources=MagicMock(),
+        config=RunConfig(crossref=True),
+        settings=settings,
+    )
 
-    baseline = enrichment_settings_digest(
-        context(url="http://resolver-a", authoritative=False, limit=20)
+
+@pytest.mark.parametrize(
+    ("section", "option", "before", "after"),
+    [
+        ("resolver", "url", "https://resolver-a.invalid", "https://resolver-b.invalid"),
+        ("resolver", "authoritative", False, True),
+        ("resolver", "limit", 20, 5),
+        ("resolver", "raw_search", True, False),
+        ("resolver", "sources", ["crossref"], ["openalex"]),
+        ("resolver", "sources", [], ["crossref"]),
+        ("resolver", "sources", ["crossref", "openalex"], ["openalex", "crossref"]),
+        ("resolver", "fallback_sources", [], ["openalex"]),
+        ("resolver", "fallback_sources", ["openalex", "other"], ["other", "openalex"]),
+        ("resolver", "fallback_search_concurrency", 4, 2),
+        ("resolver", "fallback_timeout", 30.0, 10.0),
+        ("resolver", "retry_backoff", 1.0, 2.0),
+        ("resolver", "max_concurrency", 8, 1),
+        ("crossref", "bulk_doi_lookup", False, True),
+        ("crossref", "not_found_ttl_seconds", 100, 0),
+        ("ror", "requests_per_5min", None, 100),
+        ("ror", "request_timeout", 10.0, 1.0),
+        ("ror", "cache_size", 4096, 0),
+    ],
+)
+def test_enrichment_settings_digest_tracks_result_settings(
+    enrichment_context, section, option, before, after
+):
+    from bibr.pipeline.artifacts import enrichment_settings_digest
+
+    settings = getattr(enrichment_context.settings, section)
+    setattr(settings, option, before)
+    baseline = enrichment_settings_digest(enrichment_context)
+    setattr(settings, option, after)
+    assert baseline != enrichment_settings_digest(enrichment_context)
+
+
+def test_enrichment_digest_ignores_redundant_fallbacks_and_credentials(enrichment_context):
+    from bibr.pipeline.artifacts import enrichment_settings_digest
+
+    baseline = enrichment_settings_digest(enrichment_context)
+    settings = enrichment_context.settings
+    settings.resolver.fallback_sources = ["crossref", "openalex", "openalex"]
+    settings.crossref.api_key = "private"
+    settings.crossref.api_email = "private@example.org"
+    settings.ror.client_id = "private"
+    assert baseline == enrichment_settings_digest(enrichment_context)
+
+
+def test_replay_rejects_a_different_resolver_source(enrichment_context):
+    from bibr.pipeline.artifacts import (
+        ENRICHMENT_SIDECAR_SCHEMA_VERSION,
+        ArtifactReplayError,
+        EnrichmentSidecar,
+        canonical_json_sha256,
+        enrichment_settings_digest,
+        replay_enrichment_sidecar,
     )
-    assert baseline != enrichment_settings_digest(
-        context(url="http://resolver-b", authoritative=False, limit=20)
+
+    core = _core_payload()
+    sidecar = EnrichmentSidecar(
+        schema_version=ENRICHMENT_SIDECAR_SCHEMA_VERSION,
+        core_sha256=canonical_json_sha256(core),
+        settings_digest=enrichment_settings_digest(enrichment_context),
+        completeness="complete",
     )
-    assert baseline != enrichment_settings_digest(
-        context(url="http://resolver-a", authoritative=True, limit=20)
-    )
-    assert baseline != enrichment_settings_digest(
-        context(url="http://resolver-a", authoritative=False, limit=5)
-    )
-    assert baseline != enrichment_settings_digest(
-        context(url="http://resolver-a", authoritative=False, limit=20, raw_search=False)
-    )
+    enrichment_context.settings.resolver.fallback_sources = []
+    with pytest.raises(ArtifactReplayError, match="settings digest mismatch"):
+        replay_enrichment_sidecar(
+            core, sidecar, expected_settings_digest=enrichment_settings_digest(enrichment_context)
+        )
 
 
 def test_ror_rows_round_trip_through_the_sidecar():

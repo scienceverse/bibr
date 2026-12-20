@@ -16,6 +16,23 @@ from bibr.pipeline.artifacts import (
 )
 
 
+def chew_export_of(path: Path) -> Path | None:
+    """The export ``bibr chew -o`` wrote *path* beside as one of its sidecars,
+    or None when *path* is not such a sidecar."""
+    name = path.name
+    for suffix in (".json.receipt.json", ".json.enrichment.json"):
+        if name.endswith(suffix):
+            return path.with_name(name[: -len(suffix)] + ".json")
+    # x.core.json is the core of x.json and repeats its paper_id. The receipt
+    # beside x.json tells it from bibr batch's export of a paper named x.core.
+    core_suffix = ".core.json"
+    if name.endswith(core_suffix):
+        export = path.with_name(name[: -len(core_suffix)] + ".json")
+        if export.is_file() and export.with_name(export.name + ".receipt.json").is_file():
+            return export
+    return None
+
+
 def _fsync_directory(path: Path) -> None:
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
     try:
@@ -137,7 +154,10 @@ class LocalArtifactSink:
 
     def read_core(self, fs) -> dict:
         with self.core_path(fs).open(encoding="utf-8") as handle:
-            return json.load(handle)
+            value = json.load(handle)
+        if not isinstance(value, dict):
+            raise ValueError("core checkpoint must be a JSON object")
+        return value
 
     def write_enrichment(self, fs, sidecar: EnrichmentSidecar) -> None:
         atomic_write_json(self.sidecar_path(fs), sidecar.to_dict(), **self._json_kwargs)
@@ -171,9 +191,8 @@ class LocalArtifactSink:
                     "events": list(existing["events"]),
                 }
             ]
-        attempt = {"attempt_id": uuid.uuid4().hex, "events": []}
-        self._attempts.append(attempt)
-        self._events = attempt["events"]
+        self._events = []
+        self._attempts.append({"attempt_id": uuid.uuid4().hex, "events": self._events})
 
     @staticmethod
     def _terminal(events: list[dict[str, str]]) -> bool:

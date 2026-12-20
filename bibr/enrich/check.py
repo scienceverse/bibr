@@ -195,9 +195,8 @@ def title_score(
     if squashed and containment_usable(squashed, identified) and printed_whole:
         return 100.0
     pairs = ((printed, record), (main_title(printed), record), (printed, main_title(record)))
-    scores = [title_similarity(a, b) for a, b in pairs if a and b]
-    scores = [s for s in scores if s is not None]
-    return max(scores) if scores else None
+    scores = (title_similarity(a, b) for a, b in pairs if a and b)
+    return max((s for s in scores if s is not None), default=None)
 
 
 def _name_keys(name: str) -> list[str]:
@@ -375,8 +374,9 @@ def _record_authors(match: dict) -> list[_Author]:
         name = family or literal
         if not isinstance(name, str) or norm_squash(name) in ("", *_NOT_NAMES):
             continue
-        given = person.get("given") if isinstance(person.get("given"), str) else ""
-        authors.append(_Author(name.strip(), given.strip(), organization=not family))
+        given = person.get("given")
+        given = given.strip() if isinstance(given, str) else ""
+        authors.append(_Author(name.strip(), given, organization=not family))
     return authors
 
 
@@ -395,7 +395,7 @@ def _record_for(matches: list[dict]) -> dict | None:
     if not matches:
         return None
     rank = {s: i for i, s in enumerate(SERVICE_PRECEDENCE)}
-    return sorted(matches, key=lambda m: (rank.get(m.get("service"), len(rank)), -_score(m)))[0]
+    return sorted(matches, key=lambda m: (rank.get(m.get("service", ""), len(rank)), -_score(m)))[0]
 
 
 def _retraction(match: dict) -> dict | None:
@@ -602,11 +602,37 @@ def check_bib(
     }
 
 
+def _printed_identity(bib: dict, taken: list[str], verified: dict, reference: str) -> dict:
+    """Keep only independent evidence of identity after consolidation."""
+    from bibr.enrich.verify import _claimed, _printed
+
+    printed = bib.copy()
+    if "doi" in taken:
+        printed.pop("doi", None)
+    for name in ("volume", "first_page"):
+        outcome = verified.get(name)
+        if name not in taken or outcome in ("filled", "corrected"):
+            continue
+        # Re-verification reports "agree" for both printed and copied
+        # locators. Apply verification's original token and field checks.
+        value = str(bib.get(name) or "").strip()
+        if (
+            outcome != "agree"
+            or not value
+            or not _printed(reference, value)
+            or _claimed(bib, name, value)
+        ):
+            printed.pop(name, None)
+    return printed
+
+
 def check_bibs(data: dict) -> CheckReport:
     """Write ``data["bib_check"]``: one row per ``bib`` row (see the module
     docstring). Reads ``bib_match``, ``extraction.enrichment.lookups``,
-    ``extraction.diagnostics.verification`` and the reference strings in
-    ``text``."""
+    verification and consolidation receipts and the reference strings in
+    ``text``. Without a receipt the identifiers in ``bib`` are taken as printed."""
+    from bibr.enrich.consolidate import consolidation_fields
+
     extraction = data.get("extraction") if isinstance(data.get("extraction"), dict) else {}
     enrichment = extraction.get("enrichment") if isinstance(extraction, dict) else None
     lookups = {
@@ -615,6 +641,7 @@ def check_bibs(data: dict) -> CheckReport:
         if isinstance(row, dict)
     }
     diagnostics = extraction.get("diagnostics") if isinstance(extraction, dict) else None
+    consolidated = consolidation_fields(diagnostics)
     verification = {
         row.get("bib_id"): row
         for row in (diagnostics or {}).get("verification") or []
@@ -637,12 +664,16 @@ def check_bibs(data: dict) -> CheckReport:
         if not isinstance(bib, dict) or bib.get("bib_id") is None:
             continue
         reference = text_by_id.get(bib.get("text_id"), "")
+        verified = verification.get(bib["bib_id"])
+        taken = consolidated.get(bib["bib_id"])
+        if taken:
+            bib = _printed_identity(bib, taken, verified or {}, reference)
         row = check_bib(
             bib,
             matches_by_bib.get(bib["bib_id"], []),
             lookups.get(bib["bib_id"]),
             reference,
-            verification.get(bib["bib_id"]),
+            verified,
             previous_authors,
         )
         if not repeats_previous_author(bib, reference):
