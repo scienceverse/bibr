@@ -3,18 +3,23 @@
 :class:`HeadingHandlersMixin` classifies heading regions (section boundary,
 caption, body-text demotion, publisher-noise drop), opens sections with
 numbering-aware levels, reuses hint-created Abstract/References sections,
-and joins split front-page titles. Shared state (``self.sections``,
-counters, caption/hint trackers) lives on :class:`PDFParser` and is reached
-through ``self``.
+and joins split front-page titles. A heading can turn out to be body text or a
+caption, so the heading handler builds on both lower-level handlers.
 """
 
 import logging
 import re
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bibr.input.pdf_outline import OutlineItem
 
 from bibr.input.consolidate_text import strip_affiliation_markers
 from bibr.paper_contents import CanonicalSection, PaperSection, Provenance
 from bibr.structure.float_labels import LABEL, SUPPLEMENT_WORD
+from bibr.structure.parse_media import MediaHandlersMixin
+from bibr.structure.parse_text import TextHandlersMixin
 from bibr.structure.section_tree import STUDY_MARKER_RE, infer_level_from_numbering
 from bibr.structure.text_repair import (
     bbox_to_tuple,
@@ -314,22 +319,41 @@ class HeadingDisposition(StrEnum):
     DROP_PUBLISHER_NOISE = "drop_publisher_noise"
 
 
-class HeadingHandlersMixin:
+class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
     """Heading, section-hint, and outline-hierarchy handlers for ``PDFParser``."""
 
-    # Parser state, initialised in ``PDFParser.__init__``.
-    sections: list[PaperSection]
-    _current_section_id: int
-    _section_counter: int
-    _terminal_reference_tail_section_id: int | None
-    _title_section_id: int | None
-    _title_bbox: list | tuple | None
-    _title_page: int | None
-    _title_assembler_len: int
-    # Reading-order positions of printed references headings, computed on
-    # first use by ``_printed_reference_heading_positions``.
-    _reference_heading_positions: list[int] | None = None
-    _early_reference_limit: int = -1
+    def _init_headings(self, outline: "list[OutlineItem] | None") -> None:
+        self._outline = outline
+        self.detected_headers: list[str] = []
+        self.detected_footers: list[str] = []
+        # Section hints already created (avoid duplicates)
+        self._created_hint_sections: set[str] = set()
+        # Lowercase header → section_id for fast hint section lookup
+        self._hint_section_lookup: dict[str, int] = {}
+        # Lowercase hint name → last page a region was filed under that hint.
+        self._hint_section_last_page: dict[str, int] = {}
+
+        # Section IDs created by section hints (Abstract, References, etc.)
+        # These should not act as parents for heading-created sections.
+        self._hint_section_ids: set[int] = set()
+
+        # First doc_title on page 1 (used as authoritative paper title)
+        self._detected_title: str | None = None
+        # The section a front-page split title opened, with the buffer state
+        # at capture: a second adjacent doc_title region continues the title
+        # instead of opening a stray section.
+        self._title_section_id: int | None = None
+        self._title_bbox: list | tuple | None = None
+        self._title_page: int | None = None
+        self._title_assembler_len: int = 0
+
+        # Running-header de-dupe: set of (page_idx_0based, region_index_within_page)
+        # tuples for heading regions whose normalized content appears on multiple
+        # pages — those are running headers misclassified as ``doc_title`` /
+        # ``paragraph_title`` and must not produce sections.
+        self._running_header_regions: set[tuple[int, int]] = set()
+        self._reference_heading_positions: list[int] | None = None
+        self._early_reference_limit = -1
 
     def _handle_structural(self, label: str, content: str) -> None:
         """Record headers/footers as metadata."""

@@ -261,16 +261,16 @@ def merge_figure_panels_with_remap(
     if not absorbed:
         return sorted(figures, key=lambda fig: document_position[id(fig)]), {}
     for i, target_idx in absorbed.items():
-        target = figures[target_idx]
+        survivor = figures[target_idx]
         panel = figures[i]
-        target.provenance.extend(panel.provenance)
-        target.parts.extend(panel.parts)
-        if target.image_b64 is None and panel.image_b64 is not None:
-            target.image_b64 = panel.image_b64
+        survivor.provenance.extend(panel.provenance)
+        survivor.parts.extend(panel.parts)
+        if survivor.image_b64 is None and panel.image_b64 is not None:
+            survivor.image_b64 = panel.image_b64
     for target_idx in set(absorbed.values()):
-        target = figures[target_idx]
+        survivor = figures[target_idx]
         # The whole figure, not just one panel's crop.
-        target.image_b64 = composite_panel_image(target.parts) or target.image_b64
+        survivor.image_b64 = composite_panel_image(survivor.parts) or survivor.image_b64
     # Snapshot the pre-merge ids before renumbering overwrites them; they are
     # what the caption receipt was frozen against.
     old_object_ids = [f"figure:{fig.figure_id}" for fig in figures]
