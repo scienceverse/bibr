@@ -318,7 +318,7 @@ def _run_batch(args: Any) -> int:
         ui.error(console, "--out DIR is required.")
         return 2
 
-    from bibr.batch.runner import BatchOptions, parse_deadline, run_batch
+    from bibr.batch.runner import BatchOptions, OutputFormat, parse_deadline, run_batch
     from bibr.utils.heap import limit_arenas_for_batch
 
     # Before any pipeline exists, so the cap holds for every thread it starts.
@@ -331,18 +331,14 @@ def _run_batch(args: Any) -> int:
             ui.error(console, str(exc))
             return 2
 
-    raw_format = getattr(args, "format", None)
-    if raw_format == "parquet" and args.no_tables:
+    output_format: OutputFormat | None = getattr(args, "format", None)
+    if output_format == "parquet" and args.no_tables:
         ui.error(
             console,
             "--no-tables cannot be combined with --format parquet.",
             hint="Use --format json --no-tables or --format jsonl-zst instead.",
         )
         return 2
-    if raw_format is None:
-        output_format = "json" if args.no_tables else "parquet"
-    else:
-        output_format = raw_format
     shard_size = int(getattr(args, "shard_size", 1000) or 1000)
     if shard_size < 1:
         ui.error(console, f"--shard-size must be >= 1, got {shard_size}")

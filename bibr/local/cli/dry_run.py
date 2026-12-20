@@ -7,6 +7,7 @@ ones the real run already does via ``resolve_run_config``/``_default_memory_mode
 """
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from rich.markup import escape
@@ -535,7 +536,9 @@ def _download_total(statuses: list[str]) -> str:
     return f"{len(statuses)} {noun} (about {total}{extra})"
 
 
-def pending_downloads(config: ResolvedRunConfig, files: list[Path]) -> list[tuple[str, str, str]]:
+def pending_downloads(
+    config: ResolvedRunConfig, files: Sequence[Path]
+) -> list[tuple[str, str, str]]:
     """``(label, repo_id, status)`` for each model this run would download, nothing fetched.
 
     The same rows ``--dry-run`` lists under Models, kept to the ones whose cache
@@ -582,7 +585,7 @@ def format_download_notice(pending: list[tuple[str, str, str]]) -> list[str]:
     return lines
 
 
-def announce_downloads(config: ResolvedRunConfig, files: list[Path], console) -> None:
+def announce_downloads(config: ResolvedRunConfig, files: Sequence[Path], console) -> None:
     """Say what is about to be downloaded, with the total, before the first byte moves.
 
     Silent on a warm cache. When something is pending and stderr is a terminal,
@@ -592,7 +595,7 @@ def announce_downloads(config: ResolvedRunConfig, files: list[Path], console) ->
     """
     from bibr.utils.hf_cache import name_download_bars
 
-    pending = pending_downloads(config, list(files))
+    pending = pending_downloads(config, files)
     for line in format_download_notice(pending):
         console.print(line, soft_wrap=True)
     if pending:

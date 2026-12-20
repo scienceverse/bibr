@@ -1,5 +1,6 @@
 """``bibr doctor`` — validate the local setup and environment."""
 
+import importlib
 import logging
 import re
 import sys
@@ -444,10 +445,10 @@ def _check_device(ok, warn, fail) -> None:
     crash. The device ladder skips such GPUs; surface that here.
     """
     try:
-        import torch
-
         from bibr.utils.device import cuda_incompatibility, detect_torch_device
 
+        # Probe the installed module directly, independent of any cached device.
+        torch = importlib.import_module("torch")
         reason = cuda_incompatibility()
         device = detect_torch_device()
         if reason is not None:
