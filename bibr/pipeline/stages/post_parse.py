@@ -9,6 +9,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -22,9 +23,15 @@ from bibr.utils.text import NAME_CHAR_CLS
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
     from bibr.extract.front_matter import FrontMatterResolution
+    from bibr.models import PaperMetadata
+    from bibr.paper import Paper
+    from bibr.paper_contents import CitationLinkingReceipt, PaperContents, PaperSection
     from bibr.pipeline.classifier_resources import ClassifierResources
     from bibr.pipeline.context import PipelineContext
+    from bibr.pipeline.enrich_prefetch import EnrichmentPrefetchHandle, RorPrefetchHandle
     from bibr.pipeline.identity import ExpectedIdentity
+    from bibr.pipeline.state import FileState
+    from bibr.structure.paper_classifier_common import PaperClassifierOptions
     from bibr.validation import ValidationIssue
 
 logger = logging.getLogger(__name__)
@@ -164,7 +171,7 @@ _METHODS_PART_HEADING_RE = re.compile(
 )
 
 
-def _names_its_part(section) -> bool:
+def _names_its_part(section: PaperSection) -> bool:
     """Whether a heading's own words name the part it is typed as: a part
     word ("Data and methods", "Результаты исследования") or, for methods, a
     methods subsection name ("Data", "Sample")."""
@@ -180,7 +187,7 @@ def _names_its_part(section) -> bool:
     )
 
 
-def _prints_a_study_part(section) -> bool:
+def _prints_a_study_part(section: PaperSection) -> bool:
     """Whether a section is a methods or results part the paper prints: typed
     from its heading's own words, or guessed on a heading that names the part.
     A guess on a topical heading ("Accountability") is not one."""
@@ -193,7 +200,7 @@ def _prints_a_study_part(section) -> bool:
     return section.classification_source in _GUESSED_SOURCES and _names_its_part(section)
 
 
-def _references_from_notes(contents) -> bool:
+def _references_from_notes(contents: PaperContents) -> bool:
     """Whether references were read from the citations in the paper's notes."""
     receipt = getattr(contents, "reference_yield_receipt", None)
     return receipt is not None and any(
@@ -201,7 +208,9 @@ def _references_from_notes(contents) -> bool:
     )
 
 
-def _inherit_child_section_types(sections, only_ids: set[int] | None = None) -> None:
+def _inherit_child_section_types(
+    sections: list[PaperSection], only_ids: set[int] | None = None
+) -> None:
     """Give a subsection the IMRaD type of the part it is printed in.
 
     The classifier and the LLM type each heading alone, so "3.2 Structural
@@ -233,7 +242,7 @@ def _inherit_child_section_types(sections, only_ids: set[int] | None = None) -> 
     untyped_types = (CanonicalSection.UNKNOWN, None)
     by_id = {section.section_id: section for section in sections}
     numbered_parents = numbering_parent_ids(sections)
-    last_child: dict[int, object] = {}
+    last_child: dict[int, PaperSection] = {}
     for section in sections:
         previous = None
         if section.level > 0 and section.parent_section_id is not None:
@@ -250,6 +259,8 @@ def _inherit_child_section_types(sections, only_ids: set[int] | None = None) -> 
         if parent_id is not None:
             parent = by_id.get(parent_id)
         else:
+            if section.parent_section_id is None:
+                continue
             parent = by_id.get(section.parent_section_id)
             if parent is None or not (untyped or is_part_heading(parent.header or "")):
                 continue
@@ -278,7 +289,9 @@ def _inherit_child_section_types(sections, only_ids: set[int] | None = None) -> 
         section.classification_source = "parent_context"
 
 
-def _structured_abstract_labels(contents):
+def _structured_abstract_labels(
+    contents: PaperContents,
+) -> tuple[PaperSection, list[PaperSection]] | None:
     """The printed subheadings of a structured abstract, with their Abstract.
 
     Some layouts print "Background" / "Methods" / "Results" / "Conclusions"
@@ -556,7 +569,9 @@ def _low_reference_count_warning(
     return None
 
 
-def _attach_text_quality(paper, contents, settings: GlobalSettings | None = None) -> None:
+def _attach_text_quality(
+    paper: Paper, contents: PaperContents, settings: GlobalSettings | None = None
+) -> None:
     """Compute and attach the report-only parse-quality score (never alters
     extracted data).
 
@@ -601,8 +616,8 @@ def _attach_text_quality(paper, contents, settings: GlobalSettings | None = None
 
 
 async def _classify_sections(
-    contents,
-    layout_hints,
+    contents: PaperContents,
+    layout_hints: list[tuple[str, int]] | None,
     no_llm: bool,
     llm_client,
     *,
@@ -670,18 +685,14 @@ async def _classify_sections(
                     label_by_scope.get(provisional_scopes.get(s.section_id, 0))
                     for s in classifiable
                 ]
-            classifier_kwargs = {}
-            if classifier_resources is not None:
-                classifier_kwargs["classifier_resources"] = classifier_resources
-            if settings is not None:
-                classifier_kwargs["settings"] = settings
             classifications = await classify_headers_batch_async(
                 headers,
                 body_snippets=body_snippets,
                 llm_client=llm_client,
                 scope_context=scope_context,
                 degradation_warnings=contents.processing_warnings,
-                **classifier_kwargs,
+                classifier_resources=classifier_resources,
+                settings=settings,
             )
         for section, (canon, score, is_top, source) in zip(
             classifiable, classifications, strict=True
@@ -753,7 +764,7 @@ async def _classify_sections(
 
 
 async def _normalize_section_structure(
-    contents,
+    contents: PaperContents,
     no_llm: bool,
     llm_client,
     file_hash: str,
@@ -821,12 +832,12 @@ async def _normalize_section_structure(
 
 
 def _attach_front_matter_resolution(
-    contents,
+    contents: PaperContents,
     expected_identity: ExpectedIdentity | None = None,
     *,
     metadata_llm_active: bool = False,
     settings: GlobalSettings | None = None,
-):
+) -> tuple[ValidationIssue, ...]:
     """Build record ownership before normalization mutates section boundaries."""
 
     from bibr.extract.front_matter import resolve_front_matter
@@ -886,8 +897,8 @@ def _notify_references(listener: Callable[[list], None] | None, references: list
 
 
 async def _resolve_preparsed_references(
-    contents,
-    paper_metadata,
+    contents: PaperContents,
+    paper_metadata: PaperMetadata,
     file_hash: str,
     llm_client,
     ref_seg_strategy: str | None,
@@ -897,7 +908,7 @@ async def _resolve_preparsed_references(
     on_references_ready: Callable[[list], None] | None = None,
     on_sections_ready: Callable[[], None] | None = None,
     memory_mode: str | None = None,
-):
+) -> PaperMetadata:
     """Fill references onto a natively-preparsed (JATS) ``PaperMetadata``.
 
     Structured element-citations arrive already parsed on
@@ -999,8 +1010,8 @@ async def _resolve_preparsed_references(
 
 
 async def _classify_preparsed_metadata(
-    contents,
-    paper_metadata,
+    contents: PaperContents,
+    paper_metadata: PaperMetadata,
     file_hash: str,
     *,
     settings: GlobalSettings,
@@ -1018,8 +1029,6 @@ async def _classify_preparsed_metadata(
         return
     if paper_metadata.paper_type or paper_metadata.oecd_l1:
         return
-
-    import inspect
 
     from bibr.extract.core_metadata import CoreMetadataExtractor
     from bibr.extract.field_decisions import (
@@ -1051,24 +1060,15 @@ async def _classify_preparsed_metadata(
     )
 
     fn = paper_classifier.classify_paper_async
-    try:
-        params = inspect.signature(fn).parameters
-        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        accepts_paper_input = has_var_kw or "paper_input" in params
-        accepts_resources = has_var_kw or "classifier_resources" in params
-        accepts_settings = has_var_kw or "settings" in params
-    except (TypeError, ValueError):
-        accepts_paper_input = accepts_resources = accepts_settings = False
-
     result = None
     degraded_reason: str | None = None
     try:
-        kwargs: dict[str, object] = {}
-        if accepts_resources:
+        kwargs: PaperClassifierOptions = {}
+        if _accepts_kwarg(fn, "classifier_resources"):
             kwargs["classifier_resources"] = classifier_resources
-        if accepts_settings:
+        if _accepts_kwarg(fn, "settings"):
             kwargs["settings"] = settings
-        if accepts_paper_input:
+        if _accepts_kwarg(fn, "paper_input"):
             kwargs["paper_input"] = paper_input
         result = await fn(title, abstract, **kwargs)
     except (ProcessingError, ModelOverrideError):
@@ -1137,7 +1137,7 @@ async def _classify_preparsed_metadata(
 
 
 async def _extract_metadata_and_equations(
-    contents,
+    contents: PaperContents,
     file_hash: str,
     no_llm: bool,
     llm_client,
@@ -1154,7 +1154,7 @@ async def _extract_metadata_and_equations(
     on_references_parsed: Callable[[list], None] | None = None,
     on_core_ready: Callable[[Any], None] | None = None,
     memory_mode: str | None = None,
-):
+) -> PaperMetadata:
     """Phase 1: metadata + equation extraction in parallel.
 
     Returns the extracted ``PaperMetadata``; equation results are written to
@@ -1204,7 +1204,7 @@ async def _extract_metadata_and_equations(
 
     if preparsed is not None:
 
-        async def _resolve_preparsed():
+        async def _resolve_preparsed() -> PaperMetadata:
             if on_core_ready is not None:
                 try:
                     on_core_ready(preparsed)
@@ -1380,7 +1380,7 @@ async def _extract_metadata_and_equations(
 
 
 async def _read_printed_citation(
-    contents,
+    contents: PaperContents,
     file_hash: str,
     llm_client,
     *,
@@ -1505,7 +1505,9 @@ def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = Fal
         )
 
 
-def _masthead_publisher(contents, paper_metadata, settings) -> str | None:
+def _masthead_publisher(
+    contents: PaperContents, paper_metadata: PaperMetadata, settings: GlobalSettings
+) -> str | None:
     """The publisher a title must not be.
 
     A run with the tagger alone does not export the publisher it read, but the
@@ -1513,12 +1515,12 @@ def _masthead_publisher(contents, paper_metadata, settings) -> str | None:
     """
     if paper_metadata.publisher or settings.ml.front_tagger_mode != "only":
         return paper_metadata.publisher
-    tagged = getattr(contents, "front_tagger_result", None)
+    tagged = contents.front_tagger_result
     read = tagged.title_keywords if tagged is not None else None
     return read.publisher if read is not None else None
 
 
-def _body_text_excluding_references(contents) -> str:
+def _body_text_excluding_references(contents: PaperContents) -> str:
     """Concatenate body sentence text, excluding the reference-list section
     (whose author-year entries would otherwise dominate the citation count)."""
     from bibr.paper_contents import CanonicalSection
@@ -1843,7 +1845,7 @@ def _finalize_abstract_and_keywords(
 
 
 async def _link_citations(
-    contents,
+    contents: PaperContents,
     paper_metadata,
     file_hash: str,
     llm_client,
@@ -1864,7 +1866,7 @@ async def _link_citations(
     from bibr.export.validation import xref_low_coverage_issue
     from bibr.structure.citation_linker import detect_bib_xrefs
 
-    receipt_sink = []
+    receipt_sink: list[CitationLinkingReceipt] = []
     native_bib = getattr(contents, "native_bib_xrefs", None) or None
     bib_xrefs = await detect_bib_xrefs(
         sentences=contents.sentences,
@@ -1919,7 +1921,7 @@ async def _link_citations(
 
 
 def _usage_totals_by_label(
-    labels: dict[tuple[str, str, str], dict[str, int]],
+    labels: dict[tuple[str, str | None, str | None], dict[str, int]],
 ) -> dict[str, dict[str, int]]:
     """Sum ``(label, provider, model)``-keyed usage buckets down to label-only.
 
@@ -1938,38 +1940,6 @@ def _usage_totals_by_label(
         for name, value in counts.items():
             bucket[name] = bucket.get(name, 0) + value
     return collapsed
-
-
-def _build_paper(contents, paper_metadata, file_name: str, file_hash: str, paper_id: str | None):
-    """Assemble the final ``Paper`` object from extracted parts."""
-    from bibr.input.file import InputFile, InputFormat
-    from bibr.paper import Paper, ProcessingStatus
-
-    ext_lower = os.path.splitext(file_name)[1].lower()
-    file_type = {
-        ".pdf": "PDF",
-        ".docx": "DOCX",
-        ".xml": "XML",
-        ".html": "HTML",
-        ".htm": "HTML",
-        ".epub": "EPUB",
-    }.get(ext_lower, "UNKNOWN")
-
-    input_file_obj = InputFile(path=file_name)
-    input_file_obj.file_hash = file_hash
-    input_file_obj.input_format = InputFormat(
-        file_extension=ext_lower.lstrip("."),
-        detected_mime_type="",
-        file_type=file_type,
-    )
-
-    return Paper(
-        input_file=input_file_obj,
-        contents=contents,
-        metadata=paper_metadata,
-        processing_status=ProcessingStatus(parsed=True),
-        paper_id=paper_id,
-    )
 
 
 def _build_qualification_provenance(
@@ -2024,12 +1994,12 @@ def _build_qualification_provenance(
 
 
 async def post_parse(
-    contents,
+    contents: PaperContents,
     file_name: str,
     file_hash: str,
     paper_id: str | None = None,
     ocr_metadata: dict | None = None,
-    layout_hints: list | None = None,
+    layout_hints: list[tuple[str, int]] | None = None,
     no_llm: bool = False,
     extract_equations: bool = True,
     *,
@@ -2041,7 +2011,7 @@ async def post_parse(
     expected_identity: ExpectedIdentity | None = None,
     enrichment_prefetch: bool = False,
     memory_mode: str | None = None,
-):
+) -> Paper:
     """Post-parse pipeline: classification, extraction, linking.
 
     Shared between the serve and local pipelines.
@@ -2066,7 +2036,6 @@ async def post_parse(
     from bibr.extract.field_decisions import (
         apply_decision,
         decide_title,
-        field_decisions_of,
         incumbent_candidate,
     )
     from bibr.extract.ref_extractor import _resolve_ref_strategies
@@ -2094,14 +2063,14 @@ async def post_parse(
     )
 
     file_usage: dict[str, dict[str, int]] = {}
-    file_usage_labels: dict[tuple[str, str, str], dict[str, int]] = {}
+    file_usage_labels: dict[tuple[str, str | None, str | None], dict[str, int]] = {}
     file_protocol_hashes: dict[str, dict[str, str]] = {}
     file_llm_trace: list[dict] = []
-    front_matter_issues = ()
+    front_matter_issues: tuple[ValidationIssue, ...] = ()
     metadata_issues: list[ValidationIssue] = []
 
-    prefetch_handle = None
-    ror_prefetch_handle = None
+    prefetch_handle: EnrichmentPrefetchHandle | None = None
+    ror_prefetch_handle: RorPrefetchHandle | None = None
     on_references_ready = None
     on_core_ready = None
     ror_prefetch_enabled = bool(
@@ -2117,6 +2086,8 @@ async def post_parse(
             nonlocal prefetch_handle
             if prefetch_handle is None:
                 prefetch_handle = start_enrichment_prefetch(references, settings=effective_settings)
+                if prefetch_handle is not None:
+                    pending_prefetches.callback(prefetch_handle.cancel)
 
     def _prefetch_ror_for(metadata: Any, *, include_funders: bool = False) -> None:
         nonlocal ror_prefetch_handle
@@ -2132,6 +2103,8 @@ async def post_parse(
             return
         if ror_prefetch_handle is None:
             ror_prefetch_handle = start_ror_prefetch(texts, settings=effective_settings)
+            if ror_prefetch_handle is not None:
+                pending_prefetches.callback(ror_prefetch_handle.cancel)
         else:
             ror_prefetch_handle.add_texts(texts)
 
@@ -2140,7 +2113,6 @@ async def post_parse(
         def on_core_ready(metadata: Any) -> None:
             _prefetch_ror_for(metadata, include_funders=False)
 
-    extraction_completed = False
     # The client is shared across concurrently-processed files; the contextvar
     # scopes usage attribution to this file's task tree (no snapshot diffing).
     # The key is unique per invocation (not the bare content hash) so
@@ -2204,7 +2176,9 @@ async def post_parse(
         _start_cite_task(SimpleNamespace(references=references))
         _start_printed_cite_task()
 
-    with usage_file_context(usage_key):
+    # Until a fully assembled paper can take ownership, even failures in
+    # client cleanup or final assembly must cancel both prefetches.
+    with ExitStack() as pending_prefetches, usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
             await _classify_sections(
@@ -2277,17 +2251,18 @@ async def post_parse(
                 warning.code == WarningCode.FRONT_MATTER_NOT_READ
                 for warning in contents.processing_warnings
             )
-            metadata_ownership_scoped = bool(
-                contents.preparsed_metadata is None
-                and contents.front_matter_resolution is not None
+            native_metadata = contents.preparsed_metadata is not None
+            scoped_resolution = (
+                contents.front_matter_resolution
+                if not native_metadata
                 and not front_matter_not_read
                 and (not no_llm or any(issue.blocking for issue in front_matter_issues))
+                else None
             )
-            metadata_abstained = bool(
-                metadata_ownership_scoped
-                and contents.front_matter_resolution.selected_block_id is None
+            metadata_ownership_scoped = scoped_resolution is not None
+            metadata_abstained = (
+                scoped_resolution is not None and scoped_resolution.selected_block_id is None
             )
-            native_metadata = contents.preparsed_metadata is not None
             # The OCR/doc-info metadata may fill empty fields only when no
             # front-matter record owns them.
             doc_info = (
@@ -2469,7 +2444,6 @@ async def post_parse(
             # front-matter rules) so they overlap IdentityValidationStage and
             # CoreCheckpointStage. Already-prefetched affiliations are skipped.
             _prefetch_ror_for(paper_metadata, include_funders=True)
-            extraction_completed = True
 
         except ProcessingError as exc:
             terminal_processing_error = exc
@@ -2493,14 +2467,6 @@ async def post_parse(
             for bg_task in bg_tasks:
                 if bg_task is not None and bg_task.done() and not bg_task.cancelled():
                     bg_task.exception()
-            # Post-parse failed (or was cancelled) after the reference/core task
-            # kicked off enrichment prefetches: nothing will consume them, so
-            # cancel rather than let them run to completion on their own.
-            if not extraction_completed:
-                if prefetch_handle is not None:
-                    prefetch_handle.cancel()
-                if ror_prefetch_handle is not None:
-                    ror_prefetch_handle.cancel()
             # Capture-and-evict in the finally so the bucket is removed even
             # when a phase raises — shared (serve/local) clients are never
             # closed per file, so a leaked bucket would accumulate forever.
@@ -2558,16 +2524,78 @@ async def post_parse(
                         raise
                     logger.warning("LLM client cleanup failed after terminal processing error")
 
+        scope = FieldScope(
+            no_llm=no_llm,
+            standard_mode=is_skipped(llm_client),
+            native_metadata=contents.preparsed_metadata is not None,
+            references_off=parse_strategy == "off",
+            # The reference list comes from the input's structured citations, the
+            # paper's notes or the configured parser.
+            references_source=(
+                "native"
+                if contents.native_references is not None
+                else "footnotes"
+                if _references_from_notes(contents)
+                else str(parse_strategy or "llm")
+            ),
+        )
+        paper = _build_paper(
+            contents,
+            paper_metadata,
+            file_name,
+            file_hash,
+            paper_id,
+            settings=effective_settings,
+            scope=scope,
+        )
+        paper.enrichment_prefetch = prefetch_handle
+        paper.ror_prefetch = ror_prefetch_handle
+        paper.validation_issues.extend(front_matter_issues)
+        paper.validation_issues.extend(metadata_issues)
+        paper.llm_usage_labels = file_usage_labels
+        paper.llm_trace = file_llm_trace
+        if llm_client is not None and getattr(llm_client, "_track_usage", False):
+            paper.qualification_provenance = _build_qualification_provenance(
+                llm_client,
+                effective_settings,
+                # Label-keyed by contract — the external gate's shape must not gain
+                # an engine dimension.
+                usage_by_label=_usage_totals_by_label(file_usage_labels),
+                protocol_hashes=file_protocol_hashes,
+            )
+
+        pending_prefetches.pop_all()
+        return paper
+
+
+def _build_paper(
+    contents: PaperContents,
+    paper_metadata: PaperMetadata,
+    file_name: str,
+    file_hash: str,
+    paper_id: str | None,
+    *,
+    settings: GlobalSettings,
+    scope: FieldScope,
+) -> Paper:
+    """Assemble the final ``Paper`` object from extracted parts."""
+    from bibr.extract.field_decisions import field_decisions_of
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.paper import Paper, ProcessingStatus
+
     # Section types that only fit an IMRaD paper, once the paper type is
     # known and the title and statements no longer read the section types.
     _gate_non_imrad_section_types(
         contents.sections,
         paper_metadata.paper_type,
-        review_body=effective_settings.pipeline.non_imrad_body_as_discussion,
+        review_body=settings.pipeline.non_imrad_body_as_discussion,
         title_abstract=" ".join(
             filter(
                 None,
-                (getattr(paper_metadata, "title", None), getattr(paper_metadata, "abstract", None)),
+                (
+                    getattr(paper_metadata, "title", None),
+                    getattr(paper_metadata, "abstract", None),
+                ),
             )
         ),
         paper_title=getattr(paper_metadata, "title", None),
@@ -2579,38 +2607,33 @@ async def post_parse(
 
     build_section_tree(contents.sections)
 
-    paper = _build_paper(contents, paper_metadata, file_name, file_hash, paper_id)
-    paper.field_scope = FieldScope(
-        no_llm=no_llm,
-        standard_mode=is_skipped(llm_client),
-        native_metadata=contents.preparsed_metadata is not None,
-        references_off=parse_strategy == "off",
-        # The reference list comes from the input's structured citations, the
-        # paper's notes or the configured parser.
-        references_source=(
-            "native"
-            if contents.native_references is not None
-            else "footnotes"
-            if _references_from_notes(contents)
-            else str(parse_strategy or "llm")
-        ),
+    ext_lower = os.path.splitext(file_name)[1].lower()
+    file_type = {
+        ".pdf": "PDF",
+        ".docx": "DOCX",
+        ".xml": "XML",
+        ".html": "HTML",
+        ".htm": "HTML",
+        ".epub": "EPUB",
+    }.get(ext_lower, "UNKNOWN")
+
+    input_file_obj = InputFile(path=file_name)
+    input_file_obj.file_hash = file_hash
+    input_file_obj.input_format = InputFormat(
+        file_extension=ext_lower.lstrip("."),
+        detected_mime_type="",
+        file_type=file_type,
     )
-    paper.field_decisions = field_decisions_of(paper_metadata)
-    paper.enrichment_prefetch = prefetch_handle
-    paper.ror_prefetch = ror_prefetch_handle
-    paper.validation_issues.extend(front_matter_issues)
-    paper.validation_issues.extend(metadata_issues)
-    paper.llm_usage_labels = file_usage_labels
-    paper.llm_trace = file_llm_trace
-    if llm_client is not None and getattr(llm_client, "_track_usage", False):
-        paper.qualification_provenance = _build_qualification_provenance(
-            llm_client,
-            effective_settings,
-            # Label-keyed by contract — the external gate's shape must not gain
-            # an engine dimension.
-            usage_by_label=_usage_totals_by_label(file_usage_labels),
-            protocol_hashes=file_protocol_hashes,
-        )
+
+    paper = Paper(
+        input_file=input_file_obj,
+        contents=contents,
+        metadata=paper_metadata,
+        processing_status=ProcessingStatus(parsed=True),
+        paper_id=paper_id,
+        field_scope=scope,
+        field_decisions=field_decisions_of(paper_metadata),
+    )
 
     # Content-level warnings (e.g. reference-segmentation CRF fallback) come
     # first; post-parse-level warnings are appended after them.
@@ -2621,7 +2644,7 @@ async def post_parse(
     # regions (OCR omission). Warning-only — never alters extracted data.
     # Skipped when reference extraction is off by design (--refs off): zero
     # parsed references would spuriously trip the net on every cited paper.
-    if not no_llm and parse_strategy != "off":
+    if not scope.no_llm and not scope.references_off:
         from bibr.structure.citation_linker import cited_reference_numbers
 
         warning = _low_reference_count_warning(
@@ -2636,8 +2659,8 @@ async def post_parse(
     # Report-only parse-quality score (Docling port): rates each region's text
     # for extraction garbage and attaches a paper-level scalar + threshold
     # warning. Never alters extracted data.
-    if effective_settings.pipeline.text_quality_report:
-        _attach_text_quality(paper, contents, effective_settings)
+    if settings.pipeline.text_quality_report:
+        _attach_text_quality(paper, contents, settings)
 
     return paper
 
@@ -2663,11 +2686,13 @@ class PostParseStage:
         # no_llm / no references).
         enrichment_prefetch = bool(ctx.config.enrichment_enabled(ctx.settings))
 
-        async def _gated(fs):
+        async def _gated(fs: FileState) -> None:
             from bibr.pipeline.stages.parse_segment import paper_key
             from bibr.utils.model_overrides import paper_scope
 
             async with sem:
+                if fs.contents is None:
+                    raise RuntimeError("Paper contents missing after parsing")
                 fs_t0 = time.monotonic()
                 file_hash = fs.file_hash or ""
                 # Names the paper an overridden model's inference error is counted
@@ -2679,7 +2704,7 @@ class PostParseStage:
                         file_hash=file_hash,
                         paper_id=fs.paper_id,
                         ocr_metadata=fs.native_metadata,
-                        layout_hints=fs.contents.layout_hints or None if fs.contents else None,
+                        layout_hints=fs.contents.layout_hints or None,
                         no_llm=ctx.config.no_llm,
                         extract_equations=ctx.config.equations,
                         # --no-llm passes none; a standard run, the client that makes no
@@ -2699,63 +2724,16 @@ class PostParseStage:
                         enrichment_prefetch=enrichment_prefetch,
                         memory_mode=ctx.config.memory_mode,
                     )
+                # Publish each finished paper immediately. If a sibling is
+                # cancelled, chunk cleanup can still reach this paper's prefetch.
+                fs.paper = result
+                result.input_file.sha256 = fs.content_sha256
                 fs.stage_times[self.name] = time.monotonic() - fs_t0
-                return result
 
         results = await asyncio.gather(*(_gated(fs) for fs in alive), return_exceptions=True)
         for fs, result in zip(alive, results, strict=True):
             if isinstance(result, BaseException):
-                typed_processing = isinstance(result, ProcessingError)
-                protocol_failure = typed_processing and result.error_code == "llm_invalid_output"
-                if typed_processing and result.error_code:
-                    error_code = result.error_code
-                elif isinstance(result, LlmCallError):
-                    # Say how the LLM failed (llm_timeout, llm_truncated, ...)
-                    # instead of the generic extraction code.
-                    error_code = result.error_code
-                else:
-                    error_code = "extraction_failed"
-                if typed_processing:
-                    result.failed_stage = result.failed_stage or self.name
-                if protocol_failure:
-                    # ``gather(return_exceptions=True)`` returns the exception
-                    # with its full coroutine traceback. Do not retain paper or
-                    # completion frame locals on the long-lived FileState.
-                    result.__traceback__ = None
-                    result.__context__ = None
-                    cause = result.__cause__
-                    if cause is not None:
-                        cause.__traceback__ = None
-                fs.set_error(
-                    f"Post-parse failed: {result}",
-                    code=error_code,
-                    stage=self.name,
-                    exc=result,
-                )
-                # exc_info=result preserves the original traceback through
-                # asyncio.gather's return_exceptions=True path. Without this
-                # the warning becomes a one-line message and intermittent
-                # bugs (e.g. enum-coercion flakes from LLM responses) lose
-                # all debugging context.
-                if protocol_failure:
-                    logger.warning(
-                        "Post-parse failed for %s: %s",
-                        fs.path.name,
-                        result,
-                    )
-                else:
-                    logger.warning(
-                        "Post-parse failed for %s: %s",
-                        fs.path.name,
-                        result,
-                        exc_info=result,
-                    )
-            else:
-                # The export's ``source.sha256`` is the full digest the validate
-                # stage computed; ``file_hash`` keeps its 16-character prefix for
-                # the caches keyed on it.
-                result.input_file.sha256 = fs.content_sha256
-                fs.paper = result
+                self._record_failure(fs, result)
 
         if ctx.config.memory_mode == "aggressive":
             # The NER reference parser (~1 GB) is a process-wide singleton
@@ -2766,3 +2744,38 @@ class PostParseStage:
 
         logger.debug("Post-parse stage: %.1fs", time.monotonic() - t0)
         ctx.progress.stage_end(self.name)
+
+    def _record_failure(self, fs: FileState, error: BaseException) -> None:
+        """Keep typed failures usable by both batch and single-file callers."""
+        protocol_failure = False
+        outage = False
+        if isinstance(error, ProcessingError):
+            error.failed_stage = error.failed_stage or self.name
+            error_code = error.error_code or "extraction_failed"
+            protocol_failure = error_code == "llm_invalid_output"
+            outage = error.outage
+        elif isinstance(error, LlmCallError):
+            error_code = error.error_code
+        else:
+            error_code = "extraction_failed"
+
+        if protocol_failure:
+            # gather() retains the coroutine traceback. Keep paper and completion
+            # frame locals off the long-lived FileState and out of the log.
+            error.__traceback__ = None
+            error.__context__ = None
+            if error.__cause__ is not None:
+                error.__cause__.__traceback__ = None
+        fs.set_error(
+            f"Post-parse failed: {error}",
+            code=error_code,
+            stage=self.name,
+            exc=error,
+            outage=outage,
+        )
+        logger.warning(
+            "Post-parse failed for %s: %s",
+            fs.path.name,
+            error,
+            exc_info=None if protocol_failure else error,
+        )
