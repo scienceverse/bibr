@@ -29,7 +29,7 @@ def test_paddle_http_payload_uses_only_paddle_profile_request_settings():
     payload = client._build_payload("aW1n", "OCR:")
 
     assert {key: payload[key] for key in ("model", "max_tokens", "temperature")} == {
-        "model": "paddle-ocr-vl-1.6",
+        "model": "paddle-ocr-vl-1.8",
         "max_tokens": 1024,
         "temperature": 0.0,
     }
@@ -73,7 +73,7 @@ def test_paddle_http_default_model_agrees_with_runtime_identity():
 
     identity = resolve_ocr_runtime_identity(RunConfig(ocr_backend="paddle-http"), GlobalSettings())
 
-    assert identity.model == "paddle-ocr-vl-1.6"
+    assert identity.model == "paddle-ocr-vl-1.8"
     assert identity.profile == "paddle"
 
 

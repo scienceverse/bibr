@@ -309,17 +309,17 @@ def test_ocr_options_default_to_paddle_profile_settings():
     assert ocr.profile is None
     assert ocr.generation_max_tokens is None
     assert ocr.generation_temperature is None
-    assert ocr.paddle_model == "PaddlePaddle/PaddleOCR-VL-1.6"
-    assert ocr.paddle_revision == "66317acc4c9fc17bd154591ce650735cd2855f3e"
-    assert ocr.paddle_served_model == "paddle-ocr-vl-1.6"
+    assert ocr.paddle_model == "PaddlePaddle/PaddleOCR-VL-1.8"
+    assert ocr.paddle_revision == "7ce6ff8e4aac449e61f6086641912161b09216ae"
+    assert ocr.paddle_served_model == "paddle-ocr-vl-1.8"
     assert ocr.paddle_vllm_port == 8774
     assert ocr.paddle_vllm_startup_timeout == 900
     assert ocr.paddle_vllm_extra_args == ""
-    assert ocr.paddle_mlx_model == "olragon/PaddleOCR-VL-1.6-8bit"
+    assert ocr.paddle_mlx_model == "mlx-community/PaddleOCR-VL-1.8-8bit"
     assert ocr.paddle_mlx_port == 8775
     assert ocr.paddle_mlx_startup_timeout == 600
     assert ocr.paddle_mlx_extra_args == ""
-    assert ocr.paddle_rapid_mlx_model == "olragon/PaddleOCR-VL-1.6-8bit"
+    assert ocr.paddle_rapid_mlx_model == "mlx-community/PaddleOCR-VL-1.8-8bit"
     assert ocr.paddle_rapid_mlx_extra_args == ""
 
 

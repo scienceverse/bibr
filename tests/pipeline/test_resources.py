@@ -113,7 +113,7 @@ def test_create_ocr_client_paddle_http_url_keeps_concrete_backend():
         rm._create_ocr_client()
 
     assert mk.call_args[0][0] == "paddle-http"
-    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.6"
+    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.8"
     assert mk.call_args[1]["profile"].name == "paddle"
 
 
@@ -125,7 +125,7 @@ def test_create_ocr_client_paddle_vllm_uses_served_alias_and_paddle_profile():
         rm._create_ocr_client()
 
     assert mk.call_args[0][0] == "paddle-vllm"
-    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.6"
+    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.8"
     assert mk.call_args[1]["model_path"] == "some/source-model"
     assert mk.call_args[1]["profile"].name == "paddle"
 
