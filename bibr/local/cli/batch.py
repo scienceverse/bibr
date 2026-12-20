@@ -41,12 +41,13 @@ def chew_options_from_config(config: Any) -> dict[str, Any]:
     Mirrors the ``LocalPipeline(...)`` construction in ``bibr chew`` field for
     field, through the public option names ``bibr.api`` accepts.
     """
+    # Leave an unrequested automatic chain unset, including after a
+    # fallback, so the pipeline can mark each affected file. An LLM-only
+    # run must carry its text-layer choice across the "xl" mode boundary.
+    backend = config.pipeline_ocr_backend
+    carry_reader = config.ocr_requested or (config.mode == "xl" and backend == "text-layer")
     options: dict[str, Any] = {
-        # An OCR route nobody chose stays unset, so a standard run can tell the
-        # automatic chain from a request to bootstrap vLLM. After the text-layer
-        # fallback the pipeline gets the automatic backend back, so it marks the
-        # files it reads from the text layer (ResolvedRunConfig).
-        "ocr_backend": config.pipeline_ocr_backend if config.ocr_requested else None,
+        "ocr_backend": backend if carry_reader else None,
         "memory_mode": config.memory_mode,
         "ocr_url": config.ocr_url,
         "ocr_model": config.ocr_model,

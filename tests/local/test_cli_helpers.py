@@ -104,7 +104,7 @@ def test_format_run_summary_shows_mode_route_then_model_and_profile():
 
     mode_line, model_line = summary.splitlines()
     assert "[dim]OCR[/dim] paddle-http" in mode_line
-    assert "mode[/dim] xl" in mode_line
+    assert "mode[/dim] bibr XL (OCR + LLM)" in mode_line
     assert "[dim]llm[/dim] cloud" in mode_line
     assert "[dim]memory[/dim] balanced" in mode_line
     assert "OCR model[/dim] paddle-ocr-vl-1.6" in model_line

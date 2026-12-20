@@ -869,7 +869,9 @@ def test_dry_run_with_a_warm_cache_has_no_download_total(
 def test_dry_run_without_a_key_plans_a_standard_run(fresh_machine, tmp_path, capsys):
     out = _plan(["--ocr", "glm-llama"], tmp_path, capsys)
 
-    assert re.search(r"^  mode\s+standard: local models only, no LLM calls", out, re.MULTILINE)
+    assert re.search(
+        r"^  mode\s+standard \+ OCR: local metadata extraction, no LLM checks", out, re.MULTILINE
+    )
     assert re.search(r"^  llm\s+disabled \(standard mode\)", out, re.MULTILINE)
     assert "API key" not in out  # no credential blocker for a run that calls no LLM
     assert "Blockers" not in out
@@ -900,7 +902,9 @@ def test_dry_run_xl_names_the_llm_and_does_not_list_the_tagger(
     monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
     out = _plan(["--ocr", "glm-llama", "--xl"], tmp_path, capsys)
 
-    assert re.search(r"^  mode\s+xl: adds OCR and the configured LLM", out, re.MULTILINE)
+    assert re.search(
+        r"^  mode\s+bibr XL \(OCR \+ LLM\): checks uncertain fields", out, re.MULTILINE
+    )
     assert re.search(r"^  llm\s+\S+/\S+", out, re.MULTILINE)
     assert "front-matter tagger" not in out
 

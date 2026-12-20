@@ -146,11 +146,11 @@ _OPTION_TO_PIPELINE_ARG = {
 class ChewOptions(TypedDict, total=False):
     """Typed keyword options shared by the one-call and warm-pipeline APIs."""
 
-    ocr: str
-    llm: str
+    ocr: str | bool
+    llm: str | bool
     memory: str
-    ocr_backend: str
-    llm_backend: str
+    ocr_backend: str | bool
+    llm_backend: str | bool
     memory_mode: str
     ocr_url: str | None
     ocr_model: str | None
@@ -474,7 +474,12 @@ def _pipeline_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
                 )
             )
             raise TypeError(f"unknown chew() option {name!r}; valid options: {valid}")
-        if arg == "ocr_backend":
+        if arg in {"ocr_backend", "llm_backend"}:
+            if arg in kwargs:
+                raise TypeError(f"pass {arg.removesuffix('_backend')} or {arg}, not both")
+            if value is not None and not isinstance(value, (str, bool)):
+                raise _invalid_option(f"{name} must be a bool or backend name, got {value!r}")
+        if arg == "ocr_backend" and isinstance(value, str):
             # A misspelt backend used to fail only when the OCR stage started,
             # after the layout models had loaded, with a logged traceback.
             from bibr.ocr.registry import check_backend_request
@@ -769,6 +774,30 @@ def _llm_only_options(pipeline_kwargs: Mapping[str, Any]) -> list[str]:
     return given
 
 
+def _prepare_pipeline(settings: GlobalSettings | None, kwargs: dict[str, Any]) -> None:
+    """Freeze both routes before replacing the original preset with its LLM policy."""
+    from bibr.config import snapshot_settings
+    from bibr.run_mode import resolve_ocr_request
+
+    mode = _preflight_llm(settings, kwargs)
+    if mode == kwargs.get("mode"):
+        # The original preset reaches LocalPipeline unchanged. It can
+        # resolve the PDF reader itself, including any explicit override.
+        return
+    effective = settings if settings is not None else snapshot_settings()
+    kwargs["ocr_backend"], _ = resolve_ocr_request(
+        effective,
+        explicit=kwargs.get("mode"),
+        ocr=kwargs.get("ocr_backend"),
+        llm_requested=kwargs.get("llm_backend") is not None or bool(_llm_only_options(kwargs)),
+        url=kwargs.get("ocr_url"),
+        model=kwargs.get("ocr_model"),
+        profile=kwargs.get("ocr_profile"),
+        no_llm=bool(kwargs.get("no_llm")),
+    )
+    kwargs["mode"] = mode
+
+
 def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str, Any]) -> str:
     """Resolve the run mode and fail before any model loads when its LLM cannot run.
 
@@ -799,8 +828,9 @@ def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str
         return mode
     from bibr.local.pipeline import LOCAL_LLM_BACKENDS, resolve_llm_backend
 
+    requested = pipeline_kwargs.get("llm_backend")
     backend = resolve_llm_backend(
-        pipeline_kwargs.get("llm_backend") or effective.llm.backend, settings=effective
+        requested if isinstance(requested, str) else effective.llm.backend, settings=effective
     )
     if backend == "cloud":
         from bibr.clients.llm import preflight_credentials
@@ -871,7 +901,7 @@ async def achew(
 
     from bibr.local.pipeline import LocalPipeline
 
-    kwargs["mode"] = _preflight_llm(settings, kwargs)
+    _prepare_pipeline(settings, kwargs)
     pipeline = LocalPipeline(settings=settings, **kwargs)
     try:
         return await _chew_on(
@@ -926,7 +956,7 @@ class Chewer:
             **_refs_kwargs(refs),
             "settings": self._settings,
         }
-        self._kwargs["mode"] = _preflight_llm(self._settings, self._kwargs)
+        _prepare_pipeline(self._settings, self._kwargs)
         self._pipeline: Any = None
         self._runner: asyncio.Runner | None = None
         self._loop_lock = threading.Lock()
@@ -1178,9 +1208,10 @@ def chew(
     Directories and lists of paths run as a batch on one pipeline (models
     load once) and return an order-aligned ``list[Result | ChewFailure]``.
     Options mirror the ``bibr chew`` CLI flags / ``LocalPipeline`` arguments:
-    ``ocr`` (backend; ``"text-layer"`` reads a PDF's own text and runs no OCR
-    model, a name no backend has raises :class:`~bibr.exceptions.InvalidOptionError`),
-    ``ocr_profile``, ``llm`` (backend), ``memory`` (mode), ``refs``
+    ``ocr`` (True for configured OCR or paddle, False or ``"text-layer"`` for
+    the embedded text, or a backend name), ``ocr_profile``, ``llm`` (True for
+    the configured backend, False for local extraction, or a backend name),
+    ``memory`` (mode), ``refs``
     (``"llm"``/``"ner"``/``"llm-chunked"``/``"ref-llm"``, or ``"off"``/``False`` to skip
     reference extraction entirely), ``ref_seg`` (segmentation strategy:
     ``"geom"``/``"region"``/``"llm"``/``"crf"``), ``no_llm`` (structure only),

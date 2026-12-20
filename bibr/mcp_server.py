@@ -972,7 +972,7 @@ def run_mcp(args: argparse.Namespace) -> int:
     options: ChewOptions = {}
     for opt in ("ocr", "llm", "memory", "device", "ocr_url", "ocr_model", "ocr_profile"):
         value = getattr(args, opt, None)
-        if value:
+        if value is not None:
             options[opt] = value
     if getattr(args, "crossref", False):
         options["crossref"] = True

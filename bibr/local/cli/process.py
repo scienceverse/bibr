@@ -204,15 +204,14 @@ def _format_mode_line(config: ResolvedRunConfig) -> str:
     """One line: the run mode, the OCR route and what the mode leaves out."""
     sep = f" [dim]{ui.SEP}[/dim] "
     route = f"[dim]OCR[/dim] {escape(_ocr_route(config))}"
+    head = f"[dim]mode[/dim] {config.mode_label}"
     if config.no_llm:
-        head = "[dim]mode[/dim] structure only (--no-llm)"
         tail = "skips authors, references, equations and Crossref"
     elif config.mode == "standard":
-        head = "[dim]mode[/dim] standard"
-        tail = "local models"
+        tail = "local models" if config.ocr_backend == "text-layer" else "local metadata extraction"
     else:
         return (
-            f"  [dim]mode[/dim] xl{sep}{route}{sep}[dim]llm[/dim] "
+            f"  {head}{sep}{route}{sep}[dim]llm[/dim] "
             f"{escape(str(config.llm_backend))}{sep}[dim]memory[/dim] "
             f"{escape(str(config.memory_mode))}"
         )

@@ -209,10 +209,12 @@ def _dry_run_llm_label(config: ResolvedRunConfig) -> str:
 def _dry_run_mode_label(config: ResolvedRunConfig) -> str:
     """The run mode and what it runs, as the real run's mode line puts it."""
     if config.no_llm:
-        return "structure only (--no-llm): skips authors, references, equations and Crossref"
-    if config.mode == "standard":
-        return "standard: local models only, no LLM calls (pass --xl for OCR + LLM)"
-    return "xl: adds OCR and the configured LLM for uncertain fields"
+        return f"{config.mode_label}: skips authors, references, equations and Crossref"
+    if config.uses_llm:
+        return f"{config.mode_label}: checks uncertain fields with the configured LLM"
+    if config.ocr_backend != "text-layer":
+        return f"{config.mode_label}: local metadata extraction, no LLM checks"
+    return "standard: local models only, no LLM calls (add --ocr, --llm or both with --xl)"
 
 
 def _dry_run_ref_strategies(config: ResolvedRunConfig) -> tuple[str, str]:
