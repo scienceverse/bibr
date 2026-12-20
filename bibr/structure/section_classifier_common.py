@@ -14,6 +14,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 from huggingface_hub import snapshot_download
 
@@ -22,6 +23,13 @@ from bibr.utils.hf_cache import (
     disable_hf_cache_symlinks_on_windows,
     is_windows_symlink_privilege_error,
 )
+
+if TYPE_CHECKING:
+    from bibr.config import GlobalSettings
+    from bibr.structure.section_classifier_model import SectionClassifierModel
+    from bibr.structure.section_classifier_onnx import OnnxSectionClassifierModel
+
+    SectionClassifier: TypeAlias = SectionClassifierModel | OnnxSectionClassifierModel
 
 logger = logging.getLogger(__name__)
 
@@ -135,8 +143,11 @@ def load_bundle_labels(model_dir: Path) -> tuple[list[str], int]:
 
 
 def load_section_classifier(
-    model_id: str, revision: str = "main", device: str | None = None, settings=None
-):
+    model_id: str,
+    revision: str = "main",
+    device: str | None = None,
+    settings: GlobalSettings | None = None,
+) -> SectionClassifier:
     """Load the section classifier on the runtime ``ML_RUNTIME`` selects.
 
     Returns an object exposing ``classify_batch(items, max_length=256)`` —
@@ -152,7 +163,7 @@ def load_section_classifier(
         from bibr.config import snapshot_settings
 
         settings = snapshot_settings()
-    runtime, bundle = resolve_runtime(
+    resolved = resolve_runtime(
         "section classifier",
         settings=settings,
         # An override tells a network failure from a missing bundle (bibr.utils.model_overrides).
@@ -164,9 +175,10 @@ def load_section_classifier(
         ),
         bundle_hint=hub_bundle_hint("ML_SECTION_CLASSIFIER_MODEL_ID", model_id, revision),
     )
-    if runtime == "onnx":
+    if resolved[0] == "onnx":
         from bibr.structure.section_classifier_onnx import OnnxSectionClassifierModel
 
+        bundle = resolved[1]
         logger.info("Section classifier runtime: onnx")
         logger.debug("Section classifier bundle: %s", bundle)
         model = OnnxSectionClassifierModel(bundle, device=device)

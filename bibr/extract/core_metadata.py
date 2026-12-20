@@ -68,17 +68,11 @@ from bibr.validation import IssueSeverity, ValidationIssue
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from typing import TypedDict
 
     from bibr.config import GlobalSettings
     from bibr.extract.front_matter import FrontMatterCandidate, FrontMatterResolution
     from bibr.pipeline.classifier_resources import ClassifierResources
-    from bibr.structure.paper_classifier_common import PaperClassificationInput
-
-    class _ClassifierOptions(TypedDict, total=False):
-        classifier_resources: ClassifierResources | None
-        settings: GlobalSettings
-        paper_input: PaperClassificationInput
+    from bibr.structure.paper_classifier_common import PaperClassifierOptions
 
 
 logger = logging.getLogger(__name__)
@@ -4570,7 +4564,7 @@ class CoreMetadataExtractor:
                 accepts_paper_input = False
 
             try:
-                options: _ClassifierOptions = {}
+                options: PaperClassifierOptions = {}
                 if self._explicit_classifier_runtime:
                     options["classifier_resources"] = self._classifier_resources
                     options["settings"] = self._settings

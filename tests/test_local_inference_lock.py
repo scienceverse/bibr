@@ -63,7 +63,9 @@ async def test_classifier_batch_holds_inference_lock(monkeypatch):
             held["locked_during_classify"] = not _probe_lock_from_other_thread()
             return []
 
-    monkeypatch.setattr(sc_mod, "_model_cache", FakeModel())
+    monkeypatch.setattr(
+        sc_mod, "_get_trained_model_async", mock.AsyncMock(return_value=FakeModel())
+    )
     out = await sc_mod._classify_trained_batch([object()])
     assert out == []
     assert held["locked_during_classify"] is True
@@ -75,12 +77,17 @@ async def test_classifier_load_holds_inference_lock(monkeypatch):
 
     held = {}
 
-    def fake_get_trained_model():
+    def fake_get_trained_model(*_args):
         held["locked_during_load"] = not _probe_lock_from_other_thread()
         return None
 
-    monkeypatch.setattr(sc_mod, "_get_trained_model", fake_get_trained_model)
-    monkeypatch.setattr(sc_mod, "_model_cache", None)
+    from bibr.config import Settings
+
+    monkeypatch.setattr(Settings.ml, "section_classifier_model_id", "fake/model")
+    monkeypatch.setattr(
+        "bibr.structure.section_classifier_common.load_section_classifier", fake_get_trained_model
+    )
+    monkeypatch.setattr(sc_mod._model_cache, "_entry", None)
     model = await sc_mod._get_trained_model_async()
     assert model is None
     assert held["locked_during_load"] is True

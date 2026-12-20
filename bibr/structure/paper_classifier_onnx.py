@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 from bibr.structure.paper_classifier_common import (
@@ -160,9 +161,7 @@ class OnnxPaperClassifierModel:
             outputs = run_probe(
                 model_path,
                 shape,
-                lambda feeds=feeds: self.session.run(
-                    ["l1_logits", "l2_logits", "paper_type_logits"], feeds
-                ),
+                partial(self.session.run, ["l1_logits", "l2_logits", "paper_type_logits"], feeds),
             )
             for name, value, classes, key in zip(
                 ("l1_logits", "l2_logits", "paper_type_logits"),

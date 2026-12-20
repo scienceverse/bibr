@@ -74,8 +74,6 @@ def _configure_classifier(monkeypatch):
     monkeypatch.setattr(Settings.ml, "paper_classifier_model_id", "fake/repo")
     monkeypatch.setattr(Settings.ml, "paper_classifier_min_confidence", 0.5)
     monkeypatch.setattr(Settings.ml, "paper_classifier_llm_escalation", True)
-    # Never touch the real cache/HF hub.
-    monkeypatch.setattr(paper_classifier, "_paper_model_cache", object())
 
 
 class TestClassifierPopulatesFields:

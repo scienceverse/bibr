@@ -197,3 +197,31 @@ async def test_close_rejects_new_work_and_is_idempotent():
     await batcher.close()
     with pytest.raises(RuntimeError, match="closed"):
         await batcher.submit("late")
+
+
+async def test_cancelled_close_does_not_strand_accepted_submissions():
+    from bibr.pipeline.inference_batcher import InferenceBatcher
+
+    entered, release = threading.Event(), threading.Event()
+
+    def forward(items):
+        entered.set()
+        assert release.wait(5)
+        return list(items)
+
+    batcher = InferenceBatcher(forward, 1, 0, "close")
+    submission = asyncio.create_task(batcher.submit("accepted"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        closing = asyncio.create_task(batcher.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert await asyncio.wait_for(submission, timeout=1) == "accepted"
+        await batcher.close()
+    finally:
+        release.set()
+        submission.cancel()
+        await asyncio.gather(submission, return_exceptions=True)

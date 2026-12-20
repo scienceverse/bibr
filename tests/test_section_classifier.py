@@ -322,7 +322,9 @@ class TestTrainedClassifierBranch:
             "fake-repo",
         )
         # Prevent any accidental snapshot_download call from a stale cache.
-        monkeypatch.setattr(section_classifier, "_model_cache", object())
+        monkeypatch.setattr(
+            section_classifier, "_get_trained_model_async", mock.AsyncMock(return_value=object())
+        )
 
         headers = ["Some Weird Header"]
         body_snippets = ["body..."]
@@ -405,9 +407,9 @@ class TestTrainedClassifierBranch:
                     )
                 ]
 
-        monkeypatch.setattr(section_classifier, "_get_trained_model", lambda: FakeModel())
-        # The async wrapper short-circuits on a warm cache; start cold so the stub is used.
-        monkeypatch.setattr(section_classifier, "_model_cache", None)
+        monkeypatch.setattr(
+            section_classifier, "_get_trained_model_async", mock.AsyncMock(return_value=FakeModel())
+        )
         monkeypatch.setattr(
             Settings.ml,
             "section_classifier_model_id",
@@ -448,9 +450,9 @@ class TestTrainedClassifierBranch:
                     )
                 ]
 
-        monkeypatch.setattr(section_classifier, "_get_trained_model", lambda: FakeModel())
-        # The async wrapper short-circuits on a warm cache; start cold so the stub is used.
-        monkeypatch.setattr(section_classifier, "_model_cache", None)
+        monkeypatch.setattr(
+            section_classifier, "_get_trained_model_async", mock.AsyncMock(return_value=FakeModel())
+        )
         monkeypatch.setattr(
             Settings.ml,
             "section_classifier_model_id",
@@ -720,21 +722,17 @@ class TestTrainedModelLoadGuard:
         import threading
         import time
 
-        pytest.importorskip("torch")
-        from bibr.structure import section_classifier
-        from bibr.structure.section_classifier_model import SectionClassifierModel
+        from bibr.structure import section_classifier, section_classifier_common
 
-        monkeypatch.setattr(section_classifier, "_model_cache", None)
+        monkeypatch.setattr(section_classifier._model_cache, "_entry", None)
         monkeypatch.setattr(Settings.ml, "section_classifier_model_id", "fake/model")
 
-        def fake_from_pretrained(repo_id, revision="main", device=None):
+        def fake_loader(*_args):
             record.append(threading.current_thread())
             time.sleep(0.05)  # widen the race window
             return object()
 
-        monkeypatch.setattr(
-            SectionClassifierModel, "from_pretrained", staticmethod(fake_from_pretrained)
-        )
+        monkeypatch.setattr(section_classifier_common, "load_section_classifier", fake_loader)
         return section_classifier
 
     def test_concurrent_first_loads_are_single_flight(self, monkeypatch):
@@ -978,9 +976,7 @@ class TestLlmEscalation:
     def _reset_model_cache(self, monkeypatch):
         import bibr.structure.section_classifier as sc
 
-        monkeypatch.setattr(sc, "_model_cache", None)
-        yield
-        monkeypatch.setattr(sc, "_model_cache", None)
+        monkeypatch.setattr(sc._model_cache, "_entry", None)
 
     async def test_unknown_trained_results_escalate_to_llm(self, monkeypatch):
         import bibr.structure.section_classifier as sc
@@ -1169,9 +1165,7 @@ class TestContextPropagation:
     def _reset_model_cache(self, monkeypatch):
         import bibr.structure.section_classifier as sc
 
-        monkeypatch.setattr(sc, "_model_cache", None)
-        yield
-        monkeypatch.setattr(sc, "_model_cache", None)
+        monkeypatch.setattr(sc._model_cache, "_entry", None)
 
     async def test_trained_model_receives_neighbor_context(self, monkeypatch):
         import bibr.structure.section_classifier as sc
@@ -1247,9 +1241,7 @@ class TestSubstringDemotion:
     def _reset_model_cache(self, monkeypatch):
         import bibr.structure.section_classifier as sc
 
-        monkeypatch.setattr(sc, "_model_cache", None)
-        yield
-        monkeypatch.setattr(sc, "_model_cache", None)
+        monkeypatch.setattr(sc._model_cache, "_entry", None)
 
     def test_full_lookup_exact_is_trusted(self):
         from bibr.structure.section_classifier import _classify_lookup_full

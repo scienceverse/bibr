@@ -279,14 +279,14 @@ def test_a_failed_classifier_probe_stops_the_preflight_and_the_lazy_load(tmp_pat
         "ML_PAPER_CLASSIFIER_MODEL_ID",
     ]
     # The library path that loads without the pipeline's classifier resources.
-    monkeypatch.setattr(section_classifier, "_model_cache", None)
-    monkeypatch.setattr(paper_classifier, "_paper_model_cache", None)
+    monkeypatch.setattr(section_classifier._model_cache, "_entry", None)
+    monkeypatch.setattr(paper_classifier._paper_model_cache, "_entry", None)
     with pytest.raises(ModelOverrideError, match="ML_SECTION_CLASSIFIER_MODEL_ID"):
         section_classifier._get_trained_model(settings)
     with pytest.raises(ModelOverrideError, match="ML_PAPER_CLASSIFIER_MODEL_ID"):
         paper_classifier._get_paper_model(settings)
-    assert section_classifier._model_cache is None  # nothing cached for a failure
-    assert paper_classifier._paper_model_cache is None
+    assert section_classifier._model_cache._entry is None  # nothing cached for a failure
+    assert paper_classifier._paper_model_cache._entry is None
 
 
 # -- the front-matter tagger -----------------------------------------------------------------
