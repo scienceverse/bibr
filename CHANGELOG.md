@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Official Google Colab quickstart notebook (`notebooks/colab_quickstart.ipynb`)
+  with Python 3.13 `uv` setup, automatic CUDA/CPU ONNX Runtime selection, a
+  warm local `bibr serve` daemon, single- and multi-file upload with bundled
+  JSON/Markdown/BibTeX/Parquet download, and resumable Google Drive batch
+  extraction with DuckDB queries.
+- Public-hosting controls for `bibr demo`: `DEMO_PUBLIC_NOTICE` (warning banner,
+  redacted server-log filenames, and hidden local-CLI controls when mode is
+  locked), `DEMO_MAX_PAGES`, `DEMO_QUEUE_MAX_SIZE`, `--no-browser`,
+  in-place model warmup (`DEMO_WARMUP=true|background`), live per-page layout
+  progress reporting, and opt-in ZeroGPU support (`DEMO_ZEROGPU=true`).
+- Hugging Face Space scaffold (`spaces/huggingface/`) running Standard mode on
+  CPU by default with image-baked model weights (`preload_from_hub`) and
+  automated release/Space-sync workflows (`.github/workflows/hf-space.yml`,
+  `.github/workflows/release.yml`, `scripts/ci/sync_hf_space.py`).
+
 ### Changed
 
 - The checkout, installation examples, Colab validation and primary CI jobs
