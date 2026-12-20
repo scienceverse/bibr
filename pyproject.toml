@@ -49,7 +49,7 @@ dependencies = [
     # are bibr-gbm/1 bundles read with numpy (bibr/utils/gbm_bundle.py).
     # The `torch` extra adds the PyTorch fallback and training parity.
     "onnxruntime>=1.19.0",  # also pulled in transitively by wtpsplit-lite
-    "tokenizers>=0.21.0",
+    "tokenizers>=0.21.0,<1",  # tokenizers 1.0.0 removed Tokenizer.token_to_id (used by bibr and wtpsplit-lite)
     "huggingface-hub>=0.26.0",
 ]
 
@@ -79,6 +79,7 @@ exclude = [
     "/examples",
     "/notebooks",
     "/scripts",
+    "/spaces",
     "/tests",
 ]
 

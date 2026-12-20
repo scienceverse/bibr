@@ -10,7 +10,9 @@ For each setting it rewrites:
   pins itself (the others it reads from bibr's config at build time);
 * the rows of Markdown tables under ``docs/`` that name the old repo and the
   old short revision, and ``huggingface.co/<repo>/blob|tree|resolve|commit/<revision>``
-  links in the docs.
+  links in the docs;
+* the model's ``preload_from_hub`` entry in ``spaces/huggingface/README.md``,
+  which names the files the Hugging Face Space's image is built with.
 
 Then it looks for the old pin anywhere else (the revision, or any abbreviation
 of it of seven or more hex digits, and the old repo id when the repo changes, also inside a URL such
@@ -94,6 +96,7 @@ PINS: dict[str, Pin] = {
 
 CONFIG = Path("bibr/config.py")
 DOCKERFILE = Path("Dockerfile.serve")
+SPACE_README = Path("spaces/huggingface/README.md")
 
 
 class PinError(Exception):
@@ -167,6 +170,17 @@ def _docker_arg(text: str, name: str) -> re.Match[str]:
     if len(found) != 1:
         raise PinError(f"{DOCKERFILE}: expected one `ARG {name}=...`, found {len(found)}")
     return found[0]
+
+
+def _move_space_preload(text: str, old: tuple[str, str], new: tuple[str, str]) -> str:
+    """Point the Space's ``preload_from_hub`` entry (``- <repo> <files> <commit>``) at ``new``.
+
+    The file names stay: tests/test_hf_space_scaffold.py fails when the new
+    revision is loaded from other files.
+    """
+    old_repo, old_rev = old
+    entry = re.compile(rf"^(\s*- ){re.escape(old_repo)}( \S+ ){old_rev}[ \t]*$", re.M)
+    return entry.sub(lambda m: f"{m.group(1)}{new[0]}{m.group(2)}{new[1]}", text)
 
 
 # Text files searched for a pin left behind, besides every file under ``.github/``
@@ -336,6 +350,12 @@ def plan(
                     new,
                 )
             files[doc] = new
+
+        space = root / SPACE_README
+        if old_repo and old_rev and space.is_file():
+            files[space] = _move_space_preload(
+                text_of(space), (old_repo, old_rev), (repo, revision)
+            )
 
     # Anything still naming an old pin is a place this script does not know.
     stale: list[str] = []

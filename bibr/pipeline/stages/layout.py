@@ -208,7 +208,24 @@ class LayoutStage:
                     )
                     continue
 
-                fs.layout_results = await rm.layout.detect_batch(page_images)
+                layout_progress = getattr(ctx.progress, "layout_progress", None)
+                if callable(layout_progress) and len(page_images) > 1:
+                    import inspect
+
+                    try:
+                        accepts_cb = (
+                            "on_page_done" in inspect.signature(rm.layout.detect_batch).parameters
+                        )
+                    except (TypeError, ValueError):
+                        accepts_cb = False
+                    if accepts_cb:
+                        fs.layout_results = await rm.layout.detect_batch(
+                            page_images, on_page_done=layout_progress
+                        )
+                    else:
+                        fs.layout_results = await rm.layout.detect_batch(page_images)
+                else:
+                    fs.layout_results = await rm.layout.detect_batch(page_images)
 
                 fs.stage_times["layout"] = time.monotonic() - fs_t0
             except Exception as e:  # noqa: BLE001

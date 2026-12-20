@@ -230,6 +230,49 @@ jobs:
         with:
           attestations: true
 
+  sync-hf-space:
+    name: Sync Hugging Face Space to released version
+    # Runs after PyPI publishes a stable X.Y.Z release so the Space rebuilds
+    # against the newly published wheel. Does not block github-release.
+    if: >-
+      ${{ github.event_name == 'push'
+          && startsWith(github.ref, 'refs/tags/v')
+          && needs.validate.outputs.prerelease == 'false'
+          && needs.publish-pypi.result == 'success'
+          && vars.PUBLISH_HF_SPACE == 'true' }}
+    needs: [validate, publish-pypi]
+    runs-on: >-
+      ${{ github.event.repository.private &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    environment:
+      name: huggingface-space
+      url: https://huggingface.co/spaces/thesanogoeffect/bibr
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Stage and upload Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_SPACE_TOKEN }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          uv run --no-project --with "huggingface-hub>=0.26.0" \
+            python scripts/ci/sync_hf_space.py \
+              --space-repo "thesanogoeffect/bibr" \
+              --bibr-spec "bibr[demo]==${RELEASE_VERSION}"
+
   publish-container:
     name: Publish exact release container
     # Only X.Y.Z releases have a container; docker.yml refuses pre-releases.

@@ -519,16 +519,26 @@ def build_bootstrap_script(
             run([uv, "venv", "--python", "3.13", str(VENV)])
             run([uv, "pip", "install", "--python", str(PY), "-e", f"{{SRC}}[local,serve]"])
             # Ensure GPU onnxruntime wins over CPU onnxruntime (Colab/pip dependency gotcha).
+            # 1.26.0 is the GPU build uv.lock pins: the last one built for CUDA 12, which
+            # every NVIDIA driver from 525 on runs (later builds need CUDA 13 and driver
+            # 580 or newer). [cuda,cudnn] installs the CUDA libraries it loads.
             run([uv, "pip", "uninstall", "--python", str(PY), "onnxruntime"], check=False)
-            run([uv, "pip", "install", "--python", str(PY), "--force-reinstall", "--no-deps", "onnxruntime-gpu"])
+            run([uv, "pip", "install", "--python", str(PY), "onnxruntime-gpu[cuda,cudnn]==1.26.0"])
 
-        out = subprocess.check_output(
-            [str(PY), "-c", "import onnxruntime as ort; print('ORT_PROVIDERS=', ort.get_available_providers())"],
-            text=True,
-        ).strip()
+        # Run a one-node graph on the GPU: a GPU build lists CUDAExecutionProvider even
+        # when its CUDA libraries cannot load, and then runs every model on the CPU.
+        cuda_check = "; ".join([
+            "import numpy as np, onnxruntime as ort",
+            "getattr(ort, 'preload_dlls', lambda: None)()",
+            "model = bytes.fromhex('08081204626962723a350a0e0a01780a017812017922034164641201675a0f0a0178120a0a08080112040a020801620f0a0179120a0a08080112040a02080142040a00100d')",
+            "s = ort.InferenceSession(model, providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])",
+            "s.run(None, dict(x=np.ones(1, dtype=np.float32)))",
+            "print('ORT_SESSION_PROVIDERS=', s.get_providers())",
+        ])
+        out = subprocess.check_output([str(PY), "-c", cuda_check], text=True).strip()
         print(out, flush=True)
-        if "CUDAExecutionProvider" not in out:
-            raise RuntimeError(f"CUDAExecutionProvider missing in Colab venv: {{out}}")
+        if "ORT_SESSION_PROVIDERS= ['CUDAExecutionProvider'" not in out:
+            raise RuntimeError(f"ONNX Runtime did not run a graph on the GPU in the Colab venv: {{out}}")
         print("BOOTSTRAP_OK", flush=True)
         """
     )

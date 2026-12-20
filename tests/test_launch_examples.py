@@ -31,6 +31,7 @@ def _notebook_code(path: str):
     "path",
     [
         "examples/platform/python_platform_demo.ipynb",
+        "notebooks/colab_quickstart.ipynb",
         "notebooks/python_api_demo.ipynb",
         "notebooks/python_library_demo.ipynb",
     ],
@@ -41,6 +42,14 @@ def test_public_notebooks_have_no_saved_extractions(path):
         if cell["cell_type"] == "code":
             assert not cell.get("outputs")
             assert cell.get("execution_count") is None
+
+
+def test_colab_quickstart_notebook_cells_parse_and_avoid_magics():
+    """Every code cell in the official Colab quickstart is valid pure Python."""
+    cells = _notebook_code("notebooks/colab_quickstart.ipynb")
+    assert len(cells) >= 4
+    for idx, code in enumerate(cells):
+        ast.parse(code, filename=f"colab_quickstart.ipynb#cell-{idx}")
 
 
 def test_platform_notebook_requires_key_before_client(monkeypatch):
