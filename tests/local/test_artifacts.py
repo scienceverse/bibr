@@ -174,6 +174,142 @@ def test_sidecar_replay_requires_core_settings_and_schema_match():
             replay_enrichment_sidecar(core, invalid, expected_settings_digest=expected_digest)
 
 
+@pytest.mark.parametrize("completeness", ["partial", "complete"])
+def test_sidecar_completeness_survives_reload_and_replay(completeness):
+    from bibr.pipeline.artifacts import (
+        EnrichmentSidecar,
+        canonical_json_sha256,
+        make_enrichment_sidecar,
+        replay_enrichment_sidecar,
+    )
+
+    core = _core_payload()
+    sidecar = make_enrichment_sidecar(
+        core,
+        core_sha256=canonical_json_sha256(core),
+        settings_digest="s",
+        completeness=completeness,
+    )
+    restored = EnrichmentSidecar.from_dict(sidecar.to_dict())
+    assert restored.completeness == completeness
+    assert EnrichmentSidecar.from_dict(json.loads(json.dumps(sidecar.to_dict()))) == restored
+    replayed = replay_enrichment_sidecar(core, restored, expected_settings_digest="s")
+    assert replayed["extraction"]["enrichment"]["complete"] is (completeness == "complete")
+
+
+@pytest.mark.parametrize("bad_value", [[], {}, None, "invalid", True, 1])
+def test_invalid_completeness_rejected_on_load_and_direct_replay(bad_value):
+    from bibr.pipeline.artifacts import (
+        ENRICHMENT_SIDECAR_SCHEMA_VERSION,
+        ArtifactReplayError,
+        EnrichmentSidecar,
+        canonical_json_sha256,
+        replay_enrichment_sidecar,
+    )
+
+    core = _core_payload()
+    sidecar = EnrichmentSidecar(
+        schema_version=ENRICHMENT_SIDECAR_SCHEMA_VERSION,
+        core_sha256=canonical_json_sha256(core),
+        settings_digest="s",
+        completeness=bad_value,
+    )
+    with pytest.raises(ArtifactReplayError, match="invalid enrichment completeness"):
+        EnrichmentSidecar.from_dict(sidecar.to_dict())
+    with pytest.raises(ArtifactReplayError, match="invalid enrichment completeness"):
+        replay_enrichment_sidecar(core, sidecar, expected_settings_digest="s")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("bib_match", {}),
+        ("metadata_match", 0),
+        ("affiliation_match", False),
+        ("funding_match", ""),
+        ("warnings", None),
+        ("warnings", True),
+    ],
+)
+def test_non_array_sidecar_fields_cannot_clear_the_pending_gate(field, value):
+    from dataclasses import replace
+
+    from bibr.pipeline.artifacts import (
+        ArtifactReplayError,
+        EnrichmentSidecar,
+        canonical_json_sha256,
+        make_enrichment_sidecar,
+        mark_enrichment_pending,
+        replay_enrichment_sidecar,
+    )
+
+    core = mark_enrichment_pending(_core_payload())
+    valid = make_enrichment_sidecar(
+        core, core_sha256=canonical_json_sha256(core), settings_digest="s", completeness="complete"
+    )
+    with pytest.raises(ArtifactReplayError, match=field):
+        EnrichmentSidecar.from_dict({**valid.to_dict(), field: value})
+    with pytest.raises(ArtifactReplayError, match=field):
+        replay_enrichment_sidecar(
+            core, replace(valid, **{field: value}), expected_settings_digest="s"
+        )
+    assert core["extraction"]["validation"]["promotable"] is False
+
+
+@pytest.mark.parametrize(
+    ("field", "row"),
+    [
+        ("bib_match", {"bib_id": [], "service": "crossref"}),
+        ("bib_match", {"bib_id": 1, "service": ["crossref"]}),
+        ("metadata_match", {"service": {"key": "crossref"}}),
+        ("affiliation_match", {"affiliation_id": {}}),
+        ("funding_match", {"funding_id": []}),
+    ],
+)
+def test_unhashable_sidecar_ids_and_services_raise_replay_errors(field, row):
+    from bibr.pipeline.artifacts import (
+        ArtifactReplayError,
+        canonical_json_sha256,
+        make_enrichment_sidecar,
+        replay_enrichment_sidecar,
+    )
+
+    core = _core_payload()
+    sidecar = make_enrichment_sidecar(
+        {**core, field: [row]},
+        core_sha256=canonical_json_sha256(core),
+        settings_digest="s",
+        completeness="complete",
+    )
+    with pytest.raises(ArtifactReplayError, match="invalid typed enrichment row"):
+        replay_enrichment_sidecar(core, sidecar, expected_settings_digest="s")
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"schema_version": []},
+        {"bib": [{"bib_id": {}}]},
+        {"funding": [{"funding_id": True}]},
+        {"affiliation": [{"affiliation_id": 0}]},
+    ],
+)
+def test_replay_rejects_malformed_core_keys(malformed):
+    from bibr.pipeline.artifacts import (
+        ArtifactReplayError,
+        canonical_json_sha256,
+        make_enrichment_sidecar,
+        replay_enrichment_sidecar,
+    )
+
+    core = {**_core_payload(), **malformed}
+    sidecar = make_enrichment_sidecar(
+        core, core_sha256=canonical_json_sha256(core), settings_digest="s", completeness="complete"
+    )
+    with pytest.raises(ArtifactReplayError, match="core payload"):
+        replay_enrichment_sidecar(core, sidecar, expected_settings_digest="s")
+
+
 def test_local_sink_routes_blocking_core_and_receipts_to_quarantine(tmp_path):
     from bibr.local.artifacts import LocalArtifactSink
     from bibr.pipeline.artifacts import ArtifactDisposition, RunState
@@ -242,6 +378,7 @@ def test_chunk_writer_uses_quarantine_destination_for_blocking_payload(tmp_path)
     fs = FileState(path=tmp_path / "paper.pdf", result_json=_core_payload())
     fs.artifact_disposition = ArtifactDisposition.REFERENCES_INCOMPLETE
     fs.artifact_sink = LocalArtifactSink(tmp_path / "out" / "paper.json")
+    assert fs.result_json is not None
     fs.artifact_sink.materialize(fs, fs.result_json)
 
     _write_chunk_results(
@@ -344,7 +481,15 @@ def test_sidecar_rejects_duplicate_malformed_and_unknown_bibliography_rows(rows)
         replay_enrichment_sidecar(core, sidecar, expected_settings_digest="settings")
 
 
-def test_sidecar_rejects_duplicate_or_malformed_metadata_service_rows():
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ({"service": "crossref"}, {"service": "crossref"}),
+        ({"doi": "10.1234/no-service"},),
+        ("not-a-row",),
+    ],
+)
+def test_sidecar_rejects_duplicate_or_malformed_metadata_service_rows(rows):
     from bibr.pipeline.artifacts import (
         ENRICHMENT_SIDECAR_SCHEMA_VERSION,
         ArtifactReplayError,
@@ -354,20 +499,15 @@ def test_sidecar_rejects_duplicate_or_malformed_metadata_service_rows():
     )
 
     core = _core_payload()
-    for rows in (
-        ({"service": "crossref"}, {"service": "crossref"}),
-        ({"doi": "10.1234/no-service"},),
-        ("not-a-row",),
-    ):
-        sidecar = EnrichmentSidecar(
-            schema_version=ENRICHMENT_SIDECAR_SCHEMA_VERSION,
-            core_sha256=canonical_json_sha256(core),
-            settings_digest="settings",
-            completeness="complete",
-            metadata_match=rows,
-        )
-        with pytest.raises(ArtifactReplayError):
-            replay_enrichment_sidecar(core, sidecar, expected_settings_digest="settings")
+    sidecar = EnrichmentSidecar(
+        schema_version=ENRICHMENT_SIDECAR_SCHEMA_VERSION,
+        core_sha256=canonical_json_sha256(core),
+        settings_digest="settings",
+        completeness="complete",
+        metadata_match=rows,
+    )
+    with pytest.raises(ArtifactReplayError):
+        replay_enrichment_sidecar(core, sidecar, expected_settings_digest="settings")
 
 
 def test_sidecar_replay_rejects_a_core_without_an_extraction_block():
@@ -479,7 +619,7 @@ def test_sidecar_warnings_must_be_coded():
         bad = EnrichmentSidecar(**{**sidecar.__dict__, "warnings": warnings})
         with pytest.raises(ArtifactReplayError):
             replay_enrichment_sidecar(core, bad, expected_settings_digest="s")
-    with pytest.raises(ValueError, match="processing warning"):
+    with pytest.raises(ArtifactReplayError, match="processing warning"):
         EnrichmentSidecar.from_dict({**sidecar.to_dict(), "warnings": ["prose"]})
 
 
