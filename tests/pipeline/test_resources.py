@@ -832,3 +832,48 @@ async def test_closing_a_manager_that_never_loaded_the_tagger_releases_nothing()
     with patch("bibr.front_tagger.runtime.release_front_tagger") as release:
         await rm.close_models()
     release.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "configured,requested", [("glm", "paddle"), ("paddle", "glm"), ("glm", "PADDLE")]
+)
+def test_serve_http_profile_override_keeps_startup_and_cache_identity_in_sync(
+    configured, requested
+):
+    from bibr.config import GlobalSettings
+    from bibr.ocr.profiles import resolve_ocr_runtime_identity
+    from bibr.pipeline.context import RunConfig
+
+    settings = GlobalSettings()
+    settings.ocr.profile = configured
+    settings.ocr.model = None
+    rm = ResourceManager(ocr_backend="serve-http", ocr_profile=requested, settings=settings)
+    identity = resolve_ocr_runtime_identity(
+        RunConfig(ocr_backend="serve-http", ocr_profile=requested), settings
+    )
+    (candidate,) = rm._resolve_ocr_candidates()
+    assert candidate.profile == identity.profile == requested.lower()
+    assert candidate.model == identity.model
+    if requested.lower() == "paddle":
+        assert identity.model == settings.ocr.paddle_served_model
+    assert rm._ocr_kwargs(candidate.backend, candidate)["model"] == identity.model
+
+
+def test_explicit_ocr_profile_is_validated_and_normalized_before_startup():
+    rm = ResourceManager(ocr_backend="glm-http", ocr_profile="GLM")
+    assert rm._resolve_ocr_candidates()[0].profile == "glm"
+    invalid = ResourceManager(ocr_backend="glm-http", ocr_profile="other")
+    with pytest.raises(ValueError, match="OCR_PROFILE"):
+        invalid._resolve_ocr_candidates()
+
+
+def test_serve_http_custom_model_preserves_inferred_paddle_profile():
+    from bibr.config import GlobalSettings
+
+    settings = GlobalSettings()
+    settings.ocr.profile = None
+    rm = ResourceManager(ocr_backend="serve-http", ocr_model="custom-paddle-ocr", settings=settings)
+    (candidate,) = rm._resolve_ocr_candidates()
+    assert candidate.model == "custom-paddle-ocr"
+    assert candidate.profile == "paddle"
+    assert rm._ocr_kwargs(candidate.backend, candidate)["profile"].name == "paddle"
