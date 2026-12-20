@@ -407,8 +407,7 @@ def _local_llm_backend_blocker(backend: str) -> str | None:
     ):
         return (
             "vllm backend selected but neither the 'vllm' package nor 'uv' is "
-            "available. Install with: uv sync --extra vllm, or install uv "
-            "(curl -LsSf https://astral.sh/uv/install.sh | sh)."
+            "available. Install uv (https://astral.sh/uv) to run vLLM in an isolated environment."
         )
     if backend == "vllm-mlx":
         from bibr.local.vllm_mlx_runtime import vllm_mlx_unavailable_reason

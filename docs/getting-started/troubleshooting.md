@@ -177,9 +177,9 @@ pip: `python -m pip install 'bibr[demo]'`. See [Web demo](../guides/demo.md).
 **Fix.** Install uv ([instructions](https://docs.astral.sh/uv/getting-started/installation/)).
 If you installed with `uv tool install --python 3.13 bibr`, run `uv tool update-shell`
 and open a new terminal. In a uv project, run bibr as `uv run bibr ...` from the project
-folder. If `bibr` is missing after a `pip install`, check the Python version: on Python
-3.15 or 3.10, pip installs an empty placeholder release (see
-[Installation](install.md#requirements)).
+folder. If `bibr` is missing after a `pip install`, check `python --version`.
+Outside the [supported range](install.md#requirements) of Python 3.11.5 through
+3.14, pip may select an older release or an empty placeholder.
 
 ## Where do my settings come from?
 

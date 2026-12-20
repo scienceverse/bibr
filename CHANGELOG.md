@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Python 3.11 users now need 3.11.5 or later so all installations can use
+  Soup Sieve 4 or newer. Python 3.12 through 3.14 remain supported.
+- The optional demo now requires Gradio 6.34.0 or newer, removing its
+  dependency on orjson.
 - The byte response cache and Crossref JSON cache now share a Redis backend
   as separate classes. Code that checks for `ResponseCache` with `isinstance`
   should check for `RedisResponseCache` separately when it accepts both.
@@ -40,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - DOCX footnote and endnote references now follow the sentence containing
   the mark. Multiple sentences can cite the same note in one paragraph.
 - The checkout, installation examples, Colab validation and primary CI jobs
-  now default to Python 3.13. bibr still supports Python 3.11 through 3.14.
+  now default to Python 3.13.
 - PDFium workers now compress large page images with lossless LZ4 when
   that reduces the bytes sent to the server. Text validation skips repeated
   Unicode category lookups for common characters.

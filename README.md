@@ -49,7 +49,7 @@ open a new terminal. Your own paper works the same way from any folder:
 `bibr chew paper.pdf -o paper.json`.
 
 To use bibr as a Python library in a project, run `uv add bibr` in a uv project (or
-`python -m pip install bibr` in an existing Python 3.11–3.14 environment).
+`python -m pip install bibr` in an existing Python 3.11.5–3.14 environment).
 
 There is nothing to configure. By default, bibr runs locally with its own models,
 no LLM and no API key.

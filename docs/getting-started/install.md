@@ -4,16 +4,15 @@
 
 | What | Needed? | Notes |
 |---|---|---|
-| Python 3.11, 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
-| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11–3.14 environment installs the same package. |
+| Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
 | Disk space | Yes | About 0.7 GB for the Python environment, plus about 1.5 GB of models that bibr downloads from Hugging Face on first use. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
-!!! note "Python 3.15 is not supported yet"
-    onnxruntime, which bibr's models run on, publishes no Python 3.15 wheels. On 3.15
-    (or 3.10), `pip install bibr` cannot install a current release: it fails, or picks
-    the empty early placeholder 0.0.2, after which `bibr` is not a command. The uv
-    commands below avoid this, because they pin Python 3.13.
+!!! note "Check the Python version before installing with pip"
+    On Python versions earlier than 3.11.5 or on 3.15 and later, pip may fail
+    or select an older release. The early placeholder 0.0.2 has no `bibr`
+    command. The uv commands below avoid this by pinning Python 3.13.
 
 ## Install from PyPI
 
@@ -38,7 +37,7 @@ uv run bibr doctor
 ```
 
 For an existing uv project, run `uv add bibr` in that project (and run CLI commands with
-`uv run bibr ...`). In an existing Python 3.11–3.14 environment, `python -m pip install
+`uv run bibr ...`). In an existing Python 3.11.5–3.14 environment, `python -m pip install
 bibr` installs the same package; then run `bibr` directly.
 
 This installs core bibr: the `bibr` command, the Python library, native DOCX, JATS,
@@ -84,7 +83,7 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 | `openvino` | `openvino`, `nncf` | Optional [CPU layout acceleration](../guides/model-runtime.md#cpu-layout-inference). |
 | `serve` | `fastapi`, `uvicorn[standard]`, `python-multipart` | The `bibr serve` HTTP API. Without it, `bibr serve` exits with an install hint. |
 | `cache` | `redis>=5.0.0` | Redis-backed response caching for `bibr serve`; set `REDIS_URL` to enable it. |
-| `demo` | `gradio>=6.15.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
+| `demo` | `gradio>=6.34.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
 | `google` | `google-genai>=1.0.0`, `jsonref>=1.1.0` | Google Gemini: `LLM_PROVIDER=google` (the provider an XL run without a `.env` uses) and `OCR_BACKEND=gemini`. |
 | `anthropic` | `anthropic>=0.40.0,<1` | Anthropic Claude: `LLM_PROVIDER=anthropic` and `OCR_BACKEND=anthropic`, the hosted route `bibr setup` recommends. |
 | `batch` | `bibr[anthropic]` | Offline processing via the Anthropic Message Batches API. The same SDK as `anthropic`, under the name existing installs ask for. |

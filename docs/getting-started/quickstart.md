@@ -25,7 +25,7 @@ you can run it from any folder. If your shell cannot find `bibr` afterwards, run
 `uv tool update-shell` once and open a new terminal.
 
 To use bibr as a Python library in a uv project (`uv add bibr`), prefix the commands
-below with `uv run`; in an existing Python 3.11–3.14 environment, `python -m pip install
+below with `uv run`; in an existing Python 3.11.5–3.14 environment, `python -m pip install
 bibr` works too. [Installation](install.md) covers extras, GPUs, updating and
 uninstalling.
 
