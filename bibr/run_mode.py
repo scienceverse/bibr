@@ -202,7 +202,51 @@ def resolve_ocr_request(
     return TEXT_LAYER_BACKEND, False
 
 
-def standard_settings(settings: GlobalSettings) -> GlobalSettings:
+def resolve_ref_strategies(
+    seg_override: str | None = None,
+    parse_override: str | None = None,
+    *,
+    settings: GlobalSettings | None = None,
+    llm_skipped: bool = False,
+) -> tuple[str, str]:
+    """Resolve effective ``(seg_strategy, parse_strategy)``.
+
+    Per-run overrides (carried on ``RunConfig`` from ``chew(refs=...)`` / CLI
+    ``--refs``/``--ref-seg``) win over every Settings knob, so callers never
+    need to mutate the process-global ``Settings``.
+
+    Below the overrides sit the decoupled Settings knobs
+    (``REF_SEG_STRATEGY`` / ``REF_PARSE_STRATEGY``); an explicit ``None``
+    means the built-in default — ``("geom", "ner")``, the local geometry
+    segmenter + local ModernBERT-CRF parser. Set parse=llm (CLI ``--refs
+    llm``) for full reference precision.
+
+    Segmentation defaults to the local geometry GBM (``geom``), which cascades
+    region anchors → LLM → CRF when geometry is absent or unconfident.
+    ``REF_SEG_STRATEGY=region`` makes region anchors the primary tier (still
+    falling back to LLM → CRF); ``REF_SEG_LLM_FALLBACK=false`` removes the LLM
+    tier from the cascade entirely (region → CRF only). Force the LLM
+    segmenter with ``REF_SEG_STRATEGY=llm``; the CRF segmenter is opt-in via
+    ``=crf``.
+
+    A run with no LLM (*llm_skipped*, standard mode) parses with the local parser
+    whatever was asked; the entry points refuse an LLM parse flag there, so
+    this only catches a setting or a direct caller.
+    """
+    effective = settings if settings is not None else snapshot_settings()
+    seg = seg_override if seg_override is not None else effective.REF_SEG_STRATEGY
+    parse = parse_override if parse_override is not None else effective.REF_PARSE_STRATEGY
+    if seg is None:
+        seg = "geom"
+    if parse is None:
+        parse = "ner"
+    parse = parse.lower()
+    if llm_skipped and parse not in ("ner", "off"):
+        parse = "ner"
+    return seg.lower(), parse
+
+
+def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     """A snapshot of ``settings`` with every LLM path turned off, for a standard run.
 
     The front-matter tagger answers alone (``front_tagger_mode="only"``), the

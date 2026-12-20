@@ -475,15 +475,20 @@ def _warm_up_pipeline(
 
     from concurrent.futures import ThreadPoolExecutor
 
-    from bibr.run_mode import standard_settings
     from bibr.utils.onnx_providers import available_cpu_count
 
-    effective_settings = standard_settings(pipeline.settings)
+    config = pipeline._config
 
     def _start_classifiers() -> None:
         asyncio.run(rm.start_classifiers())
 
     def _preload_ref_models() -> None:
+        if config.memory_mode == "aggressive":
+            return
+        effective_settings = config.effective_settings(pipeline.settings)
+        _, parser = config.reference_strategies(effective_settings)
+        if parser == "off":
+            return
         try:
             from bibr.extract.ref_extractor import (
                 _get_geom_segmenter,
@@ -506,9 +511,8 @@ def _warm_up_pipeline(
         rm.ensure_layout,
         rm.ensure_segmenter,
         _start_classifiers,
-        lambda: rm.ensure_front_tagger(effective_settings),
         rm.ensure_front_role,
-        lambda: rm.preload_standard_models(text_layer_route=text_layer_route),
+        lambda: rm.preload_standard_models(config=config, text_layer_route=text_layer_route),
         _preload_ref_models,
     ]
     workers = (
@@ -1182,6 +1186,8 @@ _WARNING_NOTES: dict[str, str] = {
     "only and any scanned pages are missing.",
     "OCR_PAGE_FAILED": "OCR failed on part of the paper, so some text is missing.",
     "OCR_REGION_FAILED": "OCR failed on part of the paper, so some text is missing.",
+    "OCR_SPECIALIST_FAILED": "Some formulas or tables could only be read from the PDF text. "
+    "Check their formatting and contents against the paper.",
     "LOW_TEXT_QUALITY": "The text looks garbled in places; check the results against the paper.",
     "AUTHORS_EMPTY": "No authors were found.",
     "REF_SECTION_NOT_FOUND": "No reference list was found.",

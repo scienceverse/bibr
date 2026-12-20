@@ -560,9 +560,9 @@ def _check_ref_strategies(ok, fail) -> None:
     """Doctor check: resolved reference strategies, plus ML deps when needed."""
     import importlib.util
 
-    from bibr.extract.extractor import _resolve_ref_strategies
+    from bibr.run_mode import resolve_ref_strategies
 
-    seg_strategy, parse_strategy = _resolve_ref_strategies()
+    seg_strategy, parse_strategy = resolve_ref_strategies()
     if parse_strategy == "off":
         # No segmentation or parsing runs at all — no deps to verify.
         ok("References: extraction disabled (parse=off)")
@@ -598,9 +598,9 @@ def _check_ref_strategies(ok, fail) -> None:
 def _check_reference_model(ok, fail) -> None:
     """Describe optional reference review without claiming an endpoint probe."""
     from bibr.config import Settings
-    from bibr.extract.extractor import _resolve_ref_strategies
+    from bibr.run_mode import resolve_ref_strategies
 
-    _, parse_strategy = _resolve_ref_strategies()
+    _, parse_strategy = resolve_ref_strategies()
     settings = Settings
     if parse_strategy == "ref-llm" or (parse_strategy == "ner" and settings.REF_NER_LLM_FALLBACK):
         endpoint, model = settings.REF_LLM_BASE_URL, settings.REF_LLM_MODEL

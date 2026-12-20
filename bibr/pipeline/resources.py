@@ -25,11 +25,17 @@ from bibr.utils.async_tasks import await_owned
 if TYPE_CHECKING:
     from bibr.clients.llm import LLMClient
     from bibr.config import GlobalSettings
+    from bibr.extract.front_role import FrontRoleClassifier
+    from bibr.front_tagger.runtime import OnnxFrontTagger
     from bibr.local.layout import LayoutDetector
     from bibr.local.llm import VllmMlxLlmServer
     from bibr.local.segmenter import SentenceSegmenter
     from bibr.local.vllm_share import ManagedLlmVramError
     from bibr.ocr.backend import OcrBackend
+    from bibr.ocr.formula_mfr import Pix2TextMfrRecognizer
+    from bibr.ocr.profiles import OcrRuntimeIdentity
+    from bibr.ocr.table_tsr import TatrTableRecognizer
+    from bibr.pipeline.context import RunConfig
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +137,7 @@ class ResourceManager:
         self.ocr_url = ocr_url
         self.ocr_model = ocr_model
         self.ocr_profile = ocr_profile
-        self.ocr_runtime_identity = None
+        self.ocr_runtime_identity: OcrRuntimeIdentity | None = None
         self.ocr_fallback_reason: str | None = None
         # Why no candidate of the automatic OCR chain can start on this
         # machine, when OCR_FALLBACK_TO_TEXT_LAYER=auto switched the run to
@@ -163,15 +169,15 @@ class ResourceManager:
 
         self._layout: LayoutDetector | None = layout
         self._segmenter: SentenceSegmenter | None = segmenter
-        self._front_role = None
+        self._front_role: FrontRoleClassifier | None = None
         self._front_role_resolved = False
         self._front_role_lock = threading.Lock()
-        self._front_tagger = None
+        self._front_tagger: OnnxFrontTagger | None = None
         self._front_tagger_resolved = False
-        self._formula_mfr = None
+        self._formula_mfr: Pix2TextMfrRecognizer | None = None
         self._formula_mfr_resolved = False
         self._formula_mfr_lock = threading.Lock()
-        self._table_tsr = None
+        self._table_tsr: TatrTableRecognizer | None = None
         self._table_tsr_resolved = False
         self._table_tsr_lock = threading.Lock()
         self._ocr: OcrBackend | None = None
@@ -1047,38 +1053,43 @@ class ResourceManager:
     def table_tsr(self):
         return self._table_tsr
 
-    def preload_standard_models(self, *, text_layer_route: bool = False) -> None:
-        """Best-effort eager load of standard-mode ONNX models during ``bibr serve`` setup.
+    def preload_standard_models(
+        self, *, config: RunConfig | None = None, text_layer_route: bool = False
+    ) -> None:
+        """Warm the local models used by the deployment's default request.
 
-        Moves cold model loading, ONNX graph optimization/caching, and CUDA
-        context/arena warmup out of the first HTTP request. Never raises: any
-        unavailable optional model degrades identically to lazy first-use load.
+        Optional models remain lazy when they are only used by a request override
+        or as a fallback. A failed preload leaves first-use error handling intact.
         """
         if self.memory_mode == "aggressive":
             return
-        loaders: list[tuple[str, Callable[[], object]]] = [
-            ("front_tagger", self.ensure_front_tagger),
-        ]
-        try:
+        from bibr.pipeline.context import RunConfig
+        from bibr.run_mode import resolve_mode
+
+        if config is None:
+            config = RunConfig(mode=resolve_mode(self._settings, backend=self._llm_backend))
+        if config.no_llm:
+            return
+
+        settings = config.effective_settings(self._settings)
+        _, parser = config.reference_strategies(settings)
+
+        def load_statement_tagger():
             from bibr.statement_tagger.pipeline import get_statement_tagger
 
-            loaders.append(("statement_tagger", lambda: get_statement_tagger(self._settings)))
-        except Exception:  # noqa: BLE001
-            logger.debug("Serve preload: statement_tagger unavailable", exc_info=True)
-        if getattr(self._settings.pipeline, "ref_parse_strategy", "ner") != "off":
-            try:
-                from bibr.extract.ref_extractor import _get_ner_parser
+            return get_statement_tagger(settings)
 
-                loaders.append(
-                    (
-                        "ner_ref_parser",
-                        lambda: _get_ner_parser(
-                            settings=self._settings, memory_mode=self.memory_mode
-                        ),
-                    )
-                )
-            except Exception:  # noqa: BLE001
-                logger.debug("Serve preload: ner_ref_parser unavailable", exc_info=True)
+        def load_ner_parser():
+            from bibr.extract.ref_extractor import _get_ner_parser
+
+            return _get_ner_parser(settings=settings, memory_mode=self.memory_mode)
+
+        loaders: list[tuple[str, Callable[[], object]]] = []
+        if settings.ml.front_tagger_mode != "off":
+            loaders.append(("front_tagger", lambda: self.ensure_front_tagger(settings)))
+        loaders.append(("statement_tagger", load_statement_tagger))
+        if parser == "ner":
+            loaders.append(("ner_ref_parser", load_ner_parser))
         if text_layer_route:
             loaders.append(("formula_mfr", self.ensure_formula_mfr))
             loaders.append(("table_tsr", self.ensure_table_tsr))

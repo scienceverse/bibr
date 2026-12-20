@@ -684,6 +684,77 @@ def _tagger_manager(mode="off", **kwargs):
     )
 
 
+@pytest.mark.parametrize("mode", ["standard", "xl"])
+@pytest.mark.parametrize("strategy", [None, "off", "ner", "llm", "llm-chunked", "ref-llm"])
+def test_preload_uses_the_deployment_mode_and_reference_strategy(mode, strategy):
+    rm = _tagger_manager(memory_mode="keep_all")
+    settings = rm._settings
+    settings.pipeline.mode = mode
+    settings.REF_PARSE_STRATEGY = strategy
+    with (
+        patch("bibr.front_tagger.runtime.load_front_tagger") as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger") as statement,
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+        patch.object(rm, "ensure_formula_mfr") as formula,
+        patch.object(rm, "ensure_table_tsr") as table,
+    ):
+        rm.preload_standard_models()
+    statement.assert_called_once()
+    effective = statement.call_args.args[0]
+    if mode == "standard":
+        assert effective.ml.front_tagger_mode == "only"
+        front.assert_called_once_with(effective, device="cpu")
+    else:
+        front.assert_not_called()
+    if strategy in (None, "ner") or (mode == "standard" and strategy != "off"):
+        ner.assert_called_once_with(settings=effective, memory_mode="keep_all")
+    else:
+        ner.assert_not_called()
+    formula.assert_not_called()
+    table.assert_not_called()
+    assert settings.ml.front_tagger_mode == "off"
+    assert strategy == settings.REF_PARSE_STRATEGY
+
+
+def test_preload_honors_pipeline_overrides_and_keeps_going_on_failure():
+    from bibr.pipeline.context import RunConfig
+
+    rm = _tagger_manager("primary")
+    rm._settings.pipeline.mode = "standard"
+    rm._settings.REF_PARSE_STRATEGY = "off"
+    config = RunConfig(mode="xl", ref_parse_strategy="ner")
+    with (
+        patch("bibr.front_tagger.runtime.load_front_tagger", side_effect=RuntimeError) as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger"),
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+        patch.object(rm, "ensure_formula_mfr") as formula,
+        patch.object(rm, "ensure_table_tsr") as table,
+    ):
+        rm.preload_standard_models(config=config, text_layer_route=True)
+    front.assert_called_once_with(rm._settings, device="cpu")
+    ner.assert_called_once_with(settings=rm._settings, memory_mode="balanced")
+    formula.assert_called_once_with()
+    table.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("memory_mode", "no_llm"), [("aggressive", False), ("balanced", True)])
+def test_preload_skips_aggressive_and_structure_only_runs(memory_mode, no_llm):
+    from bibr.pipeline.context import RunConfig
+
+    rm = _tagger_manager(memory_mode=memory_mode)
+    config = RunConfig(mode="standard", memory_mode=memory_mode, no_llm=no_llm)
+    with (
+        patch.object(rm, "ensure_front_tagger") as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger") as statement,
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+        patch.object(rm, "ensure_formula_mfr") as formula,
+        patch.object(rm, "ensure_table_tsr") as table,
+    ):
+        rm.preload_standard_models(config=config, text_layer_route=True)
+    for loader in (front, statement, ner, formula, table):
+        loader.assert_not_called()
+
+
 def test_ensure_front_tagger_loads_nothing_while_the_mode_is_off():
     rm = _tagger_manager("off")
     with patch("bibr.front_tagger.runtime.load_front_tagger") as load:

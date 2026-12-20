@@ -101,7 +101,8 @@ async def test_cache_hit_rebinds_filename_to_current_request(tmp_path):
     assert pipeline.calls == 1
 
 
-async def test_corrupt_cached_json_is_deleted_and_recomputed(tmp_path):
+@pytest.mark.parametrize("payload", [b"{broken-json", b"null", b"[]"])
+async def test_corrupt_cached_json_is_deleted_and_recomputed(tmp_path, payload):
     api, pipeline, cache = _api(tmp_path)
     inputs = _inputs()
     digest = __import__("hashlib").sha256(inputs["content"]).hexdigest()
@@ -118,7 +119,7 @@ async def test_corrupt_cached_json_is_deleted_and_recomputed(tmp_path):
         mode=api._effective_mode(None),
         input_format=".pdf",
     )
-    cache.values[key] = b"{broken-json"
+    cache.values[key] = payload
 
     result = await api.predict(inputs)
 

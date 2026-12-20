@@ -232,10 +232,15 @@ async def test_explicit_value_matching_the_setting_shares_the_cache_entry(tmp_pa
 
 def test_effective_crossref_resolution_order(tmp_path):
     api, _, _ = _api(tmp_path, setting=False, deployment_crossref=None)
-    assert api._effective_crossref(None) is False
-    assert api._effective_crossref(True) is True
+
+    def effective(requested):
+        config = api._request_config(_inputs(crossref=requested))
+        return config.enrichment_enabled(api._settings)
+
+    assert effective(None) is False
+    assert effective(True) is True
     api._settings.crossref.enrich = True
-    assert api._effective_crossref(None) is True
-    assert api._effective_crossref(False) is False
+    assert effective(None) is True
+    assert effective(False) is False
     api._pipeline._config = dataclasses.replace(api._pipeline._config, crossref=False)
-    assert api._effective_crossref(None) is False
+    assert effective(None) is False

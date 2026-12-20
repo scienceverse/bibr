@@ -221,18 +221,13 @@ def _dry_run_mode_label(config: ResolvedRunConfig) -> str:
 
 def _dry_run_ref_strategies(config: ResolvedRunConfig) -> tuple[str, str]:
     """``(segmentation, parse)`` the run uses, with the LLM ones swapped out in a standard run."""
-    from bibr.extract.ref_extractor import _resolve_ref_strategies
-    from bibr.run_mode import LLM_PARSE_STRATEGIES
+    from bibr.run_mode import resolve_ref_strategies, standard_settings
 
-    seg, parse = _resolve_ref_strategies(config.ref_seg, config.refs)
-    if config.mode == "standard" and not config.no_llm:
-        # What ``standard_settings`` does to the setting-level strategies; a per-run
-        # LLM strategy was refused when the options were resolved.
-        if seg == "llm":
-            seg = "geom"
-        if parse in LLM_PARSE_STRATEGIES:
-            parse = "ner"
-    return seg, parse
+    standard = config.mode == "standard" and not config.no_llm
+    settings = standard_settings() if standard else None
+    return resolve_ref_strategies(
+        config.ref_seg, config.refs, settings=settings, llm_skipped=standard
+    )
 
 
 def _dry_run_memory_mode_label(args, config: ResolvedRunConfig) -> str:

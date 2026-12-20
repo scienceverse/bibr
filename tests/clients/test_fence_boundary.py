@@ -408,8 +408,8 @@ def test_derived_boundary_is_recognised_by_the_cache_marker_regex():
     assert boundary not in canonical_user_text(text)
 
 
-def test_cache_key_is_unchanged_from_random_boundary_releases():
-    """Entries written when each call drew a uuid4 boundary keep hitting."""
+def test_cache_key_ignores_how_the_boundary_was_chosen():
+    """The same document under a different outer boundary still matches."""
     data = "the document"
     derived = _key("instructions" + fence(fence_boundary("title_keywords", data), data))
     random_era = _key("instructions" + fence("0123456789abcdef0123456789abcdef", data))
