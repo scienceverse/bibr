@@ -3193,7 +3193,7 @@ class SetupWizard:
         except (ModuleNotFoundError, TypeError):
             resource = resources.files("bibr").joinpath("data", "sample_paper.pdf")
 
-        from bibr.api import chew
+        from bibr.api import chew_file
 
         options = self._smoke_test_options()
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -3208,7 +3208,7 @@ class SetupWizard:
                     ),
                     _quiet_internals(),
                 ):
-                    result = chew(sample_path, **options)
+                    result = chew_file(sample_path, **options)
             except Exception as exc:  # noqa: BLE001 — must never crash the wizard
                 msg = self._redact(str(exc)).strip() or type(exc).__name__
                 ui.error(self.console, f"Test extraction failed: {escape(msg)}")

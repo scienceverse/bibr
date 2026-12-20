@@ -323,6 +323,18 @@ def test_ocr_options_default_to_paddle_profile_settings():
     assert ocr.paddle_rapid_mlx_extra_args == ""
 
 
+def test_ocr_consensus_page_kinds_default_is_per_instance(monkeypatch):
+    from bibr.config import OcrOptions
+
+    monkeypatch.delenv("OCR_CONSENSUS_PAGE_KINDS", raising=False)
+    options = OcrOptions()
+    options.consensus_page_kinds.append("born_digital")
+    assert OcrOptions().consensus_page_kinds == ["scan"]
+
+    monkeypatch.setenv("OCR_CONSENSUS_PAGE_KINDS", "scan, BROKEN_TEXT_LAYER")
+    assert OcrOptions().consensus_page_kinds == ["scan", "broken_text_layer"]
+
+
 def test_unknown_ocr_alias_requires_explicit_profile(monkeypatch):
     from pydantic import ValidationError
 
