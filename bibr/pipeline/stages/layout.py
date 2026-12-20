@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from bibr.ocr.image_utils import MIN_REDUCED_RENDER_DPI
 from bibr.ocr.image_utils import iter_pdf_pages_with_index as _iter_pdf_pages
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.utils.async_tasks import await_owned
 
 _DEFAULT_ITER_PDF_PAGES = _iter_pdf_pages
 
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from PIL import Image
 
     from bibr.pipeline.context import PipelineContext
+    from bibr.pipeline.state import FileState
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +74,7 @@ class LayoutStage:
         rm = ctx.resources
         settings = ctx.settings
 
-        def _needs_ocr(fs) -> bool:
+        def _needs_ocr(fs: FileState) -> bool:
             return fs.contents is None
 
         any_needs_ocr = any(_needs_ocr(fs) for fs in ctx.alive())
@@ -132,7 +134,7 @@ class LayoutStage:
 
         render_dpi = effective_render_dpi(ctx)
 
-        async def _prepare(fs) -> list[Image.Image]:
+        async def _prepare(fs: FileState) -> list[Image.Image]:
             """Render pages to PIL images (executor-side CPU work)."""
             if fs.pdf_bytes is None:
                 raise RuntimeError("PDF bytes missing — validate stage did not load file")
@@ -187,14 +189,14 @@ class LayoutStage:
             fs.page_indices = [idx for idx, _ in page_tuples]
             return fs.page_images
 
-        def _start_prepare(fs) -> tuple[asyncio.Task, float]:
+        def _start_prepare(fs: FileState) -> tuple[asyncio.Task[list[Image.Image]], float]:
             return asyncio.create_task(_prepare(fs)), time.monotonic()
 
         # Pipeline CPU-side render/encode with GPU-side detection: while file
         # N sits in detect_batch, file N+1's pages render in the executor.
         # One file of lookahead bounds the extra page images held in memory.
         todo = [fs for fs in ctx.alive() if _needs_ocr(fs)]
-        pending: tuple[asyncio.Task, float] | None = None
+        pending: tuple[asyncio.Task[list[Image.Image]], float] | None = None
         for i, fs in enumerate(todo):
             prep_task, fs_t0 = pending or _start_prepare(fs)
             pending = _start_prepare(todo[i + 1]) if i + 1 < len(todo) else None
@@ -228,6 +230,13 @@ class LayoutStage:
                     fs.layout_results = await rm.layout.detect_batch(page_images)
 
                 fs.stage_times["layout"] = time.monotonic() - fs_t0
+            except asyncio.CancelledError:
+                # The next file may still be rendering. Settle its task before
+                # cleanup frees FileState so it cannot republish images later.
+                if pending is not None:
+                    pending[0].cancel()
+                    await await_owned(asyncio.gather(pending[0], return_exceptions=True))
+                raise
             except Exception as e:  # noqa: BLE001
                 fs.set_error(
                     f"Layout analysis failed: {e}",

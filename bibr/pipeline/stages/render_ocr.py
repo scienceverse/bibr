@@ -32,7 +32,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-import sys
 import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -49,6 +48,7 @@ from bibr.pipeline.stages.ocr import (
     fail_ocr_targets,
     resolve_ocr_identity,
 )
+from bibr.utils.async_tasks import await_owned
 from bibr.utils.heap import trim_between_windows
 
 if TYPE_CHECKING:
@@ -79,7 +79,7 @@ class InterleavedRenderOcrStage:
     # The union of the inner stages' outputs, so downstream parse/extract still
     # see their required fields under static contract validation. ``page_images``
     # etc. are produced then freed per window; no later stage consumes them.
-    produces = (
+    produces: tuple[str, ...] = (
         "page_images",
         "page_indices",
         "layout_results",
@@ -208,17 +208,8 @@ class InterleavedRenderOcrStage:
         """
         if not task.done():
             task.cancel()
-        settlement = asyncio.gather(task, return_exceptions=True)
         try:
-            try:
-                (result,) = await asyncio.shield(settlement)
-            except asyncio.CancelledError:
-                task.cancel()
-                try:
-                    await asyncio.shield(settlement)
-                except asyncio.CancelledError:
-                    pass
-                raise
+            (result,) = await await_owned(asyncio.gather(task, return_exceptions=True))
             if isinstance(result, Exception):
                 # The loop is already unwinding with its own error, which is
                 # the one reported; keep this one findable.
@@ -414,6 +405,9 @@ class StreamingRenderOcrStage(InterleavedRenderOcrStage):
         ctx.signals.defer_ocr_teardown = True
         ctx.signals.defer_layout_teardown = True
 
+        # Only a failure of this stage should cancel its children. The caller
+        # can be handling an unrelated exception while awaiting run().
+        front_completed = False
         try:
             # Spawn the bypass back half inside the try so its task is settled
             # by the finally below even if a later front-half stage raises —
@@ -423,37 +417,34 @@ class StreamingRenderOcrStage(InterleavedRenderOcrStage):
             # path; each window's back half starts once its pages are freed.
             await self._run_windows(ctx, pending, on_window_done=_spawn)
             self._signal_front_half_done(ctx)
+            front_completed = True
         finally:
             # Settle every spawned back half before the stage returns — no
             # window task may outlive run(), even when a front-half stage
             # raises mid-loop. Inner stages already map expected per-file
             # failures to fs.set_error; anything surfacing here is unexpected
             # and is pinned on the window's files rather than lost.
-            active_exception = sys.exception()
-            if active_exception is not None or asyncio.current_task().cancelling():
-                for task, _ in tasks:
-                    if not task.done():
-                        task.cancel()
-            settlement = asyncio.gather(*(t for t, _ in tasks), return_exceptions=True)
-            try:
-                results = await asyncio.shield(settlement)
-            except asyncio.CancelledError:
-                # Cancellation arriving while the front half is otherwise
-                # healthy must also tear down every child. Shield the bounded
-                # settlement so no back-half task leaks beyond run().
-                for task, _ in tasks:
-                    if not task.done():
-                        task.cancel()
+            children = [task for task, _ in tasks]
+            settlement = asyncio.gather(*children, return_exceptions=True)
+            if not front_completed:
+                for task in children:
+                    task.cancel()
+                results = await await_owned(settlement)
+            else:
                 try:
-                    await asyncio.shield(settlement)
+                    results = await asyncio.shield(settlement)
                 except asyncio.CancelledError:
-                    pass
-                raise
+                    # Cancel each child once. Further interrupts must wait for
+                    # the children to finish their own cleanup.
+                    for task in children:
+                        task.cancel()
+                    await await_owned(settlement)
+                    raise
             for (_, group), result in zip(tasks, results, strict=True):
                 # A CancelledError here is this task being torn down, not a
                 # per-file failure — re-raise it rather than recording it.
                 if isinstance(result, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
-                    if active_exception is None:
+                    if front_completed:
                         raise result
                     continue
                 if isinstance(result, BaseException):
