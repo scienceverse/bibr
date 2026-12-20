@@ -193,6 +193,18 @@ class TestDocxParserTableCaptions:
         (table,) = DocxParser(_make_docx_bytes(build)).parse().tables
         assert (table.caption, table.label) == ("Table S1: Robustness", "S1")
 
+    def test_a_dropped_table_caption_is_not_given_to_an_uncaptioned_picture(self):
+        def build(doc):
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Table 1. Counts", style="Caption")
+            doc.add_table(rows=0, cols=1)
+
+        parser = DocxParser(_make_docx_bytes(build))
+        contents = parser.parse()
+        assert contents.tables == []
+        assert contents.figures[0].caption is None
+        assert _body_texts(parser) == ["Table 1. Counts"]
+
     def test_figure_captions_stay_with_the_figures(self):
         def build(doc):
             doc.add_picture(io.BytesIO(_png_bytes()))
@@ -329,6 +341,56 @@ def _png_bytes() -> bytes:
 
 
 class TestDocxParserImages:
+    @pytest.mark.parametrize("reason", ["heading", "deleted"])
+    def test_skipped_picture_does_not_spend_figure_budget(self, reason, monkeypatch):
+        monkeypatch.setattr("bibr.input.docx_native._MAX_FIGURES", 1)
+
+        def build(doc):
+            if reason == "heading":
+                doc.add_heading("Heading", level=1).add_run().add_picture(io.BytesIO(_png_bytes()))
+            else:
+                from docx.oxml import OxmlElement
+
+                doc.add_picture(io.BytesIO(_png_bytes()))
+                p = doc.paragraphs[-1]._p
+                deleted = OxmlElement("w:del")
+                deleted.append(p.r_lst[0])
+                p.append(deleted)
+            doc.add_paragraph("Figure 1. Skipped", style="Caption")
+            doc.add_paragraph("Some text.")
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Figure 2. Chart", style="Caption")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        (figure,) = parser.parse().figures
+        assert figure.caption == "Figure 2. Chart"
+        assert _body_texts(parser) == ["Figure 1. Skipped", "Some text."]
+
+    @pytest.mark.parametrize("caption_first", [False, True])
+    @pytest.mark.parametrize("reason", ["missing", "over_limit"])
+    def test_unavailable_picture_keeps_its_caption_in_the_body(
+        self, caption_first, reason, monkeypatch
+    ):
+        if reason == "over_limit":
+            monkeypatch.setattr("bibr.input.docx_native._MAX_FIGURES", 1)
+
+        def build(doc):
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Some text.")
+            if caption_first:
+                doc.add_paragraph("Figure 2. Trend", style="Caption")
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            if reason == "missing":
+                blip = next(doc.paragraphs[-1]._p.iter(f"{{{_NS['a']}}}blip"))
+                blip.set(f"{{{_NS['r']}}}embed", "rIdMissing")
+            if not caption_first:
+                doc.add_paragraph("Figure 2. Trend", style="Caption")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        (figure,) = parser.parse().figures
+        assert figure.caption is None
+        assert _body_texts(parser) == ["Some text.", "Figure 2. Trend"]
+
     def test_inline_image_creates_figure(self):
         def build(doc):
             doc.add_heading("Results", level=1)

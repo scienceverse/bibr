@@ -6,7 +6,7 @@ in text content.
 
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -73,7 +73,7 @@ _SCRIPT_LANG_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
 # Latin-script diacritics that (near-)uniquely name one wordfreq lexicon.
 # Checked before the ambiguous table below, so a single "\u00df" or "\u0142" anywhere in
 # the region pins the language exactly.
-_LATIN_DIACRITIC_LANGS: dict[str, tuple[str, ...]] = (
+_LATIN_DIACRITIC_LANGS: Mapping[str, tuple[str, ...]] = (
     dict.fromkeys("\u011f\u0131", ("tr",))
     | dict.fromkeys("\u0142\u0105\u0119\u017c\u017a\u0144\u015b", ("pl",))
     | dict.fromkeys("\u00e3\u00f5", ("pt",))
@@ -90,7 +90,7 @@ _LATIN_DIACRITIC_LANGS: dict[str, tuple[str, ...]] = (
 # they DO rule English out, and leaving them undecided is not neutral: it
 # re-hyphenates every French wrap whose fragment carries an "\u00e9". Each bundle
 # stays narrow because every member costs one lazily-loaded frequency table.
-_LATIN_AMBIGUOUS_LANGS: dict[str, tuple[str, ...]] = (
+_LATIN_AMBIGUOUS_LANGS: Mapping[str, tuple[str, ...]] = (
     dict.fromkeys(
         "\u00e8\u00ea\u00e0\u00e2\u00f9\u00fb\u00ee\u00ef\u00f4\u00e7", ("fr", "it", "pt", "es")
     )
@@ -104,7 +104,7 @@ _NON_ASCII_RE = re.compile(r"[^\x00-\x7f]")
 
 # Scanned in order, so an exact pin ("ß", "ł") anywhere beats an ambiguous
 # accent that happens to appear earlier in the region.
-_LATIN_LANG_SCANS: tuple[tuple[re.Pattern[str], dict[str, tuple[str, ...]]], ...] = tuple(
+_LATIN_LANG_SCANS: tuple[tuple[re.Pattern[str], Mapping[str, tuple[str, ...]]], ...] = tuple(
     (re.compile(f"[{re.escape(''.join(table))}]"), table)
     for table in (_LATIN_DIACRITIC_LANGS, _LATIN_AMBIGUOUS_LANGS)
 )
@@ -1397,9 +1397,6 @@ def _bridge_doi_space_wraps(text: str) -> str:
 # Matches ```markdown ... ``` or ``` ... ``` fenced code blocks
 _MARKDOWN_FENCE_RE = re.compile(r"^```(?:markdown)?\s*\n(.*?)\n?\s*```$", re.DOTALL)
 
-# Matches $$\text{...}$$ — LaTeX text wrappers OCR produces for non-formula regions.
-# Captures the plain text inside one or more \text{} commands.
-_LATEX_TEXT_WRAP_RE = re.compile(r"^\$\$\s*((?:\\text\s*\{[^}]*\}\s*)+)\s*\$\$$")
 # Prefix-only: locate ``\text{`` and let the balanced-brace helper find the matching ``}``.
 # Stdlib ``re`` can't do recursive groups, so a manual depth counter handles
 # nested braces (e.g. ``\text{a {b} c}``).
@@ -1635,6 +1632,26 @@ def strip_markdown_fences(text: str) -> str:
     return text
 
 
+def _latex_text_end(text: str, start: int) -> int | None:
+    r"""Closing brace of a \text argument starting just after its opening brace."""
+    depth = 1
+    pos = start
+    while pos < len(text):
+        char = text[pos]
+        if char == "\\":
+            # Escaped braces are literals. Two backslashes escape one another.
+            pos += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+    return None
+
+
 def _extract_latex_text(s: str) -> str:
     r"""Extract the inner content of the FIRST ``\text{...}`` in ``s``.
 
@@ -1647,86 +1664,33 @@ def _extract_latex_text(s: str) -> str:
     m = _LATEX_TEXT_PREFIX_RE.search(s)
     if m is None:
         return s
-    start = m.end()  # one past the opening `{`
-    depth = 1
-    i = start
-    while i < len(s):
-        c = s[i]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return s[start:i]
-        i += 1
-    # Unbalanced — return everything to end of string as a best-effort.
-    return s[start:]
-
-
-def _iter_latex_text_inners(s: str) -> list[str]:
-    r"""Return inner contents of all ``\text{...}`` blocks in ``s``.
-
-    Uses :func:`_extract_latex_text` repeatedly with balanced-brace handling
-    so a single nested-brace argument doesn't truncate at the first ``}``.
-    """
-    parts: list[str] = []
-    pos = 0
-    while True:
-        m = _LATEX_TEXT_PREFIX_RE.search(s, pos)
-        if m is None:
-            return parts
-        # Re-use the single-extraction helper on the slice from the match
-        # onward; it walks from the prefix found at position 0 of the slice.
-        inner = _extract_latex_text(s[m.start() :])
-        parts.append(inner)
-        # Advance past this block: the helper consumed prefix + inner + 1 (`}`).
-        # Slice-relative consumed length = (m.end() - m.start()) + len(inner) + 1.
-        # Convert back to absolute string offset.
-        consumed = (m.end() - m.start()) + len(inner) + 1
-        pos = m.start() + consumed
+    return s[m.end() : _latex_text_end(s, m.end())]
 
 
 def unwrap_latex_text(text: str) -> str:
-    r"""Unwrap ``$$\text{...}$$`` into plain text.
+    r"""Unwrap OCR text wholly enclosed by one or more \text arguments in $$...$$.
 
-    When the OCR engine classifies a non-formula region as a formula, it
-    wraps the content in ``\text{}``.  This extracts the plain text.
-    Returns the original string if the pattern doesn't match.
+    Scan the arguments once. An unmatched brace or any other math in the
+    display leaves the whole input intact.
     """
     stripped = text.strip()
-    m = _LATEX_TEXT_WRAP_RE.match(stripped)
-    if m:
-        parts = _iter_latex_text_inners(m.group(1))
-    else:
-        parts = _balanced_wrapped_text_inners(stripped)
-        if parts is None:
-            return text
-    return " ".join(p.strip() for p in parts if p.strip())
-
-
-def _balanced_wrapped_text_inners(text: str) -> list[str] | None:
-    r"""The ``\text{...}`` arguments of a ``$$\text{...}$$`` whose arguments
-    nest braces (``[^}]*`` in :data:`_LATEX_TEXT_WRAP_RE` stops at the first
-    ``}``), or ``None`` when *text* is not such a wrapper."""
-    if not (text.startswith("$$") and text.endswith("$$")):
-        return None
-    body, parts, pos = text[:-2], [], 2
-    while True:
-        while pos < len(body) and body[pos].isspace():
+    if not (stripped.startswith("$$") and stripped.endswith("$$")):
+        return text
+    parts: list[str] = []
+    pos, stop = 2, len(stripped) - 2
+    while pos < stop:
+        if stripped[pos].isspace():
             pos += 1
-        if pos == len(body):
-            return parts or None
-        m = _LATEX_TEXT_PREFIX_RE.match(body, pos)
+            continue
+        m = _LATEX_TEXT_PREFIX_RE.match(stripped, pos)
         if m is None:
-            return None
-        depth, i = 1, m.end()
-        while i < len(body) and depth:
-            depth += (body[i] == "{") - (body[i] == "}")
-            i += 1
-        if depth:
-            return None
-        parts.append(body[m.end() : i - 1])
-        pos = i
+            return text
+        end = _latex_text_end(stripped, m.end())
+        if end is None:
+            return text
+        parts.append(stripped[m.end() : end].strip())
+        pos = end + 1
+    return " ".join(part for part in parts if part) if parts else text
 
 
 # Digit-led inline math (e.g. ``$10^{-3}$``, ``$2^n$``, ``$3.2 \times 10^{-5}$``)

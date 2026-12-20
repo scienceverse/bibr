@@ -27,8 +27,10 @@ import io
 import logging
 import re
 from bisect import bisect_left
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from itertools import islice
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -83,6 +85,15 @@ from bibr.structure.section_tree import infer_level_from_numbering
 from bibr.structure.xref_utils import detect_xrefs
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
 from bibr.utils.text import YEARISH_RE, CollapsedLength, normalize_unicode
+
+if TYPE_CHECKING:
+    from docx.document import Document as WordDocument
+    from docx.opc.part import Part
+    from docx.oxml.table import CT_Tbl, CT_Tc
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    from lxml.etree import _Element
 
 logger = logging.getLogger(__name__)
 
@@ -258,15 +269,25 @@ _W_FLD_SIMPLE = f"{{{_NS['w']}}}fldSimple"
 _W_INSTR = f"{{{_NS['w']}}}instr"
 
 
-@dataclass
-class _Block:
-    """A document block — either a paragraph or a table."""
-
-    kind: str  # "paragraph" | "table"
-    obj: object  # Paragraph or Table
+@dataclass(slots=True)
+class _ParagraphBlock:
+    paragraph: Paragraph
 
 
-def _iter_blocks(doc) -> list[_Block]:
+@dataclass(slots=True)
+class _TableBlock:
+    table: Table
+
+
+@dataclass(slots=True)
+class _MathBlock:
+    element: _Element
+
+
+_Block = _ParagraphBlock | _TableBlock | _MathBlock
+
+
+def _iter_blocks(doc: WordDocument) -> list[_Block]:
     """Yield body paragraphs, tables, and block-level OMML in document order."""
     from docx.oxml.table import CT_Tbl
     from docx.oxml.text.paragraph import CT_P
@@ -278,11 +299,11 @@ def _iter_blocks(doc) -> list[_Block]:
     def walk(parent) -> None:
         for child in parent.iterchildren():
             if isinstance(child, CT_P):
-                out.append(_Block(kind="paragraph", obj=Paragraph(child, doc)))
+                out.append(_ParagraphBlock(Paragraph(child, doc)))
             elif isinstance(child, CT_Tbl):
-                out.append(_Block(kind="table", obj=Table(child, doc)))
+                out.append(_TableBlock(Table(child, doc)))
             elif child.tag == f"{{{_NS['m']}}}oMathPara":
-                out.append(_Block(kind="math_para", obj=child))
+                out.append(_MathBlock(child))
             elif child.tag == f"{{{_NS['w']}}}sdt":
                 # Structured document tag (content control). Word wraps whole
                 # blocks in these — cover pages, abstract boxes, citation
@@ -321,20 +342,18 @@ def _run_children(run_el):
             yield from chosen.iterchildren()
 
 
-def _image_parts(paragraph, doc) -> list:
+def _image_parts(paragraph: Paragraph) -> Iterator[Part]:
     """The image parts shown by a paragraph's inline ``<w:drawing>`` pictures,
     in order; a part shown twice is listed twice."""
-    out = []
-    related = doc.part.related_parts
-    for blip in _drawing_blips(paragraph._element):
+    related = paragraph.part.related_parts
+    for blip in _visible_picture_blips(paragraph._element):
         rid = blip.get(f"{{{_NS['r']}}}embed")
         if rid is None:
             continue
         image_part = related.get(rid)
         if image_part is None or not getattr(image_part, "blob", None):
             continue
-        out.append(image_part)
-    return out
+        yield image_part
 
 
 def _decimal(el, default: int) -> int:
@@ -348,7 +367,7 @@ def _decimal(el, default: int) -> int:
         return default
 
 
-def _table_rows(tbl) -> list[list[tuple[object, int]]]:
+def _table_rows(tbl: CT_Tbl) -> list[list[tuple[CT_Tc, int]]]:
     """Each ``w:tr`` of a table as ``(w:tc, columns)`` pairs: the cell whose
     text fills that many grid columns of the row.
 
@@ -359,11 +378,11 @@ def _table_rows(tbl) -> list[list[tuple[object, int]]]:
     row resolves against the one above it. A continuation with no cell above
     at its offset reads as a cell of its own, where python-docx raised.
     """
-    rows: list[list[tuple[object, int]]] = []
-    above: dict[int, tuple[object, int]] = {}
+    rows: list[list[tuple[CT_Tc, int]]] = []
+    above: dict[int, tuple[CT_Tc, int]] = {}
     for tr in tbl.tr_lst:
-        row: list[tuple[object, int]] = []
-        here: dict[int, tuple[object, int]] = {}
+        row: list[tuple[CT_Tc, int]] = []
+        here: dict[int, tuple[CT_Tc, int]] = {}
         offset = _decimal(tr.find(_GRID_BEFORE), 0)
         for tc in tr.tc_lst:
             span = min(max(_decimal(tc.find(_GRID_SPAN), 1), 1), _MAX_GRID_SPAN)
@@ -649,18 +668,24 @@ def _style_name(style) -> str | None:
     return None if value is None else BabelFish.internal2ui(value)
 
 
-def _drawing_blips(p):
-    """The ``a:blip`` pictures inside a body paragraph's ``w:drawing`` elements,
-    each once. A ``.//w:drawing//a:blip`` search lists a picture once per
-    drawing around it: a picture in a text box's drawing became two figures,
-    and 250 nested drawings made 25 million matches of 100,000 pictures."""
-    for blip in p.iter(_A_BLIP):
-        if next(blip.iterancestors(_W_DRAWING), None) is not None:
-            yield blip
+def _visible_picture_blips(p: CT_P) -> Iterator[_Element]:
+    """Visit each visible run's drawings once, skipping deleted runs and fallbacks.
+
+    Nested drawings share an outer drawing. Iterating all descendants of
+    every drawing separately would list inner pictures repeatedly.
+    """
+    for run in _wrapped_runs(p):
+        for child in _run_children(run):
+            if child.tag == _W_DRAWING:
+                yield from child.iter(_A_BLIP)
 
 
-def _has_picture(paragraph) -> bool:
-    return next(_drawing_blips(paragraph._element), None) is not None
+def _has_picture(paragraph: Paragraph) -> bool:
+    # Even an unresolved or deleted drawing can have a neighbouring caption.
+    return any(
+        next(blip.iterancestors(_W_DRAWING), None) is not None
+        for blip in paragraph._p.iter(_A_BLIP)
+    )
 
 
 def _display_math_text(omath_para_el) -> str:
@@ -674,7 +699,7 @@ def _display_math_text(omath_para_el) -> str:
     ).strip()
 
 
-def _paragraph_text(p) -> str:
+def _paragraph_text(p: CT_P) -> str:
     """A ``w:p``'s text as python-docx's ``CT_P.text`` reads it, but with the
     runs inside inline wrappers: that read only direct runs and hyperlinks, so
     a title in a content control lost the heading, and a caption numbered by a
@@ -682,7 +707,7 @@ def _paragraph_text(p) -> str:
     return "".join(run.text for run in _wrapped_runs(p))
 
 
-def _cell_paragraph_text(p) -> str:
+def _cell_paragraph_text(p: CT_P) -> str:
     """Paragraph text inside a table cell, preserving ``m:oMath`` and ``w:noBreakHyphen``
     while keeping python-docx's ``run.text`` newline/tab conventions."""
     parts: list[str] = []
@@ -743,116 +768,79 @@ def _wrapped_runs(el):
 
 
 def _nearest_block(blocks: list[_Block], index: int, step: int) -> int | None:
-    """Index of the nearest block before (``step=-1``) or after (``step=1``)
-    *index* that is not an empty paragraph."""
+    """Index of the nearest block in the given direction, skipping empty paragraphs."""
     index += step
     while 0 <= index < len(blocks):
         block = blocks[index]
         if not (
-            block.kind == "paragraph"
-            and not _paragraph_text(block.obj._p).strip()
-            and not _has_picture(block.obj)
+            isinstance(block, _ParagraphBlock)
+            and not _paragraph_text(block.paragraph._p).strip()
+            and not _has_picture(block.paragraph)
         ):
             return index
         index += step
     return None
 
 
-def _is_table_caption(blocks: list[_Block], index: int, styles: _Styles) -> bool:
-    """Can the block at *index*, found next to a table, be that table's caption?
-
-    It must be a Caption-styled paragraph, without a picture of its own, that
-    does not name a figure. An unlabelled one directly under a picture stays
-    the picture's caption.
-    """
+def _caption_candidate(
+    blocks: list[_Block], index: int, styles: _Styles, *, for_table: bool
+) -> CT_P | None:
+    """A Caption-styled paragraph beside a float, without a picture of its own."""
     block = blocks[index]
-    if block.kind != "paragraph" or not styles.of(block.obj)[1] or _has_picture(block.obj):
-        return False
-    text = _paragraph_text(block.obj._p).strip()
-    if not text or _FIGURE_CAPTION_START_RE.match(text):
-        return False
-    if _TABLE_CAPTION_START_RE.match(text):
-        return True
-    previous = _nearest_block(blocks, index, -1)
-    return previous is None or not (
-        blocks[previous].kind == "paragraph" and _has_picture(blocks[previous].obj)
-    )
+    if not isinstance(block, _ParagraphBlock):
+        return None
+    paragraph = block.paragraph
+    if not styles.of(paragraph)[1] or _has_picture(paragraph):
+        return None
+    text = _paragraph_text(paragraph._p).strip()
+    if not text:
+        return None
+    if not for_table:
+        return None if _TABLE_CAPTION_START_RE.match(text) else paragraph._p
+    if _FIGURE_CAPTION_START_RE.match(text):
+        return None
+    if not _TABLE_CAPTION_START_RE.match(text):
+        # An unlabelled caption directly under a picture belongs to the picture.
+        previous = _nearest_block(blocks, index, -1)
+        if previous is not None:
+            prior = blocks[previous]
+            if isinstance(prior, _ParagraphBlock) and _has_picture(prior.paragraph):
+                return None
+    return paragraph._p
 
 
-def _table_caption_blocks(
-    blocks: list[_Block], kept_tables: set[int], styles: _Styles
-) -> dict[int, int]:
-    """Map each kept table block's index to that of its caption paragraph.
+def _pair_captions(
+    blocks: list[_Block],
+    indices: Iterable[int],
+    styles: _Styles,
+    *,
+    for_table: bool,
+    taken: set[CT_P],
+) -> dict[int, CT_P]:
+    """Pair each table or picture block with a neighbouring caption paragraph.
 
-    A table's caption is the Caption-styled paragraph directly above or below
-    it (empty paragraphs between are skipped). A caption between two tables
-    could be either one's, so the side that the unambiguous captions of the
-    document sit on is tried first — above, on a tie.
+    A caption between two floats could belong to either. Try the side most of
+    the unambiguous captions sit on first. Ties prefer above for tables and
+    below for figures. Each paragraph can caption only one float.
     """
-    above: dict[int, int] = {}
-    below: dict[int, int] = {}
-    # A dropped table (no cells, or too large) must not take its caption along.
-    for index in sorted(kept_tables):
+    above: dict[int, CT_P] = {}
+    below: dict[int, CT_P] = {}
+    for index in indices:
         for side, step in ((above, -1), (below, 1)):
             neighbour = _nearest_block(blocks, index, step)
-            if neighbour is not None and _is_table_caption(blocks, neighbour, styles):
-                side[index] = neighbour
-    shared = set(above.values()) & set(below.values())
-    votes_above = sum(caption not in shared for caption in above.values())
-    votes_below = sum(caption not in shared for caption in below.values())
-    captions: dict[int, int] = {}
-    taken: set[int] = set()  # a scan of captions.values() per table was quadratic
-    for side in (above, below) if votes_above >= votes_below else (below, above):
-        for table_index, caption_index in side.items():
-            if table_index not in captions and caption_index not in taken:
-                captions[table_index] = caption_index
-                taken.add(caption_index)
-    return captions
-
-
-def _is_figure_caption(
-    blocks: list[_Block], index: int, styles: _Styles, taken_table_captions: set[int]
-) -> bool:
-    """Can the block at *index* be a figure's caption paragraph?"""
-    if index in taken_table_captions:
-        return False
-    block = blocks[index]
-    if block.kind != "paragraph" or not styles.of(block.obj)[1] or _has_picture(block.obj):
-        return False
-    text = _paragraph_text(block.obj._p).strip()
-    return bool(text) and not _TABLE_CAPTION_START_RE.match(text)
-
-
-def _figure_caption_blocks(
-    blocks: list[_Block], taken_table_captions: set[int], styles: _Styles
-) -> dict[int, int]:
-    """Map each picture paragraph block index to its paired Caption block index.
-
-    Mirrors :func:`_table_caption_blocks` so manuscripts that print figure
-    captions *above* figures do not suffer an off-by-one shift onto the
-    previous figure. Ties prefer below-figure captions (the common convention).
-    """
-    above: dict[int, int] = {}
-    below: dict[int, int] = {}
-    for index, block in enumerate(blocks):
-        if block.kind != "paragraph" or not _has_picture(block.obj):
-            continue
-        for side, step in ((below, 1), (above, -1)):
-            neighbour = _nearest_block(blocks, index, step)
-            if neighbour is not None and _is_figure_caption(
-                blocks, neighbour, styles, taken_table_captions
-            ):
-                side[index] = neighbour
-    shared = set(above.values()) & set(below.values())
-    votes_above = sum(caption not in shared for caption in above.values())
-    votes_below = sum(caption not in shared for caption in below.values())
-    captions: dict[int, int] = {}
-    taken: set[int] = set()
-    for side in (above, below) if votes_above > votes_below else (below, above):
-        for fig_index, caption_index in side.items():
-            if fig_index not in captions and caption_index not in taken:
-                captions[fig_index] = caption_index
-                taken.add(caption_index)
+            if neighbour is None:
+                continue
+            candidate = _caption_candidate(blocks, neighbour, styles, for_table=for_table)
+            if candidate is not None and candidate not in taken:
+                side[index] = candidate
+    # A shared candidate contributes one vote on each side, cancelling out.
+    prefer_above = len(above) > len(below) or (for_table and len(above) == len(below))
+    captions: dict[int, CT_P] = {}
+    for side in (above, below) if prefer_above else (below, above):
+        for index, caption in side.items():
+            if index not in captions and caption not in taken:
+                captions[index] = caption
+                taken.add(caption)
     return captions
 
 
@@ -891,7 +879,7 @@ class DocxParser:
         self._title_styled: str | None = None
         self._caption_styles: dict[str, str] = {}
         # The w:p being handled, for the title's styled source.
-        self._current_paragraph = None
+        self._current_paragraph: CT_P | None = None
         # Whether the latest heading is a references heading, the section
         # open before it, and whether a reference manager's list is running.
         self._in_references = False
@@ -945,9 +933,9 @@ class DocxParser:
         self._table_cells = 0
         self._table_bytes = 0
         self._tables_dropped = 0
-        self._plain_cache: dict[object, str] = {}
+        self._plain_cache: dict[CT_P, str] = {}
 
-    def _cached_plain(self, p) -> str:
+    def _cached_plain(self, p: CT_P) -> str:
         cached = self._plain_cache.get(p)
         if cached is None:
             cached = self._plain_cache[p] = _paragraph_text(p)
@@ -1003,7 +991,7 @@ class DocxParser:
         # The paragraphs above the first "Abstract" or "Introduction" are the
         # title page, when the document has one: its title lines, byline and
         # affiliations are no sections, however bold or outlined.
-        paragraphs = [block.obj for block in blocks if block.kind == "paragraph"]
+        paragraphs = [block.paragraph for block in blocks if isinstance(block, _ParagraphBlock)]
         opener = next(
             (
                 index
@@ -1037,40 +1025,50 @@ class DocxParser:
         # Read every table's cells first: which tables are kept decides which
         # paragraphs are table captions.
         table_cells = {
-            index: self._table_cells_of(block.obj)
+            index: self._table_cells_of(block.table)
             for index, block in enumerate(blocks)
-            if block.kind == "table"
+            if isinstance(block, _TableBlock)
         }
-        # A table's caption paragraph leaves the body text, as a figure's does.
-        table_captions = _table_caption_blocks(
+        # A dropped table (no cells or too large) leaves its caption in the body.
+        caption_paragraphs: set[CT_P] = set()
+        table_captions = _pair_captions(
             blocks,
-            {index for index, cells in table_cells.items() if cells is not None},
+            (index for index, cells in table_cells.items() if cells is not None),
             self._styles,
+            for_table=True,
+            taken=caption_paragraphs,
         )
-        figure_captions = _figure_caption_blocks(blocks, set(table_captions.values()), self._styles)
-        caption_blocks = set(table_captions.values()) | set(figure_captions.values())
+        pictures = {
+            index: block.paragraph
+            for index, block in enumerate(blocks)
+            if isinstance(block, _ParagraphBlock) and _has_picture(block.paragraph)
+        }
+        figure_captions = _pair_captions(
+            blocks, pictures, self._styles, for_table=False, taken=caption_paragraphs
+        )
+        orphaned = self._orphaned_figure_captions(pictures, figure_captions)
+        caption_paragraphs.difference_update(orphaned)
         for index, block in enumerate(blocks):
-            if block.kind == "paragraph":
-                if index not in caption_blocks:
-                    fig_cap_idx = figure_captions.get(index)
-                    paired_cap = blocks[fig_cap_idx].obj._p if fig_cap_idx is not None else None
-                    self._handle_paragraph(block.obj, paired_figure_caption_p=paired_cap)
-            elif block.kind == "table":
+            if isinstance(block, _ParagraphBlock):
+                if block.paragraph._p not in caption_paragraphs:
+                    self._handle_paragraph(
+                        block.paragraph,
+                        paired_figure_caption_p=figure_captions.get(index),
+                        orphaned_caption=block.paragraph._p in orphaned,
+                    )
+            elif isinstance(block, _TableBlock):
                 cells = table_cells[index]
                 if cells is None:
                     continue
                 self._end_generated_list()
-                caption_index = table_captions.get(index)
-                caption = (
-                    _paragraph_text(blocks[caption_index].obj._p).strip()
-                    if caption_index is not None
-                    else None
-                )
-                if caption:
-                    self._remember_paragraph_style(caption, blocks[caption_index].obj._p)
+                caption_p = table_captions.get(index)
+                caption = None
+                if caption_p is not None:
+                    caption = _paragraph_text(caption_p).strip()
+                    self._remember_paragraph_style(caption, caption_p)
                 self._handle_table(cells, caption=caption)
-            elif block.kind == "math_para":
-                self._handle_math_para(block.obj)
+            else:
+                self._handle_math_para(block.element)
         self._record_limit_warnings()
         native_refs, reason = reference_entries(self._reference_paragraphs)
         if self._reference_paragraphs:
@@ -1098,6 +1096,36 @@ class DocxParser:
             processing_warnings=self.processing_warnings,
             native_ref_strings=native_refs,
         )
+
+    def _orphaned_figure_captions(
+        self, pictures: dict[int, Paragraph], captions: dict[int, CT_P]
+    ) -> set[CT_P]:
+        """Keep captions in the body when the paired picture cannot make a figure.
+
+        A caption may precede its picture. Count only the image parts the
+        paragraph handler will emit, including figures without captions.
+        """
+        orphaned: set[CT_P] = set()
+        if not captions:
+            return orphaned
+        remaining = _MAX_FIGURES
+        for index, paragraph in pictures.items():
+            p = paragraph._p
+            level = _heading_level(
+                paragraph,
+                self._styles.traits(paragraph),
+                self._cached_plain(p).strip(),
+                title_page=p in self._title_page,
+            )
+            count = (
+                0
+                if level is not None
+                else sum(1 for _ in islice(_image_parts(paragraph), remaining))
+            )
+            if not count and index in captions:
+                orphaned.add(captions[index])
+            remaining -= count
+        return orphaned
 
     def _paragraph_styled(self, p) -> str | None:
         """A ``w:p``'s text with its runs' inline formatting, as a styled source."""
@@ -1389,7 +1417,13 @@ class DocxParser:
             self._pending_footnotes.append((text, kind, styles.get(note_id)))
         self._note_marks.setdefault(deferred_idx, []).append((index, offset))
 
-    def _handle_paragraph(self, paragraph, *, paired_figure_caption_p=None) -> None:
+    def _handle_paragraph(
+        self,
+        paragraph: Paragraph,
+        *,
+        paired_figure_caption_p: CT_P | None = None,
+        orphaned_caption: bool = False,
+    ) -> None:
         self._current_paragraph = paragraph._p
         traits = self._styles.traits(paragraph)
         style_name, caption_style = traits.name, traits.caption
@@ -1428,7 +1462,14 @@ class DocxParser:
             self._end_generated_list()
 
         # Caption-styled paragraph: drain pending images, attach text as caption.
-        if self._unfilled_caption_figures and plain and caption_style:
+        if (
+            self._unfilled_caption_figures
+            and plain
+            and caption_style
+            and not orphaned_caption
+            and not _has_picture(paragraph)
+            and not _TABLE_CAPTION_START_RE.match(plain)
+        ):
             fig = self._unfilled_caption_figures.pop(0)
             fig.caption = plain
             self._remember_paragraph_style(plain, paragraph._p)
@@ -1675,7 +1716,7 @@ class DocxParser:
             )
             if paired_caption_text:
                 self._remember_paragraph_style(paired_caption_text, paired_figure_caption_p)
-            for img_pos, image_part in enumerate(_image_parts(paragraph, self._doc)):
+            for img_pos, image_part in enumerate(_image_parts(paragraph)):
                 if len(self.figures) >= _MAX_FIGURES:
                     self._figures_dropped += 1
                     continue
@@ -1814,7 +1855,7 @@ class DocxParser:
         )
         return self.assembler.entries[index]
 
-    def _table_cells_of(self, table) -> list[list[str]] | None:
+    def _table_cells_of(self, table: Table) -> list[list[str]] | None:
         """A table's cell texts, one list per row padded to the widest row, or
         ``None`` when the table has no cells or is over the size limits."""
         rows = _table_rows(table._tbl)
@@ -1828,8 +1869,8 @@ class DocxParser:
 
         # A merged cell's text is read once, however many grid cells it fills,
         # and charged at its rendered size in each of them.
-        texts: dict[object, str] = {}
-        costs: dict[object, int] = {}
+        texts: dict[CT_Tc, str] = {}
+        costs: dict[CT_Tc, int] = {}
         chars = 0
         char_width = 1
         for row in rows:
