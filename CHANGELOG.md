@@ -52,6 +52,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- PDF region exports accept legacy font weights such as `normal` and `bold`.
+  Unrecognized weights leave the field empty and the paper still exports.
+- Enrichment replay rejects malformed completeness values, row collections
+  and identifiers with `ArtifactReplayError` before clearing the pending flag.
+- Malformed cross-references no longer hide dangling links or count as
+  resolved bibliography entries.
 - Evaluation reports now count the OCR backend, LLM model and field states
   recorded by current exports, with fallbacks for older results. Core
   checkpoints and run sidecars no longer count as separate predictions.

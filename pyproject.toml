@@ -357,6 +357,46 @@ skip_covered = true
 
 [tool.mypy]
 python_version = "3.13"
+plugins = ["pydantic.mypy"]
+# Default targets for the required CI check. The separate maintenance job
+# passes bibr/ explicitly to track outstanding diagnostics across the package.
+files = [
+    "bibr/models.py",
+    "bibr/exceptions.py",
+    "bibr/paper_contents.py",
+    "bibr/paper.py",
+    "bibr/maturity.py",
+    "bibr/config.py",
+    "bibr/config_introspect.py",
+    "bibr/api.py",
+    "tests/typing/public_api.py",
+    "bibr/utils/heap.py",
+    "bibr/utils/onnx_providers.py",
+    "bibr/layout_utils.py",
+    "bibr/ocr/",
+    "bibr/structure/assembler.py",
+    "bibr/structure/caption_matcher.py",
+    "bibr/structure/carry_over_manager.py",
+    "bibr/structure/figure_groups.py",
+    "bibr/structure/floats_normalize.py",
+    "bibr/structure/footnote_buffer.py",
+    "bibr/structure/parse_headings.py",
+    "bibr/structure/parse_media.py",
+    "bibr/structure/parse_text.py",
+    "bibr/structure/pdf_parser.py",
+    "bibr/structure/pdf_state.py",
+    "bibr/structure/text_repair.py",
+    "bibr/pipeline/artifacts.py",
+    "bibr/pipeline/stages/native_text.py",
+    "bibr/pipeline/stages/export.py",
+    "bibr/export/",
+    "evaluation/stats.py",
+    "evaluation/table_metrics.py",
+    "evaluation/aspect_metrics.py",
+    "evaluation/compare_runs.py",
+    "evaluation/section_metrics.py",
+    "evaluation/validation_metrics.py",
+]
 warn_return_any = true
 warn_unused_configs = true
 warn_unused_ignores = true
@@ -371,6 +411,11 @@ exclude = [
     "scripts/",
     "notebooks/",
 ]
+
+[tool.pydantic-mypy]
+# Respect settings populated from the environment, but still check the types
+# of explicit constructor arguments on settings and export models.
+init_typed = true
 
 [[tool.mypy.overrides]]
 module = [
