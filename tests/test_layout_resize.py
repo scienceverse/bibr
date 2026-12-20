@@ -137,3 +137,25 @@ def test_preprocess_images_hwc_batched_is_bit_identical_for_v3_and_v4():
         ref_u8 = np.clip(np.rint(ref_resized), 0, 255).astype(np.uint8)
         ref = (ref_u8.astype(np.float32) * factor - mean) / std
         assert np.array_equal(v4_out[i], ref)
+
+
+def test_mixed_page_fast_paths_match_planar_resize_across_worker_boundaries(monkeypatch):
+    """Reuse grayscale and RGB scratch space on partial blocks, with and without threading."""
+    monkeypatch.setattr(mod, "_RESIZE_THREADS", 3)
+    rng = np.random.default_rng(16)
+    page = rng.integers(0, 256, (789, 67, 1), dtype=np.uint8).repeat(3, axis=2)
+    for start in range(64, len(page), 128):
+        page[start : start + 32, :, 1] = 128
+    page[::5] = 255
+    page[192:256] = 255
+    page = page[:, ::-1]
+    chw = page.transpose(2, 0, 1)
+    target = (835, 48)
+    v3 = _u8_reference(chw, *target).transpose(1, 2, 0)
+    resized = mod.resize_bicubic_float(chw.astype(np.float32), *target)
+    v4 = np.clip(np.rint(resized), 0, 255).astype(np.uint8).transpose(1, 2, 0)
+    for parallel in (False, True):
+        np.testing.assert_array_equal(mod._resize_u8_hwc(page, *target, parallel=parallel), v3)
+        np.testing.assert_array_equal(
+            mod._resize_float_from_u8_hwc(page, *target, parallel=parallel), v4
+        )
