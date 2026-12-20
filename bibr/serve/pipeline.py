@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     import httpx
 
     from bibr.config import GlobalSettings
+    from bibr.pipeline.enricher import Enricher
     from bibr.utils.circuit_breaker import AsyncCircuitBreaker
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,7 @@ class ServePipeline(Pipeline):
         # must not permanently remove the enricher.
         from bibr.pipeline.enricher import CrossrefEnricher, RorEnricher
 
-        enrichers = [CrossrefEnricher(settings=settings_snapshot)]
+        enrichers: list[Enricher] = [CrossrefEnricher(settings=settings_snapshot)]
         if settings_snapshot.ror.enrich:
             enrichers.append(RorEnricher(settings=settings_snapshot))
 

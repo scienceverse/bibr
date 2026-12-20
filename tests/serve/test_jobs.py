@@ -17,6 +17,12 @@ from bibr.serve.ingress import UploadStore
 from bibr.serve.jobs import JobCapacityError, JobStore, MemoryJobStore, register_job_routes
 
 
+def test_job_result_rejects_non_object_in_storage():
+    job = jobs_mod.Job(job_id="1", filename="a.pdf", result_json=b"[]")
+    with pytest.raises(ValueError, match="JSON object"):
+        _ = job.result
+
+
 class _Clock:
     """Controllable monotonic clock."""
 
