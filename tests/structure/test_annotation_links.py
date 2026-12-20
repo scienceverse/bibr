@@ -2,8 +2,13 @@
 
 import pytest
 
-from bibr.paper_contents import PaperSentence, PaperURLLink
-from bibr.structure.annotation_links import add_annotated_links, clean_target, repair_links
+from bibr.paper_contents import PaperContents, PaperSentence, PaperURLLink
+from bibr.structure.annotation_links import (
+    add_annotated_links,
+    add_furniture_links,
+    clean_target,
+    repair_links,
+)
 
 
 def _not_refs(section_id):
@@ -111,6 +116,17 @@ def test_a_link_cut_short_of_a_target_its_sentence_prints_whole_is_completed():
     assert [link.url for link in links] == [target]
 
 
+@pytest.mark.parametrize(("section_id", "formula"), [(9, False), (0, True)])
+def test_short_link_in_an_excluded_sentence_is_not_completed(section_id, formula):
+    short = "https://example.org/shared"
+    target = short + "-dataset"
+    links = [_link(short, section_id=section_id)]
+    sent = _sent(0, short + "- dataset", section_id)
+    sent.is_display_formula = formula
+    assert add_annotated_links(links, [sent], [target], _not_refs) == 0
+    assert links[0].url == short
+
+
 @pytest.mark.parametrize(
     ("sentences", "links"),
     [
@@ -179,9 +195,6 @@ def test_no_repair_to_a_longer_or_encoded_target(printed, target):
 
 
 def test_add_furniture_links_deduplicates_skips_body_and_ignores_bare_dois():
-    from bibr.paper_contents import PaperContents
-    from bibr.structure.annotation_links import add_furniture_links
-
     contents = PaperContents(
         sections=[],
         sentences=[],
@@ -224,3 +237,22 @@ def test_add_furniture_links_deduplicates_skips_body_and_ignores_bare_dois():
     assert all(link.text_id is None and link.table_id is None for link in furn)
     # Idempotent on repeat call.
     assert add_furniture_links(contents) == 0
+
+
+@pytest.mark.parametrize("in_body", [False, True])
+def test_header_links_remain_unique_after_ocr_repair(in_body):
+    target = "https://BioRender.com/ra0oidx"
+    contents = PaperContents(
+        sections=[],
+        sentences=[],
+        tables=[],
+        sections_text={},
+        links=[_link(target)] if in_body else [],
+        detected_headers=["https://BioRender.com/raOoidx", "https://BioRender.com/ra0oidy"],
+        pdf_uri_links=[{"uri": None}, {"uri": target}],
+    )
+    assert add_furniture_links(contents) == (0 if in_body else 1)
+    assert add_furniture_links(contents) == 0
+    assert [(link.url, link.where) for link in contents.links] == [
+        (target, None if in_body else "furniture")
+    ]

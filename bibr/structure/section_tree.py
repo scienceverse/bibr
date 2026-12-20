@@ -15,6 +15,7 @@ plain dict, never stored on sections, never serialized.
 
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 
 from bibr.paper_contents import (
     CanonicalSection,
@@ -224,8 +225,8 @@ def _section_number(header: str) -> _SectionNumber | None:
     m = _LEADING_LETTER_DOTTED_RE.match(header)
     if m:
         letter = header.strip()[0].upper()
-        path = (letter, *(int(part) for part in m.group(1).strip(".").split(".")))
-        return _SectionNumber(path, "appendix", header[m.end() :])
+        parts = (int(part) for part in m.group(1).strip(".").split("."))
+        return _SectionNumber((letter, *parts), "appendix", header[m.end() :])
     m = _APPENDIX_MARKER_RE.match(header)
     if m:
         token = m.group(1)
@@ -253,8 +254,8 @@ def _document_section_numbers(sections: list[PaperSection]) -> dict[int, _Sectio
             romans.append((sec.section_id, number))
         else:
             numbers[sec.section_id] = number
-    values = [number.path[0] for _sid, number in romans]
-    if len(values) >= 2 and any(b == a + 1 for a, b in zip(values, values[1:], strict=False)):
+    values = (number.path[0] for _sid, number in romans)
+    if any(isinstance(a, int) and b == a + 1 for a, b in pairwise(values)):
         numbers.update(romans)
     return numbers
 
@@ -447,14 +448,14 @@ def _mark_appendix_block(
     if not root_positions:
         return
 
-    letters = [infos[k][1] for k in root_positions if infos[k][1] is not None]
-    non_decreasing = all(letters[i] <= letters[i + 1] for i in range(len(letters) - 1))
+    letters = [letter for k in root_positions if (letter := infos[k][1]) is not None]
+    non_decreasing = all(a <= b for a, b in pairwise(letters))
     has_marker = any(infos[k][0] == "appendix_marker" for k in block)
     after_refs = references_idx is not None and block[0] > references_idx
 
     qualifies = (
         # An explicit "Appendix" marker heading anchors even a single letter.
-        (has_marker and len(root_positions) >= 1)
+        has_marker
         # Lettered headings directly following the References section.
         or (after_refs and bool(letters) and non_decreasing)
     )
@@ -464,9 +465,17 @@ def _mark_appendix_block(
     root_id_by_letter: dict[str, int] = {}
     for k in block:
         kind, letter = infos[k]
+        sec = sections[k]
+        # A dotted child can only belong to a root already printed.
+        if kind == "dotted" and letter is not None:
+            parent_id = root_id_by_letter.get(letter)
+            if parent_id is not None:
+                sec.level = 2
+                sec.parent_section_id = parent_id
+                handled.add(sec.section_id)
+            continue
         if kind not in ("root_letter", "appendix_marker"):
             continue
-        sec = sections[k]
         sec.level = 1
         sec.parent_section_id = 0
         # An appendix root is re-typed APPENDIX unless it already carries a
@@ -480,18 +489,6 @@ def _mark_appendix_block(
         handled.add(sec.section_id)
         if letter is not None:
             root_id_by_letter.setdefault(letter, sec.section_id)
-
-    for k in block:
-        kind, letter = infos[k]
-        if kind != "dotted":
-            continue
-        parent_id = root_id_by_letter.get(letter)
-        if parent_id is None:
-            continue
-        sec = sections[k]
-        sec.level = 2
-        sec.parent_section_id = parent_id
-        handled.add(sec.section_id)
 
 
 def repair_appendix_hierarchy(sections: list[PaperSection]) -> set[int]:
@@ -900,7 +897,7 @@ def assign_hierarchy_from_top_level(
 
     Level-0 sections (root) are never reparented.
     """
-    markers = marker_ids or frozenset()
+    markers = marker_ids or set()
     appendix_ids = repair_appendix_hierarchy(sections)
     doc = _DocumentHeadings.of(sections)
     seen_types: dict[int, set[CanonicalSection]] = {}

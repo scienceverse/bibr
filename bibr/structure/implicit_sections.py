@@ -188,11 +188,18 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
 
     candidates = _selected_candidates(resolution)
     front_page = _first_processed_page(contents)
-    sections_by_id = {section.section_id: section for section in contents.sections}
-    section_types = {
-        section_id: section.section_type for section_id, section in sections_by_id.items()
+    section_types = {section.section_id: section.section_type for section in contents.sections}
+    generated_abstract_sections = {
+        section.section_id
+        for section in contents.sections
+        if section.section_type == CanonicalSection.ABSTRACT
+        and section.classification_source in {"implicit", "positional"}
     }
-    current_section_ids = {sentence.text_id: sentence.section_id for sentence in contents.sentences}
+    generated_abstract_rows = {
+        sentence.text_id
+        for sentence in contents.sentences
+        if sentence.section_id in generated_abstract_sections
+    }
     unsafe_roles = frozenset(
         {
             "title",
@@ -290,17 +297,8 @@ def select_abstract_span(contents: PaperContents, resolution) -> AbstractSelecti
         )
 
     def _has_explicit_abstract_boundary(candidate) -> bool:
-        current_sections = [
-            sections_by_id.get(current_section_ids.get(text_id)) for text_id in candidate.text_ids
-        ]
-        generated_abstract = bool(
-            current_sections
-            and all(
-                section is not None
-                and section.section_type == CanonicalSection.ABSTRACT
-                and section.classification_source in {"implicit", "positional"}
-                for section in current_sections
-            )
+        generated_abstract = bool(candidate.text_ids) and generated_abstract_rows.issuperset(
+            candidate.text_ids
         )
         return bool(
             ("abstract" in candidate.roles or generated_abstract)
@@ -596,15 +594,15 @@ def _implicit_existing_types(contents: PaperContents, resolution) -> set[Canonic
 
     allowed_text_ids = frozenset(resolution.allowed_text_ids)
     body_anchor = _selected_body_anchor(contents, allowed_text_ids)
-    section_ids_by_text_id = {
-        sentence.text_id: sentence.section_id for sentence in contents.sentences
+    if body_anchor is None:
+        return existing_types
+    intro_ids = {
+        section.section_id
+        for section in contents.sections
+        if section.section_type == CanonicalSection.INTRODUCTION
     }
-    section_types_by_id = {
-        section.section_id: section.section_type for section in contents.sections
-    }
-    if (
-        section_types_by_id.get(section_ids_by_text_id.get(body_anchor))
-        == CanonicalSection.INTRODUCTION
+    if any(
+        sent.text_id == body_anchor and sent.section_id in intro_ids for sent in contents.sentences
     ):
         existing_types.add(CanonicalSection.INTRODUCTION)
     return existing_types
@@ -1706,6 +1704,16 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     intro_sents: list[PaperSentence] = []
     source_section_id: int | None = None
 
+    # A section can span more than one front-matter record. All four split
+    # rules may move only rows owned by the selected record before the body.
+    front_rows: dict[int, list[PaperSentence]] = {}
+    for sent in contents.sentences:
+        if allowed_text_ids is not None and sent.text_id not in allowed_text_ids:
+            continue
+        if first_body_text_id is not None and sent.text_id >= first_body_text_id:
+            continue
+        front_rows.setdefault(sent.section_id, []).append(sent)
+
     # Case A: Headingless Introduction appended to an ABSTRACT section. A page
     # can carry several ("In Brief", "Graphical Abstract", "Abstract"); the one
     # that prints the tagged abstract and then goes on is the one to split.
@@ -1716,12 +1724,7 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                 or abs_section.section_id not in populated_sids
             ):
                 continue
-            abs_sents = [
-                sent
-                for sent in contents.sentences
-                if sent.section_id == abs_section.section_id
-                and (first_body_text_id is None or sent.text_id < first_body_text_id)
-            ]
+            abs_sents = front_rows.get(abs_section.section_id, [])
             tail = _split_abstract_tail_for_intro(abs_sents, tagged_abstract)
             if tail:
                 intro_sents = tail
@@ -1736,20 +1739,20 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                 for sec in contents.sections
                 if sec.section_type == CanonicalSection.KEYWORDS
                 and sec.section_id in populated_sids
+                and sec.section_id in front_rows
             ),
             None,
         )
         if kw_section is not None:
-            kw_sents = [
-                sent
-                for sent in contents.sentences
-                if sent.section_id == kw_section.section_id
-                and (first_body_text_id is None or sent.text_id < first_body_text_id)
-            ]
+            kw_sents = front_rows[kw_section.section_id]
             tail = _split_keywords_tail_for_intro(kw_sents)
             if tail:
                 intro_sents = tail
                 source_section_id = kw_section.section_id
+
+    upper_bound = first_body_text_id
+    if not intro_sents and upper_bound is None:
+        upper_bound = _end_or_body_anchor(contents)
 
     # Case B2: Introduction prose sitting after Keywords/copyright/ISSN inside an ABSTRACT
     # (e.g. bilingual Resumen + Abstract where Spanish intro landed under Abstract).
@@ -1759,7 +1762,6 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
             if resolution is not None
             else None
         )
-        upper_bound = first_body_text_id or _end_or_body_anchor(contents)
         for abs_section in contents.sections:
             if (
                 abs_section.section_type != CanonicalSection.ABSTRACT
@@ -1772,10 +1774,8 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                 continue
             abs_sents = [
                 sent
-                for sent in contents.sentences
-                if sent.section_id == abs_section.section_id
-                and (upper_bound is None or sent.text_id < upper_bound)
-                and (allowed_text_ids is None or sent.text_id in allowed_text_ids)
+                for sent in front_rows.get(abs_section.section_id, ())
+                if upper_bound is None or sent.text_id < upper_bound
             ]
             tail = _split_abstract_metadata_tail_for_intro(abs_sents, protected_abstract_ids)
             if tail:
@@ -1786,26 +1786,25 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     # Case C: Sustained unheaded body prose in unheaded/synthetic/TITLE/Root sections
     # before later body/references/post-body abstract (never steal printed non-title headings).
     if not intro_sents:
-        anchor_text_id = first_body_text_id or _end_or_body_anchor(contents)
         front_page = _first_processed_page(contents)
         title_header = contents.detected_title
-        abs_later_bound = min(
+        abstract_ids = {
+            sec.section_id
+            for sec in contents.sections
+            if sec.section_type == CanonicalSection.ABSTRACT
+        }
+        effective_bound = min(
             (
                 sent.text_id
-                for sec in contents.sections
-                if sec.section_type == CanonicalSection.ABSTRACT
                 for sent in contents.sentences
-                if sent.section_id == sec.section_id
+                if sent.section_id in abstract_ids
                 and front_page is not None
                 and sent.page_number is not None
                 and sent.page_number > front_page + 1
+                and (upper_bound is None or sent.text_id < upper_bound)
             ),
-            default=None,
+            default=upper_bound,
         )
-        if anchor_text_id is not None and abs_later_bound is not None:
-            effective_bound = min(anchor_text_id, abs_later_bound)
-        else:
-            effective_bound = anchor_text_id if anchor_text_id is not None else abs_later_bound
 
         if effective_bound is not None:
             candidate_sections = [
@@ -1826,11 +1825,8 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
             for cand_sec in candidate_sections:
                 cand_sents = [
                     sent
-                    for sent in contents.sentences
-                    if sent.section_id == cand_sec.section_id
-                    and sent.text_id < effective_bound
-                    and sent.text_id not in protected_abstract_ids
-                    and (allowed_text_ids is None or sent.text_id in allowed_text_ids)
+                    for sent in front_rows.get(cand_sec.section_id, ())
+                    if sent.text_id < effective_bound and sent.text_id not in protected_abstract_ids
                 ]
                 cleaned = _trim_front_matter_metadata(cand_sents)
                 # Keep only prose sentences (strip stray mid-page headers/metadata).

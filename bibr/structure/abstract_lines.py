@@ -48,7 +48,7 @@ def _opening(text: str, lines: list[dict]) -> str:
     start = _letters(text)[:_ANCHOR]
     if len(start) < _ANCHOR:
         return ""
-    parts = []
+    parts: list[str] = []
     for row in lines[i + 1 :]:
         x, y, _, b = row["bbox"]
         height = b - y
@@ -75,7 +75,7 @@ def _column(lines: list[dict], start: int, height: float, *, structured: bool) -
     first = lines[start]
     left, top, _, _ = first["bbox"]
     right, bottom = left, top
-    parts = []
+    parts: list[str] = []
     for row in lines[start:]:
         line = row["text"].strip()
         if not line or row["page"] != first["page"]:

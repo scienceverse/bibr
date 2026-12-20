@@ -111,6 +111,16 @@ class TestRepairAppendixHierarchy:
         assert by[6].parent_section_id == 4
         assert by[5].level == 2 and by[6].level == 2
 
+    def test_a_dotted_heading_cannot_be_a_child_of_a_later_appendix(self):
+        secs = [
+            _sec(1, "References", CanonicalSection.REFERENCES),
+            _sec(2, "A.1 Earlier proof"),
+            _sec(3, "A Supplement"),
+            _sec(4, "A.2 Later proof"),
+        ]
+        assign_hierarchy_from_top_level(secs)
+        assert [s.parent_section_id for s in secs] == [0, 0, 0, 3]
+
     def test_deepseek_dotted_child_and_letter_sibling(self):
         # Appendices starting at B (not A): B with a B.2 child, then C sibling.
         secs = [

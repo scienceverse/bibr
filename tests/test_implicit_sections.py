@@ -2019,6 +2019,39 @@ def _topical_intro_contents(heading: str, source: str):
     return contents, sentences
 
 
+@pytest.mark.parametrize("source_type", [CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS])
+def test_intro_tail_keeps_rows_outside_the_selected_record(source_type):
+    from bibr.extract.front_matter import FrontMatterResolution
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents, sentences = _topical_intro_contents("Literature review", "model")
+    if source_type == CanonicalSection.KEYWORDS:
+        contents.sections[0].section_type = source_type
+        contents.sections[0].header = "Keywords"
+        for sent in sentences[:3]:
+            sent.text = "adolescents, anxiety"
+    # An adjacent record shares the same section as the selected opening.
+    other = PaperSentence(7, _prose(4, "another topic"), 1, 7)
+    for sent in sentences[6:]:
+        sent.text_id += 1
+    sentences.insert(6, other)
+    contents.front_matter_resolution = FrontMatterResolution(
+        candidates=(),
+        blocks=(),
+        selected_block_id="selected",
+        selection_method="test",
+        reason_flags=(),
+        allowed_text_ids=frozenset(range(1, 7)),
+        allowed_section_ids=frozenset({1}),
+    )
+
+    _apply_positional_intro_fallback(contents)
+
+    intro = next(s for s in contents.sections if s.header_is_synthetic)
+    assert [s.section_id for s in sentences[3:6]] == [intro.section_id] * 3
+    assert other.section_id == 1
+
+
 @pytest.mark.parametrize(
     "heading, source",
     [
