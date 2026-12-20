@@ -113,3 +113,24 @@ async def test_a_failed_parse_cancels_the_work_started_beside_it(monkeypatch):
 
     assert fs.error_code == "parse_failed"
     assert outcome == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_immediate_parse_failure_does_not_create_unowned_coroutines(monkeypatch):
+    """The parse can fail before the side task gets its first event-loop turn."""
+    fs = _make_fs()
+    roles = AsyncMock()
+    tagger = AsyncMock()
+
+    async def fail_immediately(*args, **kwargs):
+        raise RuntimeError("parse failed before scheduling the side task")
+
+    monkeypatch.setattr(asyncio, "to_thread", fail_immediately)
+    monkeypatch.setattr("bibr.pipeline.stages.parse_segment._predict_front_roles", roles)
+    monkeypatch.setattr("bibr.pipeline.stages.parse_segment._tag_front_matter", tagger)
+
+    await ParseSegmentStage().run(_make_ctx([fs]))
+
+    assert fs.error_code == "parse_failed"
+    roles.assert_not_called()
+    tagger.assert_not_called()

@@ -388,6 +388,7 @@ files = [
     "bibr/structure/text_repair.py",
     "bibr/pipeline/artifacts.py",
     "bibr/pipeline/stages/native_text.py",
+    "bibr/pipeline/stages/parse_segment.py",
     "bibr/pipeline/stages/export.py",
     "bibr/export/",
     "evaluation/stats.py",

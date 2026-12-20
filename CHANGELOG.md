@@ -52,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An immediate PDF parse failure no longer leaves document and front-matter
+  coroutines unawaited.
 - PDF region exports accept legacy font weights such as `normal` and `bold`.
   Unrecognized weights leave the field empty and the paper still exports.
 - Enrichment replay rejects malformed completeness values, row collections
