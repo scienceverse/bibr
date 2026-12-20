@@ -10,7 +10,7 @@ Importing this package triggers registration of all bundled providers.
 from __future__ import annotations
 
 import inspect
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, cast
 
 from bibr.clients.providers.base import LlmProvider
 
@@ -18,6 +18,10 @@ if TYPE_CHECKING:
     from bibr.config import GlobalSettings
 
 _PROVIDERS: dict[str, type[LlmProvider]] = {}
+
+
+class _SettingsFactory(Protocol):
+    def __call__(self, *, settings: GlobalSettings) -> LlmProvider: ...
 
 
 def register(cls: type[LlmProvider]) -> type[LlmProvider]:
@@ -43,14 +47,10 @@ def get(name: str, settings: GlobalSettings | None = None) -> LlmProvider:
     # Bundled adapters accept instance settings. Keep registered third-party
     # adapters with legacy no-argument constructors working unchanged.
     try:
-        parameters = inspect.signature(cls).parameters.values()
+        inspect.signature(cls).bind(settings=settings)
     except (TypeError, ValueError):
         return cls()
-    accepts_settings = any(
-        parameter.name == "settings" or parameter.kind == inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters
-    )
-    return cls(settings=settings) if accepts_settings else cls()
+    return cast(_SettingsFactory, cls)(settings=settings)
 
 
 def known_providers() -> list[str]:
