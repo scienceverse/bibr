@@ -212,12 +212,11 @@ def _nullable_branch(node: dict[str, Any]) -> dict[str, Any] | None:
         ]
         if len(non_null) == 1 and len(non_null) != len(any_of) and isinstance(non_null[0], dict):
             return non_null[0]
-    node_type = node.get("type")
-    if isinstance(node_type, list):
-        non_null_types = [value for value in node_type if value != "null"]
-        if len(non_null_types) == 1 and len(non_null_types) != len(node_type):
+    if isinstance(node.get("type"), list):
+        non_null_type = _non_null_type(node)
+        if non_null_type is not None:
             branch = copy.deepcopy(node)
-            branch["type"] = non_null_types[0]
+            branch["type"] = non_null_type
             return branch
     return None
 
@@ -226,10 +225,10 @@ def _non_null_type(node: dict[str, Any]) -> str | None:
     node_type = node.get("type")
     if isinstance(node_type, str):
         return node_type
-    if isinstance(node_type, list):
-        non_null_types = [value for value in node_type if value != "null"]
-        if len(non_null_types) == 1 and len(non_null_types) != len(node_type):
-            return non_null_types[0]
+    if isinstance(node_type, list) and len(node_type) == 2 and "null" in node_type:
+        other = node_type[1] if node_type[0] == "null" else node_type[0]
+        if isinstance(other, str) and other != "null":
+            return other
     return None
 
 
@@ -330,15 +329,7 @@ def _exclude_property(schema: dict[str, Any], path: str) -> None:
 
 
 def _ensure_string_leaf(node: dict[str, Any], path: str) -> None:
-    node_type = node.get("type")
-    is_nullable_string = (
-        isinstance(node_type, list) and set(node_type) == {"string", "null"} and len(node_type) == 2
-    )
-    if (
-        (node_type != "string" and not is_nullable_string)
-        or "properties" in node
-        or "items" in node
-    ):
+    if _non_null_type(node) != "string" or "properties" in node or "items" in node:
         kind = node.get("type", "object" if "properties" in node else "unknown")
         raise ValueError(f"NuExtract policy path {path!r} selects a {kind} node, not a string leaf")
 
@@ -493,17 +484,11 @@ def _wire_non_null_branch(schema: dict[str, Any]) -> tuple[dict[str, Any], bool]
 
     node_type = schema.get("type")
     if isinstance(node_type, list):
-        if (
-            len(node_type) != 2
-            or "null" not in node_type
-            or not all(isinstance(value, str) for value in node_type)
-        ):
-            raise _UnsupportedWireSchema
-        non_null_types = [value for value in node_type if value != "null"]
-        if len(non_null_types) != 1:
+        non_null_type = _non_null_type(schema)
+        if non_null_type is None:
             raise _UnsupportedWireSchema
         non_null_schema = copy.deepcopy(schema)
-        non_null_schema["type"] = non_null_types[0]
+        non_null_schema["type"] = non_null_type
         return non_null_schema, True
 
     return schema, False

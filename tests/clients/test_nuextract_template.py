@@ -614,19 +614,33 @@ def test_serialization_alias_does_not_change_default_validation_schema_path():
     assert contract.template == {"leaves": [{"value": "verbatim-string"}]}
 
 
-def test_nullable_type_shorthand_is_retained_only_on_wire(monkeypatch):
+@pytest.mark.parametrize("types", [["null", "string"], ["string", "null"]])
+def test_nullable_type_shorthand_is_retained_only_on_wire(monkeypatch, types):
     class Synthetic(BaseModel):
         value: str | None
         nuextract_policy: ClassVar = policy(semantics={"value": "verbatim-string"})
 
     schema = Synthetic.model_json_schema()
-    schema["properties"]["value"] = {"type": ["string", "null"]}
+    schema["properties"]["value"] = {"type": types}
     monkeypatch.setattr(Synthetic, "model_json_schema", lambda: copy.deepcopy(schema))
 
     contract = native_contract_for_model(Synthetic)
     assert contract.template == {"value": "verbatim-string"}
-    assert contract.wire_schema["properties"]["value"]["type"] == ["string", "null"]
+    assert contract.wire_schema["properties"]["value"]["type"] == types
     assert contract.nullable_paths == frozenset({"value"})
+
+
+@pytest.mark.parametrize("types", [["null", {}], ["null", "null"], ["string", "null", "null"]])
+def test_invalid_nullable_shorthand_rejected_before_projection(monkeypatch, types):
+    class Synthetic(BaseModel):
+        value: str | None
+        nuextract_policy: ClassVar = policy(semantics={"value": "string"})
+
+    schema = Synthetic.model_json_schema()
+    schema["properties"]["value"] = {"type": types}
+    monkeypatch.setattr(Synthetic, "model_json_schema", lambda: copy.deepcopy(schema))
+    with pytest.raises(ValueError, match="Unsupported union"):
+        native_contract_for_model(Synthetic)
 
 
 def test_nullable_object_shorthand_stays_nullable_when_wire_object_is_closed(monkeypatch):

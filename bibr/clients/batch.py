@@ -15,8 +15,12 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
 
 from bibr.clients.prompts import PROMPTS, prompt_text
 
@@ -55,12 +59,19 @@ class BatchRequest:
     validate the result into, and the resolved system + flattened user text."""
 
     custom_id: str
-    schema: type
+    schema: type[BaseModel]
     system: str
     user_text: str
 
     @classmethod
-    def from_spec(cls, custom_id, spec_name, *, schema=None, **build_kwargs):
+    def from_spec(
+        cls,
+        custom_id: str,
+        spec_name: str,
+        *,
+        schema: type[BaseModel] | None = None,
+        **build_kwargs: Any,
+    ) -> BatchRequest:
         spec = PROMPTS[spec_name]
         parts = spec.build_user(**build_kwargs)
         return cls(
@@ -89,7 +100,7 @@ class BatchStatus:
     ended: bool
 
 
-def _tool_name(schema) -> str:
+def _tool_name(schema: type[BaseModel]) -> str:
     # Anthropic tool names must match ^[a-zA-Z0-9_-]{1,64}$; class names satisfy it.
     return schema.__name__
 
@@ -179,7 +190,9 @@ class AnthropicBatchAdapter:
         return self._client
 
     @staticmethod
-    def _verify_manifest(state, requests, state_path) -> None:
+    def _verify_manifest(
+        state: dict[str, Any], requests: Sequence[BatchRequest], state_path: Path
+    ) -> None:
         """Refuse to resume a batch that was submitted for different work.
 
         ``retrieve`` skips any ``custom_id`` it does not recognise, so resuming
@@ -192,10 +205,12 @@ class AnthropicBatchAdapter:
         with a subset, e.g. after writing some results durably). A *request*
         that the manifest does not vouch for is not.
         """
-        manifest = state.get("manifest")
-        if not isinstance(manifest, dict):
+        if "manifest" not in state:
             # Pre-manifest state file; nothing to check against.
             return
+        manifest = state["manifest"]
+        if not isinstance(manifest, dict):
+            raise ValueError(f"Batch state {state_path} has an invalid manifest")
         mismatched = [
             r.custom_id
             for r in requests
@@ -208,9 +223,11 @@ class AnthropicBatchAdapter:
                 f"(first: {mismatched[0]!r}). Delete the state file to submit a new batch."
             )
 
-    def retrieve(self, batch_id, requests):
+    def retrieve(
+        self, batch_id: str, requests: Iterable[BatchRequest]
+    ) -> dict[str, BaseModel | BatchError]:
         by_id = {r.custom_id: r.schema for r in requests}
-        out: dict = {}
+        out: dict[str, BaseModel | BatchError] = {}
         for row in self.client.messages.batches.results(batch_id):
             cid = row.custom_id
             if cid not in by_id:
@@ -240,12 +257,17 @@ class AnthropicBatchAdapter:
                 out[cid] = BatchError(cid, "validation_error", str(e)[:500])
         return out
 
-    def submit(self, requests) -> str:
+    def submit(self, requests: Iterable[BatchRequest]) -> str:
         payload = [self._build_request(r) for r in requests]
         batch = self.client.messages.batches.create(requests=payload)
-        return batch.id
+        batch_id = getattr(batch, "id", None)
+        if not isinstance(batch_id, str) or not batch_id.strip():
+            raise ValueError(
+                "Anthropic returned no valid batch ID. Check the provider before retrying."
+            )
+        return batch_id
 
-    def poll(self, batch_id) -> BatchStatus:
+    def poll(self, batch_id: str) -> BatchStatus:
         b = self.client.messages.batches.retrieve(batch_id)
         status = b.processing_status
         rc = b.request_counts
@@ -255,15 +277,26 @@ class AnthropicBatchAdapter:
         }
         return BatchStatus(batch_id, status, counts, ended=status == "ended")
 
-    def run(self, requests, *, state_path=None, poll_interval=60, timeout_s=86400, progress=None):
+    def run(
+        self,
+        requests: Iterable[BatchRequest],
+        *,
+        state_path: str | Path | None = None,
+        poll_interval: float = 60,
+        timeout_s: float = 86400,
+        progress: Callable[[str], None] | None = None,
+    ) -> dict[str, BaseModel | BatchError]:
+        # Submit, manifest verification and retrieval must see the same rows,
+        # including when callers stream requests from a generator.
+        requests = list(requests)
         state_path = Path(state_path) if state_path else None
-        batch_id = None
         if state_path and state_path.exists():
             state = json.loads(state_path.read_text())
-            batch_id = state.get("batch_id")
-            if batch_id is not None:
-                self._verify_manifest(state, requests, state_path)
-        if batch_id is None:
+            batch_id = state.get("batch_id") if isinstance(state, dict) else None
+            if not isinstance(batch_id, str) or not batch_id.strip():
+                raise ValueError(f"Batch state {state_path} has no valid batch ID")
+            self._verify_manifest(state, requests, state_path)
+        else:
             batch_id = self.submit(requests)
             if state_path:
                 manifest = {
