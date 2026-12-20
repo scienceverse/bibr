@@ -319,7 +319,7 @@ def test_complete_grid_handles_wrapped_multiline_cells():
 def test_recognizer_carries_rules_through_single_and_batch():
     rec = TatrTableRecognizer.__new__(TatrTableRecognizer)
     rec._loaded = True
-    rec._session = Mock()
+    rec._session = Mock(spec=["run"])
     rec._session.run.return_value = _boxes()
     rec._device = "cpu"
     rec._input_name = "pixel_values"
@@ -329,6 +329,10 @@ def test_recognizer_carries_rules_through_single_and_batch():
     batch = rec.recognize_batch([(crop, words, None, _RULES, []), (crop, words)])
     assert batch[0] == first
     assert batch[1].header_rows == 1
+    # Also exercise the sequential defer_shrink path (used on CUDA and low-core CPU hosts).
+    rec._device = "cuda"
+    seq_batch = rec.recognize_batch([(crop, words, None, _RULES, []), (crop, words)])
+    assert seq_batch == batch
 
 
 async def test_stage_renders_only_candidates_and_falls_back_from_batch_with_rules(renders):
