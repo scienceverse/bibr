@@ -2,12 +2,14 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+import instructor
 import pytest
 
-from bibr.clients import providers
+from bibr.clients import llm, providers
 from bibr.clients.llm import LLMClient, usage_file_context
+from bibr.clients.providers.openai import OpenAIProvider
 from bibr.config import GlobalSettings
 from bibr.exceptions import ProcessingError
 from bibr.schemas import EquationComponentLLM, EquationExtractionResult, TitleKeywordsLLM
@@ -35,6 +37,31 @@ def test_provider_initialization_error_is_not_retried_without_settings():
     providers.register(BrokenProvider)
     with pytest.raises(TypeError, match="invalid configuration"):
         providers.get("broken", settings=GlobalSettings())
+
+
+def test_json_mode_applies_to_wrapped_openai_provider(monkeypatch):
+    wrapper = SimpleNamespace(name="openai", build_client=Mock())
+    monkeypatch.setattr(llm, "_get_provider", lambda settings: (wrapper, wrapper.name))
+    client = LLMClient()
+
+    assert client.json_mode_reroll_is_distinct()
+    client._get_json_mode_client()
+    wrapper.build_client.assert_called_once_with(mode_override=instructor.Mode.JSON)
+
+
+def test_json_mode_does_not_apply_to_different_provider_using_openai_base(monkeypatch):
+    class OtherProvider(OpenAIProvider):
+        name = "other"
+
+        def build_client(self):
+            return "other"
+
+    provider = OtherProvider()
+    monkeypatch.setattr(llm, "_get_provider", lambda settings: (provider, provider.name))
+    client = LLMClient()
+
+    assert not client.json_mode_reroll_is_distinct()
+    assert client._get_json_mode_client() == "other"
 
 
 @pytest.mark.parametrize(
@@ -131,6 +158,34 @@ async def test_close_clears_protocol_hashes_even_when_client_is_reused():
     assert client.protocol_hashes_pop_file("file") == {"unlabeled": {"request": "after"}}
 
 
+async def test_partial_client_closes_installed_sdk_and_preserves_unowned_backend():
+    client = LLMClient.__new__(LLMClient)
+    sdk = SimpleNamespace(close=AsyncMock())
+    client._client = SimpleNamespace(client=sdk)
+    backend = SimpleNamespace(_client=SimpleNamespace(close=AsyncMock()))
+    client._backend = backend
+
+    await client.close()
+    await client.close()
+    sdk.close.assert_awaited_once()
+    backend._client.close.assert_not_awaited()
+
+
+async def test_limiter_can_be_rebuilt_while_previous_limiter_closes():
+    client = LLMClient(settings=GlobalSettings(redis={"url": "", "password": ""}))
+
+    async def close_limiter():
+        assert client.limiter is None
+        await client._ensure_limiter()
+
+    old = SimpleNamespace(close=AsyncMock(side_effect=close_limiter))
+    client._limiter = old
+    await client.close()
+
+    old.close.assert_awaited_once()
+    assert client.limiter is not None and client.limiter is not old
+
+
 @pytest.mark.parametrize("failure", [RuntimeError("redis failed"), asyncio.CancelledError()])
 async def test_failed_limiter_close_still_releases_owned_http_pools(failure):
     client = LLMClient()
@@ -145,3 +200,4 @@ async def test_failed_limiter_close_still_releases_owned_http_pools(failure):
     main.assert_awaited_once()
     fallback.assert_awaited_once()
     assert client._client is client._json_client is None
+    assert client.limiter is None

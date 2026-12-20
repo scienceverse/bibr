@@ -48,6 +48,8 @@ from bibr.schemas import (
 from bibr.utils.transient import is_transient_network_error
 
 if TYPE_CHECKING:
+    from typing import Protocol, TypeGuard
+
     import instructor
     from openai.types.chat import ChatCompletionMessageParam
     from pydantic import BaseModel
@@ -57,6 +59,12 @@ if TYPE_CHECKING:
     from bibr.clients.structured import StructuredBackend
     from bibr.front_tagger.assemble import TaggedFrontMatter
     from bibr.utils.rate_limiter import AsyncLocalRateLimiter, AsyncRedisRateLimiter
+
+    class _OpenAIAdapter(LlmProvider, Protocol):
+        def build_client(
+            self, *, mode_override: instructor.Mode | None = None
+        ) -> instructor.AsyncInstructor: ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -399,6 +407,11 @@ def _is_anthropic_usage(usage) -> bool:
     )
 
 
+def _is_openai_adapter(provider: "LlmProvider") -> "TypeGuard[_OpenAIAdapter]":
+    """The registered name identifies the mode-aware adapter, including wrappers."""
+    return getattr(provider, "name", None) == "openai"
+
+
 def _create_client(
     mode_override: "instructor.Mode | None" = None, settings: GlobalSettings | None = None
 ) -> "instructor.AsyncInstructor":
@@ -413,10 +426,8 @@ def _create_client(
     client in :meth:`LLMClient._get_json_mode_client`. Other providers don't
     expose a mode knob, so the override is ignored for them.
     """
-    from bibr.clients.providers.openai import OpenAIProvider
-
     provider, _ = _get_provider(settings)
-    if mode_override is not None and isinstance(provider, OpenAIProvider):
+    if mode_override is not None and _is_openai_adapter(provider):
         return provider.build_client(mode_override=mode_override)
     return provider.build_client()
 
@@ -1755,7 +1766,7 @@ class LLMClient:
         spending it.
         """
         provider, _ = _get_provider(self._settings)
-        return getattr(provider, "name", None) == "openai"
+        return _is_openai_adapter(provider)
 
     def _pointer_outputs_enabled(self) -> bool:
         """``LLM_POINTER_OUTPUTS`` is on and the backend answers in free JSON.
@@ -3701,11 +3712,17 @@ class LLMClient:
 
     async def close(self) -> None:
         """Close the rate limiter and the SDK clients, and clean up resources."""
-        self._usage.clear()
-        self._usage_by_file.clear()
-        self._labels_by_file.clear()
-        self._protocol_hashes_by_file.clear()
-        self._traces_by_file.clear()
+        # A partial client may have only some of these buckets installed.
+        for attr in (
+            "_usage",
+            "_usage_by_file",
+            "_labels_by_file",
+            "_protocol_hashes_by_file",
+            "_traces_by_file",
+        ):
+            bucket = getattr(self, attr, None)
+            if bucket is not None:
+                bucket.clear()
         # Detach owned clients before the first await. Close every pool even
         # if the limiter fails or one of the close calls is cancelled.
         async with contextlib.AsyncExitStack() as stack:
@@ -3713,11 +3730,17 @@ class LLMClient:
                 client = getattr(self, attr, None)
                 setattr(self, attr, None)
                 stack.push_async_callback(_aclose_sdk_client, getattr(client, "client", None))
-            if not self._backend_explicit and self._backend_kind == "nuextract-native":
+            if (
+                not getattr(self, "_backend_explicit", True)
+                and getattr(self, "_backend_kind", None) == "nuextract-native"
+            ):
                 from bibr.clients.nuextract import NuExtractNativeBackend
 
-                if isinstance(self._backend, NuExtractNativeBackend):
-                    stack.push_async_callback(_aclose_sdk_client, self._backend._client)
-                    self._backend._client = None
-            if self._limiter is not None:
-                await self._limiter.close()
+                backend = getattr(self, "_backend", None)
+                if isinstance(backend, NuExtractNativeBackend):
+                    stack.push_async_callback(_aclose_sdk_client, backend._client)
+                    backend._client = None
+            limiter = getattr(self, "_limiter", None)
+            self._limiter = None
+            if limiter is not None:
+                await limiter.close()
