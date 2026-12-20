@@ -73,16 +73,22 @@ uv run ruff format --check .
 
 ### Type checking
 
-Run the same check as the pull request workflow with the locked development dependencies.
+Run both checks from the pull request workflow.
 
 ```bash
 uv run --locked mypy
+uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
 ```
 
-The `files` list under `[tool.mypy]` in `pyproject.toml` includes the public API
-fixture and the full OCR and export packages. Add modules as they become clean.
-The maintenance workflow also runs `mypy bibr/` to track the rest of the package.
-Missing optional dependencies can affect that broader count.
+The first command checks the `files` listed under `[tool.mypy]` in
+`pyproject.toml`, including the typing fixtures and the full extraction, local,
+OCR and export packages. Add modules as they become clean. The second command
+checks the serving and MCP code against the installed framework types.
+
+To reproduce the advisory check, run
+`uv run --locked --extra serve --extra mcp mypy bibr/ --exclude 'bibr/_vendor/'`.
+Use the same extras when comparing counts, since missing packages also
+produce import errors.
 
 ### Code style
 
