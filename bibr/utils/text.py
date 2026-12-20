@@ -1,4 +1,4 @@
-import html
+import html.entities
 import re
 import unicodedata
 from typing import NamedTuple

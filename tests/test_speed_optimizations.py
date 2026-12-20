@@ -16,6 +16,55 @@ from PIL import Image
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("value", [np.float32(0.5), np.int8(0)])
+def test_scalar_onnx_initializer_is_a_rank_zero_array(value):
+    from bibr.utils.onnx_graph_opt import _decode_tensor, _OnnxInit
+
+    init = _OnnxInit.from_array("constant", value)
+    arr = init.to_array()
+    assert isinstance(arr, np.ndarray)
+    assert arr.shape == () and arr.dtype == value.dtype
+    assert init.encode() == _OnnxInit.from_array("constant", np.asarray(value)).encode()
+    _, _, decoded, _ = _decode_tensor(init.encode())
+    assert decoded.shape == () and decoded.item() == value
+
+
+@pytest.mark.parametrize("value", [0.5, [0.5, 1.25]])
+def test_onnx_initializer_normalizes_byte_order(value):
+    from bibr.utils.onnx_graph_opt import _enc_tensor, _OnnxInit
+
+    values = np.asarray(value, dtype=">f4")
+    init = _OnnxInit.from_array("constant", values)
+    assert init.encode() == _enc_tensor("constant", values.astype("<f4"))
+    np.testing.assert_array_equal(init.to_array(), values)
+
+
+def test_onnx_initializer_replaces_external_data_with_a_scalar():
+    from bibr.utils.onnx_graph_opt import _DT_FLOAT, _decode_tensor, _OnnxInit
+
+    init = _OnnxInit("constant", _DT_FLOAT, (2,), b"external", is_external=True)
+    init.set_array(np.int8(-1))
+    assert init.raw_bytes is None and not init.is_external
+    assert isinstance(init.to_array(), np.ndarray)
+    assert init.dims == init.to_array().shape == ()
+    _, dtype, decoded, _ = _decode_tensor(init.encode())
+    assert dtype == init.data_type
+    assert decoded.dtype == np.int8 and decoded.item() == -1
+
+
+@pytest.mark.parametrize("value", [np.complex64(1), np.str_("x")])
+def test_onnx_initializer_rejects_unsupported_dtypes_before_mutation(value):
+    from bibr.utils.onnx_graph_opt import _OnnxInit
+
+    init = _OnnxInit.from_array("constant", np.float32(0.5))
+    original = init.encode()
+    with pytest.raises(ValueError, match="Unsupported ONNX tensor dtype"):
+        init.set_array(value)
+    assert init.encode() == original
+    with pytest.raises(ValueError, match="Unsupported ONNX tensor dtype"):
+        _OnnxInit.from_array("constant", value)
+
+
 def _build_synthetic_transformer_model() -> bytes:
     """Build a small valid ONNX graph via onnx_graph_opt's own wire encoder (no onnx dep)."""
     from bibr.utils.onnx_graph_opt import (
@@ -718,6 +767,9 @@ def test_gbm_leaf_values_chunked_bit_exact_with_and_without_nans():
     # NaN-free path
     vals_clean = ens._leaf_values(x[:2])
     np.testing.assert_array_equal(vals_clean, np.array([[1.5, 0.25], [2.0, -0.75]]))
+    # Ensembles too large for the int32 tables take the same paths.
+    ens._walk_i32 = None
+    np.testing.assert_array_equal(ens._leaf_values(x), vals)
 
 
 def test_pdfium_pool_lifecycle_and_render():

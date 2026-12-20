@@ -12,6 +12,7 @@ import logging
 import posixpath
 import re
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
@@ -118,7 +119,12 @@ def _ln(el) -> str:
 
 
 def _attr(el, name: str) -> str | None:
-    for key, value in el.attrib.items():
+    # Extension attributes can share an OPF attribute's local name. Prefer
+    # the exact key regardless of how the package orders them.
+    attrs: Mapping[str, str] = el.attrib
+    if name in attrs:
+        return attrs[name]
+    for key, value in attrs.items():
         if key.rsplit("}", 1)[-1] == name:
             return value
     return None

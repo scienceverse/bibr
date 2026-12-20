@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import BinaryIO, ClassVar
+from typing import IO, ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
@@ -193,7 +193,7 @@ class RapidMlxServer:
         self._multimodal = multimodal
         self._strict_ocr_smoke = strict_ocr_smoke
         self._process: subprocess.Popen | None = None
-        self._stderr_fh: BinaryIO | None = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         # *reuse_refusal* says why the caller cannot use a listener that
         # already serves the model; the guard then refuses it by name.

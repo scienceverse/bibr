@@ -12,16 +12,16 @@ import pytest
 from bibr.input.validate import validate_input_file
 
 
-def _make_epub_bytes() -> bytes:
+def _make_epub_bytes(*, item_attrs: str = 'id="c1"') -> bytes:
     container_xml = b"""<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>"""
-    opf_xml = b"""<?xml version="1.0"?>
+    opf_xml = f"""<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
-  <manifest><item id="c1" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <manifest><item {item_attrs} href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
   <spine><itemref idref="c1"/></spine>
 </package>"""
     buf = io.BytesIO()
@@ -75,6 +75,15 @@ def test_epub_is_supported():
 
     assert result.is_valid
     assert result.input_format.file_type == "EPUB"
+
+
+@pytest.mark.parametrize("item_attrs", ['xml:id="legacy" id="c1"', 'xml:id="c1"'])
+def test_epub_prefers_manifest_id_and_accepts_namespaced_fallback(item_attrs):
+    from bibr.input.epub_native import read_epub_document
+
+    doc = read_epub_document(_make_epub_bytes(item_attrs=item_attrs))
+
+    assert b"<p>Text.</p>" in doc.html_bytes
 
 
 def test_epub_without_container_is_corrupted():

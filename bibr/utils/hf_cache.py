@@ -53,12 +53,15 @@ def hf_hub_download_no_symlink(**kwargs: Any) -> str:
     from huggingface_hub import hf_hub_download
 
     try:
-        return hf_hub_download(**kwargs)
+        path = hf_hub_download(**kwargs)
     except OSError as exc:
         if not is_windows_symlink_privilege_error(exc):
             raise
         disable_hf_cache_symlinks_on_windows()
-        return hf_hub_download(**kwargs)
+        path = hf_hub_download(**kwargs)
+    if not isinstance(path, str):
+        raise TypeError("Expected a downloaded file path from hf_hub_download")
+    return path
 
 
 def name_download_bars(enabled: bool = True) -> None:
@@ -94,7 +97,7 @@ def named_bar_kwargs(func: Any, repo_id: str, filename: str | None = None) -> di
         return {}
     title = repo_id if filename is None else f"{repo_id.rsplit('/', 1)[-1]}: {filename}"
 
-    class _NamedBar(base):  # type: ignore[misc, valid-type]
+    class _NamedBar(base):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             kwargs["desc"] = title
             super().__init__(*args, **kwargs)
