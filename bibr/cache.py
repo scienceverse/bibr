@@ -73,6 +73,7 @@ class _RedisCache(Generic[_Raw]):
     """Redis operations shared by raw-byte and decoded-text clients."""
 
     _decode_responses: bool = False
+    _lease_scripts: tuple[_LeaseClient, _LeaseScript | None, _LeaseScript | None] | None = None
 
     #: Connection-establishment and per-command socket budgets. Without them
     #: redis-py waits forever on a Redis that accepts the TCP connection but
@@ -99,28 +100,31 @@ class _RedisCache(Generic[_Raw]):
         self._redis = self._connect(redis_url)
         self._ttl = ttl_seconds
         self._prefix = prefix
-        self._renew_script: _LeaseScript | None = None
-        self._release_script: _LeaseScript | None = None
-        self._scripts_registered = False
 
-    def _ensure_lease_scripts(self, redis) -> tuple[_LeaseScript | None, _LeaseScript | None]:
-        if not getattr(self, "_scripts_registered", False):
-            self._scripts_registered = True
-            self._renew_script = None
-            self._release_script = None
-            register = getattr(redis, "register_script", None)
-            if callable(register) and not inspect.iscoroutinefunction(register):
-                renew = register(_RENEW_LEASE_SCRIPT)
-                release = register(_RELEASE_LEASE_SCRIPT)
-                if inspect.iscoroutine(renew):
-                    renew.close()
-                elif callable(renew):
-                    self._renew_script = renew
-                if inspect.iscoroutine(release):
-                    release.close()
-                elif callable(release):
-                    self._release_script = release
-        return getattr(self, "_renew_script", None), getattr(self, "_release_script", None)
+    def _ensure_lease_scripts(
+        self, redis: _LeaseClient
+    ) -> tuple[_LeaseScript | None, _LeaseScript | None]:
+        # Registered scripts are bound to a Redis client. Keep one pair, and
+        # take a local snapshot so a concurrent loop cannot swap out our pair.
+        cached = self._lease_scripts
+        if cached is not None and cached[0] is redis:
+            return cached[1], cached[2]
+
+        register = getattr(redis, "register_script", None)
+
+        def bind(source: str) -> _LeaseScript | None:
+            if not callable(register) or inspect.iscoroutinefunction(register):
+                return None
+            script = register(source)
+            if inspect.iscoroutine(script):
+                script.close()
+                return None
+            return script if callable(script) else None
+
+        renew = bind(_RENEW_LEASE_SCRIPT)
+        release = bind(_RELEASE_LEASE_SCRIPT)
+        self._lease_scripts = redis, renew, release
+        return renew, release
 
     def _redis_client_kwargs(self) -> dict:
         """Keyword arguments every Redis client built by this cache must carry."""

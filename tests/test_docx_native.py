@@ -341,6 +341,33 @@ def _png_bytes() -> bytes:
 
 
 class TestDocxParserImages:
+    def test_external_image_still_votes_for_captions_above(self):
+        def build(doc):
+            doc.add_paragraph("Figure 1. First", style="Caption")
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Figure 2. External", style="Caption")
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            blip = next(doc.paragraphs[-1]._p.iter(f"{{{_NS['a']}}}blip"))
+            del blip.attrib[f"{{{_NS['r']}}}embed"]
+            blip.set(f"{{{_NS['r']}}}link", "rIdExternal")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        (figure,) = parser.parse().figures
+        assert figure.caption == "Figure 1. First"
+        assert _body_texts(parser) == ["Figure 2. External"]
+
+    def test_caption_style_with_a_picture_cannot_drain_an_earlier_figure(self):
+        def build(doc):
+            doc.add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Some text.")
+            p = doc.add_paragraph("Source.", style="Caption")
+            p.add_run().add_picture(io.BytesIO(_png_bytes()))
+            doc.add_paragraph("Figure 2. Chart", style="Caption")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        assert [f.caption for f in parser.parse().figures] == [None, "Figure 2. Chart"]
+        assert _body_texts(parser) == ["Some text.", "Source."]
+
     @pytest.mark.parametrize("reason", ["heading", "deleted"])
     def test_skipped_picture_does_not_spend_figure_budget(self, reason, monkeypatch):
         monkeypatch.setattr("bibr.input.docx_native._MAX_FIGURES", 1)

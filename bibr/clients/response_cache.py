@@ -109,13 +109,17 @@ class RedisResponseCache(_RedisCache[str]):
     async def get(self, key: str) -> dict[str, Any] | None:
         return self._decode(key, await self._get_raw(key))
 
-    async def set(self, key: str, value: dict[str, Any], *, ttl_seconds: int | None = None) -> None:
+    def _encode(self, key: str, value: dict[str, Any]) -> str | None:
         try:
-            raw = json.dumps(value)
+            return json.dumps(value)
         except (ValueError, TypeError, RecursionError) as exc:
             self._log_set_error(key, exc)
-            return
-        await self._set_raw(key, raw, ttl_seconds=ttl_seconds)
+            return None
+
+    async def set(self, key: str, value: dict[str, Any], *, ttl_seconds: int | None = None) -> None:
+        raw = self._encode(key, value)
+        if raw is not None:
+            await self._set_raw(key, raw, ttl_seconds=ttl_seconds)
 
     async def get_many(self, keys: list[str]) -> dict[str, dict[str, Any]]:
         """Fetch multiple JSON entries in a single Redis ``MGET`` round-trip."""
@@ -144,9 +148,14 @@ class RedisResponseCache(_RedisCache[str]):
         ex = ttl if ttl > 0 else None
         try:
             pipe = self._client().pipeline(transaction=False)
+            queued = False
             for key, value in items.items():
-                pipe.set(self._full_key(key), json.dumps(value), ex=ex)
-            await pipe.execute()
+                raw = self._encode(key, value)
+                if raw is not None:
+                    pipe.set(self._full_key(key), raw, ex=ex)
+                    queued = True
+            if queued:
+                await pipe.execute()
         except Exception as exc:  # noqa: BLE001 — best-effort shared cache
             self._log_set_error(f"set_many({len(items)})", exc)
 

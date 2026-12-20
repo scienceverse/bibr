@@ -203,15 +203,18 @@ def _dereference(
 
 
 def _nullable_branch(node: dict[str, Any]) -> dict[str, Any] | None:
-    any_of = node.get("anyOf")
-    if isinstance(any_of, list):
+    if "anyOf" in node:
+        any_of = node["anyOf"]
+        if not isinstance(any_of, list) or len(any_of) != 2:
+            return None
         non_null = [
             branch
             for branch in any_of
             if not (isinstance(branch, dict) and branch.get("type") == "null")
         ]
-        if len(non_null) == 1 and len(non_null) != len(any_of) and isinstance(non_null[0], dict):
+        if len(non_null) == 1 and isinstance(non_null[0], dict):
             return non_null[0]
+        return None
     if isinstance(node.get("type"), list):
         non_null_type = _non_null_type(node)
         if non_null_type is not None:
@@ -404,7 +407,7 @@ def _schema_leaf_map(
     *,
     path: str = "",
 ) -> dict[str, str | list[str]]:
-    if "anyOf" in node:
+    if "anyOf" in node or isinstance(node.get("type"), list):
         raise ValueError(f"unsupported union in projected NuExtract schema at {path!r}")
     if node.get("type") == "object" or "properties" in node:
         properties = node.get("properties")
@@ -462,35 +465,11 @@ def _template_leaf_map(value: Any, *, path: str = "") -> dict[str, str | list[st
 
 def _wire_non_null_branch(schema: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Return one supported non-null branch and whether null is allowed."""
-    if "anyOf" in schema:
-        any_of = schema["anyOf"]
-        if not isinstance(any_of, list):
+    if "anyOf" in schema or isinstance(schema.get("type"), list):
+        branch = _nullable_branch(schema)
+        if branch is None:
             raise _UnsupportedWireSchema
-        null_branches = [
-            branch for branch in any_of if isinstance(branch, dict) and branch.get("type") == "null"
-        ]
-        non_null_branches = [
-            branch
-            for branch in any_of
-            if not (isinstance(branch, dict) and branch.get("type") == "null")
-        ]
-        if (
-            len(null_branches) != 1
-            or len(non_null_branches) != 1
-            or not isinstance(non_null_branches[0], dict)
-        ):
-            raise _UnsupportedWireSchema
-        return non_null_branches[0], True
-
-    node_type = schema.get("type")
-    if isinstance(node_type, list):
-        non_null_type = _non_null_type(schema)
-        if non_null_type is None:
-            raise _UnsupportedWireSchema
-        non_null_schema = copy.deepcopy(schema)
-        non_null_schema["type"] = non_null_type
-        return non_null_schema, True
-
+        return branch, True
     return schema, False
 
 
@@ -727,12 +706,15 @@ def _build_native_contract(response_model: type[BaseModel]) -> NativeSchemaContr
             f"expected={expected_leaves!r}, actual={actual_leaves!r}"
         )
 
+    if not _wire_shape_is_supported(wire_schema, template):
+        raise ValueError(f"Unsupported NuExtract wire schema for {response_model.__name__}")
+
     return NativeSchemaContract(
         response_model=response_model,
         template=copy.deepcopy(template),
         wire_schema=wire_schema,
         nullable_paths=frozenset(nullable_paths),
-        shape_checked=_wire_shape_is_supported(wire_schema, template),
+        shape_checked=True,
     )
 
 

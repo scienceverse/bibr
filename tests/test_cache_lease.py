@@ -82,3 +82,18 @@ async def test_redis_errors_propagate_to_fail_open_caller():
     redis.set.side_effect = ConnectionError("down")
     with pytest.raises(ConnectionError, match="down"):
         await _cache(redis).try_acquire_lease("paper", ttl_seconds=30)
+
+
+async def test_lease_scripts_stay_with_the_client_that_acquired_each_lease():
+    first, second = AsyncMock(), AsyncMock()
+    first.register_script = Mock(side_effect=[AsyncMock(return_value=1), AsyncMock(return_value=1)])
+    second.register_script = Mock(
+        side_effect=[AsyncMock(return_value=0), AsyncMock(return_value=0)]
+    )
+    cache = _cache(first)
+    # Crossref shares the wrapper across loops, each with a separate connection pool.
+    cache._client = Mock(side_effect=[first, second])
+    a = await cache.try_acquire_lease("a", ttl_seconds=10)
+    b = await cache.try_acquire_lease("b", ttl_seconds=10)
+    assert await a.renew() and await a.release()
+    assert not await b.renew() and not await b.release()
