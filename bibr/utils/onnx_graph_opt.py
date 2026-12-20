@@ -227,17 +227,22 @@ def _read_packed_varints(buf: memoryview, start: int, end: int) -> list[int]:
     return out
 
 
-def _enc_tensor(name: str, arr: np.ndarray) -> bytes:
-    """Encode a NumPy array as an ONNX ``TensorProto`` using little-endian ``raw_data``."""
-    dt = _NP_TO_ONNX.get(np.dtype(arr.dtype))
+def _tensor_array(value: np.ndarray | np.generic) -> tuple[int, np.ndarray]:
+    """Return the ONNX element type and a contiguous, little-endian array."""
+    arr = np.asarray(value)
+    dt = _NP_TO_ONNX.get(arr.dtype.newbyteorder("="))
     if dt is None:
         raise ValueError(f"Unsupported ONNX tensor dtype: {arr.dtype}")
     le_dtype = _ONNX_TO_NP[dt]
-    contig = (
-        arr.astype(le_dtype, copy=False)
-        if arr.ndim == 0
-        else np.ascontiguousarray(arr, dtype=le_dtype)
-    )
+    if arr.ndim == 0:
+        # ascontiguousarray would promote a scalar to a length-one vector.
+        return dt, arr.astype(le_dtype)
+    return dt, np.ascontiguousarray(arr, dtype=le_dtype)
+
+
+def _enc_tensor(name: str, arr: np.ndarray) -> bytes:
+    """Encode a NumPy array as an ONNX ``TensorProto`` using little-endian ``raw_data``."""
+    dt, contig = _tensor_array(arr)
     parts: list[bytes] = []
     for d in contig.shape:
         parts.append(_enc_tag(1, 0) + _enc_varint(int(d)))
@@ -537,12 +542,11 @@ class _OnnxInit:
         self._arr = arr
         return arr
 
-    def set_array(self, arr: np.ndarray) -> None:
-        dt = _NP_TO_ONNX[np.dtype(arr.dtype)]
-        self._arr = arr.copy() if arr.ndim == 0 else np.ascontiguousarray(arr)
-        self.data_type = dt
-        self.dims = tuple(arr.shape)
+    def set_array(self, arr: np.ndarray | np.generic) -> None:
+        self.data_type, self._arr = _tensor_array(arr)
+        self.dims = tuple(self._arr.shape)
         self.raw_bytes = None
+        self.is_external = False
 
     def encode(self) -> bytes:
         if self.raw_bytes is not None:
@@ -552,16 +556,8 @@ class _OnnxInit:
 
     @classmethod
     def from_array(cls, name: str, arr: np.ndarray | np.generic) -> _OnnxInit:
-        arr = np.asarray(arr)  # Scalar constants are rank-zero tensors.
-        dt = _NP_TO_ONNX[np.dtype(arr.dtype)]
-        return cls(
-            name=name,
-            data_type=dt,
-            dims=tuple(arr.shape),
-            raw_bytes=None,
-            is_external=False,
-            _arr=arr.copy() if arr.ndim == 0 else np.ascontiguousarray(arr),
-        )
+        dt, tensor = _tensor_array(arr)
+        return cls(name=name, data_type=dt, dims=tuple(tensor.shape), raw_bytes=None, _arr=tensor)
 
 
 @dataclass

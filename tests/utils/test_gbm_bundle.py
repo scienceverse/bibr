@@ -151,6 +151,15 @@ def test_index_columns_must_be_one_dimensional(tmp_path, column):
         bundle_from_files(manifest, arrays)
 
 
+def test_manifest_class_labels_must_be_one_dimensional(tmp_path):
+    manifest, arrays = _export(_fit_bundle(tmp_path, 2), tmp_path / "out")
+    meta = json.loads(manifest.read_text())
+    meta["classes"] = [[0], [1]]
+    manifest.write_text(json.dumps(meta))
+    with pytest.raises(GbmBundleError, match="classes must be one-dimensional"):
+        bundle_from_files(manifest, arrays)
+
+
 def test_manifest_must_name_a_sibling_npz(tmp_path):
     manifest, arrays = _export(_fit_bundle(tmp_path, 2), tmp_path / "out")
     meta = json.loads(manifest.read_text())

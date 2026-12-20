@@ -129,6 +129,8 @@ class TreeEnsemble:
         cache_key: str | None = None,
     ) -> None:
         self.classes_ = np.asarray(classes, dtype=np.int64)
+        if self.classes_.ndim != 1:
+            raise GbmBundleError("classes must be one-dimensional")
         self.n_features_in_ = int(n_features)
         self.loss = str(loss)
         baseline = np.asarray(arrays["baseline"], dtype=np.float64).ravel()
