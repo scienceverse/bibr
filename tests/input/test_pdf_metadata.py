@@ -20,6 +20,12 @@ PAGE_TEXT = (
 
 
 class TestTitleGuards:
+    def test_numeric_character_references_are_decoded_before_title_verification(self):
+        info = {"Title": "The M&#x00FC;ller&#45;Lyer effect in reading tests"}
+        title = "The Müller-Lyer effect in reading tests"
+        assert harvest_docinfo(info, title + PAGE_TEXT + " " + title)["title"] == title
+        assert "title" not in harvest_docinfo(info, PAGE_TEXT)
+
     def test_title_accepted_when_printed_on_first_page(self):
         out = harvest_docinfo({"Title": "Attention Is All You Need"}, PAGE_TEXT)
         assert out.get("title") == "Attention Is All You Need"

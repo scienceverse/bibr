@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -246,13 +247,55 @@ class TestTatrDecodingAndGuards:
 class TestArbitrationGateAndRetag:
     def _tl(self, rows: int = 4, cols: int = 3, hdr: int = 1) -> RebuiltTable:
         grid = [[f"r{r}c{c}" for c in range(cols)] for r in range(rows)]
+        return self._grid(grid, hdr)
+
+    @staticmethod
+    def _grid(grid: list[list[str]], hdr: int = 1) -> RebuiltTable:
         head = "".join(
-            "<tr>" + "".join(f"<th>{c}</th>" for c in row) + "</tr>" for row in grid[:hdr]
+            "<tr>" + "".join(f"<th>{escape(c)}</th>" for c in row) + "</tr>" for row in grid[:hdr]
         )
         body = "".join(
-            "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in grid[hdr:]
+            "<tr>" + "".join(f"<td>{escape(c)}</td>" for c in row) + "</tr>" for row in grid[hdr:]
         )
         return RebuiltTable(f"<table><thead>{head}</thead><tbody>{body}</tbody></table>", grid, hdr)
+
+    def test_only_overlapping_empty_boxes_are_removed_and_header_span_survives(self):
+        tl = self._grid(
+            [["", "Study", ""], ["Group", "n", "p"], ["A", "15", "0.02"], ["B", "18", "0.12"]],
+            hdr=2,
+        )
+        words = [
+            (cell, col / 3 + 0.02, y, col / 3 + 0.20, y + 0.05)
+            for row, y in zip(tl.grid, [0.05, 0.25, 0.48, 0.86], strict=True)
+            for col, cell in enumerate(row)
+            if cell
+        ]
+        for overlap in (False, True):
+            bounds = [(0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1)]
+            if overlap:
+                bounds[2:] = [(0.4, 0.69), (0.56, 0.82), (0.69, 1)]
+            dets = [(1, 0.99, (i / 3, 0, (i + 1) / 3, 1)) for i in range(3)]
+            dets.extend((2, 0.99, (0, lo, 1, hi)) for lo, hi in bounds)
+            dets += [(3, 0.99, (0, 0, 1, 0.4)), (5, 0.99, (0.34, 0, 1, 0.2))]
+            pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+            assert pred.n_rows == 5 and pred.overlapping_empty_rows == overlap
+            chosen, _, used = arbitrate_table_structure(tl, pred, words_rel=words)
+            assert used and chosen.header_rows == 2 and 'colspan="2"' in chosen.html
+            assert chosen.html.count("<tr>") == len(chosen.grid) == (4 if overlap else 5)
+            assert chosen.grid[-1] == ["B", "18", "0.12"]
+            ruled, _, _ = arbitrate_table_structure(tl, pred, words_rel=words, n_h_rules=6)
+            assert ruled is pred.rebuilt
+
+    def test_preserve_complete_measurements_when_the_pdf_grid_splits_a_cell(self):
+        head = ["Group", "n (%)", "p"]
+        tl = self._grid([head, ["A", "20", "0.02"], ["", "(50%)", ""], ["B", "15", "0.04"]])
+        detected = self._grid(
+            [head, ["A", "20 (50%)", "0.02"], [""] * 3, [""] * 3, ["B", "15", "0.04"]]
+        )
+        pred = TatrPrediction(detected, 5, 3, 1, char_coverage=1.0, overlapping_empty_rows=True)
+        words = [(row[1], 0.4, i / 4, 0.5, i / 4 + 0.08) for i, row in enumerate(tl.grid)]
+        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
+        assert len(chosen.grid) == 3 and chosen.grid[1] == ["A", "20 (50%)", "0.02"]
 
     def test_gate_rejects_failed_saturated_coverage_drop_and_oversplit(self):
         tl = self._tl(rows=4, cols=3, hdr=1)
@@ -566,3 +609,119 @@ class TestTsrModelResolutionConfigAndOcrStage:
         assert batch_calls == [2]
         rec.recognize.assert_not_called()
         assert [r["_text_layer_kind"] for r in regs] == ["table_tsr", "table_tsr"]
+
+
+class TestRowspanAndStackedContinuationStability:
+    def test_decode_collapses_phantom_empty_and_stacked_paren_rows_under_col0_rowspan(self):
+        # 5 rows x 3 cols:
+        #   Row 0: Header ("Group", "Mean", "SD")
+        #   Row 1: "A (N=34)" (rowspan=3!) | "6.5" | "11.9"
+        #   Row 2: (covered)               | "(2.2)" | "(2.1)"  -> merged into Row 1!
+        #   Row 3: (covered)               | ""      | ""       -> phantom empty row dropped!
+        #   Row 4: "D (N=54)"              | "6.4"   | "10.5"
+        dets = [
+            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
+            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
+            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
+            (2, 0.99, (0.00, 0.00, 1.00, 0.19)),
+            (2, 0.99, (0.00, 0.20, 1.00, 0.39)),
+            (2, 0.99, (0.00, 0.40, 1.00, 0.59)),
+            (2, 0.99, (0.00, 0.60, 1.00, 0.79)),
+            (2, 0.99, (0.00, 0.80, 1.00, 1.00)),
+            (3, 0.95, (0.00, 0.00, 1.00, 0.19)),
+            (5, 0.92, (0.00, 0.20, 0.32, 0.79)),  # col 0 rowspan across rows 1..3
+        ]
+        words = [
+            ("Group", 0.05, 0.05, 0.22, 0.15),
+            ("Mean", 0.40, 0.05, 0.55, 0.15),
+            ("SD", 0.75, 0.05, 0.85, 0.15),
+            ("A", 0.05, 0.40, 0.10, 0.52),
+            ("(N=34)", 0.12, 0.40, 0.28, 0.52),
+            ("6.5", 0.40, 0.24, 0.52, 0.35),
+            ("11.9", 0.75, 0.24, 0.88, 0.35),
+            ("(2.2)", 0.40, 0.44, 0.52, 0.55),
+            ("(2.1)", 0.75, 0.44, 0.88, 0.55),
+            ("D", 0.05, 0.84, 0.10, 0.95),
+            ("(N=54)", 0.12, 0.84, 0.28, 0.95),
+            ("6.4", 0.40, 0.84, 0.52, 0.95),
+            ("10.5", 0.75, 0.84, 0.88, 0.95),
+        ]
+        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+        assert pred.rebuilt is not None
+        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (3, 3, 1)
+        assert "rowspan=" not in pred.rebuilt.html
+        assert pred.rebuilt.grid == [
+            ["Group", "Mean", "SD"],
+            ["A (N=34)", "6.5 (2.2)", "11.9 (2.1)"],
+            ["D (N=54)", "6.4", "10.5"],
+        ]
+
+    def test_decode_does_not_merge_standalone_paren_row_without_col0_rowspan(self):
+        # Without a col-0 rowspan, a separate "(0.024)" row stays its own row.
+        dets = [
+            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
+            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
+            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
+            (2, 0.99, (0.00, 0.00, 1.00, 0.32)),
+            (2, 0.99, (0.00, 0.33, 1.00, 0.66)),
+            (2, 0.99, (0.00, 0.67, 1.00, 1.00)),
+            (3, 0.95, (0.00, 0.00, 1.00, 0.32)),
+        ]
+        words = [
+            ("Var", 0.05, 0.10, 0.20, 0.22),
+            ("B1", 0.40, 0.10, 0.50, 0.22),
+            ("B2", 0.75, 0.10, 0.85, 0.22),
+            ("Age", 0.05, 0.42, 0.18, 0.55),
+            ("0.12", 0.40, 0.42, 0.52, 0.55),
+            ("0.34", 0.75, 0.42, 0.88, 0.55),
+            ("(0.02)", 0.40, 0.75, 0.55, 0.88),
+            ("(0.04)", 0.75, 0.75, 0.90, 0.88),
+        ]
+        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+        assert pred.rebuilt is not None
+        assert pred.n_rows == 3
+        assert pred.rebuilt.grid[2] == ["", "(0.02)", "(0.04)"]
+
+    def test_decode_does_not_merge_sporadic_col0_rowspan_when_other_paren_rows_are_unspanned(self):
+        # Regression tables (e.g., econometrics coef + separate (t-stat) rows) may
+        # have one spurious col-0 rowspan across a (t-stat) row while other (t-stat)
+        # rows in the same table are unspanned; keep all rows consistently separate.
+        dets = [
+            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
+            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
+            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
+            (2, 0.99, (0.00, 0.00, 1.00, 0.13)),  # r0: header
+            (2, 0.99, (0.00, 0.14, 1.00, 0.27)),  # r1: Var1 coef (unspanned)
+            (2, 0.99, (0.00, 0.28, 1.00, 0.41)),  # r2: Var1 (t-stat) (unspanned)
+            (2, 0.99, (0.00, 0.42, 1.00, 0.55)),  # r3: Var2 coef (spurious col-0 rowspan)
+            (2, 0.99, (0.00, 0.56, 1.00, 0.69)),  # r4: Var2 (t-stat)
+            (2, 0.99, (0.00, 0.70, 1.00, 0.84)),  # r5: Var3 coef (unspanned)
+            (2, 0.99, (0.00, 0.85, 1.00, 1.00)),  # r6: Var3 (t-stat) (unspanned)
+            (3, 0.95, (0.00, 0.00, 1.00, 0.13)),
+            (5, 0.92, (0.00, 0.42, 0.32, 0.69)),  # spurious col-0 rowspan over r3..r4
+        ]
+        words = [
+            ("Var", 0.05, 0.03, 0.20, 0.10),
+            ("M1", 0.42, 0.03, 0.55, 0.10),
+            ("M2", 0.76, 0.03, 0.88, 0.10),
+            ("Age", 0.05, 0.17, 0.18, 0.24),
+            ("0.12", 0.42, 0.17, 0.55, 0.24),
+            ("0.34", 0.76, 0.17, 0.88, 0.24),
+            ("(1.10)", 0.42, 0.31, 0.55, 0.38),
+            ("(2.20)", 0.76, 0.31, 0.88, 0.38),
+            ("Size", 0.05, 0.52, 0.18, 0.59),  # vertically centered across r3..r4 so rowspan holds
+            ("0.56", 0.42, 0.45, 0.55, 0.52),
+            ("0.78", 0.76, 0.45, 0.88, 0.52),
+            ("(3.30)", 0.42, 0.59, 0.55, 0.66),
+            ("(4.40)", 0.76, 0.59, 0.88, 0.66),
+            ("Cash", 0.05, 0.73, 0.18, 0.80),
+            ("0.91", 0.42, 0.73, 0.55, 0.80),
+            ("0.22", 0.76, 0.73, 0.88, 0.80),
+            ("(0.50)", 0.42, 0.88, 0.55, 0.96),
+            ("(0.80)", 0.76, 0.88, 0.88, 0.96),
+        ]
+        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+        assert pred.rebuilt is not None
+        assert pred.n_rows == 7
+        assert pred.rebuilt.grid[3] == ["Size", "0.56", "0.78"]
+        assert pred.rebuilt.grid[4] == ["Size", "(3.30)", "(4.40)"]

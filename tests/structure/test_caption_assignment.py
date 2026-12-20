@@ -343,6 +343,35 @@ def test_near_contact_bonus_disambiguates_stacked_tables_while_preserving_equidi
     assert eq_assigned.ambiguous is True
 
 
+def test_complete_alternating_table_stack_resolves_only_strictly_preferred_edges():
+    from dataclasses import replace
+
+    captions = [
+        _caption(f"c{i}", f"Table S{i + 2}. Results", "table", 4, (60, y, 560, y + 15), 2 * i)
+        for i, y in enumerate((80, 320, 560))
+    ]
+    targets = [
+        _target(f"table:{i + 9}", "table", 4, (55, y, 930, y + 200), 2 * i + 1)
+        for i, y in enumerate((102, 342, 582))
+    ]
+    assignments = _assigned(captions, targets)
+    assert [assignments[c.caption_id].object_id for c in captions] == [t.object_id for t in targets]
+    assert "stacked_table_sequence" in assignments["c1"].reasons
+
+    # Genuine ties and incomplete, gapped or differently numbered sequences
+    # retain the geometry abstention, even with one clear endpoint.
+    for changed in (
+        replace(captions[1], bbox=(60, 314.5, 560, 329.5)),
+        replace(captions[1], source_index=1),
+        replace(captions[1], text="Table S4. Repeated"),
+        replace(captions[1], text="Table A3. Other family"),
+        replace(captions[1], text="Table S3.2. Different subtable"),
+    ):
+        assigned = _assigned([captions[0], changed, captions[2]], targets)
+        assert assigned["c1"].ambiguous and assigned["c1"].object_id is None
+    assert _assigned(captions[:2], targets)["c1"].ambiguous
+
+
 def test_near_contact_bonus_triggers_offset_vote_past_continuation_table():
     """When a multi-page continuation table shifts provisional ids ahead of printed
     numbers, a caption directly abutting its own table votes the page offset rather
@@ -362,3 +391,28 @@ def test_near_contact_bonus_triggers_offset_vote_past_continuation_table():
     assert assigned["t1"].object_id == "table:1"
     assert assigned["t2"].object_id == "table:3"
     assert "explicit_number_match" in assigned["t2"].reasons
+
+
+def test_margin_side_caption_attaches_two_column_side_by_side_figures():
+    """Two-column layouts where a caption column sits beside a figure (wider than
+    the narrow right-margin threshold) attach via margin_side_caption while keeping
+    far cross-column abstention intact."""
+    right_col_caption = _caption(
+        "f5", "Fig. 5 Kaplan-Meier survival curves.", "figure", 6, (500, 120, 880, 220), 4
+    )
+    left_col_figure = _target("figure:5", "figure", 6, (70, 110, 470, 340), 3)
+
+    left_col_caption = _caption(
+        "f4", "Fig. 4 Confocal microscopy panel.", "figure", 5, (70, 420, 440, 520), 2
+    )
+    right_col_figure = _target("figure:4", "figure", 5, (480, 410, 920, 620), 1)
+
+    assigned = _assigned(
+        [right_col_caption, left_col_caption],
+        [left_col_figure, right_col_figure],
+        same_page_only=True,
+    )
+    assert assigned["f5"].object_id == "figure:5"
+    assert "margin_side_caption" in assigned["f5"].reasons
+    assert assigned["f4"].object_id == "figure:4"
+    assert "margin_side_caption" in assigned["f4"].reasons

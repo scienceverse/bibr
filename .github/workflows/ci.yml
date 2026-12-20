@@ -2,18 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Only a superseded pull request run is cancelled. A main push diffs only its own
-# commits, so cancelling its run would drop that push's docs deploy, edge image
-# and commit-range secret scan. Main runs wait for the one in progress instead,
-# which keeps deploys and edge promotions in commit order.
+# Only a superseded pull request run is cancelled. A branch push (main or dev)
+# diffs only its own commits, so cancelling its run would drop that push's
+# commit-range secret scan (and on main, its docs deploy and edge promotion).
+# Branch runs wait for the one in progress instead, keeping deploys and edge
+# promotions in commit order.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

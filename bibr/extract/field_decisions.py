@@ -647,6 +647,8 @@ def decide_title(
     abstained: bool,
     prefer_byline_adjacent: bool,
     doc_info: FieldCandidate | None,
+    verified_pdf_title: str | None = None,
+    contents: Any = None,
 ) -> FieldDecision:
     """Title: the extracted title, the printed-row fallbacks, then the doc-info.
 
@@ -666,7 +668,9 @@ def decide_title(
        title is printed in the selected record, or it is a masthead the title
        disagrees with; then, still without a title, the first unclassified
        heading.
-    4. Still without a title: the doc-info title.
+    4. A scoped tagger title can be reconciled with its printed title row.
+       The verified PDF title can corroborate that row but cannot fill.
+    5. Still without a title: the doc-info title.
     """
     from bibr.extract import title_candidates as titles
     from bibr.utils.metadata import is_exact_generic_article_label
@@ -708,6 +712,18 @@ def decide_title(
                 "Selected-title fallback recovered the null model title from candidate %s",
                 candidate.evidence_ids[0],
             )
+            # The core title cleaner ran before this printed row was selected.
+            if contents is not None:
+                from bibr.extract.title_marks import drop_title_note_marker
+
+                clean, issue = drop_title_note_marker(candidate.value, resolution, contents)
+                if issue:
+                    candidate = replace(
+                        candidate,
+                        value=clean,
+                        transforms=(*candidate.transforms, "title_note_marker"),
+                        issues=(*candidate.issues, issue),
+                    )
             use(candidate, "selected_record_title", reason)
         else:
             reject("front_matter_candidate", reason)
@@ -753,6 +769,31 @@ def decide_title(
             header = titles.section_header_candidate(sections)
             if header is not None:
                 use(header, "section_header", "first unclassified heading")
+
+    if (
+        scoped
+        and not abstained
+        and incumbent is not None
+        and incumbent.source == "front_tagger"
+        and (selected is incumbent or selected is None)
+    ):
+        current = selected.value if selected else ""
+        primary = titles.parallel_title_candidate(
+            resolution, current, detected_title, contents, journal=journal, publisher=publisher
+        )
+        if primary is not None:
+            use(primary, "primary_script_title", "printed heading in the script of the paper")
+        elif current and (
+            aligned := titles.aligned_title_candidate(
+                resolution,
+                current,
+                verified_pdf_title,
+                contents=contents,
+                journal=journal,
+                publisher=publisher,
+            )
+        ):
+            use(aligned, "aligned_title", "reconciled with the selected printed title row")
 
     if doc_info is not None and (selected is None or not selected.value):
         if doc_info.value:

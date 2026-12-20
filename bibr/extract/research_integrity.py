@@ -459,7 +459,22 @@ def _apply_affiliation_rules(
         for text, ids in zip(unique, author_ids, strict=True)
     ]
     seen = {affiliation_key(text) for text in unique}
-    carried = [a for a in existing if affiliation_key(a.text) not in seen]
+    # A tagger span can cover several addresses which the byline has
+    # since linked separately. Keep it if it contributes any new evidence.
+    carried = [
+        a
+        for a in existing
+        if affiliation_key(a.text) not in seen
+        and (
+            a.author_ids
+            or a.ror
+            or "; " not in a.text
+            or any(
+                affiliation_key(part.removeprefix("and ")) not in seen
+                for part in a.text.split("; ")
+            )
+        )
+    ]
     rows += [
         Affiliation(text=a.text, author_ids=list(a.author_ids), ror=a.ror, **places(a.text))
         for a in carried

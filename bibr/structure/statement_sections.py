@@ -1,0 +1,192 @@
+"""Sections for statements printed as paragraphs with a run-in label.
+
+Springer, BMC and Nature journals print the declarations after the last body
+section as paragraphs that open with a label in bold: "Funding This study was
+supported by ...", "Data availability The datasets ...". With no heading of
+their own the paragraphs stay in the section before them, a Conclusion or a
+"Declarations" container, and a reader that looks a statement up by section
+type does not find it there.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from functools import lru_cache
+from typing import TYPE_CHECKING
+
+from bibr.paper_contents import CanonicalSection, PaperSection
+from bibr.utils import inline_markup
+
+if TYPE_CHECKING:
+    from bibr.paper_contents import PaperContents, PaperSentence
+
+logger = logging.getLogger(__name__)
+
+METHOD = "run_in_label"
+
+_FIELD_SECTIONS: dict[str, CanonicalSection] = {
+    "funding_statement": CanonicalSection.FUNDING,
+    "coi_statement": CanonicalSection.COI,
+    "ethics_statement": CanonicalSection.ETHICS,
+    "data_availability": CanonicalSection.OPEN_DATA,
+}
+# Where end matter without a heading of its own ends up: the last body section,
+# a container ("Declarations"), or the section of the statement printed before it.
+_SOURCE_TYPES = frozenset(
+    {
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.UNKNOWN,
+        CanonicalSection.ENDNOTE,
+        CanonicalSection.APPENDIX,
+        CanonicalSection.ACKNOWLEDGMENT,
+        CanonicalSection.AUTHOR_CONTRIBUTIONS,
+        CanonicalSection.FUNDING,
+        CanonicalSection.COI,
+        CanonicalSection.ETHICS,
+        CanonicalSection.OPEN_DATA,
+    }
+)
+# A labelled paragraph with one of these still to come is inside the body: an
+# "Ethical considerations." paragraph of a Methods section stays where it is.
+_BODY_TYPES = frozenset(
+    {CanonicalSection.INTRODUCTION, CanonicalSection.METHODS, CanonicalSection.RESULTS}
+)
+_FACE = inline_markup.BOLD | inline_markup.ITALIC
+
+
+@lru_cache(maxsize=1)
+def _label_patterns() -> dict[str, re.Pattern[str]]:
+    from bibr.extract.integrity_statements import _STATEMENT_LABEL_WORDS
+
+    return {
+        field: re.compile(
+            rf"^\W*(?P<label>(?:{words})(?:\s+statements?)?)"
+            r"(?P<close>\s*[:.—–]|\s+(?=(?-i:[A-Z]))|\s*$)",
+            re.IGNORECASE,
+        )
+        for field, words in _STATEMENT_LABEL_WORDS.items()
+    }
+
+
+def _statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | None:
+    """The statement a row opens with a label for, and the label as printed.
+
+    The label has to stand apart from the sentence: closed by a colon, a full
+    stop or a dash, or set in a face (bold, italic) that ends where it ends.
+    "Funding Agencies should ..." in the paragraph's own face is a sentence.
+    """
+    text = first.text
+    for field, pattern in _label_patterns().items():
+        match = pattern.match(text)
+        if match is None:
+            continue
+        label = " ".join(match.group("label").split())
+        if match.group("close").strip():
+            return _FIELD_SECTIONS[field], label
+        if not text[match.end() :].strip():
+            return None  # the row is the label alone: a heading, not a paragraph
+        markup = inline_markup.transfer(text, first.styled_source)
+        if markup is None:
+            return None
+        plain, styles = inline_markup.parse(markup)
+        if plain != text:
+            return None
+        start, end = match.span("label")
+        faces = {styles[i] & _FACE for i in range(start, end) if not text[i].isspace()}
+        after = next((styles[i] & _FACE for i in range(end, len(text)) if not text[i].isspace()), 0)
+        if len(faces) == 1 and 0 not in faces and after not in faces:
+            return _FIELD_SECTIONS[field], label
+        return None
+    return None
+
+
+def _paragraphs(sentences: list[PaperSentence]) -> list[list[PaperSentence]]:
+    paragraphs: list[list[PaperSentence]] = []
+    for sent in sentences:
+        if not sent.text.strip():
+            continue
+        last = paragraphs[-1][0] if paragraphs else None
+        if (
+            last is not None
+            and last.section_id == sent.section_id
+            and last.paragraph_id == sent.paragraph_id
+        ):
+            paragraphs[-1].append(sent)
+        else:
+            paragraphs.append([sent])
+    return paragraphs
+
+
+def section_labelled_statements(contents: PaperContents) -> list[str]:
+    """Give an end-matter paragraph that opens with a statement label its section.
+
+    The paragraph moves to a new section typed for the statement and headed by
+    the label; its text does not change, so the label stays in the row. Only
+    after the last Introduction, Methods or Results row, and out of a
+    Discussion only from the run of labelled paragraphs that closes it.
+    Returns the section types set.
+    """
+    from bibr.extract.integrity_statements import _END_MATTER_LABEL, _STATEMENT_LABEL
+    from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
+
+    sections = {section.section_id: section for section in contents.sections}
+    paragraphs = _paragraphs(contents.sentences)
+
+    def type_of(paragraph: list[PaperSentence]) -> CanonicalSection | None:
+        section = sections.get(paragraph[0].section_id)
+        return section.section_type if section is not None else None
+
+    def labelled(paragraph: list[PaperSentence]) -> bool:
+        text = " ".join(paragraph[0].text.split())
+        return bool(_END_MATTER_LABEL.match(text)) or any(
+            pattern.match(text) for pattern in _STATEMENT_LABEL.values()
+        )
+
+    last_body = max(
+        (index for index, paragraph in enumerate(paragraphs) if type_of(paragraph) in _BODY_TYPES),
+        default=-1,
+    )
+    moves: list[tuple[list[PaperSentence], PaperSection, CanonicalSection, str]] = []
+    for index, paragraph in enumerate(paragraphs[last_body + 1 :], start=last_body + 1):
+        source = sections.get(paragraph[0].section_id)
+        if source is None or source.section_type not in _SOURCE_TYPES:
+            continue
+        hit = _statement_label(paragraph[0])
+        if hit is None or hit[0] == source.section_type:
+            continue
+        if source.section_type == CanonicalSection.DISCUSSION and not all(
+            labelled(later)
+            for later in paragraphs[index + 1 :]
+            if later[0].section_id == source.section_id
+        ):
+            continue
+        moves.append((paragraph, source, *hit))
+
+    next_id = max(sections, default=0) + 1
+    placed: set[int] = set()
+    affected: set[int] = set()
+    done: list[str] = []
+    for paragraph, source, section_type, label in moves:
+        new = PaperSection(
+            section_id=next_id,
+            header=label,
+            level=max(1, source.level),
+            parent_section_id=source.parent_section_id if source.level > 0 else source.section_id,
+            section_type=section_type,
+            classification_score=1.0,
+            classification_source=METHOD,
+            # The label is printed, but inside the paragraph, where it stays.
+            header_is_synthetic=True,
+        )
+        _insert_after_source(contents.sections, new, source.section_id, placed)
+        placed.add(next_id)
+        for sent in paragraph:
+            sent.section_id = next_id
+        affected |= {source.section_id, next_id}
+        done.append(str(section_type))
+        next_id += 1
+    if affected:
+        _rebuild_sections_text(contents, affected)
+        logger.info("Sectioned %d run-in statement paragraphs: %s", len(done), ", ".join(done))
+    return done

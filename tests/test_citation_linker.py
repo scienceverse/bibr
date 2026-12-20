@@ -346,6 +346,22 @@ class TestGetBodySentences:
 
         assert [sent.text_id for sent in _get_body_sentences(sents, sections)] == [1]
 
+    def test_unheaded_letter_under_title_keeps_prose_but_excludes_metadata(self):
+        sections = [PaperSection(1, "Letter", 1, 0, CanonicalSection.TITLE)]
+        sents = [
+            _sent(1, "A. Brown1, B. Brown2, C. Brown3.", 1),
+            _sent(2, "1 Centre for nutrition and health, University of the City.", 1),
+            _sent(3, "Corresponding author: Department of clinical medicine, London.", 1),
+            _sent(4, "To the Editor:", 1),
+            _sent(5, "Several studies have reported shorter waiting times.1,2", 1),
+            _sent(6, "We analysed data from an independent survey [3].", 1),
+            _sent(7, "The same association was evident in these data.", 1),
+        ]
+        assert not _get_body_sentences(sents[:-1], sections)
+        assert [s.text_id for s in _get_body_sentences(sents, sections)] == [5, 6, 7]
+        sections[0].level = 0
+        assert not _get_body_sentences(sents, sections)
+
 
 # ---------------------------------------------------------------------------
 # Tier 1: Numeric bracket citations

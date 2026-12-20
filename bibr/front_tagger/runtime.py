@@ -416,6 +416,60 @@ def _note_use(settings: GlobalSettings, tagger: OnnxFrontTagger | None) -> OnnxF
 ABSTRACT_WINDOW_STARTS = (1, 2)
 
 
+_DISCLOSURE = re.compile(
+    r"^\s*(?:authors?[’']?\s+)?(?:declarations?|disclosures?)\s+of\s+"
+    r"(?:potential\s+)?(?:conflicts?\s+of\s+interest|(?:competing\s+)?interests?)\s*[:.]?\s+",
+    re.I,
+)
+_FINANCIAL_ROLE = re.compile(
+    r"^(?:consulting|advisory|research funding|employment|honoraria|relationships)\b[^:\n]{0,40}:",
+    re.I | re.M,
+)
+
+
+def _after_disclosure_cover(
+    regions: Sequence[FrontRegion], first_page_index: int
+) -> tuple[FrontRegion, ...]:
+    """Skip disclosures flowing around the title before the actual byline.
+
+    On some manuscripts the only document title interrupts a long financial
+    statement listing names and institutions. The opening statement must
+    name that same title in full. Keep the title and require an abstract
+    with a numbered list of institutions on the following page.
+    """
+    page = first_page_index + 1
+    titles = [r for r in regions if r.page <= page + 1 and r.label == "doc_title"]
+    if len(titles) != 1 or titles[0].page != page or titles[0].y0 > 0.3:
+        return ()
+    title = titles[0]
+    words = _normalized_words(title.text)
+    if len(words) < 6 or not any(
+        r.page == first_page_index
+        and (heading := _DISCLOSURE.match(r.text))
+        and _normalized_words(r.text[heading.end() :]) == words
+        for r in regions
+    ):
+        return ()
+    if sum(bool(_FINANCIAL_ROLE.search(r.text)) for r in regions if r.page == page) < 2:
+        return ()
+    abstract = next(
+        (r for r in regions if r.label == "abstract" or r.text.strip().casefold() == "abstract"),
+        None,
+    )
+    if not abstract or abstract.page != page + 1:
+        return ()
+    if (
+        sum(
+            bool(re.match(r"^\d+\s*[^\W\d_]", r.text))
+            for r in regions
+            if r.page == abstract.page and r.index < abstract.index
+        )
+        < 2
+    ):
+        return ()
+    return (title, *(r for r in regions if r.page > page))
+
+
 def tag_front_matter(
     tagger: OnnxFrontTagger,
     regions: Sequence[FrontRegion],
@@ -435,8 +489,10 @@ def tag_front_matter(
     replaces the missing one; every other field keeps the first window's
     answer, also when a later window fails to run.
 
-    With ``rules``, three more readings:
+    With ``rules``, four more readings:
 
+    - when the title interrupts a preliminary disclosure statement, read
+      it with the article byline and abstract that follow the disclosures;
     - a short abstract the tagger is unsure of (its confidence below
       ``min_confidence``, the bar the tagger's answer is held to; ``None``
       leaves this reading out) is a fragment, and is looked for in the later
@@ -450,6 +506,33 @@ def tag_front_matter(
       is read on from the window that starts on its page
       (:func:`_continue_abstract`).
     """
+    if rules and (article := _after_disclosure_cover(regions, first_page_index)):
+        try:
+            later = _tag_windows(tagger, article, article[0].page, rules, min_confidence)
+        except Exception:  # noqa: BLE001 - optional window
+            logger.warning("Could not read the byline after the disclosures", exc_info=True)
+        else:
+            if (
+                later.byline
+                and len(later.byline.authors) >= 2
+                and later.title_keywords
+                and later.title_keywords.abstract
+                and _normalized_words(later.title_keywords.title)
+                == _normalized_words(article[0].text)
+            ):
+                return replace(later, disclosure_cover=True)
+
+    return _tag_windows(tagger, regions, first_page_index, rules, min_confidence)
+
+
+def _tag_windows(
+    tagger: OnnxFrontTagger,
+    regions: Sequence[FrontRegion],
+    first_page_index: int,
+    rules: bool,
+    min_confidence: float | None,
+) -> TaggedFrontMatter:
+    """Read the opening window and, when needed, continue the abstract."""
     from bibr.front_tagger.assemble import assemble
     from bibr.front_tagger.contract import build_tagger_input
 

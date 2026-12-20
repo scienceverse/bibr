@@ -75,6 +75,18 @@ _EN_MONTHS = (
     "january|february|march|april|may|june|july|august|september|october|november|december"
     "|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
 )
+_MULTILINGUAL_FULL_MONTHS = (
+    "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre"
+    "|janeiro|fevereiro|março|marco|maio|junho|julho|setembro|outubro|novembro|dezembro"
+    "|janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre"
+    "|januar|februar|märz|marz|jänner|jaenner|juni|juli|oktober|dezember"
+    "|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre"
+)
+_MULTILINGUAL_UNAMBIGUOUS_ABBR_MONTHS = "janv|févr|fevr|juil|déc|jän|jaen|mär|maer"
+# Short non-English abbreviations that collide with English prose words ("out", "set", "ago", "gen")
+# must carry a trailing period to count as a month token.
+_MULTILINGUAL_PERIOD_ABBR_MONTHS = "ene|abr|ago|dic|fev|set|out|dez|avr|okt|gen|mag|giu|lug|ott"
+_ALL_MONTHS = f"{_EN_MONTHS}|{_MULTILINGUAL_FULL_MONTHS}|{_MULTILINGUAL_UNAMBIGUOUS_ABBR_MONTHS}"
 
 # Access-date phrases: the date after them is when the page was read, never
 # the publication year. The match runs from the phrase to the first year
@@ -111,8 +123,18 @@ _IN_PRESS_RE = re.compile(
 # Mirrors bibr.extract.ref_extractor._VANCOUVER_YEAR_RE (not imported:
 # ref_extractor imports this module).
 _VANCOUVER_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[;:]\s*[eE]?\d")
-# "n.d.": the reference says it prints no date.
-_NO_DATE_RE = re.compile(r"(?<![^\W\d_])n\.\s?d\.", re.IGNORECASE)
+# "n.d.": the reference says it prints no date. Restrict bare "n.d."/"n. d." to
+# lowercase/titlecase (or trailing all-caps "N.D.") and accept any case inside
+# brackets/parentheses so uppercase author initials ("Smith, N. D. (1996).") are
+# never misread as undated.
+_NO_DATE_RE = re.compile(
+    r"(?:"
+    r"[\[(]\s*n\.\s?d\.?\s*[\])]"
+    r"|(?<![^\W\d_])(?-i:[Nn]\.\s?d\.)"
+    r"|(?<![^\W\d_])(?-i:N\.D\.)(?=\s*$)"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def _undated(text: str) -> bool:
@@ -132,7 +154,16 @@ _HISTORY_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _MONTH_END_RE = re.compile(
-    rf"\b(?:{_EN_MONTHS}|spring|summer|autumn|fall|winter)\.?$", re.IGNORECASE
+    rf"\b(?:(?:{_ALL_MONTHS}|spring|summer|autumn|fall|winter)\.?|(?:{_MULTILINGUAL_PERIOD_ABBR_MONTHS})\.)(?:\s+(?:de|del|do|da|du|of))?$",
+    re.IGNORECASE,
+)
+# Page or paragraph token prefix ("P.1965", "p. 1965", "pp. 1965", "para. 1965", "§ 1965"):
+# a four-digit number immediately after these is a locator, never a publication year.
+# Keep single/double-letter tokens with whitespace strictly lowercase so author initials
+# ("Smith, P. 1965.", "Choi Y-S. 2025", "Staresina BP. 2023", "Santschi F. 1919", "U.S. 2020")
+# are never confused with page prefixes.
+_PAGE_TOKEN_BEFORE_RE = re.compile(
+    r"(?:(?<![^\W\d_.])(?<!,\s)(?:P|PP)\.|(?:\b(?:p|pp|s|ss|f|ff|[Pp][áa]gs?|[Pp]aras?|[Pp]ar|[Aa]rt|[Ss]ec)\.\s*)|§\s*)$",
 )
 
 
@@ -141,15 +172,18 @@ def _dated_years(text: str, shielded: list[tuple[int, int]]) -> set[int]:
 
     A date position is the start of the text, right after an opening bracket,
     a comma / period / semicolon / colon, or a month name ("(2013)", ", 2001.",
-    "jan-jun. 2007", "December 2013"), and the year is followed by the end of
-    the text, a space or closing punctuation. "Coronavirus Disease 2019
-    (COVID-19)" and "Strategy 2014-2023" are names, not dates. Only when no
-    year stands in such a position do full numeric dates ("21-01-1983") count.
+    "jan-jun. 2007", "December 2013", "(17 de septiembre de 1787)"), and the
+    year is followed by the end of the text, a space or closing punctuation.
+    "Coronavirus Disease 2019 (COVID-19)", "Strategy 2014-2023", and "p. 1965"
+    are names or page locators, not dates. Only when no year stands in such a
+    position do full numeric dates ("21-01-1983") count.
     """
     years = set()
     for match in _YEAR_TOKEN_RE.finditer(text):
         pos = match.start()
         if any(a <= pos < b for a, b in shielded):
+            continue
+        if _PAGE_TOKEN_BEFORE_RE.search(text[:pos]):
             continue
         after = text[match.end() :]
         after = after[1:] if after[:1].isalpha() and after[:1].islower() else after
@@ -254,7 +288,9 @@ def _web_only(tail: str) -> bool:
     # URL residue a line break split off ("…/courses/f all2007/sb5002/…").
     rest = re.sub(r"\S*(?:[/=&_#~%]|\.(?:html?|php|aspx?|pdf|jsp)\b)\S*", " ", rest)
     rest = _WEB_PHRASE_RE.sub(" ", rest)
-    rest = re.sub(rf"\b(?:{_EN_MONTHS})\b\.?", " ", rest, flags=re.IGNORECASE)
+    rest = re.sub(
+        rf"\b(?:{_EN_MONTHS}|{_MULTILINGUAL_FULL_MONTHS})\b\.?", " ", rest, flags=re.IGNORECASE
+    )
     rest = re.sub(r"\bn\.\s?d\.?", " ", rest, flags=re.IGNORECASE)
     rest = re.sub(r"\d+(?:st|nd|rd|th)?\b", " ", rest, flags=re.IGNORECASE)
     return not _LETTER_RE.search(rest)
@@ -745,6 +781,18 @@ def _year_positions(text: str, year: int) -> list[int]:
     return [m.start() for m in re.finditer(rf"(?<!\d){year}(?!\d)", text)]
 
 
+def _rule_year_not_page_token(fields: dict[str, Any], text: str) -> bool:
+    """Clear a year the tagger read off a page/paragraph token ("P.1965", "p. 1965")."""
+    year = fields.get("year")
+    if not isinstance(year, int):
+        return False
+    hits = _year_positions(text, year)
+    if not hits or not all(_PAGE_TOKEN_BEFORE_RE.search(text[:p]) for p in hits):
+        return False
+    fields["year"] = None
+    return True
+
+
 def _rule_year_not_access_date(fields: dict[str, Any], text: str) -> bool:
     """A year read off an access date yields to the reference's own year.
 
@@ -789,9 +837,10 @@ def _rule_year_from_text(fields: dict[str, Any], text: str) -> bool:
     """
     if fields.get("year"):
         return False
-    if _IN_PRESS_RE.search(text) or _VANCOUVER_YEAR_RE.search(text):
-        # In-press references carry no year; Vancouver "2024;171:54" tails are
-        # filled more precisely by the finalize step's backfill.
+    if _undated(text) or _VANCOUVER_YEAR_RE.search(text):
+        # In-press and "n.d." references carry no year; Vancouver
+        # "2024;171:54" tails are filled more precisely by the finalize step's
+        # backfill.
         return False
     years = _dated_years(text, _year_shields(fields, text))
     if len(years) != 1:
@@ -1105,6 +1154,85 @@ def _rule_container_trailing_noise(fields: dict[str, Any], _text: str) -> bool:
     return True
 
 
+# Trailing ", <City>: <Publisher>" imprint glued onto the end of a container
+# ("Ciência e Informação, Brasília: Instituto Brasileiro ...",
+#  "Revista de Administração Pública – RAP, Rio de Janeiro: Escola Brasileira ...").
+_CITY_PUBLISHER_TAIL_RE = re.compile(
+    r"^(?P<head>.{4,}?),\s+"
+    r"(?P<city>[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:[ \t]+(?:de|do|da|dos|das|del|la|le|von|am|an|in|on|upon|sur)?[ \t]*[A-ZÀ-ÖØ-Þ]?[^\W\d_]*){0,3})"
+    r"(?:,\s*[A-Z]{2})?:\s+(?P<pub>\S.*)$"
+)
+_NON_CITY_HEADS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "band",
+        "for",
+        "in",
+        "issue",
+        "no",
+        "of",
+        "on",
+        "part",
+        "section",
+        "series",
+        "the",
+        "to",
+        "tome",
+        "vol",
+        "volume",
+    }
+)
+_PUBLISHER_NOUN_RE = re.compile(
+    r"\b(?:press|publishers?|publishing|university|universidade|université|universität"
+    r"|universidad|instituto|institute|escola|school|fundação|foundation|editora"
+    r"|éditions?|editions?|verlag|springer|elsevier|wiley|routledge|sage|publications"
+    r"|gmbh|inc\.?|ltd\.?|academic|society|association|consortium|books|library)\b",
+    re.IGNORECASE,
+)
+_JOURNAL_SUBTITLE_RE = re.compile(
+    r"^(?:"
+    r"(?:an?|the)\s+(?:official|international|quarterly|monthly|biannual|annual)\b"
+    r"|official\s+(?:publication|journal|organ|bulletin|proceedings|newsletter|review|magazine)\b"
+    r"|(?:journal|organ|proceedings|transactions|bulletin|newsletter|review|annals|archives|memoirs)\s+(?:of|for)\b"
+    r"|supplement\s+(?:of|to)\b"
+    r"|(?:órgano|organo|revista|bolet[íi]n|revue|zeitschrift)\s+(?:oficial|de|del|der|des)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _rule_container_city_publisher_tail(fields: dict[str, Any], _text: str) -> bool:
+    """Strip a trailing ``, <City>: <Publisher>`` imprint glued onto ``container``."""
+    container = fields.get("container")
+    if not isinstance(container, str) or not container.strip():
+        return False
+    m = _CITY_PUBLISHER_TAIL_RE.match(container.strip())
+    if m is None:
+        return False
+    head = _clean_cut(m.group("head"))
+    city = m.group("city").strip()
+    pub = m.group("pub").strip()
+    if head.count("(") != head.count(")") or not _has_word(head, 2):
+        return False
+    city_words = city.split()
+    if not city_words or city_words[0].casefold() in _NON_CITY_HEADS:
+        return False
+    if _JOURNAL_SUBTITLE_RE.search(pub):
+        return False
+    tagged_pub = fields.get("publisher")
+    matches_pub = (
+        isinstance(tagged_pub, str)
+        and bool(tagged_pub.strip())
+        and pub.casefold().startswith(tagged_pub.strip().casefold())
+    )
+    if not (matches_pub or _PUBLISHER_NOUN_RE.search(pub)):
+        return False
+    fields["container"] = head
+    return True
+
+
 # Signals that a gap between title and container is NOT a missing journal prefix
 # (editors, book-chapter introducers, years, URLs, brackets, or ISBD slashes).
 _GAP_DISQUALIFIER_RE = re.compile(
@@ -1352,6 +1480,55 @@ def _rule_container_after_quote_or_before_vol(fields: dict[str, Any], text: str)
     return False
 
 
+_EDITED_VOLUME_CUE_RE = re.compile(
+    r"(?:\(\s*eds?\.?(?:,|\s*\))|\beds?\.?\s*,|\bedited\s+by\b|(?<![.\w/])(?:pod\s+red|hrsg|org)\.(?!\w))",
+    re.IGNORECASE,
+)
+
+
+def lone_container_as_title(fields: dict[str, Any], segment: str | None = None) -> bool:
+    """Read the lone ``container`` of a reference that has no title as its title.
+
+    An entry for a database record, a registration dossier, a report or a web
+    page ("Agency (2021) Substance X. Registration dossier. https://…") names
+    one work and no serial it appeared in; the tagger sometimes labels that
+    name ``container`` and leaves the title empty, so the entry exports with no
+    title at all. Runs on finalized fields, after the segment-anchored
+    backfills, and fires only when nothing locates the work inside a serial:
+    no volume, no issue and no page, and nothing marks ``container`` as an
+    edited book/proceedings ("In: ...", "(Ed.)", "(Eds.)", populated editors,
+    or ``book_chapter``). An untitled journal citation ("Smith J (1999) J
+    Chem Phys 110:1234") keeps its container.
+    """
+    if (fields.get("title") or "").strip():
+        return False
+    container = fields.get("container")
+    if not isinstance(container, str) or not _has_word(container, 2):
+        return False
+    if any(fields.get(key) for key in ("volume", "issue", "first_page", "last_page", "editors")):
+        return False
+    if fields.get("bib_type") == "book_chapter":
+        return False
+    if segment:
+        cleaned_segment = _URL_RE.sub(
+            lambda m: (
+                f" {m.group(0)[-1]}" if m.group(0).endswith((".", "?", "!", ",", ";")) else " "
+            ),
+            segment,
+        )
+        if _EDITED_VOLUME_CUE_RE.search(cleaned_segment):
+            return False
+        if re.search(
+            rf"(?:^|[.?!,;]\s*)\bIn\s*:\s*[^\n]{{0,120}}?{re.escape(container.strip()[:30])}",
+            cleaned_segment,
+            re.IGNORECASE,
+        ):
+            return False
+    fields["title"] = container.strip()
+    fields["container"] = None
+    return True
+
+
 _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("author_final_initial", _rule_author_final_initial),
     ("author_trailing_colon", _rule_author_trailing_colon),
@@ -1370,9 +1547,11 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("title_responsibility", _rule_title_responsibility),
     ("title_year_tail", _rule_title_year_tail),
     ("title_imprint_tail", _rule_title_imprint_tail),
+    ("year_not_page_token", _rule_year_not_page_token),
     ("year_not_access_date", _rule_year_not_access_date),
     ("year_from_text", _rule_year_from_text),
     ("container_trailing_noise", _rule_container_trailing_noise),
+    ("container_city_publisher_tail", _rule_container_city_publisher_tail),
     ("container_leading_prefix", _rule_container_leading_prefix),
     ("container_arxiv", _rule_container_arxiv),
     ("container_in_venue", _rule_container_in_venue),

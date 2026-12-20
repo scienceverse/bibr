@@ -265,6 +265,54 @@ def test_the_front_matter_rules_add_no_affiliation_when_the_record_abstained():
     assert metadata._field_decisions.get("affiliations") is None
 
 
+def test_a_fully_reconciled_lettered_byline_does_not_export_clipped_anonymous_rows():
+    from bibr.extract.field_decisions import FieldCandidate, apply_decision, decide_authors
+    from bibr.extract.letter_affiliations import LETTERED_BYLINE
+    from bibr.front_tagger.assemble import TaggedFrontMatter
+    from bibr.paper import PaperAuthor
+    from bibr.pipeline.stages.post_parse import _apply_front_matter_rules
+
+    tagged = TaggedFrontMatter(
+        title_keywords=None, byline=None, unattached_affiliations=["of Biology, East University"]
+    )
+    metadata, contents = _front_matter(tagged=tagged)
+    author = PaperAuthor(
+        author_id=1,
+        given="Lena",
+        family="Silva",
+        affiliation="Department of Biology, East University",
+    )
+    candidate = FieldCandidate("author", "front_tagger", [author], transforms=(LETTERED_BYLINE,))
+    apply_decision(metadata, decide_authors([candidate]))
+    _apply_front_matter_rules(contents, metadata)
+    assert not metadata.affiliations
+    assert metadata.authors[0].affiliation == "Department of Biology, East University"
+
+
+async def test_reconciling_affiliation_letters_preserves_orcid_links_on_the_printed_spelling():
+    from bibr.schemas import AuthorLLM
+    from tests.pipeline.test_standard_mode import _tagged, _tagger_alone_extractor
+
+    tagged = _tagged()
+    tagged.byline.authors = [
+        AuthorLLM(given="Lena", family="Silvaa"),
+        AuthorLLM(given="Omar", family="Morna"),
+    ]
+    ext = _tagger_alone_extractor(tagged)
+    frame = ext.contents.sentences_df
+    frame.loc[3] = ["Byline", "Lena Silvaa, and Omar Morna,b", 1]
+    frame.loc[4] = [
+        "Affiliations",
+        "Author affiliations: a West University, York; and b City Hospital, Leeds",
+        4,
+    ]
+    badge = "https://orcid.org/0000-0002-1825-0097"
+    ext.contents.ref_page_lines = [{"page": 1, "bbox": [50, 180, 250, 195], "text": "Lena Silvaa"}]
+    ext.contents.pdf_uri_links = [{"page": 1, "bbox": [251, 180, 265, 195], "uri": badge}]
+    await ext.extract_core_metadata()
+    assert [(a.family, a.orcid) for a in ext.metadata.authors] == [("Silva", badge), ("Morn", None)]
+
+
 def test_the_front_matter_rules_keep_what_the_input_declared():
     from bibr.front_tagger.assemble import TaggedFrontMatter
     from bibr.models import Affiliation

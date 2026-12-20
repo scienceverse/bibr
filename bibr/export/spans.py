@@ -137,6 +137,10 @@ class SpanLocator:
         self._matches_cache: dict[tuple[int, str], list[Span]] = {}
         self._repaired: dict[int, tuple[str, str, list[int] | None]] = {}
 
+    def text(self, text_id: int) -> str | None:
+        """The exported sentence on which offsets must be checked."""
+        return self._texts.get(text_id)
+
     def locate(
         self,
         text_id: int,
@@ -268,6 +272,13 @@ def url_span(locator: SpanLocator, link, href: str, *, text_id: int | None = Non
     if tid is None:
         return None
     shown = (link.link_text or "").strip()
+    if getattr(link, "start", None) is not None:
+        # A literal search could select a label inside a longer address.
+        # A labelled annotation has already been placed using its context,
+        # so a stale hint cannot attach it to a different word.
+        span = verified_span(locator.text(tid) or "", link.start, link.end, shown or href)
+        if span is not None or (shown and not getattr(link, "completed", False)):
+            return span
     if shown and shown != href:
         return locator.locate(
             tid,

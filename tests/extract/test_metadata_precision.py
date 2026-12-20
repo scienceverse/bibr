@@ -11,9 +11,50 @@ from bibr.extract.front_matter import (
     FrontMatterCandidate,
     FrontMatterResolution,
 )
+from bibr.extract.metadata_precision import refine_creator_given_names
 from bibr.models import PaperAuthor
 from bibr.paper_contents import PaperContents
 from bibr.schemas import AuthorLLM, CoreMetadataLLM
+
+
+def _people():
+    return [
+        PaperAuthor(author_id=1, given="N. C.", family="Rivera", affiliation="City University"),
+        PaperAuthor(author_id=2, given="Jose", family="Liu", affiliation="East College"),
+    ]
+
+
+def test_verified_creator_names_expand_initials_and_restore_accents_only():
+    people = _people()
+    assert refine_creator_given_names(people, ("Nadia C. Rivera", "José Liu"))
+    assert [(a.given, a.family, a.affiliation) for a in people] == [
+        ("Nadia C.", "Rivera", "City University"),
+        ("José", "Liu", "East College"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "creators",
+    [
+        ("Nadia C. Rivera",),
+        ("Nadia C. Rivera", "Jack Liu"),
+        ("Nadia C. Rivera", "José Lu"),
+        ("Nadia P. Rivera", "José Liu"),
+        ("Nadia Rivera", "José Liu"),
+        ("José Liu", "Nadia C. Rivera"),
+    ],
+)
+def test_a_partial_or_inconsistent_creator_sequence_changes_nobody(creators):
+    people = _people()
+    assert not refine_creator_given_names(people, creators)
+    assert people == _people()
+
+
+def test_same_surnames_and_initials_are_ambiguous_even_in_order():
+    people = _people()
+    people[1].given = "N. C."
+    people[1].family = "Rivera"
+    assert not refine_creator_given_names(people, ("Nadia C. Rivera", "Nicholas C. Rivera"))
 
 
 def _extractor(*, published="2020", given="Mira Ellison", family="", outside="", date_text=None):

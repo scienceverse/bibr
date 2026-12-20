@@ -59,6 +59,137 @@ async def test_range_is_expanded_before_ids_are_mapped():
     assert [x.xref_id for x in xrefs] == [2, 3, 4]
 
 
+async def test_publication_year_on_a_continuation_row_is_not_a_reference_number():
+    refs, sources = _bibliography([1, 2, 3, 4, 5])
+    sources[2].text = "2017. Title of the third work."
+    sources[3].text = "2017. Title of the fourth work."
+    xrefs, _ = await detect_bib_xrefs_with_receipt(
+        [_sent(1, "Prior work [3,4] agrees."), *sources], _sections_with_refs(), refs
+    )
+    assert [x.xref_id for x in xrefs] == [3, 4]
+
+
+async def test_spurious_leading_entry_cannot_shift_a_whole_shared_row():
+    refs = [
+        _ref(1, title="Unexpected page heading", text_id=10),
+        _ref(2, title="Local effects of shade", text_id=10),
+        _ref(3, title="Carbon storage in trees", text_id=10),
+    ]
+    sentences = [
+        _sent(1, "The studies [1,2] agree."),
+        _sent(
+            10,
+            "References continued. 1. Shaw A. Local effects of shade. "
+            "2. Doe M. Carbon storage in trees.",
+            section_id=2,
+        ),
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert [x.xref_id for x in xrefs] == [2, 3]
+
+
+async def test_unanchored_bare_number_rows_require_independent_content_matches():
+    refs = [
+        _ref(1, author="Howard M", year=2019),
+        _ref(2, author="Dewitt K", year=2020),
+        _ref(3, author="Montero C", year=2018),
+        _ref(4, author="Grant A", year=2017),
+    ]
+    sentences = [
+        _sent(1, "The first trial (1) succeeded."),
+        _sent(2, "The replication (2) agreed."),
+        _sent(3, "The final study (3) confirmed this."),
+        _sent(10, "1 Howard M. J. Ecol. 2019.", section_id=2),
+        _sent(11, "2 Dewitt K. J. Ecol. 2020.", section_id=2),
+        _sent(12, "3 Montero C. J. Ecol. 2018.", section_id=2),
+        _sent(13, "4 Other A. J. Ecol. 2017.", section_id=2),
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert [x.xref_id for x in xrefs] == [1, 2, 3]
+    sentences[4].text = "2 Dewitt K. J. Ecol. 2015."
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert xrefs == []
+
+
+@pytest.mark.parametrize("opening", ["", "Unreadable end of an earlier entry. "])
+async def test_multiple_parsed_references_on_one_source_row_keep_their_own_numbers(opening):
+    refs = [
+        _ref(1, title="Local effects of shade", text_id=10),
+        _ref(2, title="Patterns in forest canopies", text_id=10),
+        _ref(3, title="Carbon storage in trees", text_id=11),
+    ]
+    sentences = [
+        _sent(1, "The studies [5-7] agree."),
+        _sent(
+            10,
+            opening
+            + "5. Shaw A. Local effects of shade. doi:10.1234/vol.125"
+            + "6. Chen R. Patterns in forest canopies.",
+            section_id=2,
+        ),
+        _sent(11, "7. Doe M. Carbon storage in trees.", section_id=2),
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert [x.xref_id for x in xrefs] == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "last",
+    ["[5] Chen R. Patterns in forest canopies.", "[4] Other X. A different paper."],
+)
+async def test_shared_rows_require_sequential_markers_and_matching_contents(last):
+    refs = [
+        _ref(1, title="Local effects of shade", text_id=10),
+        _ref(2, title="Patterns in forest canopies", text_id=10),
+    ]
+    sentences = [
+        _sent(1, "The studies [3,4] agree."),
+        _sent(10, "[3] Shaw A. Local effects of shade. " + last, section_id=2),
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert xrefs == []
+
+
+async def test_shared_rows_match_reordered_works_and_a_misplaced_continuation():
+    refs = [
+        _ref(1, title="Local effects of shade", text_id=10),
+        _ref(2, title="Carbon storage in trees", text_id=10),
+        _ref(3, title="Patterns in forest canopies", text_id=10),
+        _ref(4, title="Satellite remote sensing", text_id=11),
+    ]
+    sentences = [
+        _sent(1, "The studies [1,2,4] agree."),
+        _sent(
+            10,
+            "[1] Shaw A. Local effects of shade. [2] Chen R. Patterns in forest canopies. "
+            "[3] Doe M. Carbon storage in trees. [4] Kim D. Satellite remote sensing.",
+            section_id=2,
+        ),
+        _sent(11, "[1] Shaw A. Local effects of shade.", section_id=2),
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert [x.xref_id for x in xrefs] == [1, 3, 4]
+
+
+async def test_repeated_truncated_tail_of_a_shared_row_keeps_the_complete_reference():
+    refs = [
+        _ref(1, title="Local effects of shade", text_id=10),
+        _ref(2, title="Patterns in forest", text_id=10),
+        _ref(3, title="Patterns in forest canopies", text_id=11),
+    ]
+    sentences = [
+        _sent(1, "The studies [1,2] agree."),
+        _sent(
+            10,
+            "[1] Shaw A. Local effects of shade. [2] Chen R, Davis M. Patterns in forest",
+            section_id=2,
+        ),
+        _sent(11, "[2] Chen R, Davis M. Patterns in forest canopies.", section_id=2),
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, _sections_with_refs(), refs)
+    assert [x.xref_id for x in xrefs] == [1, 3]
+
+
 async def test_unnumbered_bibliography_keeps_positional_behavior():
     xrefs, _ = await _link(["Prior work [1] and [3] agrees."], [None, None, None, None])
     assert [x.xref_id for x in xrefs] == [1, 3]

@@ -146,6 +146,16 @@ def test_bundle_roundtrip_restores_all_pre_parse_artifacts(enabled_cache):
     source, cfg = _fs(), RunConfig(ocr_backend="glm-llama", ref_seg_strategy="geom")
     source.native_metadata = {"title": "Embedded title", "doi": "10.1/example"}
     source.ref_line_geometry = [{"text": "Example reference", "page": 2}]
+    source.pdf_uri_links = [
+        {
+            "page": 3,
+            "bbox": [100, 200, 300, 240],
+            "uri": "https://example.org/data",
+            "anchor": "study materials",
+            "before": "All ",
+            "after": " are available.",
+        }
+    ]
     source.pdf_outline = [OutlineItem(title="Methods", level=2, page_no=3, y_top=42.5)]
     identity = _identity(
         backend="glm-llama",
@@ -162,6 +172,7 @@ def test_bundle_roundtrip_restores_all_pre_parse_artifacts(enabled_cache):
     assert restored.ocr_regions[0][0].content == "Hello world"
     assert restored.native_metadata == source.native_metadata
     assert restored.ref_line_geometry == source.ref_line_geometry
+    assert restored.pdf_uri_links == source.pdf_uri_links
     assert restored.pdf_outline == source.pdf_outline
 
 

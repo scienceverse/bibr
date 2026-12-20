@@ -252,6 +252,39 @@ def test_bareyear_singles_do_not_split():
         assert find_interior_onsets(s) == [], f"false split on bare-year single: {s[:60]}..."
 
 
+@pytest.mark.parametrize("initials", ["M.-A.", "J.-P.", "J.R.", "M.\u2010A.", "K."])
+def test_bareyear_compound_initials_stay_inside_the_byline(initials):
+    """ "... and M.-A. Family. 2005." is the last author of one byline, not a new entry."""
+    single = (
+        f"Richards, F., S. Miller, M. Garner, and {initials} Sellers. 2005. "
+        "\u201cDiversity of fungi retrieved from an old-growth forest.\u201d "
+        "New Botanist 166, no. 3: 1011\u20131023."
+    )
+    assert find_interior_onsets(single) == []
+    assert split_merged_refs([single]) == ([single], 0)
+
+
+def test_bareyear_merge_after_a_page_range_still_splits():
+    """The initials guard reads the token before the byline, not any short token."""
+    merged = (
+        "Richards, F., S. Miller, and M.-A. Sellers. 2005. Diversity of fungi retrieved "
+        "from an old-growth forest. New Botanist 166: 1011\u20131023. Rupert, Karl and "
+        "Klein, Robert. 2019. Past and future perspectives of metabarcoding. Global "
+        "Ecology 17: 547."
+    )
+    out, n_new = split_merged_refs([merged])
+    assert n_new == 1
+    assert out[0].endswith("1011\u20131023.")
+    assert out[1].startswith("Rupert, Karl")
+
+
+def test_initials_token():
+    for token in ("K", "K.", "M.-A", "M.-A.", "J.R", "J-P", "H.-Y."):
+        assert merge_split._is_initials_token(token), token
+    for token in ("Sellers", "1011\u20131023", "Al", "166", "Chang", "e00547"):
+        assert not merge_split._is_initials_token(token), token
+
+
 def test_numbered_merge_splits_on_sequential_markers():
     onsets = find_interior_onsets(P_NUM_EYECOLOR)
     assert len(onsets) == 2, f"expected 2 onsets, got {onsets}"
@@ -656,3 +689,244 @@ def test_maybe_split_splits_and_warns_when_enabled():
     assert len(out) == 3
     warnings = ext.contents.processing_warnings
     assert any(w.code == WarningCode.REF_SEG_MERGE_SPLIT for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "single",
+    [
+        # 1-word org/publisher/conference acronym before YEAR. <pages> or YEAR. <title>
+        (
+            "Vasimuddin M., Misra S., Li H.: Efficient architecture-aware acceleration of "
+            "alignment kernels. 2019 International Parallel Symposium (IPDPS). IEEE. 2019. "
+            "314–324. Publisher Full Text |"
+        ),
+        (
+            "Kolar J., Novak P. 2020. Acoustic modeling for noisy speech. In Speech and "
+            "Computer. SPECOM. 2020. Lecture Notes in Computer Science, vol. 12335."
+        ),
+        (
+            "Red list report 2025: Conservation status of regional species. "
+            "Nordic Institute of Ecology. 2026. Publisher Full Text |"
+        ),
+        (
+            "Peterson, A.-C. Country ownership in climate finance. "
+            "Policy Research Group. 2013. Also available on: https://example.org/report"
+        ),
+    ],
+)
+def test_bareyear_rejects_org_acronyms_and_non_title_tails(single):
+    assert find_interior_onsets(single) == []
+    assert split_merged_refs([single]) == ([single], 0)
+
+
+@pytest.mark.parametrize(
+    "single",
+    [
+        (
+            "Ricker, T. J., Vergauwe, E., & Cowan, N. (2016). Decay theory of immediate "
+            "memory: From Brown (1958) to today (2014). Quarterly Journal of Experimental "
+            "Psychology, 69(10), 1969–1995."
+        ),
+        (
+            "Adams, A. (2012). On the role of working memory. See Smith (2001) for an "
+            "overview. Journal of Cognitive Studies, 14, 12–25."
+        ),
+        (
+            "Baker, L. (2015). Historical perspectives on syntax. In Jones (2010), similar "
+            "patterns are analyzed. Language Review, 8, 44–59."
+        ),
+    ],
+)
+def test_parendate_rejects_preposition_or_cue_leads(single):
+    assert find_interior_onsets(single) == []
+
+
+def test_parendate_allows_explicit_author_surname_matching_preposition():
+    merged = (
+        "Adams, A. (2010). First paper title. Journal A, 1, 1-5. "
+        "See, K. (2001). Second paper title. Journal B, 2, 6-10."
+    )
+    out, n_new = split_merged_refs([merged])
+    assert n_new == 1
+    assert out[1].startswith("See, K. (2001)")
+
+
+def test_split_drops_ocr_garbled_numbered_carryover_before_60_chars():
+    refs = [
+        (
+            "[21] Rendle K., Abramson C. Designing qualitative research. BMJ Open. "
+            "2019;9:e030123. [22] Malterud K., Siersma V., Guassora A. Sample size "
+            "ilittiititdiidd bifti"
+        ),
+        (
+            "[22] Malterud K., Siersma V., Guassora A. Sample size in qualitative "
+            "interview studies: guided by information power. Qual Health Res. 2016;26:1753–1760."
+        ),
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert out == [
+        "[21] Rendle K., Abramson C. Designing qualitative research. BMJ Open. 2019;9:e030123.",
+        refs[1],
+    ]
+    assert n_new == 0
+
+
+def test_split_drops_unnumbered_carried_over_duplicate_entry():
+    refs = [
+        (
+            "Goris, J., Braem, S., & Todd, J. (2022). Reduced primacy bias in autism. "
+            "Journal of Neuroscience, 42, 3989–3999. Goschke, T. (2000). 14 Intentional "
+            "Reconfiguration and Involuntary Persistence in Task Set Switching."
+        ),
+        (
+            "Goschke, T. (2000). 14 Intentional Reconfiguration and Involuntary Persistence "
+            "in Task Set Switching. Control of Cognitive Processes, 18, 331."
+        ),
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert out == [
+        (
+            "Goris, J., Braem, S., & Todd, J. (2022). Reduced primacy bias in autism. "
+            "Journal of Neuroscience, 42, 3989–3999."
+        ),
+        refs[1],
+    ]
+    assert n_new == 0
+
+
+def test_split_keeps_distinct_unnumbered_work_by_same_authors_and_year():
+    merged = (
+        "Goschke, T. (2000). First study on cognitive control. Journal A, 1, 1-10. "
+        "Goschke, T. (2000). Second study on task switching. Journal B, 2, 11-20."
+    )
+    refs = [
+        merged,
+        "Goschke, T. (2000). Third study on attention. Journal C, 3, 21-30.",
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 1
+    assert len(out) == 3
+
+
+def test_split_drops_long_ellipsis_byline_carried_over_duplicate():
+    refs = [
+        (
+            "Varese, F., Douglas, M., Dudley, R., Bowe, S., Christodoulides, T., Common, S., "
+            "… & Turkington, D. (2021). Targeting dissociation using cognitive therapy. "
+            "Psychology and Psychotherapy, 94(2), 247–265. https://doi.org/10.1111/papt.12304 "
+            "Varese, F., Sellwood, W., Pulford, D., Awenat, Y., Bird, L., Bhutani, G., … & "
+            "Bentall, R. P. (2024). Trauma-focused therapy in early psychosis: Results of a "
+            "fibilidid lld il f EMDR fhiEMDRi"
+        ),
+        (
+            "Varese, F., Sellwood, W., Pulford, D., Awenat, Y., Bird, L., Bhutani, G., … & "
+            "Bentall, R. P. (2024). Trauma-focused therapy in early psychosis: Results of a "
+            "feasibility randomized controlled trial of EMDR in early intervention settings. "
+            "Psychological Medicine, 54(5), 874–885."
+        ),
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 0
+    assert len(out) == 2
+    assert out[0].endswith("10.1111/papt.12304")
+    assert out[1] == refs[1]
+
+
+def test_split_keeps_unnumbered_works_sharing_title_prefix():
+    refs = [
+        (
+            "Earlier, A. (2017). Baseline study. Journal X, 1, 1–5. "
+            "Smith, J., & Evans, K. (2018). The effects of regular exercise training on sleep. "
+            "Journal of Sleep Research, 27(3), 123–135."
+        ),
+        (
+            "Smith, J., & Evans, K. (2018). The effects of regular exercise training on cognition. "
+            "Journal of Cognitive Neuroscience, 30(4), 456–470."
+        ),
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 1
+    assert len(out) == 3
+    assert "training on sleep" in out[1]
+    assert "training on cognition" in out[2]
+
+
+def test_repeats_listed_entry_excludes_source_segment():
+    from bibr.extract.merge_split import _repeats_listed_entry, _unnumbered_entries
+
+    refs = [
+        (
+            "Smith, J., & Evans, K. (2018). The effects of regular exercise training on sleep. "
+            "Journal of Sleep Research, 27(3), 123–135. "
+            "Doe, A. (2019). Another unrelated work."
+        )
+    ]
+    unnumbered = _unnumbered_entries(refs)
+    piece = (
+        "Smith, J., & Evans, K. (2018). The effects of regular exercise training on sleep. "
+        "Journal of Sleep Research, 27(3), 123–135."
+    )
+    assert not _repeats_listed_entry(piece, {}, unnumbered, source_index=0)
+
+
+def test_split_allows_onset_after_et_al():
+    refs = [
+        (
+            "Alpha, A., Beta, B., et al. (2019). First study on attention. "
+            "Journal A, 12, 1–10. Beta, B., et al. "
+            "Jones, B. (2020). Second study on memory. Journal B, 14, 11–20."
+        )
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 1
+    assert len(out) == 2
+    assert out[1].startswith("Jones, B. (2020)")
+
+
+def test_split_unicode_uppercase_surname_byline():
+    refs = [
+        (
+            "Öztürk, M. (2018). Prior optimization model. Journal of Optimization, 10, 1–12. "
+            "https://doi.org/10.1007/s40171-021-00254-6 "
+            "Çelikbilek, Y., & Adıgüzel Tüylü, A. N. (2019). Multicriteria evaluation of "
+            "renewable energy sources. Flexible Services Journal, 15, 101–120."
+        )
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 1
+    assert len(out) == 2
+    assert out[1].startswith("Çelikbilek, Y.")
+
+
+def test_split_keeps_preceding_publisher_out_of_next_byline():
+    refs = [
+        (
+            "Doe, J. (1999). The role of education. Oxford University Press. "
+            "Smith, J., & Evans, S. (2000). Something new. Journal A, 1, 1–10."
+        )
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 1
+    assert out == [
+        "Doe, J. (1999). The role of education. Oxford University Press.",
+        "Smith, J., & Evans, S. (2000). Something new. Journal A, 1, 1–10.",
+    ]
+
+
+def test_split_keeps_distinct_works_with_shared_journal_suffix():
+    refs = [
+        (
+            "Earlier, A. (2017). Baseline study. Journal X, 1, 1–5. "
+            "Smith, J., & Evans, K. (2018). The effects of regular exercise training on sleep. "
+            "Journal of Sleep Research."
+        ),
+        (
+            "Smith, J., & Evans, K. (2018). The effects of regular exercise training on cognition. "
+            "Journal of Sleep Research."
+        ),
+    ]
+    out, n_new = split_merged_refs(refs)
+    assert n_new == 1
+    assert len(out) == 3
+    assert "training on sleep" in out[1]
+    assert "training on cognition" in out[2]

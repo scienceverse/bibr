@@ -362,7 +362,11 @@ def _stx_link_prefix(resolved_so_far: str, token_buf: str) -> str:
     return prefix[-_URL_TOKEN_WINDOW:]
 
 
-def _resolve_stx_marks(text: str, links: "LinkTargets | None" = None) -> str:
+def _resolve_stx_marks(
+    text: str,
+    links: "LinkTargets | None" = None,
+    printed_capitals: frozenset[str] = frozenset(),
+) -> str:
     """Resolve GLM-OCR STX (``\\x02``) line-end soft-hyphen marks.
 
     GLM-OCR emits STX at line-end soft-hyphen positions without joining the
@@ -446,15 +450,30 @@ def _resolve_stx_marks(text: str, links: "LinkTargets | None" = None) -> str:
             and (number := _stx_digit_compound_end(text, i)) is not None
         ):
             keep, (hyphen, resume) = True, number
-        if not decided_by_links and not keep:
+        if not decided_by_links and (not keep or printed_capitals):
             before = _STX_ALPHA_BEFORE_RE.search(text, lo, i)
             after = _STX_ALPHA_AFTER_RE.match(text, i + 1)
             if before and after:
-                keep = _stx_alpha_keep_hyphen(
-                    before.group(),
-                    after.group(),
-                    _lang_candidates(before.group() + after.group(), context_langs),
-                )
+                left, right = before.group(), after.group()
+                # An abbreviation or accession may lack a dictionary entry.
+                # Trust an unambiguous repeat on the page, after checking links.
+                # Inside an address require the same preceding path component
+                # too, as unrelated acronyms in prose are weak evidence.
+                prefix = ""
+                if in_doi_or_url:
+                    prior = token_buf[: -len(left)][-64:]
+                    if not (part := re.search(r"[\w.-]{2,}/$", prior)):
+                        prefix = "/"
+                    else:
+                        prefix = part.group()
+                joined = prefix + left + right in printed_capitals
+                hyphenated = prefix + left + "-" + right in printed_capitals
+                if joined != hyphenated:
+                    keep = hyphenated
+                elif not keep:
+                    keep = _stx_alpha_keep_hyphen(
+                        left, right, _lang_candidates(left + right, context_langs)
+                    )
         replacement = hyphen if keep else ""
         parts.append(text[pos:i])
         parts.append(replacement)
@@ -1546,7 +1565,11 @@ _LATEX_BACKSLASH_CMD_RE = re.compile(r"\\([a-zA-Z]+)")
 
 
 def fix_ocr_artifacts(
-    text: str, *, reference: bool | None = None, links: "LinkTargets | None" = None
+    text: str,
+    *,
+    reference: bool | None = None,
+    links: "LinkTargets | None" = None,
+    printed_capitals: frozenset[str] = frozenset(),
 ) -> str:
     """Replace common OCR artifacts with correct characters.
 
@@ -1563,6 +1586,8 @@ def fix_ocr_artifacts(
         links: The link targets of the text's document, from its PDF's link
             annotations, or None. A line break that one of them runs through is
             joined with no space, whatever the shape rules say of it.
+        printed_capitals: Unbroken, all-capital words and codes from the
+            same PDF page, for resolving ambiguous line-end hyphens.
 
     Returns:
         Cleaned text.
@@ -1570,7 +1595,7 @@ def fix_ocr_artifacts(
     ref_shapes = reference is not False
     text = normalize_unicode(text)
     if "\x02" in text:
-        text = _resolve_stx_marks(text, links=links)
+        text = _resolve_stx_marks(text, links=links, printed_capitals=printed_capitals)
     text = CONTROL_CHAR_RE.sub("", text)
     if not text.isascii():
         for artifact, replacement in _OCR_ARTIFACT_MAP.items():

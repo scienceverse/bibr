@@ -153,6 +153,14 @@ _TOPICAL_ETHICS_HEADING = re.compile(
     r"ethical and scientific judgements?)\b",
     re.IGNORECASE,
 )
+_THEORY_HEADING = re.compile(r"\b(?:theor(?:etical|y|ies)|computational)\b", re.IGNORECASE)
+_THEORY_LEAD = re.compile(r"^(?:theoretical|computational)(?: [\w-]+){0,4}[.:]", re.IGNORECASE)
+_ETHICS_CONTEXT = re.compile(
+    r"\b(?:ethic\w*|assent|permissions?|permits?|authori[sz]\w*|iacuc|guidelines?|"
+    r"protocols?|regulations?|regulatory|animal (?:care|welfare)|human (?:subjects?|participants?)|"
+    r"in accordance|compli\w*|anonym\w*|de[- ]?identifi\w*|confidential\w*|privacy)\b",
+    re.IGNORECASE,
+)
 _PUBLICATION_CONSENT = re.compile(r"^consent for publication$", re.IGNORECASE)
 # End-matter types a strong statement heading is copied from as is; under a
 # body type ("Financial support" typed as results) the copy must be compact
@@ -377,6 +385,7 @@ _END_MATTER_LABEL = re.compile(
     r"^\W*(?:(?:patient )?consent for publication|patient and public involvement|"
     r"provenance and peer review|transparency(?: declaration)?|acknowledg(?:e)?ments?|"
     r"authors?'? contributions?|author's contributions?|contributors|credit authorship|"
+    r"(?:corresponding authors?|author roles?)(?=\s*:)|"
     r"keywords?|key words|e-?mail|correspondence|how to cite|cite this article|"
     r"open access(?!\s+(?:funding|publication|fees?|charges?|costs?|was|is|has)\b)|"
     r"copyright(?=\s*(?:©|\(c\)|:|\d{4}|notice|holder))|abbreviations|supplementary (?:material|information|data)|orcid|"
@@ -1270,6 +1279,31 @@ def _heading_field(section: PaperSection) -> tuple[str | None, str, bool, bool]:
     ):
         return "data_availability", normalized, False, publication_consent
     return None, normalized, False, publication_consent
+
+
+def _answer_to_other_heading(field: str, section: PaperSection | None, text: str) -> bool:
+    """Bare answers such as "None." belong to their printed declaration heading."""
+    if (
+        section is None
+        or section.header_is_synthetic
+        or not section.header
+        or not _UNLABELED_NEGATIVE_DECLARATION.fullmatch(text.strip())
+    ):
+        return False
+    owner, label, strong, _ = _heading_field(section)
+    # A shared heading (e.g. "Funding and conflicts of interest") is ambiguous.
+    return owner is not None and owner != field and (strong or label in _GENERIC_HEADINGS[owner])
+
+
+def _theory_without_ethics(section: PaperSection | None, rows: list[PaperSentence]) -> bool:
+    """Topical headings can be standalone or run into a paragraph as its first words."""
+    header = (section.header or "") if section else ""
+    if not (_THEORY_HEADING.search(header) or (rows and _THEORY_LEAD.match(rows[0].text))):
+        return False
+    text = " ".join([header, *(row.text for row in rows)])
+    return not (
+        _REFERENCE_STATEMENT_CUE["ethics_statement"].search(text) or _ETHICS_CONTEXT.search(text)
+    )
 
 
 def _declaration_predicate(

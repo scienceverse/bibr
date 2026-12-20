@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 # A text-layer region may carry one unmapped glyph, or one per this many characters ...
 _CHARS_PER_UNMAPPED_GLYPH = 100
-# ... or, in a region of at most this many characters (a byline or a heading)
+# ... or, for isolated symbols or a short region (a byline or a heading)
 # where no two of them stand side by side, one per this many.
 _MAX_SPARSE_UNMAPPED_GLYPH_CHARS = 200
 _CHARS_PER_SPARSE_UNMAPPED_GLYPH = 20
@@ -242,6 +242,10 @@ class _PageText:
     # Vector horizontal/vertical ruling lines in 0..1000 layout space (for table rebuilding).
     ruling_lines: tuple[RulingLine, ...] = ()
     links: Any = field(default=None, repr=False, compare=False)
+    # Detached image extents in PDF points, from the existing page object walk.
+    image_boxes: list[tuple[float, float, float, float]] = field(
+        default_factory=list, repr=False, compare=False
+    )
     _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
@@ -391,6 +395,7 @@ def _load_page(
     read_ocr_layer: bool = False,
     defer_lines: bool = False,
     include_ruling_lines: bool = True,
+    include_image_boxes: bool = False,
 ) -> _PageText:
     """Read one page's text layer under the (caller-held) PDFium lock.
 
@@ -417,7 +422,7 @@ def _load_page(
             page_links = None
         textpage = open_text_page(page)
         try:
-            return _page_text(
+            result = _page_text(
                 page,
                 textpage,
                 page_index,
@@ -428,6 +433,12 @@ def _load_page(
                 include_ruling_lines=include_ruling_lines,
                 links=page_links,
             )
+            if include_image_boxes and result.char_count and not result.invisible:
+                # The standalone reader does not have the inspection cache.
+                from bibr.ocr.native_text import _page_image_boxes
+
+                result.image_boxes = _page_image_boxes(page)
+            return result
         finally:
             textpage.close()
     finally:
@@ -620,7 +631,9 @@ def _read_text(page: _PageText, bbox: Sequence[float]) -> str:
     left, bottom, right, top = _normalized_bbox_to_pdf_points(
         list(bbox), page.crop_box, page.rotation
     )
-    return _reconstruct_text_from_records(page.records, left, bottom, right, top)
+    return _reconstruct_text_from_records(
+        page.records, left, bottom, right, top, complete_urls=True
+    )
 
 
 def _drop_private_use(text: str) -> tuple[str, int, int]:
@@ -660,7 +673,8 @@ def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     as "W m1"), so the mark stays in their place. No OCR follows on this route, so
     rejecting the region would lose the whole paragraph for one symbol.
 
-    A short line takes a few more, see :func:`_sparse_unmapped_glyphs`.
+    A short line or stand-alone symbols allow a few more, see
+    :func:`_sparse_unmapped_glyphs`.
     """
     from bibr.ocr.native_text import _is_disallowed_control_char
 
@@ -669,15 +683,15 @@ def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     if not count:
         return text, 0
     if count > max(1, len(text) // _CHARS_PER_UNMAPPED_GLYPH) and not _sparse_unmapped_glyphs(
-        unmapped
+        text, unmapped
     ):
         return text, 0
     marked = (_UNMAPPED_GLYPH if bad else ch for ch, bad in zip(text, unmapped, strict=True))
     return "".join(marked), count
 
 
-def _sparse_unmapped_glyphs(unmapped: Sequence[bool]) -> bool:
-    """Whether the unmapped glyphs (*unmapped* flags each char) are a few single letters.
+def _sparse_unmapped_glyphs(text: str, unmapped: Sequence[bool]) -> bool:
+    """Whether the unmapped glyphs (*unmapped* flags each char) are isolated.
 
     A byline or a heading set in a font that maps every letter but its
     accented ones reads "Ana Mar\x03a Lo\x04pez" among its names: two marks in a
@@ -688,13 +702,19 @@ def _sparse_unmapped_glyphs(unmapped: Sequence[bool]) -> bool:
     leaves rejected. Only a short line (:data:`_MAX_SPARSE_UNMAPPED_GLYPH_CHARS`
     characters at most) takes them: a paragraph that shows a mark every few
     words ("e\x0ecient") is body text in a font with a broken ligature, which
-    the one-per-hundred limit rejects.
+    the one-per-hundred limit rejects. In a long byline, however, several
+    authors can each carry an unmapped mark set off by spaces. Keeping the
+    replacement marks leaves all words intact in this case.
     """
     count = sum(unmapped)
-    if len(unmapped) > _MAX_SPARSE_UNMAPPED_GLYPH_CHARS:
-        return False
     if count > len(unmapped) // _CHARS_PER_SPARSE_UNMAPPED_GLYPH:
         return False
+    if len(unmapped) > _MAX_SPARSE_UNMAPPED_GLYPH_CHARS:
+        return all(
+            (i == 0 or text[i - 1].isspace()) and (i + 1 == len(text) or text[i + 1].isspace())
+            for i, bad in enumerate(unmapped)
+            if bad
+        )
     return not any(a and b for a, b in zip(unmapped, unmapped[1:], strict=False))
 
 
@@ -916,6 +936,7 @@ def _fill_region(
         STYLED_LABELS,
         _is_native_text_usable,
         _normalized_bbox_to_pdf_points,
+        _printed_capitals,
     )
     from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 
@@ -992,7 +1013,12 @@ def _fill_region(
         read_box = _snapped_caption_box(page, bbox) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = fix_ocr_artifacts(text, reference=label in _REFERENCE_LABELS, links=page.links)
+        text = fix_ocr_artifacts(
+            text,
+            reference=label in _REFERENCE_LABELS,
+            links=page.links,
+            printed_capitals=_printed_capitals(text, page.records),
+        )
     if not text.strip():
         return "empty"
     is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
@@ -1052,6 +1078,42 @@ def _fill_region(
     return "filled"
 
 
+def _captioned_raster(page: _PageText, prose: list[dict[str, Any]], covered: list[bool]) -> bool:
+    """Are all the missing text boxes inside the artwork of a captioned figure?
+
+    The layout detector can give each panel, axis or legend of a single
+    bitmap its own text box. A printed caption outside the image anchors
+    the page. A stamp over a scan or one missing paragraph outside the
+    artwork must still fail the coverage gate.
+    """
+    from bibr.ocr.native_text import (
+        _coverage_qualifies,
+        _image_coverage_from_boxes,
+        _pdf_points_to_normalized_bbox,
+    )
+
+    if (
+        page.ocr_layer
+        or not page.image_boxes
+        or _coverage_qualifies(_image_coverage_from_boxes(page.image_boxes, page.crop_box))
+    ):
+        return False
+    images = [
+        _pdf_points_to_normalized_bbox(b, page.crop_box, page.rotation) for b in page.image_boxes
+    ]
+    caption = False
+    for region, hit in zip(prose, covered, strict=True):
+        x0, y0, x1, y1 = region["bbox_2d"][:4]
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+        if any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in images):
+            continue
+        if not hit:
+            return False
+        if _CAPTION_START_RE.match(region.get("content") or ""):
+            caption = True
+    return caption
+
+
 def _judge(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1091,13 +1153,21 @@ def _judge(
     lexical = lexical_profile(
         str(r.get("content") or "") for r in prose if outcomes.get(id(r)) == "filled"
     )
-    return judge_page(
+    verdict = judge_page(
         coverage=coverage,
         rejected_regions=rejected,
         read_regions=len(read),
         lexical=lexical,
         region_coverage=region_coverage,
     )
+    if verdict.reason == "low_coverage" and _captioned_raster(page, prose, covered):
+        # Keep the original coverage diagnostics. The lexical and corruption
+        # checks still apply and each empty box is reported as unread.
+        quality = judge_page(
+            coverage=None, rejected_regions=rejected, read_regions=len(read), lexical=lexical
+        )
+        return PageGateResult(quality.reason, verdict.metrics)
+    return verdict
 
 
 def _page_ranges(numbers: Sequence[int]) -> str:
@@ -1165,6 +1235,10 @@ def read_text_layer(
                     read_ocr_layer=read_ocr_layer,
                     defer_lines=True,
                     include_ruling_lines=has_tables,
+                    include_image_boxes=any(
+                        r.get("label") in {"image", "chart", "figure_title", "vision_footnote"}
+                        for r in layouts[slot]
+                    ),
                 )
             page._materialize(need_chars=has_tables)
             regions = layouts[slot]
@@ -1250,6 +1324,9 @@ class TextLayerStream:
                 include_ruling_lines=has_tables,
                 links=links,
             )
+            image_boxes = (page_cache or {}).get("image_boxes")
+            if isinstance(image_boxes, list):
+                text.image_boxes = image_boxes
             stored_regions = deepcopy(regions) if copy_regions else regions
         except Exception:  # noqa: BLE001 - the caller reads the text layer again
             logger.debug("Streamed text-layer read failed on page %d", page_index, exc_info=True)
@@ -1470,6 +1547,66 @@ def _finish_read(result: TextLayerRead) -> TextLayerRead:
     return result
 
 
+_COI_LINE = re.compile(r"(?im)^[ \t]*(?:competing interests?|conflicts? of interest):[ \t]*\S")
+_GRANT_LINE = re.compile(
+    r"(?im)^[ \t]*(?:grant information|funding(?: information)?|financial support):[ \t]*\S"
+)
+_GRANT_NUMBER = re.compile(r"(?i)\b(?:grant|award)\s+(?:no\.?|number|#)\s*[:#]?\s*[\w-]*\d")
+
+
+def _recover_declarations(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Keep author declarations that layout boxed as asides or one uncaptioned image."""
+    from bibr.scan.page_kind import _TEXT_LABELS
+
+    prose = [r for r in regions if r.get("label") in _TEXT_LABELS]
+    declaration = None
+    for aside in reversed(regions):
+        if aside.get("label") != "aside_text":
+            continue
+        box = aside.get("bbox_2d")
+        if (
+            not box
+            or len(box) < 4
+            or any(_centre_in(box, r["bbox_2d"]) for r in prose if r.get("bbox_2d"))
+        ):
+            continue
+        text = _read_text(page, box).strip()
+        # A grant statement carried from the previous page can start in
+        # mid-sentence above the competing-interests statement.
+        grant_tail = (
+            declaration is not None
+            and abs(box[0] - declaration[0]) <= 25
+            and 0 <= declaration[1] - box[3] <= 25
+            and _GRANT_NUMBER.search(text)
+        )
+        if _COI_LINE.match(text) or _GRANT_LINE.match(text) or grant_tail:
+            aside.update(label="text", task_type="text")
+            prose.append(aside)
+            declaration = box
+
+    if prose:
+        return
+    images = [r for r in regions if r.get("label") == "image"]
+    if len(images) != 1:
+        return
+    image = images[0]
+    bbox = image.get("bbox_2d")
+    if not bbox or len(bbox) < 4 or _region_task(image) != "skip":
+        return
+    # Require a labelled author block and both declarations on separate
+    # lines. A graphic about conflicts or grant funding is still a figure.
+    text = _read_text(page, bbox).strip()
+    if (
+        re.match(
+            r"(?i)(?:corresponding authors?|correspondence|author (?:roles|contributions)):[ \t]*\S",
+            text,
+        )
+        and _COI_LINE.search(text)
+        and _GRANT_LINE.search(text)
+    ):
+        image.update(label="text", task_type="text")
+
+
 def _read_page(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1477,6 +1614,8 @@ def _read_page(
     *,
     min_printable_ratio: float,
 ) -> TextLayerPage:
+    if page.index < 3 and page.char_count and not page.invisible:
+        _recover_declarations(page, regions)
     readable = [r for r in regions if _region_task(r) not in _UNREAD_TASKS]
     outcomes: dict[int, str] = {}
     failed: Counter = Counter()

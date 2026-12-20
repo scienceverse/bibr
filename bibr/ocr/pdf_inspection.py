@@ -15,7 +15,7 @@ from bibr.extract.pdf_doi_evidence import (
     _printed_char_records,
     build_pdf_doi_evidence,
 )
-from bibr.input.pdf_metadata import harvest_docinfo
+from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
@@ -30,7 +30,7 @@ from bibr.ocr.native_text import (
     _sample_page_font_metadata,
     open_text_page,
 )
-from bibr.ocr.pdf_links import PdfUriLink, page_uri_links
+from bibr.ocr.pdf_links import PdfUriLink, link_text_spans, page_uri_links
 from bibr.ocr.ref_geometry import (
     LineRecord,
     _extract_page_chars,
@@ -92,7 +92,8 @@ class PdfInspection:
     # ``include_ref_geometry``.
     page_lines: list[dict[str, Any]] = field(default_factory=list)
     # URI link annotations (``page``, layout-space ``bbox``, ``uri``), same
-    # frame and capture condition as ``page_lines``.
+    # frame and capture condition as ``page_lines``. Web links with a visible
+    # label also carry the label and a little context for sentence alignment.
     uri_links: list[dict[str, Any]] = field(default_factory=list)
     # The PDF-native document layer (``bibr.document``), built with
     # ``include_doc_layer``. Never serialized with the inspection.
@@ -182,9 +183,7 @@ def inspect_pdf(
                 page_pairs = list(enumerate(page_indices))
 
             try:
-                docinfo = {
-                    key: doc.get_metadata_value(key) for key in ("Title", "Subject", "Keywords")
-                }
+                docinfo = read_docinfo(doc)
             except Exception as exc:  # noqa: BLE001 - best-effort component
                 component_errors["metadata"] = _error_text(exc)
 
@@ -605,6 +604,7 @@ def inspect_pdf(
                     page_index + 1,
                     crop_box,
                     rotation,
+                    page_chars,
                 )
             )
 
@@ -625,10 +625,12 @@ def inspect_pdf(
         except Exception:  # noqa: BLE001 - the layer is optional
             logger.warning("Could not finish the document layer", exc_info=True)
 
+    # Before native fill, joining the empty layout rows can yield only newlines.
+    # Verify against the now populated first page in that case, too.
     verification_text = first_page_text
-    if not verification_text and layouts:
+    if not verification_text.strip() and layouts:
         verification_text = "\n".join(str(region.get("content") or "") for region in layouts[0])
-    metadata = harvest_docinfo(docinfo, verification_text)
+    metadata = harvest_docinfo(docinfo, verification_text, pdf_bytes=pdf_bytes)
     reference_lines = [
         record_to_dict(record) for record in reference_lines_from_pages(page_lines, header_page)
     ]
@@ -805,11 +807,18 @@ def _uri_link_dicts(
     page_number: int,
     crop_box: tuple[float, float, float, float],
     rotation: int,
+    chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
 ) -> list[dict[str, Any]]:
-    return [
+    rows = [
         {"page": page_number, "bbox": _layout_box(link.rect, crop_box, rotation), "uri": link.uri}
         for link in links
     ]
+    if chars and links:
+        for start, end, i in link_text_spans(links, chars):
+            rows[i]["anchor"] = "".join(c for c, _ in chars[start:end])
+            rows[i]["before"] = "".join(c for c, _ in chars[max(0, start - 32) : start])
+            rows[i]["after"] = "".join(c for c, _ in chars[end : end + 32])
+    return rows
 
 
 def inspection_to_dict(inspection: PdfInspection | None) -> dict[str, Any] | None:

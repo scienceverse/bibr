@@ -206,6 +206,32 @@ def test_a_statement_is_trimmed_to_its_own_label_and_cut_at_the_next():
     assert statement_rows("coi_statement", run, blocks, rows) == (2, 3)
 
 
+def test_a_declaration_can_follow_a_byline_and_another_statement_in_the_same_block():
+    contents = _paper(
+        [
+            (
+                1,
+                "Author information",
+                1,
+                CanonicalSection.ENDNOTE,
+                [
+                    ("Alex Example, Department of Medicine.", 1),
+                    ("Author roles: Writing and analysis.", 1),
+                    ("Competing interests: None declared.", 1),
+                    ("Grant information:", 1),
+                    ("This research was funded by the Trust.", 1),
+                    ("Copyright: 2022 The authors.", 1),
+                ],
+            )
+        ]
+    )
+    blocks = content_blocks(contents)
+    rows = {r.text_id: r for r in contents.sentences}
+    run = TaggedStatement("funding", 0, len(blocks) - 1, 0.9)
+    assert statement_rows("funding_statement", run, blocks, rows) == (4, 5)
+    assert statement_rows("coi_statement", run, blocks, rows) == (3,)
+
+
 # -- the combination rule -----------------------------------------------------------------
 
 
@@ -216,6 +242,54 @@ def _resolve(contents, tagger):
     metadata = PaperMetadata(doi="", title="T")
     apply_integrity_resolution(contents, metadata, resolution)
     return before, resolution, metadata
+
+
+@pytest.mark.parametrize(
+    ("heading", "answer", "expected_funding"),
+    [
+        ("Conflicts of interest", "None.", None),
+        ("Ethics statement", "Not applicable.", None),
+        ("Funding", "None declared.", "None declared."),
+        ("Funding and conflicts of interest", "None.", "None."),
+        (
+            "Competing interests",
+            "This study was funded by the Trust.",
+            "This study was funded by the Trust.",
+        ),
+    ],
+)
+def test_tagger_respects_the_printed_heading_of_a_bare_answer(heading, answer, expected_funding):
+    class FundingTagger:
+        def tag(self, texts):
+            return [TaggedStatement("funding", len(texts) - 1, len(texts) - 1, 0.96)]
+
+    contents = _paper([(1, heading, 1, CanonicalSection.COI, [(answer, 1)])])
+    _, _, metadata = _resolve(contents, FundingTagger())
+    assert metadata.funding_statement == expected_funding
+    if heading == "Conflicts of interest":
+        assert metadata.coi_statement == answer
+
+
+@pytest.mark.parametrize(
+    ("heading", "body", "keep"),
+    [
+        ("Theoretical framework", "Our model predicts three distinct outcomes.", False),
+        ("Computational studies", "Simulations confirmed the stability of the compounds.", False),
+        ("Discussion", "Theoretical implications. Our model explains the observed effect.", False),
+        ("Methods", "Computational model: The ethics committee approved this protocol.", True),
+        ("Theoretical background", "The review board approved the experimental design.", True),
+        ("Computational analysis", "We only used anonymized patient records.", True),
+        ("Ethics statement", "All procedures followed our university's policy.", True),
+    ],
+)
+def test_tagger_keeps_evidence_of_approval_under_a_topical_heading(heading, body, keep):
+    class EthicsTagger:
+        def tag(self, texts):
+            return [TaggedStatement("ethics", 0, len(texts) - 1, 0.99)]
+
+    contents = _paper([(1, heading, 1, CanonicalSection.DISCUSSION, [(body, 1)])])
+    _, _, metadata = _resolve(contents, EthicsTagger())
+    assert (body in (metadata.ethics_statement or "")) == keep
 
 
 def test_the_tagger_statement_takes_the_field_and_says_so():

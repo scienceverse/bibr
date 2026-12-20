@@ -42,13 +42,13 @@ def action_references(text: str) -> list[str]:
     return re.findall(r"^\s*uses:\s*([^\s#]+)", text, flags=re.MULTILINE)
 
 
-def test_ci_runs_for_main_only() -> None:
-    # The retired `dev` branch (February, Ray-era) used to trigger the whole
-    # suite on every push; it is pruned, not maintained.
+def test_ci_runs_for_main_and_dev() -> None:
+    # Development PRs integrate into `dev` first, then promote to `main` for
+    # production docs/edge deployment and releases.
     ci = workflow("ci.yml")
 
-    assert ci["on"]["push"]["branches"] == ["main"]
-    assert ci["on"]["pull_request"]["branches"] == ["main"]
+    assert ci["on"]["push"]["branches"] == ["main", "dev"]
+    assert ci["on"]["pull_request"]["branches"] == ["main", "dev"]
     assert "workflow_dispatch" in ci["on"]
 
 

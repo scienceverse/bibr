@@ -875,7 +875,20 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
         and sent.text_id < first_body_text_id
         and (allowed_text_ids is None or sent.text_id in allowed_text_ids)
     ]
+    abstract_sents = _trim_front_matter_metadata(abstract_sents)
     if not abstract_sents:
+        return
+    # Commentaries/letters without empirical Methods/Results and without
+    # Keywords whose opening prose contains inline citations are unheaded
+    # Introductions, not Abstracts.
+    has_study_part = any(
+        s.level > 0 and s.section_type in (CanonicalSection.METHODS, CanonicalSection.RESULTS)
+        for s in contents.sections
+    )
+    has_keywords = any(
+        s.level > 0 and s.section_type == CanonicalSection.KEYWORDS for s in contents.sections
+    )
+    if not has_study_part and not has_keywords and _has_inline_citation_markers(abstract_sents):
         return
 
     max_id = max(s.section_id for s in contents.sections)
@@ -889,7 +902,7 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
         classification_source="positional",
         header_is_synthetic=True,
     )
-    contents.sections.append(abs_section)
+    _insert_after_source(contents.sections, abs_section, title_section.section_id, set())
 
     old_sids = {sent.section_id for sent in abstract_sents}
     for sent in abstract_sents:
@@ -904,15 +917,396 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
 
 
 _INTRO_META_LINE_RE = re.compile(
-    r"^(?:keywords?|key\s+words?|received|accepted|revised|published|available\s+online|"
+    r"^(?:keywords?|key\s+words?|palabras\s+clave|resumo|"
+    r"(?:received|accepted|revised|published(?:\s+online)?)\s*(?:[:.;]|\bon\b|\bin\b|\d)|"
+    r"available\s+online\b|online\s+(?:publication|first|appendix|supplementary|issn|only)\b|"
     r"doi\s*:|https?://|©|copyright\b|correspond(?:ing|ence)|\*?\s*e-?mail|"
-    r"abbreviations?\s*:|jel\s+classification|article\s+history|funding\s*:|"
-    r"open\s+access|creative\s+commons)",
+    r"abbreviations?\s*:|jel\s+classification|article\s+history\s*:|funding\s*:|"
+    r"open\s+access|creative\s+commons|e-?issn\b|p-?issn\b|issn\b|udc\b|удк\b)",
     re.IGNORECASE,
 )
+_FRONT_BYLINE_AFFIL_RE = re.compile(
+    r"^(?:"
+    r"\*?\s*(?:e-?mail|correspondence|address|affiliation)s?\s*[:.]|"
+    r"\d+\s+(?:department|school|faculty|institute|university|hospital|center|centre|college|laboratory|ministry|division)\b|"
+    r"(?:department|school|faculty|institute|college|laboratory)\s+of\b|"
+    r"(?:received|accepted|revised|published)\s*[:.]?\s*\d"
+    r")",
+    re.IGNORECASE,
+)
+_INLINE_CITE_CUE_RE = re.compile(
+    r"(?:\[\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*\]"
+    r"|\^\{\d+(?:\s*[-\u2013,;]\s*\d+)*\}"
+    r"|\b[a-z]{4,}(?:\d{1,3}[.,;:](?:\s|$)|\d{1,3}(?:,\d{1,3}|[\u2013-]\d{1,3})+[.,;:]?(?:\s|$))"
+    r"|\([A-Z][A-Za-z'\-]+(?:\s+(?:&|and)\s+[A-Z][A-Za-z'\-]+|\s+et\s+al\.?)?,?\s*(?:19|20)\d{2}[a-z]?\))"
+)
+_BYLINE_AUTHOR_ENTRY_RE = re.compile(
+    r"\s*[A-Z][a-zA-Z'\-]+(?:\s+[A-Z]\.?){0,2}\s+[A-Z][a-zA-Z'\-]+\s*\d+(?:[,*†‡-]\d+)*[*†‡]?\s*(?:[,;]|$)"
+)
+_BULLET_LINE_RE = re.compile(r"^\s*[►•●▪▸‣\-–*]\s+")
 _INTRO_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 _MIN_INTRO_TAIL_SENTS = 3
 _MIN_INTRO_TAIL_CHARS = 250
+
+
+def _is_numbered_author_byline(text: str) -> bool:
+    """Linear O(N) check for multi-author superscripted bylines without nested regex backtracking."""
+    pos = 0
+    count = 0
+    n = len(text)
+    while pos < n:
+        match = _BYLINE_AUTHOR_ENTRY_RE.match(text, pos)
+        if match is None or match.end() == pos:
+            return False
+        count += 1
+        pos = match.end()
+    return count >= 1
+
+
+def _is_front_matter_metadata(text: str) -> bool:
+    """Return True when *text* is clearly front-matter byline, affiliation, or journal metadata."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if (
+        "@" in stripped
+        or _INTRO_META_LINE_RE.match(stripped)
+        or _NOTE_OPENER_RE.match(stripped)
+        or _NOTE_LINE_RE.match(stripped)
+        or _NOTE_CONTACT_RE.search(stripped)
+        or _FRONT_BYLINE_AFFIL_RE.match(stripped)
+    ):
+        return True
+    # Affiliation / byline run with superscript markers or title-cased lines without narrative closing punctuation.
+    words = _INTRO_WORD_RE.findall(stripped)
+    if (
+        len(words) >= 2
+        and stripped[-1] not in ".?!"
+        and 3 * sum(w[0].isupper() for w in words) > 2 * len(words)
+    ):
+        return True
+    return _is_numbered_author_byline(stripped)
+
+
+def _trim_front_matter_metadata(rows: list[PaperSentence]) -> list[PaperSentence]:
+    """Strip leading/trailing metadata rows and internal author notes without hurting short test prose."""
+    if not rows:
+        return []
+    note_ids = _author_note_rows(rows)
+    start = 0
+    end = len(rows)
+    while start < end and (
+        rows[start].text_id in note_ids or _is_front_matter_metadata(rows[start].text)
+    ):
+        start += 1
+    while end > start and (
+        rows[end - 1].text_id in note_ids or _is_front_matter_metadata(rows[end - 1].text)
+    ):
+        end -= 1
+    return [row for row in rows[start:end] if row.text_id not in note_ids]
+
+
+def _has_inline_citation_markers(rows: list[PaperSentence]) -> bool:
+    """Return True when rows contain recurring inline citation markers typical of body prose."""
+    hits = 0
+    for row in rows:
+        hits += len(_INLINE_CITE_CUE_RE.findall(row.text))
+        if hits >= 2:
+            return True
+    return False
+
+
+def title_prose_ids(sentences: list[PaperSentence], sections: list[PaperSection]) -> set[int]:
+    """Find sustained prose below a title when the article has no opening heading.
+
+    Letters and editorials can run to the bibliography under their title.
+    Keep the section tree intact, but let the linkers read complete narrative
+    sentences. Names, affiliations and addresses must stay out of the scan.
+    """
+    grouped: dict[int, list[int]] = {
+        s.section_id: []
+        for s in sections
+        if s.section_type == CanonicalSection.TITLE and s.level > 0
+    }
+    if not grouped:
+        return set()
+    for sent in sentences:
+        if sent.section_id not in grouped or sent.is_display_formula:
+            continue
+        text = sent.text.strip()
+        if (
+            len(text) < 40
+            or "@" in text
+            or _INTRO_META_LINE_RE.match(text)
+            or re.match(r"\W*(?:author\b|corresponding\b|\d+\s+[A-Z])", text, re.I)
+            or not re.search(r"[.?!)\]][\d,–-]*$", text)
+        ):
+            continue
+        words = _INTRO_WORD_RE.findall(text)
+        if len(words) >= 6 and 3 * sum(w[0].isupper() for w in words) <= len(words):
+            grouped[sent.section_id].append(sent.text_id)
+    return {tid for ids in grouped.values() if len(ids) >= _MIN_INTRO_TAIL_SENTS for tid in ids}
+
+
+# Sections a float can interrupt. Not the Abstract: text after it is bounded
+# by the tagged abstract, never by where a footnote or a box fell.
+_FLOAT_INTERRUPTED_TYPES = frozenset(
+    {
+        CanonicalSection.KEYWORDS,
+        CanonicalSection.INTRODUCTION,
+        CanonicalSection.METHODS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.UNKNOWN,
+    }
+)
+
+
+# Contact lines that can run on from an author note. Not a bare digit run: a
+# sentence that cites "(World Health Organization, 2013)." is prose.
+_NOTE_CONTACT_RE = re.compile(
+    r"@|\b(?:e-?mail|telephone|tel|phone|fax)\b\s*[:.]|\+\d[\d\s().-]{6,}", re.IGNORECASE
+)
+_SENTENCE_CLOSERS = ".?!\"'”’)]"
+
+
+def _closes_its_sentence(text: str) -> bool:
+    stripped = text.rstrip()
+    return bool(stripped) and stripped[-1] in _SENTENCE_CLOSERS
+
+
+def _note_resume_index(rows: list[PaperSentence]) -> int | None:
+    """A page-foot note ends with its page: the next page opens with the body."""
+    note_page = rows[0].page_number
+    if note_page is None:
+        return None
+    return next(
+        (
+            i
+            for i, sent in enumerate(rows)
+            if sent.page_number is not None and sent.page_number > note_page
+        ),
+        None,
+    )
+
+
+def _box_resume_index(rows: list[PaperSentence], before: PaperSentence) -> int | None:
+    """A box set into a column cuts the sentence the column was in the middle of.
+
+    The box is the paragraphs up to the first one that ends its own sentence;
+    the paragraph after it finishes the sentence left open before the box.
+    Bullet-list summary boxes keep all consecutive bullet paragraphs together
+    before returning to the interrupted prose.
+    """
+    if _closes_its_sentence(before.text):
+        return None
+    if _BULLET_LINE_RE.match(rows[0].text):
+        idx = 1
+        while idx < len(rows) and _BULLET_LINE_RE.match(rows[idx].text):
+            idx += 1
+        return idx if idx < len(rows) else None
+    for i in range(1, len(rows)):
+        if rows[i].paragraph_id == rows[i - 1].paragraph_id:
+            continue
+        if _closes_its_sentence(rows[i - 1].text):
+            return i
+    return None
+
+
+def _first_alpha_is_lower(text: str) -> bool:
+    return next((char.islower() for char in text if char.isalpha()), False)
+
+
+def _contiguous_section_runs(
+    sentences: list[PaperSentence],
+) -> list[tuple[int, list[PaperSentence]]]:
+    runs: list[tuple[int, list[PaperSentence]]] = []
+    for sent in sentences:
+        if sent.section_id is None:
+            continue
+        if runs and runs[-1][0] == sent.section_id:
+            runs[-1][1].append(sent)
+        else:
+            runs.append((sent.section_id, [sent]))
+    return runs
+
+
+def resume_body_after_floats(contents: PaperContents) -> None:
+    """Give the text after a float back to the section the float cut.
+
+    A float is set where the page has room for it, not where the text is: an
+    author note ("Corresponding Author: …") at the foot of the first page, a
+    summary box ("Statement of Relevance") at the head of a column. Either reads
+    as a heading, and every paragraph up to the next heading then sits under it.
+    On an article that opens without a heading, that is the rest of the
+    introduction. The running prose that follows the float resumes the section
+    the float interrupted.
+    """
+    from bibr.paper_contents import is_author_metadata_heading
+
+    by_id = {section.section_id: section for section in contents.sections}
+    index_of = {id(sentence): index for index, sentence in enumerate(contents.sentences)}
+    rows_of: dict[int, list[PaperSentence]] = {}
+    for sent in contents.sentences:
+        rows_of.setdefault(sent.section_id, []).append(sent)
+    abstracts = [
+        section.section_id
+        for section in contents.sections
+        if section.section_type == CanonicalSection.ABSTRACT and section.section_id in rows_of
+    ]
+    tagged = getattr(contents, "front_tagger_result", None)
+    abs_words = _intro_tokens(
+        getattr(getattr(tagged, "title_keywords", None), "abstract", None) or ""
+    )
+    # The article's abstract is the section that prints it: a page can set an "In
+    # Brief" above it. With no tagged abstract to go by, it is the first one. A
+    # summary box comes after the abstract.
+    printed_abstract = next(
+        (
+            section_id
+            for section_id in abstracts
+            if len(abs_words) >= 20 and _prints_abstract(rows_of[section_id], abs_words)
+        ),
+        abstracts[0] if abstracts else None,
+    )
+    abstract_start = (
+        index_of[id(rows_of[printed_abstract][0])] if printed_abstract is not None else -1
+    )
+    first_study_idx = next(
+        (
+            idx
+            for idx, sent in enumerate(contents.sentences)
+            if (sec := by_id.get(sent.section_id)) is not None
+            and sec.level > 0
+            and sec.section_type in (CanonicalSection.METHODS, CanonicalSection.RESULTS)
+        ),
+        None,
+    )
+    affected: set[int] = set()
+    for float_section in contents.sections:
+        if float_section.level <= 0:
+            continue
+        is_note = (
+            float_section.section_type == CanonicalSection.FOOTNOTE
+            and is_author_metadata_heading(float_section.header)
+        )
+        is_box = (
+            float_section.section_type == CanonicalSection.ABSTRACT
+            and float_section.section_id != printed_abstract
+        )
+        rows = rows_of.get(float_section.section_id, [])
+        is_early_summary_box = (
+            float_section.section_type == CanonicalSection.DISCUSSION
+            and bool(rows)
+            and (first_study_idx is None or index_of[id(rows[-1])] < first_study_idx)
+        )
+        if not (is_note or is_box or is_early_summary_box) or len(rows) <= _MIN_INTRO_TAIL_SENTS:
+            continue
+        first_index = index_of[id(rows[0])]
+        if first_index == 0 or (is_box and first_index < abstract_start):
+            continue
+        before = contents.sentences[first_index - 1]
+        resumed = by_id.get(before.section_id)
+        if (
+            resumed is None
+            or resumed.level <= 0
+            or resumed.section_type not in _FLOAT_INTERRUPTED_TYPES
+            # A note stands at the foot of the page whose text it interrupts; a
+            # box may head the next page, read before that page's first column.
+            or (is_note and before.page_number != rows[0].page_number)
+        ):
+            continue
+        if is_early_summary_box and (
+            resumed.section_type != CanonicalSection.INTRODUCTION
+            or _closes_its_sentence(before.text)
+        ):
+            continue
+        start = _note_resume_index(rows) if is_note else _box_resume_index(rows, before)
+        if start is None:
+            continue
+        tail = rows[start:]
+        # The interrupted section was running prose, not a line of keywords.
+        # When an explicit INTRODUCTION sentence was cut mid-clause and the
+        # resumed tail opens in lowercase, 1 non-metadata prose line before the box is proof.
+        mid_sentence_cut = (
+            resumed.section_type == CanonicalSection.INTRODUCTION
+            and not _closes_its_sentence(before.text)
+            and _first_alpha_is_lower(tail[0].text)
+        )
+        min_before = 1 if mid_sentence_cut else _MIN_INTRO_TAIL_SENTS
+        prose_before = sum(
+            (
+                len(sent.text.strip()) >= 20 and not _INTRO_META_LINE_RE.match(sent.text.strip())
+                if mid_sentence_cut
+                else _is_intro_prose_sentence(sent.text)
+            )
+            for sent in rows_of[resumed.section_id]
+            if index_of[id(sent)] < first_index
+        )
+        if prose_before < min_before:
+            continue
+        if is_early_summary_box and not _first_alpha_is_lower(tail[0].text):
+            continue
+        opening = tail[: _MIN_INTRO_TAIL_SENTS + 1]
+        if (
+            len(tail) < _MIN_INTRO_TAIL_SENTS
+            or sum(len(sent.text.strip()) for sent in tail) < _MIN_INTRO_TAIL_CHARS
+            or any(_NOTE_CONTACT_RE.search(sent.text) for sent in opening)
+            # The first row may be the end of the sentence the float cut.
+            or sum(not _is_intro_prose_sentence(sent.text) for sent in opening) > 1
+        ):
+            continue
+        for sent in tail:
+            sent.section_id = resumed.section_id
+        affected |= {float_section.section_id, resumed.section_id}
+        logger.info(
+            "Returned %d sentences after the float %r to section %d",
+            len(tail),
+            float_section.header,
+            resumed.section_id,
+        )
+
+    # Recover body prose mis-bucketed back into a preceding ABSTRACT section on a
+    # later page after an explicit INTRODUCTION section has already opened.
+    seen_sections: set[int] = set()
+    for sec_id, run_rows in _contiguous_section_runs(contents.sentences):
+        sec = by_id.get(sec_id)
+        if sec is None or sec.level <= 0:
+            continue
+        is_repeat_abstract_run = (
+            sec_id in seen_sections and sec.section_type == CanonicalSection.ABSTRACT
+        )
+        seen_sections.add(sec_id)
+        if not is_repeat_abstract_run or len(run_rows) < _MIN_INTRO_TAIL_SENTS:
+            continue
+        first_index = index_of[id(run_rows[0])]
+        if first_index == 0 or (first_study_idx is not None and first_index >= first_study_idx):
+            continue
+        before = contents.sentences[first_index - 1]
+        resumed = by_id.get(before.section_id)
+        if (
+            resumed is None
+            or resumed.level <= 0
+            or resumed.section_type != CanonicalSection.INTRODUCTION
+        ):
+            continue
+        opening = run_rows[: _MIN_INTRO_TAIL_SENTS + 1]
+        if (
+            sum(len(sent.text.strip()) for sent in run_rows) < _MIN_INTRO_TAIL_CHARS
+            or sum(not _is_intro_prose_sentence(sent.text) for sent in opening) > 1
+        ):
+            continue
+        for sent in run_rows:
+            sent.section_id = resumed.section_id
+        affected |= {sec.section_id, resumed.section_id}
+        logger.info(
+            "Returned %d misassigned %r sentences to section %d",
+            len(run_rows),
+            sec.header,
+            resumed.section_id,
+        )
+    if affected:
+        _rebuild_sections_text(contents, affected)
 
 
 def _intro_tokens(text: str) -> list[str]:
@@ -926,6 +1320,24 @@ def _is_intro_prose_sentence(text: str) -> bool:
     return stripped[-1] in ".?!\"'”’)]" or len(stripped) >= 90
 
 
+_ABSTRACT_CLOSING_WORDS = 6
+
+
+def _has_word_run(tokens: list[str], run: list[str]) -> bool:
+    """Whether *run* occurs in *tokens* as consecutive words."""
+    width = len(run)
+    return any(tokens[i : i + width] == run for i in range(len(tokens) - width + 1))
+
+
+def _prints_abstract(rows: list[PaperSentence], abs_words: list[str]) -> bool:
+    """Whether a section prints the tagged abstract, from its first words or to its last."""
+    section_words = [tok for sent in rows for tok in _intro_tokens(sent.text)]
+    closing = abs_words[-min(_ABSTRACT_CLOSING_WORDS, len(abs_words)) :]
+    return _has_word_run(section_words, abs_words[:_ABSTRACT_CLOSING_WORDS]) or _has_word_run(
+        section_words, closing
+    )
+
+
 def _split_abstract_tail_for_intro(
     abs_sents: list[PaperSentence],
     tagged_abstract: str,
@@ -936,8 +1348,15 @@ def _split_abstract_tail_for_intro(
     if len(abs_words) < 20 or len(abs_sents) < _MIN_INTRO_TAIL_SENTS + 2:
         return []
     abs_vocab = set(abs_words)
-    tail_anchor = abs_words[-min(8, len(abs_words)) :]
-    tail_anchor_set = set(tail_anchor)
+    # The abstract's own last words, in order. As a bag of words they do not mark
+    # its end: "its role in providing copper to COX" shares "its", "in" and "to"
+    # with sentences in the middle of the same abstract.
+    closing = abs_words[-min(_ABSTRACT_CLOSING_WORDS, len(abs_words)) :]
+    # A summary box on the abstract's subject shares its vocabulary too. Only a
+    # section that prints the abstract, from its first words or to its last, has
+    # an end to look for.
+    if not _prints_abstract(abs_sents, abs_words):
+        return []
 
     last_abs_idx: int | None = None
     matched_words = 0
@@ -949,11 +1368,9 @@ def _split_abstract_tail_for_intro(
         if overlap >= 0.65:
             matched_words += len(toks)
             last_abs_idx = idx
-            # Once we hit a sentence that holds the closing anchor of the
-            # tagger's abstract and we've covered most of the abstract, stop.
-            if matched_words >= 0.6 * len(abs_words) and sum(
-                1 for tok in toks if tok in tail_anchor_set
-            ) >= max(3, int(0.6 * len(tail_anchor_set))):
+            # The sentence that prints the closing words ends the abstract, also
+            # when the introduction's first sentence reuses its vocabulary.
+            if matched_words >= 0.6 * len(abs_words) and _has_word_run(toks, closing):
                 break
         elif last_abs_idx is not None and matched_words >= 0.6 * len(abs_words):
             break
@@ -999,21 +1416,282 @@ def _split_keywords_tail_for_intro(kw_sents: list[PaperSentence]) -> list[PaperS
     return tail
 
 
+# Tiers that type a heading from what follows it or from what the model makes of
+# its wording, not from an alias the heading prints.
+_TOPICAL_INTRO_SOURCES = frozenset({"model", "llm", "alias_prior"})
+# A heading those tiers typed that still names the opening itself ("Background
+# and aims", "2. Introduction to the study"), after any numbering.
+_OPENING_HEADING_RE = re.compile(
+    r"^[\W\d_]*(?:[ivx]+[.)]\s+)?"
+    r"(?:introduction|introducci[oó]n|introdu[cç][aã]o|introduzione|einleitung|einf[uü]hrung"
+    r"|background|hintergrund|contexte|antecedentes)\b",
+    re.IGNORECASE,
+)
+# Introduction aliases that head a part of the introduction, after its opening
+# paragraphs: an "Overview" or "Related work" does not say where those went.
+_TOPICAL_INTRO_HEADING_RE = re.compile(
+    r"^[\W\d_]*(?:[ivx]+[.)]\s+)?"
+    r"(?:overview|motivation|context|related works?|literature review|state of the art"
+    r"|prior work|preliminaries)\b",
+    re.IGNORECASE,
+)
+_LATER_BODY_TYPES = frozenset(
+    {CanonicalSection.METHODS, CanonicalSection.RESULTS, CanonicalSection.DISCUSSION}
+)
+
+
+def _has_opening_introduction(contents: PaperContents) -> bool:
+    """Whether a section that holds text already is the article's opening.
+
+    "Introduction", "1 | Background" or "Introducción" open the article, so prose
+    still under the Abstract or the Keywords is something else: an author
+    summary, a significance statement. A topical heading the model read as
+    introductory ("Literature review and hypotheses", "Theoretical background")
+    or a part-heading ("Overview") comes after the opening paragraphs and says
+    nothing about where they went. Nor does an "Introduction" that starts after
+    the first Methods, Results or Discussion text: it opens a later study.
+    """
+    sections = contents.sections
+    by_id = {section.section_id: section for section in sections}
+    first_row: dict[int, int] = {}
+    for sent in contents.sentences:
+        if sent.text.strip() and sent.section_id not in first_row:
+            first_row[sent.section_id] = sent.text_id
+    body_start = min(
+        (
+            first_row[section.section_id]
+            for section in sections
+            if section.section_type in _LATER_BODY_TYPES and section.section_id in first_row
+        ),
+        default=None,
+    )
+
+    def _is_opening(section: PaperSection, depth: int = 0) -> bool:
+        header = section.header or ""
+        if _OPENING_HEADING_RE.match(header):
+            return True
+        if section.classification_source in _TOPICAL_INTRO_SOURCES:
+            return False
+        if _TOPICAL_INTRO_HEADING_RE.match(header) and not section.header_is_synthetic:
+            return False
+        if section.classification_source == "parent_context" and depth < 8:
+            parent = by_id.get(section.parent_section_id or 0)
+            if parent is not None and parent.section_type == CanonicalSection.INTRODUCTION:
+                return _is_opening(parent, depth + 1)
+        return True
+
+    return any(
+        section.section_type == CanonicalSection.INTRODUCTION
+        and section.section_id in first_row
+        and (body_start is None or first_row[section.section_id] < body_start)
+        and _is_opening(section)
+        for section in sections
+    )
+
+
+# An author note set at the foot of the first page lands between the opening
+# paragraphs when no heading separates them: "Corresponding Author: …", then
+# the address and the e-mail. It is not part of the introduction.
+_NOTE_OPENER_RE = re.compile(r"^\s*corresponding(?:\s+authors?)?\s*(?:[:.]|$)", re.IGNORECASE)
+_NOTE_LINE_RE = re.compile(r"^\s*(?:authors?|address(?:es)?|correspondence)\s*:", re.IGNORECASE)
+_MAX_NOTE_ROWS = 6
+
+
+def _author_note_rows(rows: list[PaperSentence]) -> set[int]:
+    """text_ids of an author note printed inside a run of opening paragraphs.
+
+    The note opens with "Corresponding Author(s):", which a text layer can
+    break after its first word, and runs on the same page through the lines
+    that name the author or carry contact details.
+    """
+    note: set[int] = set()
+    idx = 0
+    while idx < len(rows):
+        opener = rows[idx]
+        if not _NOTE_OPENER_RE.match(opener.text):
+            idx += 1
+            continue
+        end = idx + 1
+        while (
+            end < len(rows)
+            and end - idx < _MAX_NOTE_ROWS
+            and rows[end].page_number == opener.page_number
+            and (_NOTE_LINE_RE.match(rows[end].text) or _NOTE_CONTACT_RE.search(rows[end].text))
+        ):
+            end += 1
+        note.update(row.text_id for row in rows[idx:end])
+        idx = end
+    return note
+
+
+def _split_abstract_metadata_tail_for_intro(
+    abs_sents: list[PaperSentence],
+    protected_abstract_ids: frozenset[int] = frozenset(),
+) -> list[PaperSentence]:
+    """Return running introduction prose after a Keywords/copyright/ISSN line inside an Abstract."""
+    meta_idx = next(
+        (
+            idx
+            for idx, sent in enumerate(abs_sents)
+            if sent.text_id not in protected_abstract_ids
+            and _INTRO_META_LINE_RE.match(sent.text.strip())
+        ),
+        None,
+    )
+    if meta_idx is None:
+        return []
+    start = meta_idx + 1
+    while start < len(abs_sents) and (
+        abs_sents[start].text_id in protected_abstract_ids
+        or _is_front_matter_metadata(abs_sents[start].text)
+        or not _is_intro_prose_sentence(abs_sents[start].text)
+    ):
+        start += 1
+    tail = [
+        sent
+        for sent in _trim_front_matter_metadata(abs_sents[start:])
+        if sent.text_id not in protected_abstract_ids
+    ]
+    if len(tail) < _MIN_INTRO_TAIL_SENTS:
+        return []
+    if sum(len(s.text.strip()) for s in tail) < _MIN_INTRO_TAIL_CHARS:
+        return []
+    return tail
+
+
+def _end_or_body_anchor(contents: PaperContents, min_text_id: int | None = None) -> int | None:
+    """Upper bound text_id for unheaded opening prose: first body or back-matter section."""
+    section_types = {
+        section.section_id: section.section_type
+        for section in contents.sections
+        if section.level > 0
+    }
+    anchor_types = _BODY_TYPES | {
+        CanonicalSection.REFERENCES,
+        CanonicalSection.ENDNOTE,
+        CanonicalSection.ACKNOWLEDGMENT,
+    }
+    anchors = [
+        sent.text_id
+        for sent in contents.sentences
+        if section_types.get(sent.section_id) in anchor_types
+        and (min_text_id is None or sent.text_id > min_text_id)
+    ]
+    return min(anchors) if anchors else None
+
+
+def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
+    """Retype a layout-synthesized Abstract holding cited commentary prose with no empirical study body."""
+    resolution = getattr(contents, "front_matter_resolution", None)
+    if resolution is not None and resolution.selected_block_id is None:
+        return False
+    allowed_section_ids = (
+        frozenset(getattr(resolution, "allowed_section_ids", ()))
+        if resolution is not None
+        else None
+    )
+    allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
+    body = [sec for sec in contents.sections if sec.level > 0]
+    if any(
+        sec.section_type
+        in (CanonicalSection.METHODS, CanonicalSection.RESULTS, CanonicalSection.KEYWORDS)
+        for sec in body
+    ):
+        return False
+    abstracts = [
+        sec
+        for sec in body
+        if sec.section_type == CanonicalSection.ABSTRACT
+        and (allowed_section_ids is None or sec.section_id in allowed_section_ids)
+    ]
+    if len(abstracts) != 1:
+        return False
+    abs_sec = abstracts[0]
+    if not abs_sec.header_is_synthetic:
+        return False
+    if _has_opening_introduction(contents):
+        return False
+    competing_section_ids: set[int] = set()
+    competing_text_ids: set[int] = set()
+    if resolution is not None:
+        unselected_cids = {
+            cid
+            for block in getattr(resolution, "blocks", ())
+            if block.block_id != resolution.selected_block_id
+            for cid in block.candidate_ids
+        }
+        for cand in getattr(resolution, "candidates", ()):
+            if cand.candidate_id not in unselected_cids:
+                continue
+            if cand.section_id is not None and (
+                allowed_section_ids is None or cand.section_id not in allowed_section_ids
+            ):
+                competing_section_ids.add(cand.section_id)
+            for tid in cand.text_ids:
+                if allowed_text_ids is None or tid not in allowed_text_ids:
+                    competing_text_ids.add(tid)
+
+    section_tids: dict[int, set[int]] = {}
+    if competing_text_ids:
+        for sent in contents.sentences:
+            if sent.section_id is not None:
+                section_tids.setdefault(sent.section_id, set()).add(sent.text_id)
+
+    abs_idx = body.index(abs_sec)
+    later_body = False
+    for sec in body[abs_idx + 1 :]:
+        if sec.section_type == CanonicalSection.TITLE and (
+            allowed_section_ids is None or sec.section_id not in allowed_section_ids
+        ):
+            break
+        if sec.section_id in competing_section_ids:
+            break
+        if competing_text_ids and (section_tids.get(sec.section_id, set()) & competing_text_ids):
+            break
+        if sec.section_type in (
+            CanonicalSection.INTRODUCTION,
+            CanonicalSection.DISCUSSION,
+            CanonicalSection.METHODS,
+            CanonicalSection.RESULTS,
+            CanonicalSection.UNKNOWN,
+        ):
+            later_body = True
+            break
+    if not later_body:
+        return False
+    abs_sents = [
+        s
+        for s in contents.sentences
+        if s.section_id == abs_sec.section_id
+        and s.text.strip()
+        and (allowed_text_ids is None or s.text_id in allowed_text_ids)
+    ]
+    if len(abs_sents) < _MIN_INTRO_TAIL_SENTS or not _has_inline_citation_markers(abs_sents):
+        return False
+    abs_sec.section_type = CanonicalSection.INTRODUCTION
+    abs_sec.header = "Introduction"
+    abs_sec.classification_source = "positional"
+    _rebuild_sections_text(contents, {abs_sec.section_id})
+    logger.info(
+        "Retyped synthetic non-IMRaD Abstract section %d (%d cited prose sentences) to Introduction",
+        abs_sec.section_id,
+        len(abs_sents),
+    )
+    return True
+
+
 def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     """Deterministic fallback: split a headingless Introduction off the tail of
-    ABSTRACT or KEYWORDS when no populated INTRODUCTION section exists."""
+    ABSTRACT, KEYWORDS, or unheaded front-matter prose when no opening Introduction exists."""
     resolution = getattr(contents, "front_matter_resolution", None)
     if resolution is not None and resolution.selected_block_id is None:
         return
     populated_sids = {sent.section_id for sent in contents.sentences if sent.text.strip()}
-    has_populated_intro = any(
-        sec.section_type == CanonicalSection.INTRODUCTION and sec.section_id in populated_sids
-        for sec in contents.sections
-    )
-    if has_populated_intro:
+    if _has_opening_introduction(contents):
         return
 
     allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
+    protected_abstract_ids = frozenset(select_abstract_span(contents, resolution).text_ids)
     first_body_text_id = (
         _selected_body_anchor(contents, allowed_text_ids)
         if allowed_text_ids is not None
@@ -1028,18 +1706,16 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     intro_sents: list[PaperSentence] = []
     source_section_id: int | None = None
 
-    # Case A: Headingless Introduction appended to the ABSTRACT section.
+    # Case A: Headingless Introduction appended to an ABSTRACT section. A page
+    # can carry several ("In Brief", "Graphical Abstract", "Abstract"); the one
+    # that prints the tagged abstract and then goes on is the one to split.
     if tagged_abstract:
-        abs_section = next(
-            (
-                sec
-                for sec in contents.sections
-                if sec.section_type == CanonicalSection.ABSTRACT
-                and sec.section_id in populated_sids
-            ),
-            None,
-        )
-        if abs_section is not None:
+        for abs_section in contents.sections:
+            if (
+                abs_section.section_type != CanonicalSection.ABSTRACT
+                or abs_section.section_id not in populated_sids
+            ):
+                continue
             abs_sents = [
                 sent
                 for sent in contents.sentences
@@ -1050,6 +1726,7 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
             if tail:
                 intro_sents = tail
                 source_section_id = abs_section.section_id
+                break
 
     # Case B: Headingless Introduction appended to the KEYWORDS section (e.g. SAGE PsychSci).
     if not intro_sents:
@@ -1074,27 +1751,160 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                 intro_sents = tail
                 source_section_id = kw_section.section_id
 
+    # Case B2: Introduction prose sitting after Keywords/copyright/ISSN inside an ABSTRACT
+    # (e.g. bilingual Resumen + Abstract where Spanish intro landed under Abstract).
+    if not intro_sents:
+        allowed_section_ids = (
+            frozenset(getattr(resolution, "allowed_section_ids", ()))
+            if resolution is not None
+            else None
+        )
+        upper_bound = first_body_text_id or _end_or_body_anchor(contents)
+        for abs_section in contents.sections:
+            if (
+                abs_section.section_type != CanonicalSection.ABSTRACT
+                or abs_section.section_id not in populated_sids
+                or (
+                    allowed_section_ids is not None
+                    and abs_section.section_id not in allowed_section_ids
+                )
+            ):
+                continue
+            abs_sents = [
+                sent
+                for sent in contents.sentences
+                if sent.section_id == abs_section.section_id
+                and (upper_bound is None or sent.text_id < upper_bound)
+                and (allowed_text_ids is None or sent.text_id in allowed_text_ids)
+            ]
+            tail = _split_abstract_metadata_tail_for_intro(abs_sents, protected_abstract_ids)
+            if tail:
+                intro_sents = tail
+                source_section_id = abs_section.section_id
+                break
+
+    # Case C: Sustained unheaded body prose in unheaded/synthetic/TITLE/Root sections
+    # before later body/references/post-body abstract (never steal printed non-title headings).
+    if not intro_sents:
+        anchor_text_id = first_body_text_id or _end_or_body_anchor(contents)
+        front_page = _first_processed_page(contents)
+        title_header = contents.detected_title
+        abs_later_bound = min(
+            (
+                sent.text_id
+                for sec in contents.sections
+                if sec.section_type == CanonicalSection.ABSTRACT
+                for sent in contents.sentences
+                if sent.section_id == sec.section_id
+                and front_page is not None
+                and sent.page_number is not None
+                and sent.page_number > front_page + 1
+            ),
+            default=None,
+        )
+        if anchor_text_id is not None and abs_later_bound is not None:
+            effective_bound = min(anchor_text_id, abs_later_bound)
+        else:
+            effective_bound = anchor_text_id if anchor_text_id is not None else abs_later_bound
+
+        if effective_bound is not None:
+            candidate_sections = [
+                sec
+                for sec in contents.sections
+                if sec.section_id in populated_sids
+                and (
+                    sec.section_id == 0
+                    or sec.section_type == CanonicalSection.TITLE
+                    or sec.classification_source == "title"
+                    or (title_header is not None and sec.header == title_header)
+                    or (
+                        sec.section_type in (None, CanonicalSection.UNKNOWN)
+                        and (not (sec.header or "").strip() or sec.header_is_synthetic)
+                    )
+                )
+            ]
+            for cand_sec in candidate_sections:
+                cand_sents = [
+                    sent
+                    for sent in contents.sentences
+                    if sent.section_id == cand_sec.section_id
+                    and sent.text_id < effective_bound
+                    and sent.text_id not in protected_abstract_ids
+                    and (allowed_text_ids is None or sent.text_id in allowed_text_ids)
+                ]
+                cleaned = _trim_front_matter_metadata(cand_sents)
+                # Keep only prose sentences (strip stray mid-page headers/metadata).
+                while cleaned and not _is_intro_prose_sentence(cleaned[0].text):
+                    cleaned.pop(0)
+                if (
+                    len(cleaned) >= _MIN_INTRO_TAIL_SENTS
+                    and sum(len(s.text.strip()) for s in cleaned) >= _MIN_INTRO_TAIL_CHARS
+                ):
+                    intro_sents = cleaned
+                    source_section_id = cand_sec.section_id
+                    break
+
     if not intro_sents or source_section_id is None:
         return
 
-    max_id = max(s.section_id for s in contents.sections)
-    intro_section = PaperSection(
-        section_id=max_id + 1,
-        header="Introduction",
-        level=1,
-        parent_section_id=0,
-        section_type=CanonicalSection.INTRODUCTION,
-        classification_score=0.9,
-        classification_source="positional",
-        header_is_synthetic=True,
-    )
-    _insert_after_source(contents.sections, intro_section, source_section_id, set())
+    note_ids = _author_note_rows(intro_sents)
+    if note_ids:
+        intro_sents = [sent for sent in intro_sents if sent.text_id not in note_ids]
+        if len(intro_sents) < _MIN_INTRO_TAIL_SENTS:
+            return
 
     old_sids = {sent.section_id for sent in intro_sents}
-    for sent in intro_sents:
-        sent.section_id = intro_section.section_id
 
-    _rebuild_sections_text(contents, old_sids | {intro_section.section_id})
+    # If an empty INTRODUCTION section immediately follows source_section_id
+    # (before any populated section), populate it rather than creating a duplicate.
+    src_idx = next(
+        (i for i, sec in enumerate(contents.sections) if sec.section_id == source_section_id),
+        None,
+    )
+    existing_empty_intro: PaperSection | None = None
+    if src_idx is not None:
+        for sec in contents.sections[src_idx + 1 :]:
+            if sec.section_id in populated_sids:
+                break
+            if sec.section_type == CanonicalSection.INTRODUCTION and sec.level > 0:
+                existing_empty_intro = sec
+                break
+
+    if existing_empty_intro is not None:
+        target_sid = existing_empty_intro.section_id
+    else:
+        max_id = max(s.section_id for s in contents.sections)
+        intro_section = PaperSection(
+            section_id=max_id + 1,
+            header="Introduction",
+            level=1,
+            parent_section_id=0,
+            section_type=CanonicalSection.INTRODUCTION,
+            classification_score=0.9,
+            classification_source="positional",
+            header_is_synthetic=True,
+        )
+        # Keep TITLE -> ABSTRACT -> INTRODUCTION order when an ABSTRACT extracted
+        # from the same title section immediately precedes these prose rows.
+        anchor_sid = source_section_id
+        first_intro_tid = intro_sents[0].text_id
+        if src_idx is not None:
+            for sec in contents.sections[src_idx + 1 :]:
+                if sec.section_type == CanonicalSection.ABSTRACT:
+                    sec_tids = [
+                        s.text_id for s in contents.sentences if s.section_id == sec.section_id
+                    ]
+                    if sec_tids and max(sec_tids) < first_intro_tid:
+                        anchor_sid = sec.section_id
+                        continue
+                break
+        _insert_after_source(contents.sections, intro_section, anchor_sid, set())
+        target_sid = intro_section.section_id
+
+    for sent in intro_sents:
+        sent.section_id = target_sid
+
+    _rebuild_sections_text(contents, old_sids | {target_sid})
     logger.info(
         "Created implicit Introduction section (%d sentences) split from section %d",
         len(intro_sents),
@@ -1213,6 +2023,7 @@ async def detect_implicit_sections(
     # Oversized spans stay intact; source evidence is logged for review and the
     # export validator emits the report-only length/share warning.
     _trim_bloated_abstract(contents)
+    _demote_synthetic_non_imrad_abstract(contents)
 
     if resolution is not None and resolution.selected_block_id is None:
         return
@@ -1224,6 +2035,10 @@ async def detect_implicit_sections(
         CanonicalSection.ABSTRACT in section_types
         and CanonicalSection.INTRODUCTION in section_types
     ):
+        # Both exist, but the Introduction may be a topical heading that follows
+        # an unheaded opening still filed under the Abstract or the Keywords.
+        # The fallback leaves an article with a printed Introduction alone.
+        _apply_positional_intro_fallback(contents)
         return
 
     allowed_text_ids = frozenset(resolution.allowed_text_ids) if resolution is not None else None
@@ -1270,10 +2085,11 @@ async def detect_implicit_sections(
             )
             if applied:
                 return
-        # LLM returned nothing useful — fall back.
+        # LLM returned nothing useful — fall back, as a run without one does.
         updated_types = _owned_section_types(contents, resolution)
         if CanonicalSection.ABSTRACT not in updated_types:
             _apply_positional_abstract_fallback(contents)
+        _apply_positional_intro_fallback(contents)
     finally:
         if owns_client and llm_client is not None:
             await llm_client.close()

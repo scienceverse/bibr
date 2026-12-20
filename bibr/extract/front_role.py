@@ -117,6 +117,7 @@ def build_front_regions(
                     text=str(_region_attr(region, "content") or ""),
                     font_size=float(font_size) if isinstance(font_size, (int, float)) else None,
                     font_bold=font_bold if isinstance(font_bold, bool) else None,
+                    styled=_region_attr(region, "styled"),
                 )
             )
     return rows

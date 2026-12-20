@@ -28,6 +28,7 @@ from bibr.extract.archive_cover import reground_title_off_archive_cover
 from bibr.extract.author_email_harvester import (
     _CORRESPONDING_MARKER_RE,
     AuthorEmailHarvester,
+    _author_initial_codes,
     has_correspondence_cue,
 )
 from bibr.extract.author_orcid_harvester import AuthorOrcidHarvester, collect_printed_orcid_lines
@@ -42,7 +43,16 @@ from bibr.extract.field_decisions import (
     with_transforms,
 )
 from bibr.extract.front_matter import AFFILIATION_MARKER_RE
-from bibr.extract.metadata_precision import refine_publication_date, repair_author_partitions
+from bibr.extract.letter_affiliations import (
+    AFFILIATIONS_LABEL_RE,
+    LETTERED_BYLINE,
+    reconcile_letter_byline,
+)
+from bibr.extract.metadata_precision import (
+    refine_creator_given_names,
+    refine_publication_date,
+    repair_author_partitions,
+)
 from bibr.extract.ref_locator import _ORCID_BARE_INLINE_RE, RefLocator
 from bibr.extract.research_integrity import affiliation_key
 from bibr.extract.title_marks import drop_title_note_marker
@@ -101,17 +111,18 @@ _CORRECTION_NOTICE_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A house number like "10-3 Midori" is part of an address, never marker 3.
 _NUMBERED_AFFILIATION_RE = re.compile(
-    r"(?<![\w,])(?P<number>\d{1,2})\s+(?=[A-Z\u00c0-\u00d6\u00d8-\u00de])"
+    r"(?<![\w,/\-\u2010-\u2015])(?P<number>\d{1,2})\s+(?=[A-Z\u00c0-\u00d6\u00d8-\u00de])"
 )
 # What follows a glued marker: a capitalised word or a dotted acronym
 # ("5E.T.S. de Ingenieria"), never a bare capital ("3D Printing", "3M").
-_GLUED_MARKER_FOLLOW = (
-    r"(?=[A-Z\u00c0-\u00d6\u00d8-\u00de](?:[a-z]|\.[A-Z\u00c0-\u00d6\u00d8-\u00de]))"
-)
+_GLUED_MARKER_FOLLOW = r"(?=[A-Z\u00c0-\u00d6\u00d8-\u00de](?:[a-z\u00df-\u00f6\u00f8-\u00ff]|\.[A-Z\u00c0-\u00d6\u00d8-\u00de]))"
 # A marker glued to its institution ("..., 2University of Example, 3Example
 # Tech"). Only taken for numbers the byline uses.
-_GLUED_AFFILIATION_MARKER_RE = re.compile(r"(?<![\w,.])(?P<number>\d{1,2})" + _GLUED_MARKER_FOLLOW)
+_GLUED_AFFILIATION_MARKER_RE = re.compile(
+    r"(?<![\w,./\-\u2010-\u2015])(?P<number>\d{1,2})" + _GLUED_MARKER_FOLLOW
+)
 # A marker still inside a captured definition, spaced or glued: the value then
 # runs into the next definition.
 _EMBEDDED_AFFILIATION_MARKER_RE = re.compile(r"(?<!\w)\d{1,2}\s*" + _GLUED_MARKER_FOLLOW)
@@ -125,6 +136,12 @@ _CONTACT_DETAILS_RE = re.compile(r"correspond|e-?mail", re.IGNORECASE)
 # as an end-of-article affiliation list does. Acknowledgment and funding prose
 # ("We thank the 2 University hospitals in Oslo") mentions numbers mid-sentence.
 _LATE_DEFINITION_LINE_RE = re.compile(r"\s*\d{1,2}\s*[A-Z\u00c0-\u00de]")
+_END_AFFILIATIONS_RE = re.compile(
+    r"\baffiliations?\s+(?:appears?|(?:are|is)\s+(?:given|available|listed|provided))"
+    r"\s+at\s+the\s+end\s+of\s+(?:this|the)\s+(?:paper|article)\b",
+    re.IGNORECASE,
+)
+_EQUAL_CONTRIBUTION_RE = re.compile(r"These authors contributed equally\b", re.IGNORECASE)
 # What a byline may print between an author's name and their affiliation
 # numbers: degrees ("Doe MSci1,2", "Roe, MD,1"), one comma ("Poe ,1,2,3" where an
 # ORCID icon was dropped) and symbol markers ("Moe#*1", "Hale*,\u2020,1").
@@ -173,6 +190,18 @@ _LATE_AFFILIATION_SECTION_TYPES = (
 _LATE_AFFILIATION_HEADING_RE = re.compile(
     r"\s*(?:authors?['\u2019]?s?['\u2019]?\s+(?:and\s+)?(?:details|information|affiliations?)"
     r"|affiliations?|information\s+about\s+the\s+authors?)\s*[:.]?\s*",
+    re.IGNORECASE,
+)
+_AUTHORS_HEADING_RE = re.compile(
+    r"\s*(?:(?:corresponding\s+)?authors?|correspondence)\s*[:.]?\s*", re.IGNORECASE
+)
+_NOTES_ORCID_RE = re.compile(r"(?:https?://)?orcid\.org/(?:\d{4}-\s*){3}\d{3}[\dX]", re.IGNORECASE)
+_AFFILIATION_INITIALS_RE = re.compile(
+    r"\((?P<codes>[A-Z][A-Z.]{1,6}(?:,\s*[A-Z][A-Z.]{1,6})*)\)\s*(?P<end>[.;]|$)"
+)
+_DISCLOSURE_RE = re.compile(
+    r"\b(?:grant\w*|funding|funded|supported|disclosure\w*|thanks?|equal(?:ly)?|contributed"
+    r"|conflicts?|interest|patent\w*|reports?|received)\b",
     re.IGNORECASE,
 )
 _AFFILIATION_ORG_RE = re.compile(
@@ -934,6 +963,46 @@ def _rewrite_consortium_authors(authors: list[PaperAuthor], context: str) -> lis
     return kept
 
 
+# A list separator at the edge of a printed byline line: ", Bea Moss" or "Ada Kell1,".
+_LINE_OPENS_WITH_SEPARATOR_RE = re.compile(r"^\s*(?:[,;&]|and\b)", re.IGNORECASE)
+_LINE_CLOSES_WITH_SEPARATOR_RE = re.compile(r"(?:[,;&]|\band)\s*$", re.IGNORECASE)
+
+
+def _wraps_inside_separated_list(
+    raw_lines: list[str],
+    lines: list[tuple[str, ...]],
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+) -> bool:
+    """Whether two name halves on consecutive lines are one item of a separated list.
+
+    A byline whose names are set apart by commas, semicolons or "and" says where
+    each name ends: ", Ada Mae" / "Kell Dora2" / ", Bea Moss3" breaks the second
+    name at the line end with no separator, so the two lines print one name. A
+    byline with one name per line and no separators gives no such evidence.
+    Only the separators right around the two lines count: the line before the
+    pair closing with one, the first half opening with one, the second half
+    closing with one, or the line after the pair opening with one.
+    """
+
+    for index in range(len(lines) - 1):
+        if lines[index] != first or lines[index + 1] != second:
+            continue
+        if _LINE_CLOSES_WITH_SEPARATOR_RE.search(raw_lines[index]):
+            # "Ada Kell," / "Bea Moss": the first line ends its own item.
+            continue
+        if (
+            _LINE_OPENS_WITH_SEPARATOR_RE.match(raw_lines[index])
+            or (index > 0 and _LINE_CLOSES_WITH_SEPARATOR_RE.search(raw_lines[index - 1]))
+            or _LINE_CLOSES_WITH_SEPARATOR_RE.search(raw_lines[index + 1])
+            or (
+                index + 2 < len(lines) and _LINE_OPENS_WITH_SEPARATOR_RE.match(raw_lines[index + 2])
+            )
+        ):
+            return True
+    return False
+
+
 def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list[PaperAuthor]:
     """Split a person the model built from two names printed on separate lines.
 
@@ -945,7 +1014,8 @@ def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list
     the corresponding flag were attached to someone who does not exist, so
     they are cleared for the printed contact lines to fill in again.
     """
-    lines = [tokens for tokens in map(_name_tokens, context.splitlines()) if tokens]
+    raw_lines = [line for line in context.splitlines() if _name_tokens(line)]
+    lines = [_name_tokens(line) for line in raw_lines]
     printed = set(lines)
     kept: list[PaperAuthor] = []
     changed = False
@@ -973,6 +1043,7 @@ def _split_line_merged_authors(authors: list[PaperAuthor], context: str) -> list
                     # where the first half's last token would become a 1-letter initial surname.
                     and len(tokens[k - 1]) >= 2
                     and not words[k - 1].endswith(".")
+                    and not _wraps_inside_separated_list(raw_lines, lines, tokens[:k], tokens[k:])
                 ),
                 None,
             )
@@ -1204,6 +1275,48 @@ def grounded_authors_in_context(
             used.add(location)
             grounded.append(author)
     return grounded, rejected
+
+
+# The most letters a byline glues to a name as affiliation keys ("Kella", "Marnab").
+_MAX_GLUED_KEY_LETTERS = 2
+
+
+def _printed_with_glued_key(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
+    """Whether *needle* is printed in *haystack* with letter keys glued to its last token."""
+
+    if len(needle) < 2 or len(needle) > len(haystack):
+        return False
+    head, last = needle[:-1], needle[-1]
+    for start in range(len(haystack) - len(needle) + 1):
+        end = start + len(needle) - 1
+        printed = haystack[end]
+        if (
+            haystack[start:end] == head
+            and printed.startswith(last)
+            and len(printed) - len(last) <= _MAX_GLUED_KEY_LETTERS
+            and (printed == last or printed[len(last) :].isalpha())
+        ):
+            return True
+    return False
+
+
+def tagged_authors_printed_with_keys(authors: list[PaperAuthor], context: str) -> bool:
+    """Whether every tagged author is printed in *context* under glued letter keys.
+
+    A byline keyed by letters prints them tight against the names ("Ada Kella*,
+    Ivo Marnb"). The tagger rules split the key off the name they return, so the
+    exact token match fails on every author although each is printed: the given
+    names in full, then the family name with one or two letters after it in the
+    same printed token. All authors must be found this way (or exactly).
+    """
+
+    haystack = _name_tokens(context)
+    return bool(authors) and all(
+        any(
+            _printed_with_glued_key(haystack, variant) for variant in _author_token_variants(author)
+        )
+        for author in authors
+    )
 
 
 def _follows_translator_credit(preceding: tuple[str, ...]) -> bool:
@@ -2094,11 +2207,16 @@ def credit_statement_authors(contents) -> list[tuple[str, str]]:
     if not section_ids:
         return []
     names: list[tuple[str, str]] = []
+    groups: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for sentence in getattr(contents, "sentences", None) or ():
         if sentence.section_id not in section_ids or ":" not in sentence.text:
             continue
         prefix = sentence.text.split(":", 1)[0].strip()
+        parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", prefix)
+        if len(parts) > 1 and all(_is_credit_name(part) for part in parts):
+            groups.extend(name for part in parts if (name := _split_person_name(part)))
+            continue
         if not _is_credit_name(prefix):
             continue
         split = _split_person_name(prefix)
@@ -2106,7 +2224,46 @@ def credit_statement_authors(contents) -> list[tuple[str, str]]:
             continue
         seen.add(split)
         names.append(split)
+    if groups and len(names) >= 2:
+        # A shared role can name several people in a different order. Only
+        # accept them when the names account for a whole printed byline,
+        # and retain the order of that byline. The layout row may have been
+        # omitted from the paper's sentences as repeated page furniture.
+        candidates = list(dict.fromkeys([*names, *groups]))
+        rows = getattr(contents, "region_summaries", ()) or ()
+        front = min((row.page for row in rows), default=1)
+        for row in rows:
+            if row.page != front or row.label != "text" or not row.content:
+                continue
+            line = " ".join(row.content.split())
+            ordered = sorted(candidates, key=lambda pair: line.find(" ".join(pair)))
+            if " ".join(" ".join(pair) for pair in ordered) == line:
+                return ordered
     return names
+
+
+def _split_credited_names(authors: list[PaperAuthor], contents: PaperContents) -> list[PaperAuthor]:
+    """Confirm boundaries in a run of names printed without separators.
+
+    Two unchanged names must anchor the same ordered list. Only split a
+    tagger span into its own words, with a shared address and independently
+    credited halves. Contacts on a merged span are re-read after the split.
+    """
+    if (
+        len(authors) < 3
+        or any(a.role or not a.given or not a.family for a in authors)
+        or len({a.affiliation for a in authors}) != 1
+        or not any(len(a.given.split()) + len(a.family.split()) >= 4 for a in authors)
+    ):
+        return []
+    names = credit_statement_authors(contents)
+    if len(names) <= len(authors) or len(set(names) & {(a.given, a.family) for a in authors}) < 2:
+        return []
+    # The line splitter renumbers its result. Leave even the original IDs
+    # alone if one contribution disagrees with the printed name sequence.
+    lines = "\n".join(" ".join(name) for name in names)
+    split = _split_line_merged_authors([a.model_copy() for a in authors], lines)
+    return split if [(a.given, a.family) for a in split] == names else []
 
 
 def _normalize_affiliation_match_text(value: str) -> str:
@@ -2387,6 +2544,144 @@ def _clean_affiliation_value(value: str) -> str:
     return text
 
 
+def _note_institution(text: str) -> str:
+    """Keep postal institutions and exclude disclosure and contribution prose."""
+    value = _clean_affiliation_value(text)
+    if (
+        not value[:1].isupper()
+        or "," not in value
+        or not _AFFILIATION_ORG_EVIDENCE_RE.search(value)
+        or re.search(r"\b(?:is|are|was|were|has|have)\b", value)
+        or _DISCLOSURE_RE.search(value)
+        or _NON_AFFILIATION_FOOTNOTE_RE.search(value)
+        or "@" in value
+    ):
+        return ""
+    return value
+
+
+def _named_affiliation_note(text: str, names: dict[str, int]) -> list[tuple[int, str]]:
+    """Read 'Ada Lee, Bo Smith and Cy Ho, Example University, Town' or 'Name – ...'."""
+    text = re.sub(r"^[*†‡\s]*(?:corresponding author\s*:\s*)?", "", text, flags=re.I)
+    start = 0
+    owners: list[int] = []
+    for boundary in re.finditer(r",\s+|\s+-\s+", text):
+        prefix = text[start : boundary.start()].casefold().removeprefix("and ")
+        people = re.split(r"\s+(?:and|&)\s+", prefix)
+        if not all(name in names for name in people):
+            break
+        owners.extend(names[name] for name in people)
+        start = boundary.end()
+    institution = _note_institution(text[start:]) if owners else ""
+    return [(owner, institution) for owner in owners] if institution else []
+
+
+def _initialled_affiliation_note(text: str, codes: dict[str, int]) -> list[tuple[int, str]]:
+    """Each parenthesis closes a group, which may contain several institutions."""
+    text = re.sub(r"^doi\s*:\s*10\.\d{4,9}/\S+\s+", "", text, flags=re.I)
+    text = re.sub(r"^From (?:the )?(?=[A-Z])", "", text)
+    assignments: dict[int, list[str]] = {}
+    start = 0
+    for group in _AFFILIATION_INITIALS_RE.finditer(text):
+        initials = [s.strip().replace(".", "") for s in group["codes"].split(",")]
+        institution = _note_institution(text[start : group.start()])
+        if not institution or not all(code in codes for code in initials):
+            return []
+        for code in initials:
+            assignments.setdefault(codes[code], []).append(institution)
+        if group["end"] != ";":
+            break
+        start = group.end()
+    # One list can assign several institutions to the same person. Separate
+    # notes still have to agree before any of their links are accepted.
+    return [(owner, "; ".join(dict.fromkeys(values))) for owner, values in assignments.items()]
+
+
+def _orcid_note_owner(line: str, names: dict[str, int]) -> int | None:
+    """A standalone full name followed by its ORCID in an address directory."""
+    if "orcid.org/" not in line.casefold():
+        return None
+    match = _NOTES_ORCID_RE.search(line)
+    if match and match.end() == len(line):
+        name = _normalize_affiliation_match_text(line[: match.start()])
+        return names.get(unicodedata.normalize("NFC", name).casefold())
+    return None
+
+
+def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
+    """Recover an unlinked byline from author notes that identify their owners.
+
+    An isolated correspondence address or an acronym in a funding sentence
+    is insufficient. Require two different, unambiguous byline matches.
+    """
+    if len(authors) < 2 or any(a.affiliation for a in authors) or "text" not in frame:
+        return
+    front = _front_page(frame)
+    index: dict[str, set[int]] = {}
+    for author in authors:
+        if author.given and author.family:
+            name = _normalize_affiliation_match_text(f"{author.given} {author.family}")
+            index.setdefault(unicodedata.normalize("NFC", name).casefold(), set()).add(
+                author.author_id
+            )
+            for code in _author_initial_codes(author):
+                index.setdefault(code, set()).add(author.author_id)
+    unique = {key: next(iter(ids)) for key, ids in index.items() if len(ids) == 1}
+    found: dict[int, set[str]] = {}
+    pending: tuple[str, int] | None = None
+    for row in frame.itertuples(index=False):
+        previous, pending = pending, None
+        if not isinstance(row.text, str):
+            continue
+        heading = getattr(row, "section_name", None)
+        # Some directories print a name and ORCID above the address. The
+        # first name may itself have been read as the section's heading.
+        if isinstance(heading, str):
+            if previous and heading == previous[0] and (value := _note_institution(row.text)):
+                found.setdefault(previous[1], set()).add(value)
+            if (owner := _orcid_note_owner(row.text, unique)) is not None and (
+                _LATE_AFFILIATION_HEADING_RE.fullmatch(heading)
+                or _orcid_note_owner(heading, unique) is not None
+            ):
+                pending = (heading, owner)
+        labelled = AFFILIATIONS_LABEL_RE.match(row.text) or (
+            isinstance(heading, str)
+            and (
+                _AUTHORS_HEADING_RE.fullmatch(heading)
+                or _LATE_AFFILIATION_HEADING_RE.fullmatch(heading)
+            )
+        )
+        page = getattr(row, "page_number", None)
+        kind = getattr(row, "section_type", None)
+        footnote = isinstance(kind, str) and kind == CanonicalSection.FOOTNOTE and not pd.isna(page)
+        named = labelled or (footnote and page == front)
+        # A complete initials directory can also follow the opening page or
+        # appear under the more general article information heading.
+        if not (
+            named
+            or (footnote and page == front + 1)
+            or (isinstance(heading, str) and heading.strip().casefold() == "article information")
+        ):
+            continue
+        line = _normalize_affiliation_match_text(AFFILIATIONS_LABEL_RE.sub("", row.text))
+        for part in _NOTES_ORCID_RE.split(unicodedata.normalize("NFC", line)):
+            part = part.strip()
+            entries = _named_affiliation_note(part, unique) if named else []
+            if not entries:
+                entries = _initialled_affiliation_note(part, unique)
+                # Without an author heading, only a list accounting for the
+                # whole byline distinguishes initials from other acronyms.
+                if not labelled and len({owner for owner, _ in entries}) != len(authors):
+                    continue
+            for owner, value in entries:
+                found.setdefault(owner, set()).add(value)
+    resolved = {owner: next(iter(values)) for owner, values in found.items() if len(values) == 1}
+    if len(resolved) >= 2:
+        for author in authors:
+            if author.author_id in resolved:
+                author.affiliation = resolved[author.author_id]
+
+
 @dataclass
 class _AuthorProposal:
     """An author list the extractor produced, with what it did to it."""
@@ -2656,9 +2951,8 @@ class CoreMetadataExtractor:
             if isinstance(repair_note, str):
                 self._record_metadata_warning(WarningCode.LLM_RESPONSE_REPAIRED, repair_note)
 
-            # Author candidates in precedence order. The recovery and the CRediT
-            # harvest are produced only while no usable list is in hand, so they
-            # can never replace or reorder what the extraction found.
+            # Only an empty list can be replaced by recovery or CRediT.
+            # Contributions can also confirm the tagger's own printed words.
             tagger_parts = getattr(llm_metadata, "_front_tagger_parts", frozenset())
             # The tagger labels printed tokens and cannot loop: its byline is
             # not trimmed like a model's.
@@ -2668,12 +2962,40 @@ class CoreMetadataExtractor:
             )
             self._record_author_anomaly(llm_metadata.authors, authors, cap=cap)
             authors, transforms = self._sanitize_authors(authors, full_text)
+            author_context = full_text
+            printed_byline = None
+            if (
+                "authors" in tagger_parts
+                and len(authors) >= 2
+                and getattr(self._settings, "FRONT_TAGGER_RULES", False)
+            ):
+                frame = self.sentences_df
+                front = _front_page(frame)
+                if linked := reconcile_letter_byline(authors, frame, front):
+                    if len(authors) == len(linked) and any(
+                        a.family != b.family for a, b in zip(authors, linked, strict=True)
+                    ):
+                        printed_byline = authors
+                    authors = linked
+                    transforms.append(LETTERED_BYLINE)
+                    # Check the recovered byline against the page it came from.
+                    # The selected context may omit the corroborating footnotes.
+                    author_context += "\n" + "\n".join(
+                        frame.loc[frame["page_number"] == front, "text"].dropna().astype(str)
+                    )
+                elif split := _split_credited_names(authors, self.contents):
+                    authors = split
+                    transforms.append("credited_names_split")
             veto = None
             if resolution is not None:
-                kept = self._drop_fabricated_authors(authors, full_text, resolution)
+                kept = self._drop_fabricated_authors(
+                    authors, author_context, resolution, tagged="authors" in tagger_parts
+                )
                 if authors and not kept:
                     veto = "fabricated: absent from the extraction context"
-                elif authors and not self._drop_transliterated_authors(kept, full_text, resolution):
+                elif authors and not self._drop_transliterated_authors(
+                    kept, full_text, resolution, tagged="authors" in tagger_parts
+                ):
                     veto = "romanised: written in a script the byline does not print"
             author_source = "front_tagger" if "authors" in tagger_parts else "llm"
             author_trail = [_AuthorProposal(author_source, authors, transforms, veto)]
@@ -2710,6 +3032,7 @@ class CoreMetadataExtractor:
             affiliations_before = [author.affiliation for author in usable]
             self._reconcile_numbered_affiliations(usable, self.sentences_df)
             self._reconcile_repeated_name_affiliations(usable, self.sentences_df)
+            _reconcile_affiliation_notes(usable, self.sentences_df)
             if [author.affiliation for author in usable] != affiliations_before:
                 author_trail[-1].transforms.append("affiliations_reconciled")
             affiliations_reconciled = [author.affiliation for author in usable]
@@ -2847,6 +3170,12 @@ class CoreMetadataExtractor:
             contacts_before = [(author.email, author.corresponding) for author in final_authors]
             self._email_harvester.harvest(final_authors)
             orcids_before = [author.orcid for author in final_authors]
+            if printed_byline and final_authors is authors:
+                # The PDF link geometry still carries the surname's letter.
+                # These lists were verified one-to-one before removing it.
+                self._orcid_harvester.harvest(printed_byline)
+                for raw, clean in zip(printed_byline, final_authors, strict=True):
+                    clean.orcid = raw.orcid
             self._orcid_harvester.harvest(final_authors)
             partition_issues = repair_author_partitions(final_authors, precision_context)
             self.validation_issues.extend(partition_issues)
@@ -2873,6 +3202,22 @@ class CoreMetadataExtractor:
                         build_byline_group(resolution),
                     )
                 )
+
+            creators = getattr(self.contents, "pdf_creator_names", ())
+            if (
+                isinstance(creators, tuple)
+                and creators
+                and "authors" in tagger_parts
+                and not is_notice
+            ):
+                people = [
+                    author
+                    for author in final_authors
+                    if ORGANIZATION_ROLE not in (author.role or [])
+                    and (author.given or not _CONSORTIUM_NAME_RE.search(author.family or ""))
+                ]
+                if refine_creator_given_names(people, creators):
+                    author_decision = with_transforms(author_decision, "pdf_creator_given_names")
 
             # Observability: a 0-author result on a non-notice paper is a likely
             # silent author-drop (the byline is normally in the input and the LLM
@@ -3003,6 +3348,8 @@ class CoreMetadataExtractor:
         authors: list[PaperAuthor],
         context: str,
         resolution: FrontMatterResolution,
+        *,
+        tagged: bool = False,
     ) -> list[PaperAuthor]:
         """Delete an author list that was invented rather than read off the page.
 
@@ -3031,6 +3378,24 @@ class CoreMetadataExtractor:
         grounded, _ = grounded_authors_in_context(authors, context)
         if grounded:
             return authors
+        # Letter markers fused to surnames can defeat every token match.
+        # Keep the tagger's links when the whole ordered byline is independently
+        # printed again in the contribution statement.
+        if (
+            tagged
+            and len(authors) >= 2
+            and credit_statement_authors(self.contents) == [(a.given, a.family) for a in authors]
+        ):
+            return authors
+        # The tagger copies printed words: names it split from their glued keys
+        # are in the context, key and all. A contribution statement that names
+        # other people outranks that reading.
+        if (
+            tagged
+            and not credit_statement_authors(self.contents)
+            and tagged_authors_printed_with_keys(authors, context)
+        ):
+            return authors
         self.validation_issues.append(
             ValidationIssue(
                 code="VAL_AUTHOR_FABRICATED",
@@ -3054,11 +3419,22 @@ class CoreMetadataExtractor:
         )
         return []
 
+    def _front_page_text(self) -> str:
+        """The text of the paper's front page, whichever block was selected."""
+
+        frame = self.sentences_df
+        if frame.empty or not {"text", "page_number"}.issubset(frame.columns):
+            return ""
+        rows = frame.loc[frame["page_number"] == _front_page(frame), "text"]
+        return "\n".join(rows.dropna().astype(str))
+
     def _drop_transliterated_authors(
         self,
         authors: list[PaperAuthor],
         context: str,
         resolution: FrontMatterResolution,
+        *,
+        tagged: bool = False,
     ) -> list[PaperAuthor]:
         """Delete an author list the model romanised instead of copying.
 
@@ -3089,6 +3465,13 @@ class CoreMetadataExtractor:
         grounded, _ = grounded_authors_in_context(authors, context)
         if grounded:
             return authors
+        # The tagger copies the words it labels. Names it read on the front
+        # page are printed there in that script: no one romanised them, and the
+        # selected block is the record presented again in another language.
+        if tagged:
+            printed, missing = grounded_authors_in_context(authors, self._front_page_text())
+            if printed and not missing:
+                return authors
         self.validation_issues.append(
             ValidationIssue(
                 code="VAL_AUTHOR_FABRICATED",
@@ -3764,7 +4147,9 @@ class CoreMetadataExtractor:
                 str(value) for value in backmatter_rows["text"].values if pd.notna(value)
             ]
 
-        def _definitions(lines: list[str]) -> dict[int, list[str]]:
+        def _definitions(
+            lines: list[str], *, contribution_notes: set[int] | None = None
+        ) -> dict[int, list[str]]:
             found: dict[int, list[str]] = {}
             for line in lines:
                 # A glued marker ("2University") bounds a definition like a
@@ -3787,6 +4172,10 @@ class CoreMetadataExtractor:
                         continue
                     end = matches[index + 1].start() if index + 1 < len(matches) else len(line)
                     value = _clean_affiliation_value(line[match.end() : end])
+                    if _EQUAL_CONTRIBUTION_RE.match(value):
+                        if contribution_notes is not None:
+                            contribution_notes.add(number)
+                        continue
                     # "<digit> <Capital>" is also the shape of a figure or
                     # table caption and of a publication-history line, so the
                     # captured run has to look like an institution before it
@@ -3845,6 +4234,32 @@ class CoreMetadataExtractor:
         late_definitions = _definitions(
             [line for line in late_lines if _LATE_DEFINITION_LINE_RE.match(line)]
         )
+        # A deferred list may be typeset as a single footnote on the final
+        # page. Only follow an explicit front-page pointer to such a list.
+        # Require the block itself to account for every byline marker,
+        # including any numbered equal-contribution note after the addresses.
+        note_numbers: set[int] = set()
+        if "section_type" in meta_df.columns and any(
+            _END_AFFILIATIONS_RE.search(line) for line in marker_lines
+        ):
+            footnotes = meta_df.loc[
+                (meta_df["page_number"] > _front_page(meta_df))
+                & (meta_df["section_type"] == CanonicalSection.FOOTNOTE),
+                "text",
+            ]
+            for line in footnotes:
+                if not isinstance(line, str) or not _LATE_DEFINITION_LINE_RE.match(line):
+                    continue
+                notes: set[int] = set()
+                block = _definitions([line], contribution_notes=notes)
+                if len(block) < 2 or wanted != block.keys() | notes:
+                    continue
+                for number, entries in block.items():
+                    late_definitions.setdefault(number, []).extend(entries)
+                note_numbers.update(notes)
+            note_numbers.difference_update(
+                page1_definitions, backmatter_definitions, late_definitions
+            )
 
         affiliations: dict[int, str] = {}
         for number in wanted:
@@ -3868,7 +4283,7 @@ class CoreMetadataExtractor:
                     break
 
         for author in authors:
-            numbers = author_numbers.get(author.author_id, [])
+            numbers = [n for n in author_numbers.get(author.author_id, []) if n not in note_numbers]
             resolved = [affiliations[number] for number in numbers if number in affiliations]
             if resolved and len(resolved) == len(numbers):
                 author.affiliation = "; ".join(dict.fromkeys(resolved))
@@ -3960,7 +4375,7 @@ class CoreMetadataExtractor:
             previous: str | None = None
             for raw in (author.affiliation or "").split("; "):
                 part = _clean_affiliation_value(raw)
-                if not _AFFILIATION_ALPHA_RUN_RE.search(part):
+                if not _AFFILIATION_ALPHA_RUN_RE.search(part) or _EQUAL_CONTRIBUTION_RE.match(part):
                     previous = None
                     continue
                 if previous is not None and not _looks_like_affiliation(part):

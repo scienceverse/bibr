@@ -769,6 +769,15 @@ async def _normalize_section_structure(
     passes run unconditionally (pure, no LLM). Mutates ``contents``.
     """
     from bibr.paper import enforce_imrad_order, enforce_section_sanity
+    from bibr.paper_contents import CanonicalSection
+    from bibr.structure.implicit_sections import (
+        _demote_synthetic_non_imrad_abstract,
+        resume_body_after_floats,
+    )
+
+    # Before the front matter is read: an opening cut by a page-foot author note
+    # is one run of text again when the implicit Introduction is looked for.
+    resume_body_after_floats(contents)
 
     if not no_llm:
         from bibr.structure.implicit_sections import detect_implicit_sections
@@ -779,6 +788,32 @@ async def _normalize_section_structure(
             llm_client=llm_client,
             settings=settings,
         )
+    else:
+        _demote_synthetic_non_imrad_abstract(contents)
+
+    # Keep a front-matter TITLE section ahead of any opening ABSTRACT/INTRODUCTION
+    # when front-matter splitting placed them before it.
+    title_idx = next(
+        (
+            i
+            for i, s in enumerate(contents.sections)
+            if s.level > 0 and s.section_type == CanonicalSection.TITLE
+        ),
+        None,
+    )
+    if title_idx is not None:
+        first_open_idx = next(
+            (
+                i
+                for i, s in enumerate(contents.sections)
+                if s.level > 0
+                and s.section_type in (CanonicalSection.ABSTRACT, CanonicalSection.INTRODUCTION)
+            ),
+            None,
+        )
+        if first_open_idx is not None and title_idx > first_open_idx:
+            title_sec = contents.sections.pop(title_idx)
+            contents.sections.insert(first_open_idx, title_sec)
 
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
     enforce_imrad_order(contents.sections, populated_ids)
@@ -1443,11 +1478,23 @@ def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = Fal
     When front-matter selection *abstained*, the tagger's rows can be two papers',
     so no affiliation is added.
     """
-    from bibr.extract.field_decisions import FieldCandidate, apply_decision, decide_value
+    from bibr.extract.field_decisions import (
+        FieldCandidate,
+        apply_decision,
+        decide_value,
+        field_decisions_of,
+    )
     from bibr.extract.front_matter import fill_language
+    from bibr.extract.letter_affiliations import LETTERED_BYLINE
 
     fill_language(paper_metadata)
     if abstained:
+        return
+    # A complete lettered byline accounts for every address. Its original
+    # unlinked spans may include clipped words or even part of the byline.
+    ledger = field_decisions_of(paper_metadata)
+    byline = ledger.get("author") if ledger is not None else None
+    if byline and byline.selected and LETTERED_BYLINE in byline.selected.transforms:
         return
     tagged = getattr(contents, "front_tagger_result", None)
     rows = tagged.affiliation_rows() if tagged is not None else []
@@ -1489,6 +1536,7 @@ def _abstract_suspicion_reasons(
     *,
     incumbent_source: str | None = None,
     resolution=None,
+    completed_from: str | None = None,
 ) -> tuple[str, ...]:
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.implicit_sections import _first_processed_page, _selected_body_anchor
@@ -1536,6 +1584,19 @@ def _abstract_suspicion_reasons(
                 source_text = " ".join(
                     sentence.text.strip() for sentence in fm_sents if sentence.text.strip()
                 )
+    if source_text and completed_from:
+        # A selected block may contain other metadata around the abstract.
+        # Require the entire original reading there, then independently check
+        # the printed edges against that source span.
+        from bibr.structure.abstract_lines import complete_abstract
+
+        selected = " ".join(source_text.split())
+        original = " ".join(completed_from.split())
+        start = selected.find(original)
+        if start >= 0:
+            source_text = complete_abstract(
+                selected[start : start + len(original)], contents.ref_page_lines
+            )
     return abstract_suspicion_reasons(
         abstract_text,
         source_text=source_text,
@@ -1585,6 +1646,7 @@ def _finalize_abstract_and_keywords(
     )
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.implicit_sections import select_abstract_span
+    from bibr.structure.keyword_lists import keyword_list, page_keywords
 
     source = "native" if native else None
     abstract_incumbent = incumbent_candidate(paper_metadata, "abstract", source=source)
@@ -1608,6 +1670,32 @@ def _finalize_abstract_and_keywords(
     extracted_abstract = (
         (abstract_incumbent.value or "").strip() if abstract_incumbent.veto is None else ""
     )
+    # The layout can clip a paragraph even when the PDF text is intact.
+    # Printed lines have no record ownership on multi-article pages.
+    lines = getattr(contents, "ref_page_lines", None)
+    completed_from = None
+    if (
+        not native
+        and extracted_abstract
+        and abstract_incumbent.source == "front_tagger"
+        and isinstance(lines, list)
+        and lines
+        and getattr(resolution, "selected_block_id", None) is not None
+        and len(getattr(resolution, "blocks", ())) == 1
+    ):
+        from dataclasses import replace
+
+        from bibr.structure.abstract_lines import complete_abstract
+
+        completed = complete_abstract(extracted_abstract, lines)
+        if completed != extracted_abstract:
+            completed_from = extracted_abstract
+            abstract_incumbent = replace(
+                abstract_incumbent,
+                value=completed,
+                transforms=(*abstract_incumbent.transforms, "printed_abstract_completed"),
+            )
+            extracted_abstract = completed
     # A layout hint or positional inference can name body prose "Abstract".
     # Preserve a completed extraction's explicit null unless the document has
     # a printed abstract heading in the selected span. Missing fields and
@@ -1672,14 +1760,44 @@ def _finalize_abstract_and_keywords(
             sent.text for sent in contents.sentences if sent.section_id in kw_section_ids
         ]
         if kw_sentences:
-            raw = kw_sentences[0].rstrip(" .;")
-            sep = ";" if ";" in raw else ("·" if "·" in raw else ("•" if "•" in raw else ","))
-            candidates = [k.strip() for k in raw.split(sep) if k.strip()]
-            if 1 <= len(candidates) <= 15 and all(
-                len(k) <= 80
-                and len(k.split()) <= 10
-                and not re.search(r"[a-z]{2,}[.!?](?:\s|$)", k)
-                for k in candidates
+            candidates = keyword_list(kw_sentences[0], section=True)
+            if candidates:
+                section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
+    elif (
+        not native
+        and not keywords_incumbent.value
+        and not keywords_incumbent.veto
+        and not doc_info_keywords
+    ):
+        # A printed list may share its block with the abstract or follow the
+        # references. Do not treat a search strategy in the methods as metadata.
+        types = {s.section_id: s.section_type for s in contents.sections}
+        for sent in contents.sentences:
+            kind = types.get(sent.section_id)
+            if kind not in (
+                CanonicalSection.ABSTRACT,
+                CanonicalSection.ACKNOWLEDGMENT,
+                CanonicalSection.UNKNOWN,
+                None,
+            ):
+                continue
+            candidates = keyword_list(sent.text, abstract=kind == CanonicalSection.ABSTRACT)
+            if candidates:
+                section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
+                break
+        # A sidebar can be missing from the layout entirely. The existing
+        # PDF line stream is page-scoped, so abstain on multi-record files.
+        if (
+            section_keywords is None
+            and isinstance(lines, list)
+            and len(getattr(resolution, "blocks", ())) <= 1
+        ):
+            candidates = page_keywords(lines)
+            if candidates and not any(
+                types.get(sent.section_id) in {CanonicalSection.METHODS, CanonicalSection.RESULTS}
+                and any(value in sent.text for value in candidates)
+                and "keyword" in sent.text.casefold().replace(" ", "")
+                for sent in contents.sentences
             ):
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
 
@@ -1690,6 +1808,7 @@ def _finalize_abstract_and_keywords(
             selection,
             incumbent_source=abstract_incumbent.source if extracted_abstract else None,
             resolution=resolution,
+            completed_from=completed_from,
         )
         if reasons:
             from bibr.validation import IssueSeverity, ValidationIssue
@@ -2208,6 +2327,8 @@ async def post_parse(
                     )
                 ),
                 doc_info=doc_info.get("title"),
+                verified_pdf_title=ocr_metadata.get("title") if ocr_metadata else None,
+                contents=contents,
             )
             apply_decision(paper_metadata, title_decision)
             metadata_issues.extend(title_decision.issues)
@@ -2266,6 +2387,12 @@ async def post_parse(
                         precomputed=precomputed,
                     )
 
+            # Statements printed as end-matter paragraphs under a run-in label get
+            # the section their label names; the fields above are already read.
+            from bibr.structure.statement_sections import section_labelled_statements
+
+            section_labelled_statements(contents)
+
             if cite_issues:
                 metadata_issues.extend(cite_issues)
 
@@ -2315,6 +2442,10 @@ async def post_parse(
                 from bibr.structure.citation_linker import reanchor_xrefs
 
                 reanchor_xrefs(contents.xrefs, final_texts)
+            if contents.links and contents.pdf_uri_links:
+                from bibr.structure.annotation_links import reanchor_printed_links
+
+                reanchor_printed_links(contents.links, final_texts)
             apply_integrity_resolution(contents, paper_metadata, integrity_resolution)
             # The shadow comparison (legacy copy vs bounded selection) is a
             # development signal, not a problem with the paper: keep it out of

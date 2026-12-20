@@ -350,6 +350,27 @@ def _llm_section_type_prompt_block() -> str:
 _ALIAS_EXACT_LOOKUP: dict[str, CanonicalSection] = {
     alias: section for section, aliases in CANONICAL_SECTION_ALIASES.items() for alias in aliases
 }
+# The subject of a disclosure matters. Match these labels in full so a
+# topical heading such as "Attitudes toward AI disclosure" stays eligible
+# for body classification.
+_ALIAS_EXACT_LOOKUP.update(
+    {
+        "grant disclosure": CanonicalSection.FUNDING,
+        "grant disclosures": CanonicalSection.FUNDING,
+        "ai disclosure": CanonicalSection.ENDNOTE,
+        "generative ai disclosure": CanonicalSection.ENDNOTE,
+        "use of ai disclosure": CanonicalSection.ENDNOTE,
+        "artificial intelligence disclosure": CanonicalSection.ENDNOTE,
+    }
+)
+
+# Some topics share the classifier's vocabulary with interest declarations.
+# Retain an explicit reference to interests even under one of these headings.
+_DISCLOSURE_TOPIC = re.compile(
+    r"\bself[-\s]disclosur|^theme\b.*\bdisclosur|"
+    r"\bcompeting (?:explanations?|hypotheses|theories|models?|risks?)\b",
+    re.IGNORECASE,
+)
 
 
 def _build_alias_substring_re() -> re.Pattern[str]:
@@ -1017,6 +1038,12 @@ async def classify_headers_batch_async(
 
             for idx, text in zip(unknown_indices, unknown_texts, strict=True):
                 results[idx] = unique_map_by_text[text]
+
+    for i, result in enumerate(results):
+        if result is not None and result[0] == CanonicalSection.COI:
+            header = header_texts[i]
+            if _DISCLOSURE_TOPIC.search(header) and "interest" not in header.casefold():
+                results[i] = (CanonicalSection.UNKNOWN, 0.0, None, None)
 
     # All slots are filled by this point — either by lookup, the trained model,
     # the LLM, or the empty-string short-circuit. mypy can't see that, so the

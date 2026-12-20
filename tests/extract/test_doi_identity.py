@@ -612,6 +612,138 @@ def test_numbered_reference_line_in_furniture_is_still_rejected(line):
     assert [c.rejection_reason for c in selection.candidates] == ["reference_candidate"]
 
 
+@pytest.mark.parametrize(
+    "label", ["✰ Related research article:", "Companion paper:", "LINKED ARTICLE:"]
+)
+def test_related_work_citation_on_front_page_cannot_override_the_article_doi(label):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    text = label + " A. Author et al. " + "On reasoning about examples " * 5 + "doi:10.1234/other"
+    contents = _contents(
+        [("Footnote", CanonicalSection.FOOTNOTE, text, 1)],
+        footers=["https://doi.org/10.1234/self"],
+    )
+    candidates = collect_doi_candidates(contents)
+    assert candidates[0].rejection_reason == "reference_candidate"
+    assert select_doi_candidates(candidates).selected.normalized == "10.1234/self"
+
+
+@pytest.mark.parametrize(
+    "label", ["Related articles:", "Linked papers:", "Companion research articles:"]
+)
+def test_related_work_label_covers_multiple_dois_on_one_line(label):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    text = label + " doi:10.1234/first and doi:10.1234/second"
+    contents = _contents(
+        [("Footnote", CanonicalSection.FOOTNOTE, text, 1)],
+        footers=["https://doi.org/10.1234/self"],
+    )
+    candidates = collect_doi_candidates(contents)
+    assert [c.rejection_reason for c in candidates[:2]] == ["reference_candidate"] * 2
+    assert select_doi_candidates(candidates).selected.normalized == "10.1234/self"
+
+
+@pytest.mark.parametrize(
+    "cue",
+    [
+        "Cite this article:",
+        "Please cite as:",
+        "Article DOI:",
+        "This paper:",
+        "Our DOI:",
+        "DOI of this article:",
+    ],
+)
+def test_a_new_self_label_ends_a_related_work_list(cue):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    text = f"Related paper: doi:10.1234/other. {cue} https://doi.org/10.1234/self"
+    contents = _contents([("Title", CanonicalSection.TITLE, text, 1)])
+    candidates = collect_doi_candidates(contents)
+    assert candidates[0].rejection_reason == "reference_candidate"
+    assert select_doi_candidates(candidates).selected.normalized == "10.1234/self"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Related article: see page 32. Article DOI: 10.1234/own",
+        "Linked paper: see p. 27; DOI of this article: 10.1234/own",
+        "Related article: see p. 27. How to cite this article: Research J. doi: 10.1234/own",
+        "Trial registration: not applicable. DOI: 10.1234/own",
+        "Study registration: none. This paper: 10.1234/own",
+        "Study preregistration: N/A DOI: https://doi.org/10.1234/own",
+    ],
+)
+def test_new_article_field_can_start_after_a_notice_without_its_own_doi(line):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    contents = _contents([("Title", CanonicalSection.TITLE, line, 1)])
+    selected = select_doi_candidates(collect_doi_candidates(contents)).selected
+    assert selected is not None and selected.normalized == "10.1234/own"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Related article: see page 32. DOI: 10.1234/other",
+        "Companion article: Article DOI: 10.1234/other",
+        "Related article: A. Author. Methods. Original article DOI: 10.1234/other",
+        "Study registration: public registry. DOI: 10.1234/registration",
+        "Protocol registration: DOI: 10.1234/other",
+        "Trial registration: not applicable. DOI: 10.5281/zenodo.12345",
+        "Trial registration: none. This paper: 10.1234/other.s001",
+    ],
+)
+def test_ambiguous_notice_and_non_article_identifiers_still_abstain(line):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    contents = _contents([("Title", CanonicalSection.TITLE, line, 1)])
+    assert select_doi_candidates(collect_doi_candidates(contents)).selected is None
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Research Article:", "A study of health-related articles:", "Related work in education:"],
+)
+def test_related_work_must_be_a_leading_citation_label(label):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    contents = _contents([("Title", CanonicalSection.TITLE, label + " doi:10.1234/self", 1)])
+    assert (
+        select_doi_candidates(collect_doi_candidates(contents)).selected.normalized
+        == "10.1234/self"
+    )
+
+
+@pytest.mark.parametrize("section", [CanonicalSection.REFERENCES, CanonicalSection.ACKNOWLEDGMENT])
+def test_complete_publication_history_identifies_article_after_references(section):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    text = "Submitted 3 May 2024 Accepted 8 July 2024 Published 10 August 2024 10.1234/own"
+    contents = _contents([("Back matter", section, text, 9)])
+    selection = select_doi_candidates(collect_doi_candidates(contents))
+    assert selection.selected.normalized == "10.1234/own"
+    assert selection.selected.marker_kind == "publication_history"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Published 10 August 2024 10.1234/other",
+        "A. Author. Submitted 3 May 2024 Accepted 8 July 2024 Published 10 August 2024 10.1234/other",
+        "Submitted 3 May 2024 Accepted 8 July 2024 Published 10 August 2024 10.5281/zenodo.100",
+        "Submitted 3 May 2024 Accepted 8 July 2024 Published 10 August 2024 10.1234/demo.g001",
+    ],
+)
+def test_publication_history_does_not_elevate_citations_or_data(text):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    contents = _contents([("References", CanonicalSection.REFERENCES, text, 9)])
+    assert select_doi_candidates(collect_doi_candidates(contents)).selected is None
+
+
 def test_marker_gated_registrant_wrap_is_bridged():
     """Live text of ``10.1016/j.lanwpc.2023.100933`` wraps between ``10.`` and ``1016``."""
 
@@ -810,6 +942,22 @@ def test_data_repository_registrant_doi_is_still_rejected(doi):
     assert selection.selected is None
     [candidate] = selection.candidates
     assert candidate.rejection_reason == "data_or_code_candidate"
+
+
+@pytest.mark.parametrize(
+    "heading", ["Trial Registration", "Study preregistration", "Protocol registration"]
+)
+def test_registration_in_an_abstract_cannot_displace_the_printed_article_doi(heading):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    text = heading + ": Public registry; https://doi.org/10.5678/trial.899"
+    contents = _contents(
+        [("Abstract", CanonicalSection.ABSTRACT, text, 1)],
+        footers=["https://doi.org/10.1234/own"],
+    )
+    candidates = collect_doi_candidates(contents)
+    assert candidates[0].rejection_reason == "data_or_code_candidate"
+    assert select_doi_candidates(candidates).selected.normalized == "10.1234/own"
 
 
 def test_repository_doi_beside_a_cited_doi_still_marks_a_software_citation():
@@ -1525,6 +1673,64 @@ def _f1000_version_two(cue: str) -> PaperContents:
             ),
         ]
     )
+
+
+@pytest.mark.parametrize(
+    ("tag", "second", "expected"),
+    [
+        ("[version 1; peer review: 1 approved]", "10.1234/demo.2", "10.1234/demo.1"),
+        ("[version 2; referees: 1 approved]", "10.1234/demo.2", "10.1234/demo.2"),
+        ("[version 3; peer review: awaiting review]", "10.1234/demo.2", None),
+        ("[version 1; peer review: 1 approved]", "10.1234/different.2", None),
+        ("[version 1; peer review: 1 approved]", "10.1234/demo.sequel", None),
+        ("We used software version 2", "10.1234/demo.2", None),
+    ],
+)
+def test_version_history_uses_the_printed_title_status_only_for_sibling_dois(tag, second, expected):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    contents = _paragraph_contents(
+        [
+            (1, CanonicalSection.TITLE, 1, tag, 1),
+            (1, CanonicalSection.TITLE, 2, "First published: https://doi.org/10.1234/demo.1", 1),
+            (1, CanonicalSection.TITLE, 2, "Latest published: https://doi.org/" + second, 1),
+        ]
+    )
+    selection = select_doi_candidates(collect_doi_candidates(contents))
+    if expected is None:
+        assert selection.selected is None
+    else:
+        assert selection.selected.normalized == expected
+        assert selection.selected.marker_kind == "printed_version"
+
+
+@pytest.mark.parametrize(
+    ("later", "expected", "marker"),
+    [
+        ("Publisher: https://doi.org/10.1234/demo.3", "10.1234/demo.3", "printed_version"),
+        ("Publisher: https://doi.org/10.1234/demo.4", None, None),
+        ("Publisher: https://doi.org/10.1234/other.3", None, None),
+        ("How to cite this article: doi:10.1234/demo.4", "10.1234/demo.4", "explicit_doi"),
+    ],
+)
+def test_version_history_requires_agreement_from_other_front_matter(later, expected, marker):
+    from bibr.extract.doi_identity import collect_doi_candidates, select_doi_candidates
+
+    contents = _paragraph_contents(
+        [
+            (1, CanonicalSection.TITLE, 1, "[version 3; peer review: 1 approved]", 1),
+            (1, CanonicalSection.TITLE, 2, "First published: https://doi.org/10.1234/demo.3", 1),
+            (1, CanonicalSection.TITLE, 2, "Latest published: https://doi.org/10.1234/demo.4", 1),
+            (2, CanonicalSection.KEYWORDS, 3, later, 3),
+        ]
+    )
+    selection = select_doi_candidates(collect_doi_candidates(contents))
+    if expected is None:
+        assert selection.selected is None
+    else:
+        assert selection.selected.normalized == expected
+        assert selection.selected.marker_kind == marker
+        assert selection.selected.page == (1 if marker == "printed_version" else 3)
 
 
 def test_the_first_doi_after_a_how_to_cite_cue_names_the_paper():

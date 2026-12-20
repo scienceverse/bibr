@@ -13,15 +13,19 @@ contributions / Competing interests, before Extended Data). Because front-matter
 extraction only inspects the opening pages, standard-mode extraction would
 otherwise emit zero authors and zero affiliations.
 
-This module triggers **only** when front-matter extraction produced zero authors
-and the opening pages explicitly print the deferred-author notice.
+Recovery runs only when front-matter extraction produced zero authors. A
+letter to the editor can instead sign off with a degree-keyed list followed
+by the matching institutions, without a front-page pointer.
 """
 
 from __future__ import annotations
 
 import re
+import string
 from typing import Any
 
+from bibr.extract.affiliation_rules import _names_org
+from bibr.models import ORGANIZATION_ROLE
 from bibr.schemas import PaperAuthor
 
 _DEFERRED_NOTICE_RE = re.compile(
@@ -122,6 +126,15 @@ _NON_NAME_WORDS = frozenset(
 )
 _LEADING_COPYRIGHT_RE = re.compile(r"^©\s+.{0,180}?\b(?:19|20)\d{2}\b\s*")
 _MIN_DEFERRED_AUTHORS = 2
+_LETTER_OPENING_RE = re.compile(r"^\s*(?:dear|to the)\s+editor\s*[:,]", re.I)
+_CREDENTIAL_MARKS_RE = re.compile(
+    r",\s*(?:MD|PhD|BS|MS|MSc|MPH|MBBS|DO|RN|DPhil)\s*,?\s*"
+    r"(?P<keys>[a-z](?:\s*,\s*[a-z](?!\w))*)(?=\s|,|$)"
+)
+_LETTER_GROUP_RE = re.compile(
+    r"(?:and\s+)?(?:the\s+)?(?P<group>[A-Z][\w '\u2019-]{2,100}\s+"
+    r"(?:Group|Consortium|Collaborative|Investigators|Team|Network))"
+)
 
 
 def has_deferred_author_notice(contents: Any) -> bool:
@@ -136,7 +149,7 @@ def has_deferred_author_notice(contents: Any) -> bool:
             return True
     sentences = getattr(contents, "sentences", None) or []
     for sent in sentences:
-        page = getattr(sent, "page", 0) or 0
+        page = getattr(sent, "page_number", None) or getattr(sent, "page", 0) or 0
         if page > 2:
             continue
         text = getattr(sent, "text", "") or ""
@@ -237,10 +250,90 @@ def _parse_keyed_author_block(text: str) -> list[PaperAuthor]:
     return authors
 
 
-def extract_deferred_authors(contents: Any) -> list[PaperAuthor]:
-    """Recover deferred end-of-paper authors when page 1–2 explicitly defers them."""
-    if not has_deferred_author_notice(contents):
+def _letter_signatures(text: str) -> list[PaperAuthor]:
+    """Read 'Name, MD,a Name, PhD,a,b From the University ..., UKa; Hospital ..., UKb'."""
+    byline, separator, addresses = text.partition(" From ")
+    if not separator:
         return []
+    addresses = addresses.removeprefix("the ")
+    entries = addresses.split(";")
+    if not 2 <= len(entries) <= len(string.ascii_lowercase):
+        return []
+    institutions: dict[str, str] = {}
+    for key, entry in zip(string.ascii_lowercase, entries, strict=False):
+        entry = entry.strip().removeprefix("and ").rstrip(".")
+        if not entry.endswith(key):
+            return []
+        value = entry[:-1].rstrip(" .")
+        if not value[:1].isupper() or "," not in value or not _names_org(value) or "@" in value:
+            return []
+        institutions[key] = value
+
+    start = 0
+    authors: list[PaperAuthor] = []
+    used: set[str] = set()
+    seen: set[tuple[str, str]] = set()
+    for match in _CREDENTIAL_MARKS_RE.finditer(byline):
+        name = byline[start : match.start()].strip(", ").removeprefix("and ")
+        parts = _split_name_parts(name)
+        keys = re.findall(r"[a-z]", match["keys"])
+        if not parts or parts in seen or not set(keys) <= institutions.keys():
+            return []
+        seen.add(parts)
+        used.update(keys)
+        authors.append(
+            PaperAuthor(
+                author_id=len(authors) + 1,
+                given=parts[0],
+                family=parts[1],
+                affiliation="; ".join(institutions[key] for key in dict.fromkeys(keys)),
+            )
+        )
+        start = match.end()
+    if len(authors) < _MIN_DEFERRED_AUTHORS or used != institutions.keys():
+        return []
+    tail = byline[start:].strip(", ")
+    if tail:
+        group = _LETTER_GROUP_RE.fullmatch(tail)
+        if not group:
+            return []
+        authors.append(
+            PaperAuthor(
+                author_id=len(authors) + 1,
+                given="",
+                family=group["group"],
+                affiliation="",
+                role=[ORGANIZATION_ROLE],
+            )
+        )
+    return authors
+
+
+def _signed_letter(contents: Any) -> list[PaperAuthor]:
+    sentences = getattr(contents, "sentences", None) or []
+    if not any(
+        _LETTER_OPENING_RE.match(sentence.text)
+        for sentence in sentences
+        if getattr(sentence, "page_number", None) == 1
+    ):
+        return []
+    candidates = []
+    for i, sentence in enumerate(sentences):
+        if (getattr(sentence, "page_number", None) or 0) <= 1 or "From " not in sentence.text:
+            continue
+        text = " ".join(sentence.text.split())
+        # A marker raised after the last full stop can be a sentence of its own.
+        if i + 1 < len(sentences) and re.fullmatch(r"[a-z]", sentences[i + 1].text.strip()):
+            text += sentences[i + 1].text.strip()
+        if authors := _letter_signatures(text):
+            candidates.append(authors)
+    return candidates[0] if len(candidates) == 1 else []
+
+
+def extract_deferred_authors(contents: Any) -> list[PaperAuthor]:
+    """Recover a deferred author list or a signed letter to the editor."""
+    if not has_deferred_author_notice(contents):
+        return _signed_letter(contents)
 
     regions = getattr(contents, "region_summaries", None) or []
     if not regions:

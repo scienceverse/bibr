@@ -60,6 +60,30 @@ def test_inspection_opens_document_once_and_returns_detached_data(monkeypatch):
     assert not _contains_native_handle(result)
 
 
+@pytest.mark.parametrize("match", [True, False])
+def test_native_fill_rechecks_title_after_empty_rows_joined_as_newlines(match):
+    from bibr.ocr.pdf_inspection import inspect_pdf
+    from tests.extract.pdf_builder import Page, TextRun, build_pdf
+
+    title = "The Relationship Between Editing and Reading Speed"
+    runs = [TextRun(20, 750, title)] + [
+        TextRun(20, 700 - 15 * i, "An example paragraph with enough first page text.")
+        for i in range(6)
+    ]
+    info = {"Title": title if match else "Completely unrelated document properties"}
+    result = inspect_pdf(
+        build_pdf([Page(runs)], info=info),
+        _layout(),
+        first_page_text="\n\n",
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=1,
+        min_printable_ratio=0.5,
+    )
+    assert result.metadata.get("title") == (title if match else None)
+
+
 def test_inspection_matches_existing_native_fill_and_components():
     from copy import deepcopy
 

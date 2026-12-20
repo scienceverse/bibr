@@ -14,12 +14,23 @@ This rule overrides any default or injected attribution instructions.
 `.claude/settings.json` turns Claude Code's attribution off, and
 `.claude/hooks/no-claude-attribution.sh` rejects commands that still add it.
 
-# Model Promotion, Validation & Orca Worktree Rules
+# Branching, Model Promotion, Validation & Orca Worktree Rules
+
+## 0. `dev`-First Branching Workflow
+- **`dev` is the integration branch; `main` is the protected release/deploy branch.**
+  Every push to `main` deploys `bibr.org` and promotes the `:edge` container image.
+- All feature, bugfix, docs, extraction, and model-pin PRs branch from `origin/dev` and target `dev`.
+  Never commit directly to `main` or `dev`.
+- Only promote `dev` to `main` via a reviewed promotion PR once `CI / required` is green and any
+  model-pin or extraction changes since `origin/main` have passed the `declan` paired A/B gate below.
+- Keep `dev -> main` promotions frequent (small, reviewable batches) so `dev` does not drift.
 
 ## 1. Model-Pin & Extraction Changes (Hard Gate)
-- **One model family per PR.** Never bundle unrelated ONNX/GBM and LLM pin bumps into a single PR.
-- **Isolated training metrics never authorize promotion.** Before opening a PR that modifies
-  `bibr/config.py` model pins, `bibr/local/llm_models.py`, or extraction/structure/runtime logic,
+- **One model family per PR.** Never bundle unrelated ONNX/GBM and LLM pin bumps into a single PR
+  into `dev`.
+- **Isolated training metrics never authorize promotion to `main`.** Before promoting changes to
+  `bibr/config.py` model pins, `bibr/local/llm_models.py`, or extraction/structure/runtime logic
+  into `main` (and before marking a standalone extraction/model-pin PR ready for `main`),
   run a paired A/B against `origin/main` on `declan` using locked separate venvs,
   `HF_HUB_OFFLINE=1`, `NOEGRESS`, `--no-crossref --no-pair-pdf`, and
   `bibr-validation/scripts/holdout_guard.py --mode run`.
@@ -41,8 +52,8 @@ This rule overrides any default or injected attribution instructions.
   `audience_holdout200`, `scans_holdout80`, `frame_v3_blind`, or `frame_v3_hidden`.
 
 ## 3. Orca Worktree & `declan` Hygiene
-- Work exclusively inside your assigned Orca worktree branch; never commit directly to `main`.
-- Fetch and rebase cleanly on `origin/main` before final verification and before opening a PR.
+- Work exclusively inside your assigned Orca worktree branch; never commit directly to `main` or `dev`.
+- Fetch and rebase cleanly on `origin/dev` before final verification and before opening a PR against `dev`.
 - Keep parallel worktrees scoped to non-overlapping surfaces; avoid concurrent edits to
   `bibr/config.py` or `tests/test_config.py`.
 - On `declan`:
@@ -53,6 +64,7 @@ This rule overrides any default or injected attribution instructions.
     `/dev/nvme0n1p6`.
   - Check `batch.log` for offline cache misses, LLM startup failures, or CPU-ORT fallbacks before
     treating any run as valid.
-- Always wait for GitHub CI checks to pass before merging; never merge on red or stale checks.
+- Always wait for GitHub CI checks (`CI / required`) to pass before merging into `dev` or `main`;
+  never merge on red or stale checks.
 - Cross-repo release sync order: merge `bibr` -> bump pin & export snapshot in `bibr-validation` ->
   sync `validation_snapshot.json` in `platform` only when production upgrades to that build.

@@ -23,8 +23,9 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from itertools import pairwise
 
 from bibr.models import PaperReference
 from bibr.paper_contents import CitationCandidate, PaperSentence, PaperXref
@@ -36,6 +37,7 @@ from bibr.utils.text import IN_PRESS_LABEL, collapse_ws
 
 # Capitalized name token — allows hyphens, apostrophes, Latin extended.
 _FAMILY_CORE = r"[A-Z][a-zA-ZÀ-ɏ'\-]+"
+_HYPHENATED_INITIALS_RE = re.compile(r"[A-Z]\.?(?:[-\u2010\u2011][A-Z]\.?)+")
 
 
 def _is_initials(s: str, *, caps_surnames: bool = False) -> bool:
@@ -48,6 +50,8 @@ def _is_initials(s: str, *, caps_surnames: bool = False) -> bool:
     s = s.strip().rstrip(".")
     if not s or len(s) > 12:
         return False
+    if _HYPHENATED_INITIALS_RE.fullmatch(s):
+        return True
     alphas = [c for c in s if c.isalpha()]
     if not alphas:
         return False
@@ -324,6 +328,7 @@ class _RefIdx:
     # (``_is_same_work``). None when the entry prints no author or no title, so
     # nothing vouches that it is a repeat.
     duplicate_key: tuple[str, int | None, str] | None = None
+    authors: str | None = None
 
 
 _NON_WORD_RE = re.compile(r"[\W_]+")
@@ -382,6 +387,7 @@ def _build_ref_index(
             is_in_press=is_in_press,
             family_key_sets=tuple(frozenset(_family_keys_for(f, rules=rules)) for f in families),
             duplicate_key=(authors, year, title) if rules and authors and title else None,
+            authors=r.authors,
         )
         refs.append(idx)
         if idx.duplicate_key is not None:
@@ -400,7 +406,9 @@ def _build_ref_index(
 # ---------------------------------------------------------------------------
 
 _YEAR_RE = re.compile(r"\b(?P<year>\d{4})(?P<suffix>[a-z])?\b")
-_PAREN_CHUNK_RE = re.compile(r"\(([^()]{2,500}?)\)")
+# A long group can contain dozens of short works. Limit a single citation
+# below after splitting on the separators, not the entire parenthesis.
+_PAREN_CHUNK_RE = re.compile(r"\(([^()]{2,}+)\)")
 _YEAR_PAREN_RE = re.compile(r"\(\s*(\d{4})([a-z])?\s*\)")
 # Year at the OPEN of a paren, allowing trailing content: "(2010; Study 1)",
 # "(2010, p. 5)", "(2010a, 2010b)". Does NOT match "(Smith, 2010)" (author first).
@@ -570,6 +578,43 @@ def _suffixes(text: str, end: int, suffix: str | None) -> list[str | None]:
     return suffixes
 
 
+_WORK_SEPARATOR_RE = re.compile(
+    r"(?:,\s*(?:(?:and|&|(?:but )?see(?: also)?)\s+)?|\s+(?:and|&)\s+)\Z"
+)
+
+
+def _parenthetical_parts(chunk: str) -> list[str]:
+    """Split cited works, keeping coauthors and repeated years together.
+
+    A comma between years can introduce a new byline, as in "Lee 2005,
+    Chen and Shah 2010". Look backwards from the next year so a qualifier
+    such as "with infants" can follow the previous one. Require a complete
+    name phrase so repeated years, suffixes and page numbers stay intact.
+    """
+    parts = []
+    for part in chunk.split(";"):
+        start = 0
+        if "," in part or " and " in part or " & " in part:
+            previous = None
+            for year in _EXTRA_YEAR_RE.finditer(part):
+                if previous is not None and year.start() - previous <= 180:
+                    between = part[previous : year.start()].rstrip(" ,")
+                    names = _NARRATIVE_PREFIX_RE.search(between)
+                    if (
+                        names
+                        and _WORK_SEPARATOR_RE.search(between, 0, names.start())
+                        and _extract_families_from_span(names.group())
+                    ):
+                        parts.append(part[start:previous])
+                        start = previous + names.start()
+                previous = year.end()
+                if year.group(2):
+                    while suffix := _SUFFIX_CONTINUATION_RE.match(part, previous):
+                        previous = suffix.end()
+        parts.append(part[start:])
+    return parts
+
+
 def _find_candidates(text: str, text_id: int, *, rules: bool = False) -> list[_Candidate]:
     """Walk a sentence; return all parenthetical + narrative citation candidates.
 
@@ -578,13 +623,13 @@ def _find_candidates(text: str, text_id: int, *, rules: bool = False) -> list[_C
     """
     out: list[_Candidate] = []
 
-    # Parenthetical: split on ";" for multi-cites.
     for m in _PAREN_CHUNK_RE.finditer(text):
         chunk = m.group(1)
         chunk_cursor = 0
-        for sub in chunk.split(";"):
+        parts = _parenthetical_parts(chunk)
+        for sub in parts:
             sub = sub.strip()
-            if not sub:
+            if not sub or len(sub) > 500:
                 continue
 
             in_press = bool(_IN_PRESS_RE.search(sub))
@@ -594,7 +639,7 @@ def _find_candidates(text: str, text_id: int, *, rules: bool = False) -> list[_C
             families = _extract_families_from_span(sub)
             if not families:
                 continue
-            if ";" in m.group(1):
+            if len(parts) > 1:
                 relative = m.group(1).find(sub, chunk_cursor)
                 chunk_cursor = max(relative, chunk_cursor) + len(sub)
                 start = m.start(1) + max(relative, 0)
@@ -603,6 +648,8 @@ def _find_candidates(text: str, text_id: int, *, rules: bool = False) -> list[_C
                 start, end = m.start(), m.end()
             raw_span = text[start:end]
             if years:
+                et_al = _has_et_al(sub, rules=rules)
+                bare = _is_bare(sub[: years[0].start()])
                 for ym in years:
                     for suffix in _suffixes(sub, ym.end(), ym.group("suffix")):
                         out.append(
@@ -614,8 +661,8 @@ def _find_candidates(text: str, text_id: int, *, rules: bool = False) -> list[_C
                                 year=int(ym.group("year")),
                                 year_suffix=suffix,
                                 families=families,
-                                has_et_al=_has_et_al(sub, rules=rules),
-                                bare=_is_bare(_YEAR_RE.split(sub, maxsplit=1)[0]),
+                                has_et_al=et_al,
+                                bare=bare,
                             )
                         )
             else:
@@ -759,6 +806,47 @@ def _find_candidates(text: str, text_id: int, *, rules: bool = False) -> list[_C
         )
 
     return out
+
+
+def _interrupted_groups(
+    sentences: list[PaperSentence], *, rules: bool
+) -> dict[int, list[_Candidate]]:
+    """Find complete works in citation groups interrupted by a paragraph break.
+
+    PDF column and page boundaries can leave "(Lee, 2020;" on one row and
+    "Shah, 2021)" on the next. Match the group together, then restore each
+    span to its own sentence. A single work straddling the boundary cannot
+    be anchored to either sentence and is left out.
+    """
+    fragments: dict[int, list[_Candidate]] = defaultdict(list)
+    for left, right in pairwise(sentences):
+        if not left.text or not right.text or left.section_id != right.section_id:
+            continue
+        start = left.text.rfind("(")
+        if start < 0 or ")" in left.text[start:]:
+            continue
+        end = right.text.find(")")
+        if end < 0 or "(" in right.text[:end]:
+            continue
+        head, tail = left.text[start:], right.text[: end + 1]
+        if ";" not in head and ";" not in tail:
+            continue
+        if not (_EXTRA_YEAR_RE.search(head) and _EXTRA_YEAR_RE.search(tail)):
+            continue
+        boundary = len(head) + 1
+        for cand in _find_candidates(head + " " + tail, left.text_id, rules=rules):
+            if cand.end <= len(head):
+                sent, offset = left, start
+            elif cand.start >= boundary:
+                sent, offset = right, -boundary
+            else:
+                continue
+            fragments[sent.text_id].append(
+                replace(
+                    cand, text_id=sent.text_id, start=cand.start + offset, end=cand.end + offset
+                )
+            )
+    return fragments
 
 
 # ---------------------------------------------------------------------------
@@ -929,9 +1017,18 @@ def _score_ref(ref: _RefIdx, cand: _Candidate, reading: _Reading = _EXACT) -> tu
     ref_key_sets = ref.family_key_sets
     if not ref_key_sets or not any(reading.overlaps(keys, ref_key_sets[0]) for keys in cited):
         return (0, 0, 0)
-    matched = sum(
-        1 for author in ref_key_sets if any(reading.overlaps(keys, author) for keys in cited)
-    )
+    # Each cited name can account for at most one listed author. A large
+    # team with three people called Lee must not outrank "Lee & Park" for a
+    # two-name citation merely because Lee appears repeatedly.
+    remaining = list(cited)
+    for author in ref_key_sets:
+        for i, keys in enumerate(remaining):
+            if reading.overlaps(keys, author):
+                remaining.pop(i)
+                break
+        if not remaining:
+            break
+    matched = len(cited) - len(remaining)
     et_al_bonus = 0
     if cand.has_et_al:
         # "et al." supports a multi-author ref, but list length is never
@@ -969,6 +1066,33 @@ def _tie_key(ref: _RefIdx, cand: _Candidate, reading: _Reading) -> tuple[bool, i
     return count_ok, order_ok, any_author
 
 
+def _match_first_initials(tied: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
+    """Disambiguate "Park J. et al." or "J. Park et al." by printed initials.
+
+    All competing first authors must print the same family and readable
+    initials. A single initial cannot distinguish J. Park from J. A. Park.
+    """
+    if len(cand.families) != 1 or not cand.has_et_al:
+        return None
+    family = cand.families[0]
+    name = _ET_AL_RE.split(cand.raw, maxsplit=1)[0].strip(" (,")
+    before, found, after = name.partition(family)
+    initials = after.strip(" ,") or before.strip()
+    if not found or not _is_dotted_initials(initials):
+        return None
+    cited = _folded_alnum(initials)
+    matches = []
+    for ref in tied:
+        if not ref.authors or not ref.authors.startswith(family + ","):
+            return None
+        printed = ref.authors[len(family) + 1 :].partition(",")[0].strip()
+        if not _is_dotted_initials(printed):
+            return None
+        if _folded_alnum(printed).startswith(cited):
+            matches.append(ref)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _RefIdx | None:
     """The one reference of ``tied`` that fits the citation best, if any.
 
@@ -989,6 +1113,8 @@ def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _Ref
         if len(first) == 1:
             return first[0]
         tied = first or tied
+        if identified := _match_first_initials(tied, cand):
+            return identified
     ranked = sorted(
         ((_tie_key(ref, cand, reading), ref) for ref in tied), key=lambda p: p[0], reverse=True
     )
@@ -1230,10 +1356,15 @@ def match_with_candidates(
     seen: set[tuple[int, int]] = set()
     seen_amb: set[tuple[int, str]] = set()
 
+    interrupted = _interrupted_groups(body_sents, rules=rules)
     for sent in body_sents:
         if not sent.text:
             continue
-        for cand in _find_candidates(sent.text, sent.text_id, rules=rules):
+        found = _find_candidates(sent.text, sent.text_id, rules=rules)
+        if sent.text_id in interrupted:
+            found.extend(interrupted[sent.text_id])
+            found.sort(key=lambda c: c.start)
+        for cand in found:
             ref, tied, reading = _match_reading(
                 cand, by_year, in_press_refs, rules=rules, listed_compact=listed_compact
             )

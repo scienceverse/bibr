@@ -20,6 +20,7 @@ can be matched to the region it was printed in.
 from __future__ import annotations
 
 import ctypes
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -60,6 +61,9 @@ class TextLayerLine:
     # The next line on the page ("" after the last), to tell a DOI wrapped
     # onto it from one the parse ran into it.
     next_text: str
+    # A publisher's "Access this article online" box, often detected as an
+    # image because the QR code and the printed DOI share the same box.
+    article_access_box: bool = False
 
 
 @dataclass(frozen=True)
@@ -253,6 +257,76 @@ def _page_lines(records, to_layout) -> list[tuple[str, tuple[tuple[float, float]
     return lines
 
 
+# A narrow publication banner can wrap the resolver *before* there is
+# enough DOI on any single line for DOI_CANDIDATE_RE to recognise it.
+_WRAPPED_DOI_PREFIX = re.compile(
+    r"\s*(?:(?:https?://)?(?:www\.)?(?:dx\.)?doi\.org/|doi\s*:\s*)(10\.(?:\d{4,9}/)?)\s*",
+    re.IGNORECASE,
+)
+
+
+def _wrapped_doi_line(page_lines, index: int, page: int) -> TextLayerLine | None:
+    """Keep up to three aligned lines of one explicitly marked resolver.
+
+    Retain the breaks and character positions. The identity stage applies
+    its normal wrap repairs and looks up the printed DOI's layout region.
+    """
+    text, centers = page_lines[index]
+    prefix = _WRAPPED_DOI_PREFIX.fullmatch(text)
+    if not prefix:
+        return None
+    joined = prefix[1]
+    for next_index in range(index + 1, min(index + 3, len(page_lines))):
+        following, points = page_lines[next_index]
+        start, previous = points[0], page_lines[next_index - 1][1][0]
+        if (
+            start is None
+            or previous is None
+            or abs(start[0] - previous[0]) > 15
+            or not 0 < start[1] - previous[1] <= 30
+        ):
+            return None
+        fragment = following.strip()
+        if not re.fullmatch(r"[-._;()/:A-Za-z0-9]+", fragment) or not any(
+            c.isdigit() for c in fragment
+        ):
+            return None
+        joined += fragment
+        text += "\n" + following
+        centers += (None,) + points
+        if not joined.endswith((".", "/", "-")):
+            if not DOI_CANDIDATE_RE.fullmatch(joined):
+                return None
+            after = page_lines[next_index + 1][0] if next_index + 1 < len(page_lines) else ""
+            return TextLayerLine(page, text, centers, after)
+    return None
+
+
+def _article_access_box(
+    page_lines: list[tuple[str, tuple[tuple[float, float] | None, ...]]], index: int
+) -> bool:
+    """A standalone DOI immediately below its label in a front-page access box."""
+    if index < 2:
+        return False
+    label, label_points = page_lines[index - 1]
+    text, points = page_lines[index]
+    if label.strip().casefold() != "doi:" or not DOI_CANDIDATE_RE.fullmatch(text.strip()):
+        return False
+    if points[0] is None or label_points[0] is None:
+        return False
+    x, y = points[0]
+    left, top = label_points[0]
+    if abs(left - x) > 15 or not 0 < y - top <= 30:
+        return False
+    for row, positions in reversed(page_lines[max(0, index - 8) : index - 1]):
+        if DOI_CANDIDATE_RE.search(row):
+            return False
+        if positions[0] is not None and row.strip().casefold() == "access this article online":
+            hx, hy = positions[0]
+            return abs(hx - x) < 150 and 0 < y - hy < 120
+    return False
+
+
 def _text_near(records, rect_pts: tuple[float, float, float, float]) -> str:
     """Text-layer characters whose centre lies in or just around a link rectangle."""
     left, bottom, right, top = rect_pts
@@ -299,9 +373,14 @@ def build_pdf_doi_evidence(
 
         page_lines = _page_lines(records, to_layout)
         for index, (text, centers) in enumerate(page_lines):
-            if "10." in text and DOI_CANDIDATE_RE.search(text):
+            if "10." not in text:
+                continue
+            if DOI_CANDIDATE_RE.search(text):
                 following = page_lines[index + 1][0] if index + 1 < len(page_lines) else ""
-                lines.append(TextLayerLine(page_number, text, centers, following))
+                access_box = page_number == 1 and _article_access_box(page_lines, index)
+                lines.append(TextLayerLine(page_number, text, centers, following, access_box))
+            elif wrapped := _wrapped_doi_line(page_lines, index, page_number):
+                lines.append(wrapped)
         doi_links = 0
         for link in page_links:
             doi = doi_from_uri(link.uri)

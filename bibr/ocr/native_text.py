@@ -1279,21 +1279,55 @@ def _finish_trace(trace: PageCharTrace, meta: list[tuple[int, int]]) -> None:
     trace.complete = True
 
 
+def _printed_capitals(
+    text: str, records: list[tuple[str, float, float, bool]] | None
+) -> frozenset[str]:
+    """Unbroken spellings of capitalized codes on a page with a wrapped code."""
+    if not records or not re.search(r"[A-Z]{2}\x02[A-Z]{2}", text):
+        return frozenset()
+    page = "".join(rec[0] for rec in records)
+    words: set[str] = set()
+    for match in re.finditer(
+        r"(?<![\w\x02])[A-Z]{2,}(?:[-\u2010\u2011][A-Z]{2,})?(?![\w\x02])", page
+    ):
+        word = match.group().replace("\u2010", "-").replace("\u2011", "-")
+        words.add(word)
+        if prefix := re.search(r"[\w.-]{2,}/$", page[max(0, match.start() - 64) : match.start()]):
+            words.add(prefix.group() + word)
+    return frozenset(words)
+
+
+_ADDRESS_START = re.compile(r"https?://|www\.|(?<!\d)10\.\d{4,9}/", re.I)
+_WRAPPED_ADDRESS = re.compile(rf"(?:{_ADDRESS_START.pattern})\S*[/_.=-]\s*$", re.I)
+
+
+def _address_line(line: str, previous: str) -> bool:
+    """An explicit web address, or a token continuing a link at a line break."""
+    return bool(
+        _ADDRESS_START.search(line)
+        or (previous and re.match(r"\s*\w+[./_?&=-]\S", line) and _WRAPPED_ADDRESS.search(previous))
+    )
+
+
 def _reconstruct_text_from_records(
     records: list[tuple[str, float, float, bool]],
     left: float,
     bottom: float,
     right: float,
     top: float,
+    *,
+    complete_urls: bool = False,
 ) -> str:
     """Reconstruct region text from precomputed char records via center-containment.
 
-    A glyph belongs to the region iff its center falls within
+    With the default strict box query, a glyph belongs to the region iff its center falls within
     ``[left, right] x [bottom, top]``. Orphan newlines belonging to excluded
     neighboring lines are swallowed: a line break is only emitted once content
     has already been emitted AND another in-region char follows it, joined as
     ``"\\r\\n"`` (matching ``get_text_bounded``'s line separator).
     """
+    if complete_urls and not isinstance(records, _IndexedRecords):
+        records = _IndexedRecords(records)
     if isinstance(records, _IndexedRecords):
         parts: list[str] = []
         for min_x, max_x, min_y, max_y, run_text, run_items in records._get_line_runs():
@@ -1307,6 +1341,23 @@ def _reconstruct_text_from_records(
             matched = [
                 ch for ch, cx, cy, _ in run_items if left <= cx <= right and bottom <= cy <= top
             ]
+            # A clipped baseline turns "https://example.org" into
+            # "htts://examleor". During extraction keep dots and descenders
+            # within two points of an edge, only on an address line already
+            # mostly inside this region. Never expand across a column.
+            if (
+                complete_urls
+                and left <= min_x
+                and max_x <= right
+                and min_y >= bottom - 2
+                and max_y <= top + 2
+                and 4 * len(matched) >= 3 * len(run_items)
+                and _address_line(run_text, parts[-1] if parts else "")
+            ):
+                if parts:
+                    parts.append("\r\n")
+                parts.append(run_text)
+                continue
             if matched:
                 if parts:
                     parts.append("\r\n")
@@ -1335,6 +1386,7 @@ def _text_from_bbox_on_textpage(
     *,
     rotation: int = 0,
     records: list[tuple[str, float, float, bool]] | None = None,
+    complete_urls: bool = False,
 ) -> str:
     """Extract text inside *bbox_normalized* from an already-open textpage.
 
@@ -1364,7 +1416,9 @@ def _text_from_bbox_on_textpage(
     left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox_normalized, crop_box, rotation)
     if records is None:
         records = _build_page_char_records(textpage)
-    return _reconstruct_text_from_records(records, left, bottom, right, top)
+    return _reconstruct_text_from_records(
+        records, left, bottom, right, top, complete_urls=complete_urls
+    )
 
 
 def get_native_text_in_bbox(
@@ -2201,7 +2255,7 @@ def _fill_page_regions_from_textpage(
         if not bbox:
             continue
         native_text = _text_from_bbox_on_textpage(
-            textpage, crop_box, bbox, rotation=rotation, records=records
+            textpage, crop_box, bbox, rotation=rotation, records=records, complete_urls=True
         )
         if not native_text:
             continue
@@ -2213,7 +2267,10 @@ def _fill_page_regions_from_textpage(
         # sends an entire, otherwise clean region through the vision model.
         if "\x02" in native_text:
             native_text = fix_ocr_artifacts(
-                native_text, reference=label in _REFERENCE_LABELS, links=links
+                native_text,
+                reference=label in _REFERENCE_LABELS,
+                links=links,
+                printed_capitals=_printed_capitals(native_text, records),
             )
         if label in _CITATION_CRITICAL_NATIVE_LABELS and _PRIVATE_USE_RE.search(native_text):
             region["_native_text_candidate"] = native_text

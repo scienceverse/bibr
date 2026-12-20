@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from bibr.front_tagger.assemble import assemble
@@ -112,6 +114,31 @@ def test_a_box_heading_opens_a_companion_only_as_a_heading_region(layout, droppe
     )
     expected = f"{BODY}." if dropped else f"{BODY}. Key messages {SECOND}."
     assert _abstract(inp, tags) == expected
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Take-home messages",
+        "Strengths and limitations of this study",
+        "Significance",
+        "PAPER CONTEXT",
+    ],
+)
+def test_a_separate_untagged_box_heading_delimits_the_abstract(heading):
+    inp = tagger_input(
+        TITLE, ("abstract", f"{BODY}."), ("paragraph_title", heading), ("text", f"{SECOND}.")
+    )
+    tags = _titled(inp, ("ABSTRACT", f"{BODY}."), ("ABSTRACT", f"{SECOND}."))
+    assert _abstract(inp, tags) == f"{BODY}."
+
+
+@pytest.mark.parametrize("heading", ["Take-home messages", "Significance", "Key points"])
+def test_an_inline_heading_inside_a_structured_abstract_is_retained(heading):
+    closing = f"{heading}: {SECOND}."
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}."), ("abstract", closing))
+    tags = _titled(inp, ("ABSTRACT", f"{BODY}."), ("ABSTRACT", closing))
+    assert _abstract(inp, tags) == f"{BODY}. {closing}"
 
 
 @pytest.mark.parametrize("box", [f"Highlights • {SECOND}.", f"HIGHLIGHTS: {SECOND}."])
@@ -352,6 +379,58 @@ def test_a_layout_abstract_carrying_another_field_is_not_read():
 
 
 # --- where the abstract runs off the input
+
+
+def _column_break(first, second, *, margin="", shifted=False, heading=True):
+    rows = regions(TITLE, ("abstract", f"{BODY}."), ("text", first))
+    rows[-1] = replace(rows[-1], x0=0.32, x1=0.92, y0=0.78, y1=0.86)
+    if margin:
+        (side,) = regions(("text", margin), page=1)
+        rows.append(replace(side, x0=0.05, x1=0.28, y0=0.08, y1=0.2))
+    front, head = regions(("text", second), ("paragraph_title", "Methods"), page=1)
+    rows.append(replace(front, x0=0.1 if shifted else 0.32, x1=0.92, y0=0.1, y1=0.2))
+    if heading:
+        rows.append(replace(head, y0=0.23, y1=0.25))
+    return build_tagger_input(rows)
+
+
+@pytest.mark.parametrize(
+    "margin,shifted,drop",
+    [
+        ("Data availability statement: Records can be requested.", False, True),
+        ("Data availability statement: Records can be requested.", True, False),
+        ("The river branches into two tributaries.", False, False),
+    ],
+)
+def test_a_statement_sidebar_between_tagged_column_halves(margin, shifted, drop):
+    first, second = "We followed", "the river to its source."
+    inp = _column_break(first, second, margin=margin, shifted=shifted)
+    tags = _titled(inp, *(("ABSTRACT", part) for part in (f"{BODY}.", first, margin, second)))
+    assert _abstract(inp, tags) == (
+        f"{BODY}. {first} {second}" if drop else f"{BODY}. {first} {margin} {second}"
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["continued", "plain", "other_field", "shifted", "no_heading", "reprinted", "summary"]
+)
+def test_a_bulleted_abstract_needs_a_matching_bullet_and_a_body_boundary(case):
+    first = "- Vegetation was denser near the bank."
+    second = f"{SECOND}." if case == "plain" else f"- {SECOND}."
+    if case == "reprinted":
+        second = first
+    inp = _column_break(first, second, shifted=case == "shifted", heading=case != "no_heading")
+    if case == "summary":
+        rows = list(inp.regions)
+        side = replace(rows[-2], label="paragraph_title", x0=0.05, x1=0.28, text="Highlights")
+        rows.insert(-2, side)
+        inp = build_tagger_input(rows)
+    spans = [("ABSTRACT", f"{BODY}."), ("ABSTRACT", first)]
+    if case == "other_field":
+        spans.append(("KEYWORD", SECOND))
+    tags = _titled(inp, *spans)
+    expected = f"{BODY}. {first}"
+    assert _abstract(inp, tags) == (f"{expected} {second}" if case == "continued" else expected)
 
 
 def _two_pages(last: str, *after: tuple[str, str]):
