@@ -11,7 +11,8 @@ Backpressure and failure policy (mirrors the bibr-training campaign script):
 
 * **429** on submit is the serve's queue cap (``JOBS_MAX_ACTIVE``) — normal
   under load. In-flight drops to ``--min-concurrency`` and the submit waits
-  ``Retry-After`` (or a capped backoff); it never counts as a failure.
+  up to 60 seconds plus jitter. After an hour of backpressure, the attempt
+  counts as a transient failure.
 * **5xx / connection errors / an upstream OCR-LLM outage** reported by a
   failed job are *transient*: in-flight shrinks by one, the paper is retried
   with backoff up to ``--retries`` times, and the last transient code is
@@ -110,12 +111,21 @@ TOKEN_ENV_VARS = ("AUTH_API_KEY", "BIBR_SERVE_TOKEN")
 class TransientError(Exception):
     """A failure that says nothing about the paper — retry after a pause."""
 
-    def __init__(self, code: str, detail: str, *, shrink: bool = True, job_id: str | None = None):
+    def __init__(
+        self,
+        code: str,
+        detail: str,
+        *,
+        shrink: bool = True,
+        job_id: str | None = None,
+        retry_at: float | None = None,
+    ):
         super().__init__(detail)
         self.code = code
         self.detail = detail
         self.shrink = shrink
         self.job_id = job_id
+        self.retry_at = retry_at
 
 
 class PermanentError(Exception):
@@ -142,6 +152,10 @@ class RemoteAuthError(Exception):
     """The serve rejected the bearer token — nothing else can succeed."""
 
 
+class _SubmissionDeadline(TimeoutError):
+    """No new job may start. Leave the paper for resume without a verdict."""
+
+
 def configured_value(env_name: str) -> str | None:
     """A setting's raw effective value: process env, then bibr's ``.env`` chain.
 
@@ -155,8 +169,7 @@ def configured_value(env_name: str) -> str | None:
     from bibr.config_introspect import iter_setting_docs
 
     if dotenv_disabled():
-        value = os.environ.get(env_name, "")
-        return value.strip() or None
+        return os.environ.get(env_name, "").strip() or None
     for doc in iter_setting_docs():
         if doc.env_name == env_name:
             value = resolve_provenance(doc).value
@@ -302,32 +315,53 @@ class RemoteExecutor:
             raise ValueError("empty response body")
         return loads_bytes(raw)
 
-    async def wait_ready(self, client: httpx.AsyncClient) -> dict[str, Any]:
-        """Block until ``GET /ready`` says ``ready`` (or ``ready_timeout`` passes)."""
-        waited = 0.0
+    def _submission_budget(self, deadline: float | None) -> float:
+        """Seconds left to start a new job under the run's epoch deadline."""
+        if deadline is None:
+            return float("inf")
+        remaining = deadline - self._wall()
+        if remaining <= 0:
+            raise _SubmissionDeadline("batch submission deadline reached")
+        return remaining
+
+    async def wait_ready(
+        self, client: httpx.AsyncClient, *, deadline: float | None = None
+    ) -> dict[str, Any]:
+        """Wait for readiness within both the elapsed timeout and submission deadline."""
+        self.ready = None
+        end = self._clock() + self.options.ready_timeout
+        body: dict[str, Any] = {}
+
+        def remaining() -> float:
+            budget = min(end - self._clock(), self._submission_budget(deadline))
+            if budget <= 0:
+                raise TimeoutError(f"serve never became ready: {body}")
+            return budget
+
         first = True
         while True:
-            body = await self._probe_ready(client)
+            body = await self._probe_ready(client, timeout=min(30.0, remaining()))
+            budget = remaining()
             if body.get("status") == "ready":
                 if not first:
                     # The serve's OCR breaker also counts failed readiness
                     # probes; give it a moment before the first submit.
-                    await self._sleep(2.0)
+                    await self._sleep(min(2.0, budget))
+                    self._submission_budget(deadline)
                 self.ready = body
                 return body
             if body.get("http_status") in AUTH_HTTP:
                 raise RemoteAuthError(f"serve rejected the token on /ready ({body})")
-            if waited >= self.options.ready_timeout:
-                raise TimeoutError(f"serve never became ready: {body}")
             logger.warning("serve not ready (%s); waiting", json.dumps(body, default=str))
             first = False
-            await self._sleep(self.options.ready_interval)
-            waited += self.options.ready_interval
+            await self._sleep(min(self.options.ready_interval, remaining()))
 
-    async def _probe_ready(self, client: httpx.AsyncClient) -> dict[str, Any]:
+    async def _probe_ready(self, client: httpx.AsyncClient, *, timeout: float) -> dict[str, Any]:
         try:
-            response = await client.get("/ready", timeout=30.0)
-        except httpx.HTTPError as exc:
+            # HTTPX timeouts apply to individual operations within the request.
+            async with asyncio.timeout(timeout):
+                response = await client.get("/ready", timeout=timeout)
+        except (httpx.HTTPError, TimeoutError) as exc:
             return {"status": "unreachable", "error": f"{type(exc).__name__}: {exc}"[:200]}
         try:
             body = response.json()
@@ -349,8 +383,11 @@ class RemoteExecutor:
         data = path.read_bytes()
         return data, hashlib.sha256(data).hexdigest()
 
-    async def process(self, client: httpx.AsyncClient, item: BatchItem) -> Outcome:
-        """Run one paper to a terminal :class:`Outcome`; never raises for it."""
+    async def process(
+        self, client: httpx.AsyncClient, item: BatchItem, *, deadline: float | None = None
+    ) -> Outcome:
+        """Return the paper's :class:`Outcome`, or raise ``TimeoutError`` on a run cutoff."""
+        self._submission_budget(deadline)
         started_at = utc_now_iso()
         t0 = self._clock()
         retries_used = 0
@@ -376,7 +413,7 @@ class RemoteExecutor:
 
         for attempt in range(self.options.retries + 1):
             try:
-                outcome = await self._attempt(client, item, data)
+                outcome = await self._attempt(client, item, data, deadline=deadline)
             except TransientError as exc:
                 last_transient = exc
                 self.stats["transient_retries"] += 1
@@ -393,7 +430,11 @@ class RemoteExecutor:
                     retries_used,
                     self.options.retries,
                 )
-                await self._sleep(self._backoff(attempt))
+                delay = self._backoff(attempt)
+                if exc.retry_at is not None:
+                    # Exhausting the queue budget must not shorten Retry-After.
+                    delay = max(delay, exc.retry_at - self._clock())
+                await self._wait_to_resubmit(delay, deadline)
                 continue
             except PermanentError as exc:
                 if (
@@ -407,7 +448,7 @@ class RemoteExecutor:
                     timeout_retried = True
                     retries_used += 1
                     logger.warning("%s: %s; retrying once", item.paper_id, exc.detail[:120])
-                    await self._sleep(self._backoff(attempt))
+                    await self._wait_to_resubmit(self._backoff(attempt), deadline)
                     continue
                 outcome = Outcome(
                     "failed",
@@ -419,7 +460,7 @@ class RemoteExecutor:
                 return self._finish(
                     outcome, started_at, t0, sha256=sha256, size=size, retries=retries_used
                 )
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, _SubmissionDeadline):
                 raise
             except Exception as exc:  # noqa: BLE001 — one paper must never take the run down
                 logger.exception("%s: unexpected client error", item.paper_id)
@@ -464,11 +505,18 @@ class RemoteExecutor:
         return outcome
 
     def _backoff(self, attempt: int) -> float:
-        base = min(60.0, 5.0 * (2**attempt))
+        base: float = min(60.0, 5.0 * (2**attempt))
         return base + self._rng.uniform(0.0, 2.0)
 
-    async def _attempt(self, client: httpx.AsyncClient, item: BatchItem, data: bytes) -> Outcome:
-        job_id = await self._submit(client, item, data)
+    async def _wait_to_resubmit(self, delay: float, deadline: float | None) -> None:
+        remaining = self._submission_budget(deadline)
+        if delay > 0:
+            await self._sleep(min(delay, remaining))
+
+    async def _attempt(
+        self, client: httpx.AsyncClient, item: BatchItem, data: bytes, *, deadline: float | None
+    ) -> Outcome:
+        job_id = await self._submit(client, item, data, deadline=deadline)
         try:
             body = await self._poll(client, job_id)
             succeeded = body.get("status") == "succeeded"
@@ -522,18 +570,48 @@ class RemoteExecutor:
             job_id=job_id,
         )
 
-    async def _submit(self, client: httpx.AsyncClient, item: BatchItem, data: bytes) -> str:
+    async def _post_job(
+        self, client: httpx.AsyncClient, item: BatchItem, data: bytes, *, deadline: float | None
+    ) -> httpx.Response:
+        mime = MIME_TYPES.get(item.path.suffix.lower(), "application/octet-stream")
+        response = await client.post(
+            "/papers/jobs",
+            files={"file": (item.path.name, data, mime)},
+            data=self.options.form,
+            timeout=httpx.Timeout(180.0),
+            follow_redirects=client.follow_redirects and deadline is None,
+        )
+        # HTTPX prepares the correct method, headers and body on each hop.
+        # Check the cutoff before replaying an upload after a 307 or 308.
+        redirects = 0
+        while client.follow_redirects and (request := response.next_request) is not None:
+            if redirects >= client.max_redirects:
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
+            if request.method == "POST":
+                self._submission_budget(deadline)
+            response = await client.send(request, follow_redirects=False, auth=None)
+            redirects += 1
+        return response
+
+    async def _submit(
+        self, client: httpx.AsyncClient, item: BatchItem, data: bytes, *, deadline: float | None
+    ) -> str:
         budget_end = self._clock() + self.options.submit_wait_budget
         waits = 0
-        mime = MIME_TYPES.get(item.path.suffix.lower(), "application/octet-stream")
+        retry_at = None
         while True:
-            try:
-                response = await client.post(
-                    "/papers/jobs",
-                    files={"file": (item.path.name, data, mime)},
-                    data=self.options.form,
-                    timeout=httpx.Timeout(180.0),
+            # File reads, previous requests and retry sleeps can all cross the
+            # cutoff. Once sent, keep a 202 even if the response arrives late.
+            self._submission_budget(deadline)
+            if waits and self._clock() >= budget_end:
+                raise TransientError(
+                    "submit_wait_exhausted",
+                    f"queue full (429) for {self.options.submit_wait_budget:.0f}s",
+                    shrink=False,
+                    retry_at=retry_at,
                 )
+            try:
+                response = await self._post_job(client, item, data, deadline=deadline)
             except httpx.TransportError as exc:
                 raise TransientError("connection_error", f"{type(exc).__name__}: {exc}") from exc
             status = response.status_code
@@ -552,15 +630,12 @@ class RemoteExecutor:
             if status == 429:
                 self.stats["submit_429"] += 1
                 self.gate.shrink_to_min()
-                if self._clock() >= budget_end:
-                    raise TransientError(
-                        "submit_wait_exhausted",
-                        f"queue full (429) for {self.options.submit_wait_budget:.0f}s",
-                        shrink=False,
-                    )
                 wait = _retry_after(response) or min(60.0, 5.0 * (2 ** min(waits, 4)))
                 waits += 1
-                await self._sleep(wait + self._rng.uniform(0.0, 2.0))
+                now = self._clock()
+                delay = wait + self._rng.uniform(0.0, 2.0)
+                retry_at = now + delay
+                await self._wait_to_resubmit(min(delay, budget_end - now), deadline)
                 continue
             if status >= 500:
                 raise TransientError(f"http_{status}", bounded_text(response.text, 300) or "")
@@ -579,11 +654,21 @@ class RemoteExecutor:
         # window of serve unavailability, not six polls a quarter second apart.
         interval = min(poll_target, 0.25)
         errors = 0
-        while self._clock() < deadline:
-            await self._sleep(interval)
+        while (remaining := deadline - self._clock()) > 0:
+            await self._sleep(min(interval, remaining))
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                break
             try:
-                response = await client.get(f"/papers/jobs/{job_id}", timeout=60.0)
+                async with asyncio.timeout(remaining):
+                    response = await client.get(
+                        f"/papers/jobs/{job_id}", timeout=min(60.0, remaining)
+                    )
+            except TimeoutError:
+                break
             except httpx.TransportError as exc:
+                if self._clock() >= deadline:
+                    break
                 errors += 1
                 if errors > MAX_POLL_ERRORS:
                     raise TransientError(
@@ -591,6 +676,8 @@ class RemoteExecutor:
                     ) from exc
                 interval = max(interval, poll_target)
                 continue
+            if self._clock() >= deadline:
+                break
             status = response.status_code
             if status == 404:
                 raise TransientError(JOB_LOST, "job vanished from the serve", shrink=False)
@@ -743,11 +830,16 @@ class RemoteExecutor:
 
         ``stop`` halts submission (Ctrl-C); in-flight jobs get ``grace``
         seconds, then are recorded as interrupted. ``deadline`` (epoch
-        seconds) only stops *submission* — in-flight jobs finish normally.
+        seconds) stops new submissions including retries. In-flight requests
+        and their accepted jobs finish normally. A paper awaiting submission
+        has no verdict and stays eligible for the next run.
         """
         stop = stop or asyncio.Event()
         async with self.client() as client:
-            ready = await self.wait_ready(client)
+            try:
+                ready = await self.wait_ready(client, deadline=deadline)
+            except _SubmissionDeadline:
+                return "deadline"
             if on_ready is not None:
                 on_ready(ready)
             pending = list(items)
@@ -762,7 +854,8 @@ class RemoteExecutor:
                     while pending and not stop.is_set() and len(tasks) < self.gate.size:
                         item = pending.pop(0)
                         task = asyncio.create_task(
-                            self.process(client, item), name=f"bibr-batch-{item.paper_id}"
+                            self.process(client, item, deadline=deadline),
+                            name=f"bibr-batch-{item.paper_id}",
                         )
                         tasks[task] = item
                     if not tasks:
@@ -776,8 +869,11 @@ class RemoteExecutor:
                         if finished is stop_waiter:
                             continue
                         item = tasks.pop(finished)  # type: ignore[arg-type]
-                        outcome = self._outcome_of(finished)  # type: ignore[arg-type]
-                        on_outcome(item, outcome)
+                        outcome = self._record_outcome(finished, item, on_outcome)  # type: ignore[arg-type]
+                        if outcome is None:
+                            reason = "deadline"
+                            pending.clear()
+                            continue
                         if outcome.extra.get("http_status") in AUTH_HTTP:
                             self.fatal = f"serve rejected the token ({outcome.error_code})"
                             stop.set()
@@ -799,7 +895,7 @@ class RemoteExecutor:
                 # A job that finished while the drain waited keeps its outcome;
                 # only the ones cancelled here are interrupted.
                 for task, item in tasks.items():
-                    on_outcome(item, self._outcome_of(task))
+                    self._record_outcome(task, item, on_outcome)
                 raise
             finally:
                 stop_waiter.cancel()
@@ -811,27 +907,34 @@ class RemoteExecutor:
         """Give in-flight jobs ``grace`` seconds, then cancel and record the rest."""
         done, still = await asyncio.wait(set(tasks), timeout=self.options.grace)
         for finished in done:
-            on_outcome(tasks.pop(finished), self._outcome_of(finished))
+            self._record_outcome(finished, tasks.pop(finished), on_outcome)
         for task in still:
             task.cancel()
         if still:
             await asyncio.gather(*still, return_exceptions=True)
         for task in still:
-            on_outcome(tasks.pop(task), self._outcome_of(task))
+            self._record_outcome(task, tasks.pop(task), on_outcome)
 
     @staticmethod
-    def _outcome_of(task: asyncio.Task[Outcome]) -> Outcome:
+    def _record_outcome(
+        task: asyncio.Task[Outcome], item: BatchItem, on_outcome: OutcomeCallback
+    ) -> Outcome | None:
+        """Publish a finished task unless the deadline deferred its submission."""
         if task.cancelled():
-            return _interrupted()
-        exc = task.exception()
-        if exc is not None:
-            return Outcome(
+            outcome = _interrupted()
+        elif isinstance(exc := task.exception(), _SubmissionDeadline):
+            return None
+        elif exc is not None:
+            outcome = Outcome(
                 "failed",
                 error_code="client_error",
                 error=f"{type(exc).__name__}: {exc}",
                 finished_at=utc_now_iso(),
             )
-        return task.result()
+        else:
+            outcome = task.result()
+        on_outcome(item, outcome)
+        return outcome
 
 
 def _interrupted() -> Outcome:

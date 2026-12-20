@@ -13,18 +13,13 @@ sibling PDF sharing the same directory and normalized stem (``paper.pdf``),
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
-from bibr.input.sniff import XML_MIME, sniff_mime_type
+from bibr.input.validate import is_jats_xml_head
 
 _SNIFF_HEAD_BYTES = 8192
-_JATS_ROOT_RE = re.compile(
-    rb"<(?:[A-Za-z_][\w.-]*:)?article(?:\s|>|/)",
-    re.IGNORECASE,
-)
 
 
 def _stem_key(stem: str) -> str:
@@ -40,20 +35,16 @@ def _parent_key(path: Path) -> Path:
 
 
 def is_jats_xml_path(path: Path) -> bool:
-    """Return True if *path* has a ``.xml`` suffix and begins like a JATS ``<article>``."""
+    """Return True if the first 8 KiB of a ``.xml`` file establish a JATS root."""
     if path.suffix.lower() != ".xml":
         return False
     try:
         with path.open("rb") as handle:
-            head = handle.read(_SNIFF_HEAD_BYTES)
+            # One extra byte distinguishes a complete document from a prefix.
+            head = handle.read(_SNIFF_HEAD_BYTES + 1)
     except OSError:
         return False
-    if not head:
-        return False
-    mime = sniff_mime_type(head)
-    if mime != XML_MIME:
-        return False
-    return _JATS_ROOT_RE.search(head) is not None
+    return is_jats_xml_head(head[:_SNIFF_HEAD_BYTES], complete=len(head) <= _SNIFF_HEAD_BYTES)
 
 
 def pair_companion_pdfs(
@@ -68,8 +59,8 @@ def pair_companion_pdfs(
     ``companion_map[xml_path] = pdf_path`` records every paired companion.
 
     When ``auto_pair`` is ``False``, returns ``(list(files), {})`` unchanged.
-    Non-JATS ``.xml`` files are never paired, and ambiguous multi-way stem
-    collisions in the same directory are left untouched.
+    Ambiguous names, missing files and uncertain XML roots stay separate.
+    Full validation of large XML files happens later in the pipeline.
     """
     file_list = list(files)
     if not auto_pair or len(file_list) < 2:
@@ -92,6 +83,13 @@ def pair_companion_pdfs(
             continue
         xml_path = xmls[0]
         pdf_path = pdfs[0]
+        # An explicit list can include missing files and directories.
+        # Keep their own failure slots instead of losing them to a pair.
+        try:
+            if not xml_path.is_file() or not pdf_path.is_file():
+                continue
+        except OSError:
+            continue
         if is_jats_xml_path(xml_path):
             companion_map[xml_path] = pdf_path
             consumed_pdfs.add(pdf_path)

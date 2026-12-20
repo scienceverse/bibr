@@ -195,10 +195,11 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _sha256(path: Path) -> str | None:
+def sha256_if_readable(path: Path) -> str | None:
+    """Best-effort input digest for the planner and ledger."""
     try:
         return sha256_file(path)
-    except OSError:  # unreadable: the run reports it; the id only has to be unique
+    except OSError:
         return None
 
 
@@ -229,7 +230,8 @@ def _nbytes(text: str) -> int:
     return len(text.encode("utf-8", "surrogateescape"))
 
 
-def _is_device_name(paper_id: str) -> bool:
+def is_device_name(paper_id: str) -> bool:
+    """Whether Windows would open the resulting filename as a device."""
     return id_key(paper_id.split(".", 1)[0].rstrip(" ")) in WINDOWS_DEVICE_NAMES
 
 
@@ -242,7 +244,7 @@ def _with_suffix(stem: str, suffix: str) -> str:
     """
     limit = max(MAX_ID_BYTES - _nbytes(suffix), 1)
     clipped = stem.encode("utf-8", "surrogateescape")[:limit].decode("utf-8", "ignore")
-    if _is_device_name(clipped):
+    if is_device_name(clipped):
         head, dot, rest = clipped.partition(".")
         return f"{head}{suffix}{dot}{rest}"
     return f"{clipped}{suffix}"
@@ -322,7 +324,7 @@ def assign_paper_ids(
             continue
         if id_key(path.stem) not in recorded_shas and (not sizes or _size(path) not in sizes):
             continue
-        shas[index] = sha = _sha256(path)
+        shas[index] = sha = sha256_if_readable(path)
         for recorded_id in by_sha.get(sha or "", ()):
             if id_key(recorded_id) not in used:
                 kept[index] = recorded_id
@@ -337,7 +339,7 @@ def assign_paper_ids(
         key = id_key(candidate)
         # Recorded for other bytes; a line without a sha256 cannot tell.
         elsewhere = bool(recorded_shas.get(key, set()) - {sha})
-        return key in used or elsewhere or _is_device_name(candidate)
+        return key in used or elsewhere or is_device_name(candidate)
 
     items: list[BatchItem] = []
     for index, path in enumerate(files):
@@ -347,7 +349,7 @@ def assign_paper_ids(
             key = id_key(stem)
             collides = by_stem[key] > 1 or _nbytes(stem) > MAX_ID_BYTES
             if index not in shas and (collides or taken(stem, None)):
-                shas[index] = _sha256(path)
+                shas[index] = sha256_if_readable(path)
             sha = shas.get(index)
             collides = collides or taken(stem, sha)
             paper_id = _with_suffix(stem, f"-{sha[:8]}" if collides and sha else "")
