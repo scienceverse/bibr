@@ -20,7 +20,7 @@ def classifier(request, monkeypatch):
         get = section_classifier._get_trained_model
         get_async = section_classifier._get_trained_model_async
     monkeypatch.setattr(cache, "_entry", None)
-    loader = Mock(side_effect=lambda *_args: object())
+    loader = Mock(side_effect=lambda _model_id, **_kwargs: object())
     monkeypatch.setattr(
         f"bibr.structure.{request.param}_classifier_common.load_{request.param}_classifier", loader
     )
@@ -78,4 +78,29 @@ async def test_unavailable_default_does_not_hide_an_override(classifier):
     loader.assert_called_once()
     setattr(settings.ml, f"{family}_classifier_model_id", "team/model")
     assert await get_async(settings) is not None
+    assert loader.call_count == 2
+
+
+def test_sync_hits_skip_inference_lock_and_clear_forces_reload(classifier, monkeypatch):
+    from unittest.mock import MagicMock
+
+    family, get, _, loader = classifier
+    cache = (
+        paper_classifier._paper_model_cache
+        if family == "paper"
+        else section_classifier._model_cache
+    )
+    settings = snapshot_settings()
+    setattr(settings.ml, f"{family}_classifier_model_id", "team/model")
+    setattr(settings.ml, f"{family}_classifier_revision", "v2")
+    setattr(settings.ml, f"{family}_classifier_device", "cpu")
+    first = get(settings)
+    loader.assert_called_once_with("team/model", revision="v2", device="cpu", settings=settings)
+    with monkeypatch.context() as patch:
+        lock = MagicMock()
+        patch.setattr("bibr.structure._classifier_cache.LOCAL_INFERENCE_LOCK", lock)
+        assert get(settings) is first
+        lock.__enter__.assert_not_called()
+    cache.clear()
+    assert get(settings) is not first
     assert loader.call_count == 2

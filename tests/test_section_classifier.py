@@ -727,7 +727,7 @@ class TestTrainedModelLoadGuard:
         monkeypatch.setattr(section_classifier._model_cache, "_entry", None)
         monkeypatch.setattr(Settings.ml, "section_classifier_model_id", "fake/model")
 
-        def fake_loader(*_args):
+        def fake_loader(_model_id, **_kwargs):
             record.append(threading.current_thread())
             time.sleep(0.05)  # widen the race window
             return object()

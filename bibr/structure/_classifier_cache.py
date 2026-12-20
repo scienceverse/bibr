@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
-from typing import Generic, Literal, NamedTuple, TypeVar
+from typing import Generic, Literal, NamedTuple, Protocol, TypeVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.exceptions import ConfigurationError
@@ -15,7 +14,13 @@ from bibr.utils.model_overrides import override_load_error
 logger = logging.getLogger(__name__)
 
 _Model = TypeVar("_Model")
-_Loader = Callable[[str, str, str | None, GlobalSettings], _Model]
+_ModelCo = TypeVar("_ModelCo", covariant=True)
+
+
+class _Loader(Protocol[_ModelCo]):
+    def __call__(
+        self, model_id: str, /, *, revision: str, device: str | None, settings: GlobalSettings
+    ) -> _ModelCo: ...
 
 
 class _Key(NamedTuple):
@@ -36,6 +41,11 @@ class ClassifierCache(Generic[_Model]):
     def __init__(self, family: Literal["section", "paper"]) -> None:
         self.family = family
         self._entry: tuple[_Key, _Model | None] | None = None
+
+    def clear(self) -> None:
+        """Drop a model or cached fallback so the next request retries the load."""
+        with LOCAL_INFERENCE_LOCK:
+            self._entry = None
 
     def _key(self, settings: GlobalSettings) -> _Key:
         ml = settings.ml
@@ -65,6 +75,9 @@ class ClassifierCache(Generic[_Model]):
     def get(self, loader: _Loader[_Model], settings: GlobalSettings | None) -> _Model | None:
         effective = settings if settings is not None else snapshot_settings()
         key = self._key(effective)
+        entry = self._entry
+        if entry is not None and entry[0] == key:
+            return entry[1]
         # One load even on concurrent misses. Native model loads must also
         # serialize with MPS forwards, so use the shared lock for both.
         with LOCAL_INFERENCE_LOCK:
@@ -80,7 +93,9 @@ class ClassifierCache(Generic[_Model]):
                     key.device,
                 )
                 try:
-                    model = loader(key.model_id, key.revision, key.device, effective)
+                    model = loader(
+                        key.model_id, revision=key.revision, device=key.device, settings=effective
+                    )
                 except Exception as exc:
                     setting = f"ML_{self.family.upper()}_CLASSIFIER_MODEL_ID"
                     if (strict := override_load_error(effective, setting, exc)) is not None:

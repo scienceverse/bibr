@@ -77,7 +77,7 @@ async def test_classifier_load_holds_inference_lock(monkeypatch):
 
     held = {}
 
-    def fake_get_trained_model(*_args):
+    def fake_get_trained_model(_model_id, **_kwargs):
         held["locked_during_load"] = not _probe_lock_from_other_thread()
         return None
 
