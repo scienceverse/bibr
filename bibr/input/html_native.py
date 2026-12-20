@@ -9,7 +9,6 @@ contract used by the other native inputs.
 
 from __future__ import annotations
 
-import bisect
 import codecs
 import itertools
 import logging
@@ -31,6 +30,7 @@ from bibr.input.heading_cues import (
 )
 from bibr.input.inline_styles import styled_from_soup
 from bibr.input.mathml_whitespace import FlatText, mspace_separates
+from bibr.input.sentence_offsets import SentenceIndex
 from bibr.models import PaperAuthor, PaperMetadata
 from bibr.paper_contents import (
     CanonicalSection,
@@ -53,7 +53,7 @@ from bibr.structure.html_table import (
     validate_html_parser,
 )
 from bibr.structure.xref_utils import detect_xrefs
-from bibr.utils.text import YEARISH_RE, clean_extracted_url, collapse_ws, find_text_links
+from bibr.utils.text import YEARISH_RE, clean_extracted_url, collapse_ws
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +69,7 @@ _DROP_TAGS = {
     "svg",
 }
 _BLOCK_TEXT_TAGS = {"p", "blockquote", "pre"}
+_FIGURE_MEDIA = {"img", "video", "audio", "canvas", "object", "embed"}
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 # Elements a browser lays out inline, MathML presentation markup included:
 # their text continues the word around them. Every other element is a word
@@ -328,60 +329,6 @@ def _map_heading(header: str) -> CanonicalSection:
         if norm in aliases:
             return canon
     return CanonicalSection.UNKNOWN
-
-
-def _resolve_link_sentence(
-    candidates,
-    url: str,
-    link_text: str,
-    fallback_id: int | None,
-    entry_text: str = "",
-    anchor_offset: int | None = None,
-    starts: list[int] | None = None,
-):
-    """Pick the sentence of one deferred entry that holds an anchor (as JATS)."""
-    if anchor_offset is not None and entry_text:
-        picked = _sentence_at_offset(candidates, entry_text, anchor_offset, starts)
-        if picked is not None:
-            needle = (link_text or "").strip()
-            if not needle or needle in picked.text or url in picked.text:
-                return picked
-    if link_text:
-        needle = link_text.strip()
-        if needle:
-            for sent in candidates:
-                if needle in sent.text:
-                    return sent
-    for sent in candidates:
-        if url in sent.text:
-            return sent
-    if fallback_id is not None:
-        for sent in candidates:
-            if sent.text_id == fallback_id:
-                return sent
-    return candidates[-1] if candidates else None
-
-
-def _sentence_starts(candidates, entry_text: str) -> list[int]:
-    """Start offsets of each candidate sentence in *entry_text*, computed once per entry."""
-    starts: list[int] = []
-    cursor = 0
-    for sent in candidates:
-        found = entry_text.find(sent.text, cursor)
-        start = found if found >= 0 else cursor
-        starts.append(start)
-        cursor = start + len(sent.text)
-    return starts
-
-
-def _sentence_at_offset(candidates, entry_text: str, offset: int, starts: list[int] | None = None):
-    """Return the candidate sentence covering *offset* in *entry_text* (as JATS)."""
-    if not candidates:
-        return None
-    if starts is None:
-        starts = _sentence_starts(candidates, entry_text)
-    idx = bisect.bisect_right(starts, offset) - 1
-    return candidates[max(0, idx)]
 
 
 def _nfc_cut(text: str, start: int) -> int:
@@ -757,48 +704,8 @@ class HtmlParser:
             paragraph_counter=self._paragraph_counter,
         )
 
-        by_paragraph: dict[int, list] = {}
-        for sent in self.sentences:
-            by_paragraph.setdefault(sent.paragraph_id, []).append(sent)
-        covered: set[tuple[str, int]] = set()
-        entry_starts: dict[int, list[int]] = {}
-        for url, link_text, section_id, deferred_index, anchor_offset in self._pending_url_links:
-            if deferred_index >= len(self.assembler.last_text_id):
-                continue
-            fallback_id = self.assembler.last_text_id[deferred_index]
-            if fallback_id is None:
-                continue
-            entry_para = start_paragraph + deferred_index + 1
-            candidates = by_paragraph.get(entry_para, [])
-            if not candidates:
-                continue
-            entry_text = ""
-            if 0 <= deferred_index < len(self.assembler.entries):
-                entry_text = self.assembler.entries[deferred_index].text
-            starts = entry_starts.get(deferred_index)
-            if starts is None:
-                starts = entry_starts[deferred_index] = _sentence_starts(candidates, entry_text)
-            sentence = _resolve_link_sentence(
-                candidates, url, link_text or "", fallback_id, entry_text, anchor_offset, starts
-            )
-            if sentence is None:
-                continue
-            text_id = sentence.text_id
-            paragraph_id = sentence.paragraph_id
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=section_id,
-                    paragraph_id=paragraph_id,
-                    text_id=text_id,
-                    link_text=link_text or None,
-                )
-            )
-            covered.add((url, text_id))
-
-        for sent in self.sentences:
-            self._detect_urls(sent, covered)
-
+        index = SentenceIndex(self.assembler, self.sentences, start_paragraph)
+        self.links.extend(index.links(self._pending_url_links))
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
@@ -868,9 +775,14 @@ class HtmlParser:
     def _remove_noise(soup: BeautifulSoup) -> None:
         if getattr(soup, "_bibr_noise_removed", False):
             return
+        # find_all takes a snapshot. Removing an ancestor also destroys the
+        # attributes of every descendant still in that snapshot.
         for tag in soup.find_all(_DROP_TAGS):
-            tag.decompose()
-        for tag in soup.find_all(attrs={"role": True}):
+            if not tag.decomposed:
+                tag.decompose()
+        for tag in soup.find_all(role=True):
+            if tag.decomposed:
+                continue
             role = str(tag.get("role") or "").lower()
             if role in {"navigation", "complementary", "banner", "contentinfo", "search"}:
                 tag.decompose()
@@ -880,7 +792,8 @@ class HtmlParser:
         meta = PaperMetadata(doi="", title="")
         lookup: dict[str, list[str]] = {}
         for tag in soup.find_all("meta"):
-            key = _normal_meta_key(tag.get("name") or tag.get("property") or tag.get("itemprop"))
+            name = tag.get("name") or tag.get("property") or tag.get("itemprop")
+            key = _normal_meta_key(str(name or ""))
             content = str(tag.get("content") or "").strip()
             if key and content:
                 lookup.setdefault(key, []).append(content)
@@ -1004,7 +917,7 @@ class HtmlParser:
             elif name == "table":
                 self._handle_table(child)
             elif name == "figure":
-                self._handle_figure(child)
+                stack.append(self._figure_blocks(child))
             elif self._is_reference_container(child):
                 self._handle_reference_container(child)
             else:
@@ -1090,8 +1003,7 @@ class HtmlParser:
         text = _text(tag)
         if not text:
             return
-        is_run = isinstance(tag, _InlineRun)
-        if is_run or _tag_name(tag) == "p":
+        if isinstance(tag, _InlineRun) or _tag_name(tag) == "p":
             if reads_as_reference_heading(text):
                 # A paragraph reading "References" heads the list whatever its
                 # markup; under a references heading already, it repeats it.
@@ -1101,7 +1013,9 @@ class HtmlParser:
             if self._bold_headings and reads_as_bold_heading(text) and _bold_throughout(tag):
                 self._open_section(text, self._top_heading_level())
                 return
-            if not is_run and (_BIBLIOGRAPHY_CLASSES & set(_attr_tokens(tag, "class").split())):
+            if isinstance(tag, Tag) and (
+                _BIBLIOGRAPHY_CLASSES & set(_attr_tokens(tag, "class").split())
+            ):
                 if not self._in_references():
                     self._ensure_references_section()
                 self._reference_list = True
@@ -1122,7 +1036,8 @@ class HtmlParser:
             True,
             False,
             styled=styled_from_soup(
-                tag.nodes if is_run else tag, separate=lambda name: name not in _INLINE_TAGS
+                tag.nodes if isinstance(tag, _InlineRun) else tag,
+                separate=lambda name: name not in _INLINE_TAGS,
             ),
         )
 
@@ -1141,7 +1056,7 @@ class HtmlParser:
             return clean_extracted_url(href)
 
         links: list[tuple[Tag, str, str]] = []
-        if is_run:
+        if isinstance(tag, _InlineRun):
             for node in _iter_block_nodes(tag):
                 if isinstance(node, Tag) and _tag_name(node) == "a" and node.has_attr("href"):
                     url = _external_href(str(node.get("href") or ""))
@@ -1287,14 +1202,17 @@ class HtmlParser:
         tokens = _attr_tokens(tag, "id", "class", "role", "aria-label")
         return any(word in tokens for word in ("reference", "bibliography", "citation"))
 
-    def _handle_table(self, tag: Tag) -> None:
+    def _handle_table(self, tag: Tag, *, fallback_caption: Tag | None = None) -> bool:
+        """Return whether the table was kept, including labelled scans."""
         if is_hidden_table(tag):
             # A display:none table (a print-only or responsive duplicate of a
             # visible one) is not part of the page as read.
-            return
-        caption_tag = tag.find("caption")
+            return False
+        caption_tag = tag.find("caption", recursive=False)
         caption = _text(caption_tag) or None
-        self._remember_caption_style(caption, caption_tag)
+        if not caption and fallback_caption is not None:
+            caption_tag = fallback_caption
+            caption = _text(caption_tag) or None
         label = caption_label(caption, "table")
         try:
             df = html_table_frame(tag, self._table_budget)
@@ -1309,10 +1227,19 @@ class HtmlParser:
             # contents. Any other grid-less table is dropped: a spacer, or a
             # layout table holding a figure ("Figure 1. ...").
             if label is None:
-                return
+                return False
             df = pd.DataFrame()
         from bibr.ocr.table_headers import count_html_header_rows
 
+        self._remember_caption_style(caption, caption_tag)
+        if (
+            fallback_caption is not None
+            and caption_tag is not fallback_caption
+            and _text(fallback_caption) != caption
+        ):
+            # A table can have both its own caption and a separate note
+            # printed by the surrounding figure.
+            self._handle_text_block(fallback_caption)
         html = str(tag)
         header_rows = count_html_header_rows(html, df) if len(df.columns) > 0 else None
         self.tables.append(
@@ -1336,6 +1263,7 @@ class HtmlParser:
             )
         )
         self._table_counter += 1
+        return True
 
     def _remember_caption_style(self, caption: str | None, caption_tag: Any) -> None:
         """Keep the styled source of a caption, by its text."""
@@ -1344,12 +1272,91 @@ class HtmlParser:
             if styled:
                 self._caption_styles[caption] = styled
 
-    def _handle_figure(self, tag: Tag) -> None:
-        caption = _text(tag.find("figcaption"))
-        self._remember_caption_style(caption, tag.find("figcaption"))
-        if not caption:
-            img = tag.find("img")
-            caption = str(img.get("alt") or "").strip() if img is not None else ""
+    def _figure_children(self, tag: Tag) -> Iterator[Tag]:
+        """Find the caption, media and text blocks owned by this figure.
+
+        A figure can wrap a table several containers deep. Stop at each table
+        and subfigure so a cell's contents stay in the grid and a subfigure
+        keeps its own caption. The outer block walk handles nested figures.
+        """
+        stack: list[Iterator[Any]] = [iter(tag.children)]
+        while stack:
+            child = next(stack[-1], None)
+            if child is None:
+                stack.pop()
+                continue
+            if not isinstance(child, Tag):
+                continue
+            name = _tag_name(child)
+            if name in {"table", "figure", "figcaption"} or name in _FIGURE_MEDIA:
+                yield child
+            else:
+                # Listings and quotes can sit alongside a table. Read each
+                # text block at its innermost level and still find any image.
+                if name in _BLOCK_TEXT_TAGS and id(child) not in self._block_holders:
+                    yield child
+                stack.append(iter(child.children))
+
+    def _figure_blocks(self, tag: Tag) -> Iterator[Tag]:
+        """Assign the caption once, then visit the figure's blocks in order."""
+        blocks: list[Tag] = []
+        caption_tag: Tag | None = None
+        image: Tag | None = None
+        has_media = False
+        for child in self._figure_children(tag):
+            name = _tag_name(child)
+            if name == "figcaption":
+                if caption_tag is None:
+                    caption_tag = child
+            elif name in _FIGURE_MEDIA:
+                has_media = True
+                if name == "img" and image is None:
+                    image = child
+            else:
+                blocks.append(child)
+
+        caption = _text(caption_tag)
+        # A separate image or an explicit Figure label keeps the caption.
+        # Otherwise a table wrapper's caption belongs to its first visible
+        # table only. Repeating the label would make references ambiguous.
+        table_wrapper = (
+            not has_media
+            and any(block.name == "table" for block in blocks)
+            and not any(block.name == "figure" for block in blocks)
+            and not caption_label(caption, "figure")
+        )
+        if table_wrapper:
+            kept = False
+            fallback = caption_tag
+            for block in blocks:
+                if block.name != "table":
+                    yield block
+                    continue
+                if is_hidden_table(block):
+                    continue
+                if self._handle_table(block, fallback_caption=fallback):
+                    kept = True
+                elif image is None:
+                    image = block.find("img")
+                fallback = None
+            if kept:
+                return
+            if image is None:
+                # Gridless layout tables can still have a visible note.
+                if caption_tag is not None:
+                    self._handle_text_block(caption_tag)
+                return
+            # An image in a gridless layout table is still a figure.
+            blocks.clear()
+
+        if caption or has_media or not blocks:
+            self._remember_caption_style(caption, caption_tag)
+            if not caption and image is not None:
+                caption = str(image.get("alt") or "").strip()
+            self._add_figure(caption)
+        yield from blocks
+
+    def _add_figure(self, caption: str) -> None:
         self.figures.append(
             PaperFigure(
                 figure_id=self._figure_counter,
@@ -1368,23 +1375,6 @@ class HtmlParser:
             )
         )
         self._figure_counter += 1
-
-    def _detect_urls(self, sent: PaperSentence, covered: set[tuple[str, int]]) -> None:
-        # Only a URL written out in full: scheme-less URLs and bare DOIs are
-        # read from PDF text alone, where no anchor marks a link.
-        for found in find_text_links(sent.text, bare=False):
-            url = found.url
-            if (url, sent.text_id) in covered:
-                continue
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=sent.section_id,
-                    paragraph_id=sent.paragraph_id,
-                    text_id=sent.text_id,
-                    link_text=None,
-                )
-            )
 
 
 def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "lxml") -> BeautifulSoup:

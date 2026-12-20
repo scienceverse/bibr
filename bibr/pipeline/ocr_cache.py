@@ -69,7 +69,8 @@ logger = logging.getLogger(__name__)
 # Version 24 keeps inline styles on composed accents and fills the
 # remaining regions on pages where those styles previously raised.
 # Version 25 stores visible labels and nearby text on PDF URI annotations.
-_CACHE_FORMAT_VERSION = 25
+# Version 26 preserves both regions' styles and geometry across dehyphenation.
+_CACHE_FORMAT_VERSION = 26
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -331,7 +332,7 @@ def _read_payload(
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("version") != _CACHE_FORMAT_VERSION:
+        if not isinstance(payload, dict) or payload.get("version") != _CACHE_FORMAT_VERSION:
             raise ValueError("cache format version mismatch")
         return payload
     except Exception as e:  # noqa: BLE001 — any bad entry is a miss, not an error

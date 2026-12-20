@@ -458,10 +458,10 @@ def _title_text_problems(inp: TaggerInput, tags, first_word: int, last_word: int
     keeps the fault.
     """
     problems: list[str] = []
-    words = [inp.words[i].text for i in range(first_word, last_word + 1)]
-    if any(len(_CASE_JOIN_RE.findall(word)) >= 2 for word in words):
+    title_words = [inp.words[i].text for i in range(first_word, last_word + 1)]
+    if any(len(_CASE_JOIN_RE.findall(word)) >= 2 for word in title_words):
         problems.append("glued_title_words")
-    letters = [w.casefold() for w in words if any(c.isalnum() for c in w)]
+    letters = [w.casefold() for w in title_words if any(c.isalnum() for c in w)]
     trigrams = [tuple(letters[i : i + 3]) for i in range(len(letters) - 2)]
     if any(trigrams[j] in trigrams[: max(0, j - 2)] for j in range(len(trigrams))):
         problems.append("repeated_title_words")
@@ -3876,11 +3876,11 @@ def _stacked_author_cards(
     cards: dict[int, _Author] = {}
     for author in authors:
         region = words[author.first_word].region
-        members = by_region[region]
+        card_start = by_region[region][0]
         if (
             region in cards
-            or author.first_word != members[0]
-            or lines[author.last_word] != lines[members[0]]
+            or author.first_word != card_start
+            or lines[author.last_word] != lines[card_start]
         ):
             return
         cards[region] = author
@@ -4297,7 +4297,7 @@ def _is_post_abstract_stranger(inp: TaggerInput, author: _Author) -> bool:
     """Whether a post-abstract name is an epigraph attribution or assistance credit."""
     words = inp.words
     reg = words[author.last_word].region
-    tail_tokens = []
+    tail_tokens: list[str] = []
     i = author.last_word + 1
     while i < len(words) and words[i].region == reg and len(tail_tokens) < 10:
         tail_tokens.append(words[i].text)
@@ -4353,7 +4353,7 @@ def _drop_credit_statement_authors(inp: TaggerInput, authors: list[_Author]) -> 
     kept: list[_Author] = []
     for a in authors:
         reg = words[a.last_word].region
-        tail_tokens = []
+        tail_tokens: list[str] = []
         i = a.last_word + 1
         while i < len(words) and words[i].region == reg and len(tail_tokens) < 8:
             tail_tokens.append(words[i].text)
@@ -4671,7 +4671,7 @@ def assemble(
             unmarked_affiliations = _recover_interleaved_affiliations(
                 authors, unmarked_affiliations, inp, tags
             )
-        unmarked_affiliations = _dedup_unmarked_affiliations(unmarked_affiliations)
+        unmarked_affiliations = _canonical_unmarked_affiliations(unmarked_affiliations)
     unattached = _link_affiliations(authors, affiliation_by_mark, unmarked_affiliations, problems)
     _assign_loose_emails(authors, spans, inp, rules=rules)
     _flag_corresponding(authors, inp, tags, rules=rules)
@@ -4947,7 +4947,7 @@ def _affiliations(
     With ``rules``, a mark that is a letter glued to the affiliation's first word
     ("aUniversità") keys it with the letter and gives the word back to its text,
     multi-key prefixes ("1, 2", "1-2") expand cleanly, inline multi-affiliations
-    are split, role prefixes are stripped, and near-duplicate strings are merged.
+    are split and role prefixes are stripped.
     """
     words = inp.words
     by_mark: dict[str, str] = {}
@@ -5032,28 +5032,22 @@ def _affiliations(
             if e_keys:
                 for key in e_keys:
                     by_mark.setdefault(key, e_text)
-            elif rules:
-                if (span.words[0], e_text) not in unmarked:
-                    unmarked.append((span.words[0], e_text))
-            elif e_text not in (t for _, t in unmarked):
+            else:
                 unmarked.append((span.words[0], e_text))
     return by_mark, unmarked
 
 
-def _dedup_unmarked_affiliations(
+def _canonical_unmarked_affiliations(
     unmarked: list[tuple[int, str]],
 ) -> list[tuple[int, str]]:
-    """Collapse near-duplicate unmarked affiliations after key resolution."""
+    """Reuse the first spelling after key resolution, keeping every position for linking."""
     if len(unmarked) <= 1:
         return unmarked
     out: list[tuple[int, str]] = []
-    seen: set[str] = set()
+    first: dict[str, str] = {}
     for start, text in unmarked:
-        dk = _affil_dedup_key(text)
-        if dk:
-            if dk in seen:
-                continue
-            seen.add(dk)
+        if key := _affil_dedup_key(text):
+            text = first.setdefault(key, text)
         out.append((start, text))
     return out
 
@@ -5075,7 +5069,6 @@ def _recover_interleaved_affiliations(
         by_region.setdefault(w.region, []).append(i)
     abstract_word = next((i for i, t in enumerate(tags) if _field(t) == "ABSTRACT"), len(words))
     added: list[tuple[int, str]] = []
-    seen = {_affil_dedup_key(t) for _, t in unmarked}
     for pos, author in enumerate(authors):
         hi = authors[pos + 1].first_word if pos + 1 < len(authors) else abstract_word
         hi = min(hi, abstract_word)
@@ -5104,11 +5097,8 @@ def _recover_interleaved_affiliations(
                 ),
             ).strip(" ,;·•*")
             if 2 <= len(untagged_idx) <= _MAX_UNTAGGED_LINE_WORDS and _reads_as_affiliation(text):
-                dk = _affil_dedup_key(text)
-                if dk and dk not in seen:
-                    seen.add(dk)
-                    added.append((untagged_idx[0], text))
-                    break
+                added.append((untagged_idx[0], text))
+                break
     if not added:
         return unmarked
     return sorted([*unmarked, *added], key=lambda item: item[0])
@@ -5143,19 +5133,20 @@ def _link_affiliations(
         return [text for text in tagged if text not in taken]
     if not unmarked:
         return []
-    if len(unmarked) == 1:
+    # A single distinct institution can be printed more than once.
+    if len(tagged) == 1:
         for author in authors:
-            author.affiliation = unmarked[0][1]
+            author.affiliation = tagged[0]
         return []
     # Several unmarked affiliations: link each to the authors printed between
     # it and the previous one ("Name / Institution / Name / Institution").
     starts = [start for start, _ in unmarked]
-    if all(start > authors[-1].last_word for start in starts):
+    if starts[0] > authors[-1].last_word:
         problems.append("affiliations_unlinked")
         return tagged
     for author in authors:
-        following = [text for start, text in unmarked if start > author.last_word]
-        author.affiliation = following[0] if following else ""
+        pos = bisect.bisect_right(starts, author.last_word)
+        author.affiliation = unmarked[pos][1] if pos < len(unmarked) else ""
         taken.add(author.affiliation)
     if any(not a.affiliation for a in authors):
         problems.append("affiliations_unlinked")

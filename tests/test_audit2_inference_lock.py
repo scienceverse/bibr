@@ -136,7 +136,7 @@ def test_concurrent_papers_keep_their_own_truncation_count(monkeypatch):
     assert len(truncated(long_paper)) == 1 and truncated(long_paper)[0].startswith("2 ")
 
 
-def test_parser_load_holds_the_lock(monkeypatch):
+def test_parser_load_holds_the_lock(monkeypatch, fresh_ref_models):
     from bibr.config import snapshot_settings
     from bibr.extract import ref_extractor as re_mod
 
@@ -146,8 +146,6 @@ def test_parser_load_holds_the_lock(monkeypatch):
         held["free"] = _lock_free_from_other_thread()
         return object()
 
-    monkeypatch.setattr(re_mod, "_NER_PARSER", None)
-    monkeypatch.setattr(re_mod, "_NER_PARSER_KEY", None)
     monkeypatch.setattr("bibr.ner.runtime.load_ref_parser", fake_load)
     parser = re_mod._get_ner_parser(snapshot_settings())
     assert held["free"] is False

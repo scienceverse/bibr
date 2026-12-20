@@ -80,12 +80,8 @@ def test_inserted_text_is_captured():
     assert "[inserted-tail]" in all_text, all_text
 
 
-def _build_docx_with_url_as_display_text() -> bytes:
-    """Build a DOCX with a hyperlink whose display text equals the URL string.
-
-    Mirrors the common academic-paper DOI pattern, e.g. an inline link
-    ``https://doi.org/10.1000/xyz`` shown verbatim.
-    """
+def _docx_with_link(*, before="see ", label=None, after="") -> bytes:
+    """A paragraph containing a DOI link, displayed verbatim by default."""
     from docx import Document
     from docx.oxml.ns import qn
     from lxml import etree
@@ -93,7 +89,7 @@ def _build_docx_with_url_as_display_text() -> bytes:
     url = "https://doi.org/10.1000/xyz"
 
     doc = Document()
-    p = doc.add_paragraph("see ")
+    p = doc.add_paragraph(before)
     rel_id = p.part.relate_to(
         url,
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
@@ -104,7 +100,9 @@ def _build_docx_with_url_as_display_text() -> bytes:
     hyperlink.set(qn("r:id"), rel_id)
     r_in_link = etree.SubElement(hyperlink, qn("w:r"))
     t_in_link = etree.SubElement(r_in_link, qn("w:t"))
-    t_in_link.text = url
+    t_in_link.text = label or url
+    if after:
+        p.add_run(after)
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -117,7 +115,7 @@ def test_hyperlink_with_url_as_display_text_does_not_double_link():
     from bibr.input.docx_native import DocxParser
 
     url = "https://doi.org/10.1000/xyz"
-    parser = DocxParser(_build_docx_with_url_as_display_text())
+    parser = DocxParser(_docx_with_link())
     contents = parser.parse()
     segments_per_entry = [
         [text] for text, _, _, needs_seg, _ in parser._deferred_texts if needs_seg
@@ -126,3 +124,25 @@ def test_hyperlink_with_url_as_display_text_does_not_double_link():
 
     matching = [link for link in contents.links if link.url == url]
     assert len(matching) == 1, [(link.url, link.link_text, link.text_id) for link in contents.links]
+
+
+def test_url_printed_in_an_earlier_sentence_is_linked_once():
+    from bibr.input.docx_native import DocxParser
+
+    url = "https://doi.org/10.1000/xyz"
+    parser = DocxParser(_docx_with_link(after=". More details."))
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[f"see {url}.", "More details."]])
+    assert [(link.url, link.text_id) for link in contents.links] == [(url, 1)]
+
+
+def test_repeated_link_text_is_resolved_by_offset():
+    from bibr.input.docx_native import DocxParser
+
+    # The space separating the sentences is inside the hyperlink.
+    parser = DocxParser(
+        _docx_with_link(before="Café.", label=" Cafe\u0301", after=". More details.")
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [["Café.", "Café.", "More details."]])
+    assert [(link.link_text, link.text_id) for link in contents.links] == [("Café", 2)]

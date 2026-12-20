@@ -16,7 +16,8 @@ For one-off use, :func:`chew` processes a paper in a single call:
 (Inside Jupyter or other running event loops: ``await bibr.achew(...)``.)
 
 Directories and lists of paths run as a batch on one pipeline (models load
-once) and return an order-aligned ``list[Result | ChewFailure]``:
+once) and return a :class:`BatchResults` list with one outcome per paper.
+Use ``results.by_input`` for each path, including paired PDFs.
 
 .. code-block:: python
 
@@ -68,6 +69,7 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 if TYPE_CHECKING:
     from bibr.api import (
+        BatchResults,
         Chewer,
         ChewFailure,
         Records,
@@ -102,6 +104,7 @@ if TYPE_CHECKING:
     from bibr.pipeline.pipeline import Pipeline
 
 __all__ = [
+    "BatchResults",
     "BibrError",
     "ChewFailure",
     "Chewer",
@@ -138,6 +141,7 @@ __all__ = [
 # imports on first access (so ``import bibr`` stays free of stage/ML deps)
 # and ``__dir__`` reads ``__all__`` (so completion sees every name up front).
 _LAZY = {
+    "BatchResults": "bibr.api",
     "chew": "bibr.api",
     "achew": "bibr.api",
     "chew_file": "bibr.api",

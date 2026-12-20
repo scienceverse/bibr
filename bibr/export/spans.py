@@ -227,9 +227,9 @@ def xref_span(
 ) -> Span | None:
     """Span of one ``PaperXref``: its recorded span if it checks out, else located.
 
-    A footnote reference is never located: its mark is not in the sentence
-    text (a DOCX note mark is a field, and bibr does not find PDF marks), so a
-    search for "1" would land on any 1 in the sentence.
+    Only use a verified span for a footnote reference, as in JATS. A DOCX
+    mark occupies no text and PDF marks have no known offsets. Searching
+    for "1" could land on any 1 in the sentence.
     """
     tid = xref.text_id if text_id is None else text_id
     contents = xref.contents or ""

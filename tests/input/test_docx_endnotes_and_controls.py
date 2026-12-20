@@ -12,6 +12,7 @@ import zipfile
 import pytest
 
 from bibr.input.docx_footnotes import load_endnotes, load_footnotes
+from bibr.input.docx_native import _NS, DocxParser
 
 pytest.importorskip("docx")
 
@@ -80,8 +81,6 @@ def _docx_bytes(document=_DOCUMENT):
 
 
 def _parse(document=_DOCUMENT):
-    from bibr.input.docx_native import DocxParser
-
     parser = DocxParser(_docx_bytes(document))
     contents = parser.parse()
     parser.apply_segmentation(
@@ -89,6 +88,152 @@ def _parse(document=_DOCUMENT):
     )
     parser.create_content_sections(contents)
     return contents
+
+
+def _export(body, segments):
+    from bibr.export.json_export import export_paper_to_json
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.paper import Paper
+
+    document = f'<w:document {_W} xmlns:m="{_NS["m"]}"><w:body>{body}</w:body></w:document>'
+    parser = DocxParser(_docx_bytes(document))
+    contents = parser.parse()
+    parser.apply_segmentation(contents, segments)
+    parser.create_content_sections(contents)
+    contents.finalize_text()
+    source = InputFile("paper.docx", input_format=InputFormat(".docx", "", "docx"))
+    return export_paper_to_json(Paper(source, contents=contents))
+
+
+def test_note_fields_use_their_own_sentence_and_share_note_rows():
+    body = """
+    <w:p>
+      <w:r><w:t>Initial observation.</w:t><w:footnoteReference w:id="1"/>
+        <w:t xml:space="preserve"> Next </w:t><w:endnoteReference w:id="1"/>
+        <w:t>observation.</w:t></w:r>
+      <w:ins><w:r><w:footnoteReference w:id="1"/><w:footnoteReference w:id="1"/></w:r></w:ins>
+      <w:r><w:t xml:space="preserve"> Next observation.</w:t>
+        <w:endnoteReference w:id="2"/></w:r>
+    </w:p>"""
+    paper = _export(body, [["Initial observation.", "Next observation.", "Next observation."]])
+
+    assert [row["label"] for row in paper["footnote"]] == ["1", "1", "2"]
+    assert [(row["text_id"], row["target_id"]) for row in paper["xref"]] == [
+        (1, 1),
+        (2, 2),
+        (2, 1),
+        (3, 3),
+    ]
+    assert all(row["start"] is row["end"] is None for row in paper["xref"])
+
+
+def test_note_offsets_include_spaces_and_normalize_across_runs():
+    # The first mark falls exactly at a split. The second follows one letter
+    # of the next sentence, after extra spaces and a tab emitted by the walker.
+    body = """
+    <w:p>
+      <w:r><w:t xml:space="preserve">   Cafe</w:t></w:r>
+      <w:r><w:t>\u0301.</w:t><w:footnoteReference w:id="1"/>
+        <w:t>Again.</w:t><w:tab/><w:t xml:space="preserve">    T</w:t>
+        <w:endnoteReference w:id="2"/><w:t>hen.</w:t></w:r>
+    </w:p>"""
+    paper = _export(body, [["Café.", " ", "Again.", "", "Then."]])
+    assert [row["text_id"] for row in paper["xref"]] == [1, 3]
+
+
+@pytest.mark.parametrize("block", [False, True], ids=["in-paragraph", "body-block"])
+def test_display_math_is_separate_and_neighboring_sentence_links_are_remapped(block):
+    math = "<m:oMathPara><m:oMath><m:r><m:t>x=y (4)</m:t></m:r></m:oMath></m:oMathPara>"
+    if block:
+        math = f"</w:p>{math}<w:p>"
+    body = f"""
+    <w:p>
+      <w:r><w:t xml:space="preserve">Given </w:t></w:r>
+      <m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>
+      <w:r><w:t>.</w:t><w:endnoteReference w:id="1"/></w:r>
+      {math}
+      <w:r><w:t>See Eq. (4).</w:t><w:footnoteReference w:id="1"/>
+        <w:t xml:space="preserve"> End here.</w:t></w:r>
+    </w:p>"""
+    paper = _export(body, [["Given $x$."], ["See Eq. (4).", "End here."]])
+    (equation,) = paper["equation"]
+    assert equation["latex"] == "x=y (4)"
+    assert equation["label"] == "4"
+    assert equation["paragraph_id"] == 2
+    assert equation["text_id"] is None
+    assert [(t["text_id"], t["paragraph_id"], t["text"]) for t in paper["text"][:3]] == [
+        (1, 1, "Given x."),
+        (2, 3, "See Eq. (4)."),
+        (3, 3, "End here."),
+    ]
+    assert [note["text_id"] for note in paper["footnote"]] == [4, 5]
+    assert sorted((x["xref_type"], x["text_id"], x["target_id"]) for x in paper["xref"]) == [
+        ("equation", 2, 1),
+        ("footnote", 1, 1),
+        ("footnote", 2, 2),
+    ]
+
+
+@pytest.mark.parametrize("number", ["4", "2a", "A.1", "2.3"])
+def test_tab_aligned_equation_number_resolves_without_an_extra_text_row(number):
+    body = f"""
+    <w:p>
+      <w:r><w:tab/></w:r>
+      <m:oMathPara><m:oMath><m:r><m:t>x=y</m:t></m:r></m:oMath></m:oMathPara>
+      <w:r><w:tab/><w:t>(</w:t></w:r>
+      <w:fldSimple w:instr="SEQ Equation"><w:r><w:t>{number}</w:t></w:r></w:fldSimple>
+      <w:r><w:t>)</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:t>See Eq. ({number}).</w:t></w:r></w:p>"""
+    paper = _export(body, [[f"See Eq. ({number})."]])
+    (equation,) = paper["equation"]
+    assert (equation["latex"], equation["label"]) == ("x=y", number)
+    (text,) = paper["text"]
+    assert (text["text_id"], text["text"]) == (1, f"See Eq. ({number}).")
+    (xref,) = paper["xref"]
+    assert xref["contents"] == f"Eq. ({number})"
+    assert (xref["xref_type"], xref["target_id"], xref["text_id"]) == ("equation", 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("tail", "text"),
+    [
+        ("<w:r><w:t>(4) in the sample.</w:t></w:r>", "(4) in the sample."),
+        ("<w:r><w:br/><w:t>(4)</w:t></w:r>", "(4)"),
+        ("</w:p><w:p><w:r><w:t>(4)</w:t></w:r>", "(4)"),
+        ('<w:hyperlink w:anchor="other"><w:r><w:t>(4)</w:t></w:r></w:hyperlink>', "(4)"),
+        ('<w:r><w:t>(4)</w:t><w:footnoteReference w:id="1"/></w:r>', "(4)"),
+    ],
+)
+def test_display_equations_do_not_claim_prose_or_marked_text(tail, text):
+    body = f"""
+    <w:p>
+      <m:oMathPara><m:oMath><m:r><m:t>x=y</m:t></m:r></m:oMath></m:oMathPara>
+      <w:r><w:tab/></w:r>{tail}
+    </w:p>"""
+    paper = _export(body, [[text]])
+    assert paper["equation"][0]["label"] is None
+    assert paper["text"][0]["text"] == text
+    if "footnoteReference" in tail:
+        assert paper["xref"][0]["text_id"] == 1
+
+
+def test_notes_in_empty_entries_use_prose_even_around_display_math():
+    body = """
+    <w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
+    <w:p><w:r><w:t>First. Second.</w:t></w:r></w:p>
+    <m:oMathPara><m:oMath><m:r><m:t>a=b</m:t></m:r></m:oMath></m:oMathPara>
+    <w:p><w:r><w:t>Omitted.</w:t><w:endnoteReference w:id="1"/></w:r></w:p>"""
+    paper = _export(body, [["First.", "Second."], []])
+    assert [row["text_id"] for row in paper["xref"]] == [1, 2]
+
+
+def test_note_without_any_body_sentence_does_not_reference_itself():
+    body = '<w:p><w:r><w:t>Omitted.</w:t><w:footnoteReference w:id="1"/></w:r></w:p>'
+    paper = _export(body, [[]])
+    assert paper["text"][0]["kind"] == "footnote"
+    assert len(paper["footnote"]) == 1
+    assert paper["xref"] == []
 
 
 class TestEndnoteLoading:

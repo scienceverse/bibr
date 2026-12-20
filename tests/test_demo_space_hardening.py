@@ -479,8 +479,11 @@ async def test_warmup_warms_the_demo_pipeline_directly(monkeypatch):
     assert demo.first_run_notice == ""
 
 
-async def test_warmup_direct_resource_manager_loads_models_in_place(monkeypatch):
+@pytest.mark.parametrize("refs", ["ner", "off"])
+async def test_warmup_direct_resource_manager_loads_models_in_place(monkeypatch, refs):
     """Real pipelines (with _resources) warm every Standard model directly without unloading."""
+    from bibr.pipeline.context import RunConfig
+
     monkeypatch.setenv("DEMO_WARMUP", "true")
     called: list[str] = []
 
@@ -494,42 +497,43 @@ async def test_warmup_direct_resource_manager_loads_models_in_place(monkeypatch)
         def ensure_front_role(self):
             called.append("front_role")
 
-        def ensure_front_tagger(self, settings=None):
-            called.append(f"front_tagger:{getattr(settings.ml, 'front_tagger_mode', None)}")
-
         async def start_classifiers(self):
             called.append("classifiers")
 
-        def preload_standard_models(self, *, text_layer_route: bool = False):
-            called.append(f"preload:{text_layer_route}")
+        def preload_standard_models(self, *, config, text_layer_route: bool = False):
+            called.append(f"preload:{config.mode}:{config.ref_parse_strategy}:{text_layer_route}")
 
     class _Pipeline:
-        def __init__(self, **_kwargs):
+        def __init__(self, **kwargs):
             self.ocr_backend = "text-layer"
             self.mode = "standard"
             self.llm_backend = None
             self.settings = bibr.config.GlobalSettings()
+            self._config = RunConfig(
+                mode=self.mode, ref_parse_strategy=kwargs["ref_parse_strategy"]
+            )
             self._resources = _RM()
 
         async def aclose(self):
             called.append("close")
 
     monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
-    monkeypatch.setattr("bibr.extract.ref_extractor._get_geom_segmenter", lambda _s: None)
+    monkeypatch.setattr(
+        "bibr.extract.ref_extractor._get_geom_segmenter", lambda _s: called.append("geom")
+    )
     monkeypatch.setattr("bibr.extract.ref_extractor._get_geom_tagger", lambda _s: None)
     monkeypatch.setattr("bibr.extract.ref_extractor._get_text_segmenter", lambda _s: None)
 
-    demo = local_app.create_local_demo(mode="standard", memory_mode="balanced")
+    demo = local_app.create_local_demo(mode="standard", memory_mode="balanced", refs=refs)
 
     assert demo.warm_up_seconds is not None and demo.warm_up_seconds >= 0
     assert set(called) == {
         "layout",
         "segmenter",
         "front_role",
-        "front_tagger:only",
         "classifiers",
-        "preload:True",
-    }
+        f"preload:standard:{refs}:True",
+    } | ({"geom"} if refs == "ner" else set())
     assert "close" not in called
 
 

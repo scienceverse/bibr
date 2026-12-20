@@ -3,9 +3,9 @@
 The runner is executor-agnostic. The **local** executor feeds chunks of
 ``--batch-size`` files to one warm :class:`bibr.api.Chewer` (stage-major
 inside a chunk, models load once) and writes a ``started`` line per paper as
-each chunk begins, the verdicts as it finishes; the **remote** executor (:mod:`bibr.batch.remote`) submits papers
-to a ``bibr serve`` job API with adaptive concurrency. Both report through
-the same :func:`Ledger.record` path, so ``outcomes.jsonl`` has one shape.
+each chunk begins. The **remote** executor (:mod:`bibr.batch.remote`) submits
+papers to a ``bibr serve`` job API with adaptive concurrency. Both acknowledge
+successful papers in ``outcomes.jsonl`` after publication.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import uuid
 from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from stat import S_ISREG
 from typing import IO, Any, Literal
@@ -56,6 +57,15 @@ from bibr.batch.manifest import (
     assign_paper_ids,
     discover_inputs,
 )
+from bibr.batch.publication import (
+    PENDING_FILENAME,
+    RUN_INFO_FILENAME,
+    SHARDS_DIRNAME,
+    TABLES_DIRNAME,
+    ShardPublisher,
+    check_layout,
+    reconcile,
+)
 from bibr.batch.remote import RemoteAuthError, RemoteExecutor, RemoteOptions, configured_value
 from bibr.batch.report import compute_report, render_report
 from bibr.utils.model_overrides import find_model_override_error
@@ -63,7 +73,6 @@ from bibr.utils.transient import is_service_outage
 
 logger = logging.getLogger(__name__)
 
-RUN_INFO_FILENAME = "run_info.json"
 RUN_HISTORY_FILENAME = "runs.jsonl"
 LOCK_FILENAME = ".lock"
 EXIT_OK = 0
@@ -87,7 +96,6 @@ class LocalOptions:
 
 
 OutputFormat = Literal["parquet", "jsonl-zst", "json"]
-SHARDS_DIRNAME = "shards"
 DEFAULT_SHARD_SIZE = 1000
 
 
@@ -129,6 +137,7 @@ class BatchPlan:
     resume: ResumePlan
     to_run: list[BatchItem]
     seed: int | None
+    recovered: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def collisions(self) -> list[BatchItem]:
@@ -224,7 +233,11 @@ def build_plan(
     from bibr.fusion.pairing import pair_companion_pdfs
 
     discovery = discover_inputs(options.inputs) if discovery is None else discovery
+    assert options.output_format is not None
+    check_layout(options.out, options.output_format, tables=options.tables)
     entries = ledger.read(started=True)
+    recovered, missing = reconcile(ledger, entries, options.output_format)
+    entries.extend(recovered)
     # Pair sibling JATS .xml + .pdf files for local multimodal fusion before
     # assigning paper_ids so a paired paper gets a single clean <stem>.json
     # instead of colliding and running OCR on the PDF. Remote serve uploads
@@ -239,7 +252,11 @@ def build_plan(
             dataclasses.replace(item, companion_pdf=companion_map.get(item.path)) for item in items
         ]
     resume = ledger.plan(
-        items, force=options.force, retry_failed=options.retry_failed, entries=entries
+        items,
+        force=options.force,
+        retry_failed=options.retry_failed,
+        entries=entries,
+        missing_outputs=missing,
     )
     to_run = list(resume.to_run)
     seed = options.seed
@@ -249,7 +266,14 @@ def build_plan(
         random.Random(seed).shuffle(to_run)  # noqa: S311 — order only
     if options.limit and options.limit > 0:
         to_run = to_run[: options.limit]
-    return BatchPlan(discovery=discovery, items=items, resume=resume, to_run=to_run, seed=seed)
+    return BatchPlan(
+        discovery=discovery,
+        items=items,
+        resume=resume,
+        to_run=to_run,
+        seed=seed,
+        recovered=recovered,
+    )
 
 
 def redacted_settings_snapshot() -> dict[str, str]:
@@ -314,7 +338,6 @@ def export_path(out_dir: Path, item: BatchItem) -> Path:
     return out_dir / f"{item.paper_id}.json"
 
 
-TABLES_DIRNAME = "tables"
 # What <out>/tables/ was last built from (JSON); neither a ``*.json`` file nor
 # visible, so no reader of exports or tables takes it for one.
 TABLES_SOURCE_FILENAME = ".batch-source"
@@ -451,7 +474,7 @@ class WarmChewMany:
 
     def __call__(self, paths: list[Path], batch_size: int) -> list[Any]:
         if hasattr(self._chewer, "_achew_batch_with_companions"):
-            result = self._chewer._run_sync(
+            paired = self._chewer._run_sync(
                 lambda: self._chewer._achew_batch_with_companions(
                     list(paths),
                     batch_size=batch_size,
@@ -459,11 +482,11 @@ class WarmChewMany:
                     companion_pdfs=self._companion_pdfs,
                 )
             )
-            return list(result)
+            return list(paired)
         result = self._chewer.chew(list(paths), batch_size=batch_size, progress=self._progress())
         return list(result) if isinstance(result, list) else [result]
 
-    def run_overlapped(self, driver: Callable[[StartChunk], Coroutine[Any, Any, str]]) -> str:
+    def run_overlapped(self, driver: ChunkDriver) -> str:
         """Run ``driver`` on the warm pipeline's loop, with a way to start chunks on it.
 
         ``driver`` gets ``start(paths, batch_size)``, which starts one chunk as a
@@ -477,13 +500,13 @@ class WarmChewMany:
 
         async def chew(paths: list[Path], batch_size: int) -> list[Any]:
             if hasattr(chewer, "_achew_batch_with_companions"):
-                result = await chewer._achew_batch_with_companions(
+                paired = await chewer._achew_batch_with_companions(
                     list(paths),
                     batch_size=batch_size,
                     progress=self._progress(),
                     companion_pdfs=companions,
                 )
-                return list(result)
+                return list(paired)
             result = await chewer.achew(
                 list(paths), batch_size=batch_size, progress=self._progress()
             )
@@ -512,6 +535,7 @@ def open_chew_many(local: LocalOptions) -> WarmChewMany:
 
 #: ``start(paths, batch_size)`` of :meth:`WarmChewMany.run_overlapped`.
 StartChunk = Callable[[list[Path], int], "tuple[asyncio.Task[list[Any]], asyncio.Event]"]
+ChunkDriver = Callable[[StartChunk], Coroutine[Any, Any, str]]
 
 
 @dataclass
@@ -577,7 +601,9 @@ class LocalExecutor:
         chunks = [rest[i : i + self.batch_size] for i in range(0, len(rest), self.batch_size)]
         n_together = len(chunks)
         chunks += [[item] for item in items if item.paper_id in alone]
-        run_overlapped = getattr(self._chew_many, "run_overlapped", None)
+        run_overlapped: Callable[[ChunkDriver], str] | None = getattr(
+            self._chew_many, "run_overlapped", None
+        )
         if (
             len(chunks) > 1
             and callable(run_overlapped)
@@ -670,7 +696,7 @@ class LocalExecutor:
                 started_at, t0 = utc_now_iso(), self._clock()
                 task, front_done = start([item.path for item in items], len(items))
                 chunk = _RunningChunk(items, alone, started_at, t0, task, front_done)
-                task.add_done_callback(lambda _, c=chunk: self._mark_done(c))
+                task.add_done_callback(partial(self._mark_done, chunk))
                 running.append((index, chunk))
                 if len(running) > 1 and (stopped := await settle_oldest()) is not None:
                     return stopped
@@ -697,7 +723,7 @@ class LocalExecutor:
                 elif self.fatal is not None:
                     self._record_stopped_by_override(chunk, on_outcome)
 
-    def _mark_done(self, chunk: _RunningChunk) -> None:
+    def _mark_done(self, chunk: _RunningChunk, _task: asyncio.Future[list[Any]]) -> None:
         chunk.finished_at = utc_now_iso()
         chunk.t1 = self._clock()
 
@@ -1073,8 +1099,28 @@ def run_batch(
         return bool(problem)
 
     ledger = Ledger(options.out / LEDGER_FILENAME)
-    ledger_state = _file_state(ledger.path)
-    plan = build_plan(options, ledger, discovery=discovery)
+    journal = options.out / PENDING_FILENAME
+
+    def plan_state():
+        return (
+            _file_state(ledger.path),
+            _file_state(options.out / RUN_INFO_FILENAME),
+            _file_state(journal),
+        )
+
+    def try_plan() -> BatchPlan | None:
+        from rich.markup import escape
+
+        try:
+            return build_plan(options, ledger, discovery=discovery)
+        except (OSError, ValueError) as exc:
+            ui.error(console, escape(str(exc)))
+            return None
+
+    before = plan_state()
+    plan = try_plan()
+    if plan is None:
+        return EXIT_USAGE
     if options.dry_run:
         _print_plan(options, plan, ledger)
     # The dry run's preflight too: without it the preview exits 0 for runs
@@ -1092,12 +1138,24 @@ def run_batch(
         except OutDirBusy as exc:
             ui.error(console, f"{exc}.", hint="Wait for it to finish, or pass another --out.")
             return EXIT_USAGE
-        if _file_state(ledger.path) != ledger_state:
-            # Another run wrote the ledger before this one got the lock.
-            plan = build_plan(options, ledger, discovery=discovery)
+        if before != plan_state() or journal.exists():
+            # A previous holder could have published without appending a verdict.
+            plan = try_plan()
+            if plan is None:
+                return EXIT_USAGE
             if preflight_fails(plan):
                 return EXIT_FAILURES
-        return _execute(options, plan, ledger, console=console, transport=transport, stop=stop)
+        try:
+            for row in plan.recovered:
+                ledger.append(row)
+            if options.output_format != "json":
+                journal.unlink(missing_ok=True)
+            return _execute(options, plan, ledger, console=console, transport=transport, stop=stop)
+        except OSError as exc:
+            from rich.markup import escape
+
+            ui.error(console, f"Batch stopped after an I/O error: {escape(str(exc))}")
+            return EXIT_FAILURES
 
 
 def _file_state(path: Path) -> tuple[int, int] | None:
@@ -1138,6 +1196,7 @@ def _execute(
         "build_sha": context_holder["context"].build_sha,
         "executor": options.executor,
         "output_format": options.output_format,
+        "tables": options.tables and options.output_format != "jsonl-zst",
         "shard_size": options.shard_size,
         "options": dict(options.cli_options),
         "inputs": list(options.inputs),
@@ -1186,46 +1245,90 @@ def _execute(
     # Papers of this run whose export fell back from an overridden model.
     fell_back: list[str] = []
 
-    # Open streaming corpus writer when writing sharded Parquet or JSONL+Zstd.
-    # Closed in ``finally`` below so Ctrl-C / deadline / partial runs always
-    # commit buffered papers cleanly into atomic shards.
-    tables_writer: Any = None
-    jsonl_writer: Any = None
+    def show_verdict(entry: dict[str, Any]) -> None:
+        from rich.markup import escape
+
+        nonlocal n_ok, n_failed, n_not_finished, n_interrupted, done
+        paper_id = entry["paper_id"]
+        error_code = entry.get("error_code")
+        done += 1
+        if entry["status"] == "ok":
+            n_ok += 1
+            refs = entry.get("n_refs")
+            duration = entry.get("duration_s")
+            detail = f"{duration:.1f}s" if isinstance(duration, (int, float)) else ""
+            if isinstance(refs, int):
+                detail += f" {ui.SEP} {refs} refs"
+            if fell_back_on_override(entry):
+                fell_back.append(paper_id)
+                detail += f" {ui.SEP} fell back from an overridden model"
+            console.print(
+                f"  [green]{ui.OK}[/green] [dim]\\[{done}/{total}][/dim] {escape(paper_id)}"
+                f"  [dim]{escape(detail)}[/dim]",
+                soft_wrap=True,
+            )
+        elif error_code == MODEL_OVERRIDE_FAILED:
+            # Not the paper's failure: the run stops, and the reason is printed once.
+            n_not_finished += 1
+            console.print(
+                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {escape(paper_id)}: "
+                "not finished, the run stopped on a model override",
+                soft_wrap=True,
+            )
+        elif error_code == INTERRUPTED:
+            n_interrupted += 1
+            console.print(
+                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {escape(paper_id)}: interrupted",
+                soft_wrap=True,
+            )
+        else:
+            n_failed += 1
+            console.print(
+                f"  [red]{ui.FAIL}[/red] [dim]\\[{done}/{total}][/dim] {escape(paper_id)}: "
+                f"{escape(str(error_code or ''))} — {escape(str(entry.get('error') or ''))}",
+                soft_wrap=True,
+            )
+
+    publisher: ShardPublisher | None = None
     if options.output_format == "parquet":
         from bibr.export.tables import StreamingTablesWriter
 
-        tables_writer = StreamingTablesWriter(
-            options.out / TABLES_DIRNAME,
-            papers_per_shard=options.shard_size,
-            validate=False,
-            allow_duplicate_ids=options.force,
+        publisher = ShardPublisher(
+            StreamingTablesWriter(
+                options.out / TABLES_DIRNAME,
+                papers_per_shard=options.shard_size,
+                allow_duplicate_ids=options.force,
+            ),
+            ledger,
+            show_verdict,
         )
     elif options.output_format == "jsonl-zst":
         from bibr.export.corpus import ShardedJsonlZstWriter
 
-        jsonl_writer = ShardedJsonlZstWriter(
-            options.out / SHARDS_DIRNAME,
-            shard_size=options.shard_size,
+        publisher = ShardPublisher(
+            ShardedJsonlZstWriter(options.out / SHARDS_DIRNAME, shard_size=options.shard_size),
+            ledger,
+            show_verdict,
         )
 
     def record(item: BatchItem, outcome: Outcome) -> None:
-        nonlocal n_ok, n_failed, n_not_finished, n_interrupted, done
+        context = context_holder["context"]
+        if outcome.ok and outcome.export is None:
+            outcome = dataclasses.replace(
+                outcome,
+                status="failed",
+                error_code=OUTPUT_WRITE_FAILED,
+                error="Executor returned success without an export",
+            )
         if outcome.ok and outcome.export is not None:
-            # The batch's own id is the corpus key: unique by construction and
-            # the name of the JSON file, where the export's default (the input
-            # file's stem) can collide across a corpus.
+            # The batch ID disambiguates inputs with the same file stem.
             export = {**outcome.export, "paper_id": item.paper_id}
+            if publisher is not None:
+                publisher.add(export, ledger.prepare(item, outcome, context=context))
+                return
             try:
-                if tables_writer is not None:
-                    tables_writer.add(export, label=str(item.path))
-                elif jsonl_writer is not None:
-                    jsonl_writer.add(export)
-                else:
-                    atomic_write_json(export_path(options.out, item), export)
-            except Exception as exc:  # noqa: BLE001 — one paper's failure, not the run's
-                # A full disk, a permission, a NaN that JSON rejects: raised
-                # from here it would end the run and drop the chunk's other
-                # results.
+                atomic_write_json(export_path(options.out, item), export)
+            except Exception as exc:  # noqa: BLE001 - a per-file failure
                 logger.warning("writing the export of %s failed", item.paper_id, exc_info=True)
                 outcome = dataclasses.replace(
                     outcome,
@@ -1234,52 +1337,7 @@ def _execute(
                     error=f"{type(exc).__name__}: {exc}",
                     export=None,
                 )
-        entry = ledger.record(item, outcome, context=context_holder["context"])
-        done += 1
-        if outcome.ok:
-            n_ok += 1
-            refs = entry.get("n_refs")
-            duration = entry.get("duration_s")
-            detail = f"{duration:.1f}s" if isinstance(duration, (int, float)) else ""
-            if isinstance(refs, int):
-                detail += f" {ui.SEP} {refs} refs"
-            if fell_back_on_override(entry):
-                fell_back.append(item.paper_id)
-                detail += f" {ui.SEP} fell back from an overridden model"
-            from rich.markup import escape
-
-            console.print(
-                f"  [green]{ui.OK}[/green] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}"
-                f"  [dim]{escape(detail)}[/dim]",
-                soft_wrap=True,
-            )
-        elif outcome.error_code == MODEL_OVERRIDE_FAILED:
-            from rich.markup import escape
-
-            # Not the paper's failure: the run stops, and the reason is printed once.
-            n_not_finished += 1
-            console.print(
-                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}: "
-                "not finished, the run stopped on a model override",
-                soft_wrap=True,
-            )
-        elif outcome.error_code == INTERRUPTED:
-            from rich.markup import escape
-
-            n_interrupted += 1
-            console.print(
-                f"  [yellow]-[/yellow] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}: interrupted",
-                soft_wrap=True,
-            )
-        else:
-            from rich.markup import escape
-
-            n_failed += 1
-            console.print(
-                f"  [red]{ui.FAIL}[/red] [dim]\\[{done}/{total}][/dim] {escape(item.paper_id)}: "
-                f"{escape(str(outcome.error_code or ''))} — {escape(str(outcome.error or ''))}",
-                soft_wrap=True,
-            )
+        show_verdict(ledger.record(item, outcome, context=context))
 
     capped = plan.resume.override_capped
     console.print(
@@ -1292,8 +1350,7 @@ def _execute(
     reason = "completed"
     interrupted = False
     fatal: str | None = None
-    tables_report: Any = None
-    jsonl_report: Any = None
+    output_report = None
     try:
         if total == 0:
             console.print(f"  {_nothing_to_do(plan)}", soft_wrap=True)
@@ -1387,22 +1444,8 @@ def _execute(
             interrupted = reason == "interrupted"
             fatal = local_executor.fatal
     finally:
-        if tables_writer is not None:
-            try:
-                tables_report = tables_writer.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("closing Parquet tables writer failed", exc_info=True)
-                from rich.markup import escape
-
-                ui.warn(console, f"Finalizing Parquet tables failed: {escape(str(exc))}")
-        if jsonl_writer is not None:
-            try:
-                jsonl_report = jsonl_writer.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("closing JSONL+Zstd shard writer failed", exc_info=True)
-                from rich.markup import escape
-
-                ui.warn(console, f"Finalizing JSONL+Zstd shards failed: {escape(str(exc))}")
+        if publisher is not None:
+            output_report = publisher.close()
 
     finished_at = utc_now_iso()
     info.update(
@@ -1433,19 +1476,23 @@ def _execute(
 
     entries = ledger.read()
     if options.output_format == "parquet":
-        if tables_report is not None and tables_report.papers:
+        from bibr.export.tables import TablesReport
+
+        if isinstance(output_report, TablesReport) and output_report.papers:
             from bibr.local.cli.tables import report_tables
 
-            report_tables(console, tables_report)
+            report_tables(console, output_report)
     elif options.output_format == "jsonl-zst":
-        if jsonl_report is not None and jsonl_report.papers:
+        from bibr.export.corpus import ShardedJsonlZstReport
+
+        if isinstance(output_report, ShardedJsonlZstReport) and output_report.papers:
             from rich.markup import escape
 
-            n_shards = len(jsonl_report.shards)
+            n_shards = len(output_report.shards)
             ui.ok(
                 console,
-                f"{jsonl_report.papers} {_papers(jsonl_report.papers)} {ui.ARROW} "
-                f"{escape(str(jsonl_report.out_dir))}/ "
+                f"{output_report.papers} {_papers(output_report.papers)} {ui.ARROW} "
+                f"{escape(str(output_report.out_dir))}/ "
                 f"({n_shards} {'shard' if n_shards == 1 else 'shards'})",
             )
     elif options.tables:

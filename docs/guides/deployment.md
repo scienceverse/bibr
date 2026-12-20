@@ -45,6 +45,12 @@ configured). A request can name its own `mode` form field (`standard` or `xl`);
 `mode=xl` on a server with no LLM is refused with a 400 before any job is created, and
 `/ready` names the server's mode to authenticated callers only.
 
+The worker warms local models for its default request. Standard mode
+loads the front-matter tagger and maps LLM reference settings to the
+local parser. With `REF_PARSE_STRATEGY=off`, the worker skips the NER
+parser. A request that overrides the defaults can still load a model
+on first use. Set `BIBR_SERVE_PRELOAD_STANDARD=0` to skip this warmup.
+
 ```bash
 bibr serve --host 127.0.0.1 --port 9000
 ```
@@ -224,15 +230,18 @@ the bearer token, and `/papers/extract` are unchanged. Replicas that share a Red
 but must not see each other's jobs (staging next to production, say) get distinct
 `JOBS_KEY_PREFIX` values.
 
-A Redis blip as a job finishes does not lose its result: the replica retries
-recording the outcome with backoff for up to a minute.
+If Redis is temporarily unreachable as a job finishes, the replica retries
+recording the outcome with backoff for up to a minute. Only the replica
+holding the job's lease can record a worker result. Any replica can cancel
+a queued job. Once a job finishes, a delayed worker or duplicate write
+cannot change its verdict, replace the result or extend its retention time.
 
 Two consequences of keeping execution on the receiving replica:
 
 - Each queued/running job carries a one-minute lease in Redis that the replica
   executing it keeps renewing. A replica that *crashes* mid-job (or cannot reach
   Redis for longer than that minute) stops renewing; once the lease runs out, the
-  next upload to any replica marks the job `failed` with `503` and
+  next poll for the job or upload to any replica marks the job `failed` with `503` and
   `{"detail": "replica lost the job before it finished", "error_code": "job_lost"}`
   and frees its cap slot, so clients know to resubmit. Jobs accepted by a replica
   running a bibr release without job leases still wait for the 24-hour safety TTL
@@ -721,11 +730,17 @@ enrichment is on (`--crossref` or `CROSSREF_ENRICH=true`).
 | `BIBR_RESOLVER_MAX_CONCURRENCY` | `8` | Max resolver requests in flight across all papers in one bibr process. `0` = no cap. |
 | `BIBR_RESOLVER_LIMIT` | `20` | Max candidates requested from `/search`. |
 | `BIBR_RESOLVER_SEARCH_CONCURRENCY` | `4` | Max concurrent `/search` calls when prefetching one paper's title searches. |
+| `BIBR_RESOLVER_SOURCES` | `crossref` | Comma-separated primary search sources. An empty list selects the resolver's default. |
+| `BIBR_RESOLVER_FALLBACK_SOURCES` | _(empty)_ | Extra sources for unmatched references, in order. Duplicates and primary sources are skipped. |
+| `BIBR_RESOLVER_FALLBACK_SEARCH_CONCURRENCY` | `4` | Concurrent searches per paper during each fallback pass. |
+| `BIBR_RESOLVER_FALLBACK_TIMEOUT` | `30.0` | Seconds allowed per paper for each fallback pass. |
 | `BIBR_RESOLVER_RAW_SEARCH` | `true` | Search again with the whole reference string for references the title searches left unmatched, accepting a candidate only when its title, year and first author (or volume and first page) are printed in it, and never a work another reference of the paper already holds. |
 
-A resolver error falls through to Crossref. Misses also fall through by
-default; `BIBR_RESOLVER_AUTHORITATIVE=true` makes a clean resolver miss
-authoritative and skips the Crossref fallback.
+By default, resolver misses and errors fall through to Crossref. With
+`BIBR_RESOLVER_AUTHORITATIVE=true`, a successful query with no accepted
+match skips Crossref. An empty `candidates` array qualifies. A missing
+or null array, a non-object entry or a transport error still triggers
+the Crossref fallback for that reference.
 
 `BIBR_RESOLVER_SEARCH_CONCURRENCY` applies per paper, so a batch with many
 papers open at once multiplies it; `BIBR_RESOLVER_MAX_CONCURRENCY` is the cap

@@ -47,6 +47,9 @@ from bibr.schemas import (
 from bibr.utils.transient import is_transient_network_error
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+    from bibr.clients.llm_cache import LlmResponseCache
     from bibr.clients.providers.base import LlmProvider
     from bibr.clients.structured import StructuredBackend
     from bibr.front_tagger.assemble import TaggedFrontMatter
@@ -1167,12 +1170,12 @@ def _sha256_text(s: str) -> str:
 
 
 @functools.lru_cache(maxsize=64)
-def _schema_json_for_type(model_cls: type) -> str:
+def _schema_json_for_type(model_cls: "type[BaseModel]") -> str:
     return json.dumps(model_cls.model_json_schema(), sort_keys=True)
 
 
 @functools.lru_cache(maxsize=64)
-def _schema_sha256_for_type(model_cls: type) -> str:
+def _schema_sha256_for_type(model_cls: "type[BaseModel]") -> str:
     return _sha256_text(
         json.dumps(model_cls.model_json_schema(), sort_keys=True, ensure_ascii=False)
     )
@@ -1352,7 +1355,7 @@ class LLMClient:
         self._limiter_init_lock: asyncio.Lock | None = None
         self._limiter_init_loop: asyncio.AbstractEventLoop | None = None
         self._concurrency_sem: asyncio.Semaphore | None = None
-        self._llm_cache = None  # Lazy-init structured-response cache (CACHE_LLM)
+        self._llm_cache: LlmResponseCache | None = None
         self._track_usage = self._settings.llm.track_usage
         self._usage: dict[str, dict[str, int]] = {}
         self._usage_by_file: dict[str, dict[str, dict[str, int]]] = {}
@@ -2504,7 +2507,7 @@ class LLMClient:
             return recovered
 
     @property
-    def _response_cache(self):
+    def _response_cache(self) -> "LlmResponseCache | None":
         """The opt-in structured-response cache, or ``None`` when disabled."""
         if not self._settings.cache.llm:
             return None
@@ -2524,54 +2527,31 @@ class LLMClient:
         reasoning_effort: str | None,
         client_override: Any,
         max_tokens: int | None,
-    ) -> tuple[Any, str | None]:
+    ) -> "tuple[LlmResponseCache | None, str | None]":
         """Resolve ``(cache, key)`` for one request, or ``(None, None)``."""
         cache = self._response_cache
         if cache is None:
             return None, None
-        from bibr.clients.llm_cache import endpoint_identity, request_key
+        from bibr.clients.llm_cache import provider_identity, request_key
 
         try:
-            flat = _flatten_content_parts(messages)
-            user_text = "".join(m["content"] for m in flat if isinstance(m.get("content"), str))
-            llm = self._settings.llm
-            provider = llm.provider.strip().lower()
-            fingerprint = {
-                "provider": provider,
-                "endpoint": endpoint_identity(
-                    llm.ollama_base_url if provider == "ollama" else llm.base_url
-                ),
-                "instructor_mode": llm.instructor_mode,
-                # The native backend sends LLM_TEMPERATURE whatever the provider.
-                "temperature": llm.temperature,
-                # As the adapter resolves them: a None cap or effort falls
-                # back to LLM_MAX_TOKENS / LLM_REASONING_EFFORT here.
-                "params": _build_call_kwargs(
-                    reasoning_effort=reasoning_effort,
-                    max_tokens=max_tokens,
-                    settings=self._settings,
-                ),
-            }
-            if llm.model == llm.llmster_model_id:
-                # Managed llmster serves whatever LLM_LLMSTER_MODEL loads under
-                # this one alias, at the same URL.
-                fingerprint["weights"] = llm.llmster_model
-            call_json = json.dumps(fingerprint, sort_keys=True, default=str)
+            # Resolve inherited token limits and reasoning effort as for dispatch.
+            params = _build_call_kwargs(
+                reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens,
+                settings=self._settings,
+            )
             key = request_key(
                 model=self._settings.llm.model,
                 schema_name=getattr(response_model, "__name__", str(response_model)),
                 system=system_prompt,
-                user_text=user_text,
+                messages=messages,
                 max_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
-                # A caller-supplied client is the JSON-mode re-roll, which
-                # resends identical text expecting a different answer.
+                # The JSON-mode re-roll expects a different answer to identical text.
                 mode=f"{protocol}:{'override' if client_override is not None else 'default'}",
                 schema_json=_cached_schema_json(response_model),
-                chat_template_json=json.dumps(
-                    self._settings.llm.chat_template_kwargs, sort_keys=True
-                ),
-                call_json=call_json,
+                call_json=provider_identity(self._settings.llm, params),
             )
         except Exception:  # noqa: BLE001 — caching is best-effort, never fatal
             logger.debug("LLM cache key construction failed; proceeding uncached", exc_info=True)
@@ -3326,25 +3306,12 @@ class LLMClient:
                         f"LLM-reported ref indices invalid ({reported}) — re-indexing "
                         f"positionally (hash={file_hash}, start_index={start_index})"
                     )
-                # Position N of the output is only input N when the LLM
-                # returned one ref per numbered entry, in order. Two separate
-                # things break that:
-                #   - the count disagrees, so an entry was dropped or merged;
-                #   - an index repeats, which means the model was not tracking
-                #     entries one-to-one even where the count happens to line
-                #     up — 15 rows labelled 1,2,3,3,5,… for 15 entries.
-                # The second was checked for ``trusted`` but not here, so a
-                # duplicate with a matching count took the positional path with
-                # backfills left *on*.
-                # Either way the mapping has slipped: mark these so downstream
-                # segment-anchored backfills (issue recovery, DOI rescue) stay
-                # off rather than copying the neighbouring segment's printed
-                # DOI onto the wrong reference. Indices that are merely out of
-                # range — a batch numbered 1..n instead of from start_index —
-                # are a renumbering, which positional re-indexing fixes exactly,
-                # so they deliberately do not count as slipped.
-                repeated = len(set(reported)) != len(reported)
-                slipped = bool(expected) and (repeated or len(extracted_refs) != len(expected))
+                # Positional repair is reliable for a complete batch numbered
+                # from a different start (e.g. 1..n). A gap, reversal or repeat
+                # breaks that correspondence even when the count agrees. Keep
+                # guessed positions out of native links and segment backfills.
+                consecutive = all(b == a + 1 for a, b in itertools.pairwise(reported))
+                slipped = bool(expected) and (not consecutive or len(reported) != len(expected))
                 for offset, ref in enumerate(extracted_refs):
                     ref.index = start_index + offset
                     if slipped:

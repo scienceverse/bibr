@@ -135,3 +135,15 @@ def test_reference_strings_from_another_tier_are_filtered_even_for_jats():
     )
 
     assert parsed == ["Smith, J. (2020). First reference. Journal A, 1, 1-2."]
+
+
+def test_old_style_byline_splitter_respects_jats_boundaries():
+    contents = _contents(JatsParser(JATS))
+    rows = [
+        "Allen, E. J., 1914, J. Marine Biol. Assn., 10, 417.",
+        "Ehrke, G., 1931, Arch. wissensch. Bot., 13, 221; 1932, 17, 650.",
+        "Harder, R., 1915, Jahrb. wissensch. Bot., 56, 254. 1923, Z. Bot., 15, 305.",
+        "Spoehr, H. A., 1926, Photosynthesis, New York, The Chemical Catalog Co.",
+    ]
+    contents.native_ref_strings = rows
+    assert _parsed_segments(contents) == rows

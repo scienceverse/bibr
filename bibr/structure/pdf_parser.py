@@ -54,6 +54,7 @@ from bibr.paper_contents import (
     PaperTable,
     PaperURLLink,
     PaperXref,
+    Provenance,
     RegionSummary,
     is_exact_front_matter_furniture,
 )
@@ -436,6 +437,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             tuple[int, tuple[float, float, float, float] | None], tuple[str, str | None]
         ] = {}
         self._styled_sources: dict[tuple, str | None] = {}
+        self._merged_provenance: dict[tuple, list[Provenance]] = {}
         # Regions whose raw text carried corrupted-OCR control chars (counted
         # pre-strip in _process_page); surfaced as one OCR_CONTROL_CHARS
         # processing warning by parse().
@@ -776,6 +778,16 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             paragraph_counter=self._paragraph_counter,
             on_sentence=self._detect_urls,
         )
+        # Styles are keyed by the postprocessed region's box. Once attached,
+        # restore the physical boxes so a link in the gap between columns
+        # cannot match a sentence spanning both.
+        if self._merged_provenance:
+            for sentence in emitted:
+                sentence.provenance = [
+                    source
+                    for prov in sentence.provenance
+                    for source in self._merged_provenance.get((prov.page_no, prov.bbox), [prov])
+                ]
         self.sentences.extend(emitted)
         if self._link_targets:
             # Check the links against the PDF's own link annotations.
@@ -1595,7 +1607,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
     def _region_styled(region: OcrRegionResult) -> str | None:
         """The region's styled source: read from the text layer, or from the
         markers in its OCR text (bibr.ocr.markup_styles)."""
-        if region.native_text_used:
+        if region.native_text_used or region.styled is not None:
             return region.styled
         return styled_from_ocr(region.content)
 
@@ -1867,6 +1879,10 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     content,
                     self._region_styled(region),
                 )
+                if region.source_boxes:
+                    self._merged_provenance[(page_number, bbox_tuple)] = [
+                        Provenance(page_number, bbox_to_tuple(box)) for box in region.source_boxes
+                    ]
             if key in self._sidebar_continuations:
                 region_summary.section_id = self._sidebar_continuations[key] or None
                 continue

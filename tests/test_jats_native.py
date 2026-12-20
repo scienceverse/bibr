@@ -1146,7 +1146,8 @@ class TestAlternatives:
         )
         p = _parse(xml)
         formulas = [(t[0], t[4]) for t in p._deferred_texts]
-        assert formulas == [("y=a (1)", True)]
+        assert formulas == [("y = a + b", True)]
+        assert p.assembler.entries[0].formula_label == "1"
 
     def test_graphic_only_alternatives_keeps_the_tail(self):
         xml = (
@@ -1233,7 +1234,8 @@ class TestBlocksInsideParagraph:
         p = _parse(BLOCKS_IN_P_JATS)
         formulas = [t for t in p._deferred_texts if t[4]]
         assert len(formulas) == 1
-        assert formulas[0][0] == "(2) x"
+        assert formulas[0][0] == "x"
+        assert [e.formula_label for e in p.assembler if e.is_formula] == ["2"]
         texts = [t[0] for t in p._deferred_texts if t[3]]
         assert "Eq: (2)x done." not in texts
 
@@ -1669,15 +1671,53 @@ class TestAffiliationFallbacks:
             "Department of Psychology, Utrecht University",
         ]
 
-    def test_single_article_meta_aff_is_a_last_resort(self):
+    @pytest.mark.parametrize("attr", [b"", b' id="a1"'])
+    def test_single_article_meta_aff_is_a_last_resort(self, attr):
         xml = GROUP_AFF_JATS.replace(
             b"<aff>Department of Psychology, Utrecht University</aff>", b""
         ).replace(
             b"</contrib-group>",
-            b"</contrib-group><aff>Lone Institute</aff>",
+            b"</contrib-group><aff" + attr + b">Lone Institute</aff>",
         )
         m = _parse(xml)._contents.preparsed_metadata
         assert [a.affiliation for a in m.authors] == ["Lone Institute", "Lone Institute"]
+
+    @pytest.mark.parametrize("other_aff", ["", '<aff id="a2">Other Institute</aff>'])
+    def test_article_aff_claimed_by_one_author_stays_with_that_author(self, other_aff):
+        from bibr.export.json_export import export_paper_to_json
+        from bibr.input.file import InputFile, InputFormat
+        from bibr.paper import Paper
+
+        xml = f"""<article><front><article-meta>
+          <title-group><article-title>Our study</article-title></title-group>
+          <contrib-group>
+            <contrib><name><surname>Martin</surname></name>
+              <xref ref-type="aff" rid="a1">1</xref></contrib>
+            <contrib><name><surname>Smith</surname></name></contrib>
+          </contrib-group>
+          <aff id="a1"><label>1</label>Utrecht University</aff>{other_aff}
+        </article-meta></front><body><p>Body.</p></body></article>"""
+        contents = _segment(_parse(xml.encode()))
+        meta = contents.preparsed_metadata
+        assert [(a.family, a.affiliation) for a in meta.authors] == [
+            ("Martin", "Utrecht University"),
+            ("Smith", ""),
+        ]
+        source = InputFile("example.xml", input_format=InputFormat(".xml", "", "xml"))
+        payload = export_paper_to_json(Paper(source, contents=contents, metadata=meta))
+        assert [row["author_ids"] for row in payload["affiliation"]] == [[1]]
+
+    def test_bare_contrib_does_not_inherit_the_editors_article_aff(self):
+        xml = b"""<article><front><article-meta>
+          <contrib><name><surname>Smith</surname></name></contrib>
+          <contrib-group>
+            <contrib contrib-type="editor"><name><surname>Martin</surname></name>
+              <xref ref-type="aff" rid="a1"/></contrib>
+          </contrib-group>
+          <aff id="a1">Utrecht University</aff>
+        </article-meta></front></article>"""
+        m = _parse(xml)._contents.preparsed_metadata
+        assert [(a.family, a.affiliation) for a in m.authors] == [("Smith", "")]
 
     def test_several_article_meta_affs_do_not_attach(self):
         xml = GROUP_AFF_JATS.replace(
@@ -2171,6 +2211,50 @@ CONSORTIUM_JATS = b"""<?xml version="1.0"?>
 
 
 class TestConsortiumMembers:
+    def test_affiliation_marker_inside_collab_belongs_only_to_the_group(self):
+        xml = CONSORTIUM_JATS.replace(
+            b"The Big Consortium",
+            b'The Big Consortium<sup><xref ref-type="aff" rid="a1">1</xref></sup>',
+        ).replace(
+            b"</article-meta>",
+            b'<aff id="a1">Consortium Lab</aff></article-meta>',
+        )
+        m = _parse(xml)._contents.preparsed_metadata
+        assert [(a.family, a.affiliation) for a in m.authors] == [
+            ("Alpha", ""),
+            ("The Big Consortium", "Consortium Lab"),
+            ("Member", ""),
+        ]
+
+    @pytest.mark.parametrize("scope", [b"article-meta", b"contrib-group"])
+    def test_members_claims_are_honored_outside_the_consortium(self, scope):
+        xml = CONSORTIUM_JATS.replace(
+            b"</contrib></contrib-group></collab>",
+            b'<xref ref-type="aff" rid="a1"/></contrib></contrib-group></collab>',
+        )
+        before, end, after = xml.rpartition(b"</" + scope + b">")
+        xml = before + b'<aff id="a1">Member Lab</aff>' + end + after
+        m = _parse(xml)._contents.preparsed_metadata
+        assert [(a.family, a.affiliation) for a in m.authors] == [
+            ("Alpha", ""),
+            ("The Big Consortium", ""),
+            ("Member", "Member Lab"),
+        ]
+
+    def test_member_does_not_inherit_aff_claimed_outside_the_consortium(self):
+        xml = CONSORTIUM_JATS.replace(
+            b"</name>", b'</name><xref ref-type="aff" rid="a1"/>', 1
+        ).replace(
+            b"</contrib-group></collab>",
+            b'<aff id="a1">Alpha Lab</aff></contrib-group></collab>',
+        )
+        m = _parse(xml)._contents.preparsed_metadata
+        assert [(a.family, a.affiliation) for a in m.authors] == [
+            ("Alpha", "Alpha Lab"),
+            ("The Big Consortium", ""),
+            ("Member", ""),
+        ]
+
     def test_consortium_appears_once_and_members_are_kept_once(self):
         from bibr.models import ORGANIZATION_ROLE
 
@@ -2203,51 +2287,6 @@ class TestConsortiumMembers:
             ("The Consortium", "", [ORGANIZATION_ROLE]),
             ("Member", "Member Lab", []),
         ]
-
-
-class TestLinkSentenceFallbacks:
-    """The chain after the anchor offset: display text, URL, entry fallback, last."""
-
-    @staticmethod
-    def _sents(*texts):
-        from types import SimpleNamespace
-
-        return [SimpleNamespace(text=t, text_id=i) for i, t in enumerate(texts, start=1)]
-
-    @pytest.mark.parametrize(
-        "module", ["bibr.input.jats_native", "bibr.input.html_native"], ids=["jats", "html"]
-    )
-    @pytest.mark.parametrize(
-        ("link_text", "url", "fallback_id", "offset", "expected"),
-        [
-            # The offset lands on sentence 1, which holds neither the text nor
-            # the URL, so the display-text search picks sentence 2.
-            ("the data", "https://x.org/d", None, 0, 2),
-            # No display text: the URL search picks the sentence printing it.
-            ("", "https://x.org/d", None, None, 3),
-            # Neither is printed: the entry's recorded sentence wins.
-            ("gone", "https://y.org/", 1, None, 1),
-            # Nothing matches and no fallback: the entry's last sentence.
-            ("gone", "https://y.org/", None, None, 3),
-        ],
-    )
-    def test_fallback_order(self, module, link_text, url, fallback_id, offset, expected):
-        import importlib
-
-        resolve = importlib.import_module(module)._resolve_link_sentence
-        sents = self._sents("Intro text.", "See the data here.", "At https://x.org/d too.")
-        entry = " ".join(s.text for s in sents)
-        picked = resolve(sents, url, link_text, fallback_id, entry, offset)
-        assert picked.text_id == expected
-
-    @pytest.mark.parametrize(
-        "module", ["bibr.input.jats_native", "bibr.input.html_native"], ids=["jats", "html"]
-    )
-    def test_no_candidates_resolves_to_none(self, module):
-        import importlib
-
-        resolve = importlib.import_module(module)._resolve_link_sentence
-        assert resolve([], "https://x.org", "x", None, "", None) is None
 
 
 def test_appendix_ref_list_is_not_dropped_when_main_ref_list_exists():
@@ -2623,11 +2662,11 @@ class TestPublisherJatsDialects:
         """A bibliography mixing structured <element-citation> and plain-text
         <mixed-citation> sends ONLY the unstructured entry to the parser and
         preserves 1..N bib_ids so native <xref> targets stay aligned."""
-        from unittest.mock import MagicMock, patch
+        from unittest.mock import AsyncMock, MagicMock
 
         from bibr.config import snapshot_settings
         from bibr.extract.ref_extractor import ReferenceExtractor
-        from bibr.models import PaperReference
+        from bibr.schemas import PaperReferenceLLM
 
         xml = b"""<?xml version="1.0"?>
 <article>
@@ -2644,13 +2683,13 @@ class TestPublisherJatsDialects:
         assert c.native_partial_references is not None
         assert sorted(c.native_partial_references) == [1, 3]
 
-        parsed_inputs: list[list[str]] = []
+        import pandas as pd
 
-        async def fake_llm_parse(self, _ref_text, ref_strings):
-            parsed_inputs.append(list(ref_strings))
-            return [
-                PaperReference(
-                    bib_id=1,
+        client = MagicMock()
+        client.extract_references = AsyncMock(
+            return_value=[
+                PaperReferenceLLM(
+                    index=1,
                     title="Plain Unstructured Ref",
                     first_page=None,
                     volume=None,
@@ -2659,22 +2698,19 @@ class TestPublisherJatsDialects:
                     container="Press",
                 )
             ]
-
-        import pandas as pd
-
-        settings = snapshot_settings()
-        ref_ext = ReferenceExtractor(
-            c, llm_client=MagicMock(), parse_strategy="llm", settings=settings
         )
-        ref_df = pd.DataFrame({"text": c.native_ref_strings})
-        with patch.dict(
-            "bibr.extract.ref_extractor.REF_PARSE_STRATEGIES",
-            {"llm": fake_llm_parse},
-        ):
-            refs = await ref_ext.extract(ref_df)
+        ref_ext = ReferenceExtractor(
+            c, llm_client=client, parse_strategy="llm", settings=snapshot_settings()
+        )
+        refs = await ref_ext.extract(pd.DataFrame({"text": c.native_ref_strings}))
 
         # Only ref #2 was sent to the parser; refs #1 and #3 came straight from XML
-        assert parsed_inputs == [["King, D. (2021). Plain Unstructured Ref. Press."]]
+        client.extract_references.assert_awaited_once_with(
+            "1. King, D. (2021). Plain Unstructured Ref. Press.",
+            file_hash="unknown",
+            start_index=1,
+            expected_count=1,
+        )
         assert [(r.bib_id, r.title, r.year) for r in refs] == [
             (1, "First Structured", 2020),
             (2, "Plain Unstructured Ref", 2021),

@@ -23,8 +23,9 @@ Schema (see ``docs/guides/batch.md`` for the table):
 ``paper_id, stem, path, sha256, bytes, status, error_code, failed_stage,
 error, started_at, finished_at, duration_s, stage_times, llm_tokens,
 llm_input_tokens, llm_output_tokens, n_refs, n_matched, n_sentences,
-warnings, bibr_version, build_sha, executor, attempt, run_id`` plus, for the
-remote executor, ``job_id`` and ``retries``.
+warnings, bibr_version, build_sha, executor, attempt, run_id`` plus
+``companion_path`` and ``companion_sha256`` for a paired PDF, or ``job_id``
+and ``retries`` for the remote executor.
 """
 
 from __future__ import annotations
@@ -32,13 +33,13 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from bibr.batch.manifest import BatchItem, resolved_path, sha256_file
+from bibr.batch.manifest import BatchItem, resolved_path, sha256_file, sha256_if_readable
 from bibr.validation import payload_validation
 
 logger = logging.getLogger(__name__)
@@ -95,10 +96,17 @@ def fell_back_on_override(entry: Mapping[str, Any]) -> bool:
 
 def is_unsettled_failure(entry: Mapping[str, Any]) -> bool:
     """Is this ledger line a crash or a service outage (see ``MAX_UNSETTLED_FAILURES``)?"""
+    if _shard_failure(entry):
+        return False
     return (
         entry.get("error_code") in (UPSTREAM_UNAVAILABLE, CHUNK_ERROR, OUTPUT_WRITE_FAILED)
         or entry.get("transient_exhausted") is True
     )
+
+
+def _shard_failure(entry: Mapping[str, Any]) -> bool:
+    # A failed publication can affect hundreds of healthy extractions.
+    return entry.get("error_code") == OUTPUT_WRITE_FAILED and entry.get("failed_stage") == "shard"
 
 
 def reruns_by_default(entry: Mapping[str, Any], *, unsettled: int = 1) -> bool:
@@ -107,7 +115,7 @@ def reruns_by_default(entry: Mapping[str, Any], *, unsettled: int = 1) -> bool:
     *unsettled* is how many crash or outage lines (and killed attempts) the
     paper has had since its last ``ok`` line, this one included.
     """
-    if entry.get("error_code") in NEVER_RAN_CODES:
+    if entry.get("error_code") in NEVER_RAN_CODES or _shard_failure(entry):
         return True
     return is_unsettled_failure(entry) and unsettled < MAX_UNSETTLED_FAILURES
 
@@ -290,6 +298,16 @@ class LedgerContext:
     build_sha: str | None
 
 
+@dataclass(frozen=True)
+class _Started:
+    """Input identity captured at the start of a local attempt."""
+
+    attempt: int
+    sha256: str | None
+    size: int | None
+    companion: dict[str, str | None]
+
+
 @dataclass
 class ResumePlan:
     to_run: list[BatchItem]
@@ -306,7 +324,25 @@ class ResumePlan:
     override_capped: list[BatchItem] = field(default_factory=list)
 
 
+def _companion_fields(path: Path | None) -> dict[str, str | None]:
+    if path is None:
+        return {}
+    return {"companion_path": str(path), "companion_sha256": sha256_if_readable(path)}
+
+
 def _same_input(entry: Mapping[str, Any], item: BatchItem) -> bool:
+    """Compare the primary input and any companion used in this attempt."""
+    if not _same_primary(entry, item):
+        return False
+    if item.companion_pdf is None:
+        return entry.get("companion_path") is None
+    # Older verdicts have no companion fields. Refresh them once when
+    # paired, then require a content match even for same-size replacements.
+    expected = entry.get("companion_sha256")
+    return bool(expected) and sha256_if_readable(item.companion_pdf) == expected
+
+
+def _same_primary(entry: Mapping[str, Any], item: BatchItem) -> bool:
     """Is *item*'s file the one *entry* recorded? A line without a sha256 cannot tell: yes.
 
     The file at the recorded path is compared by size, so a resume does not
@@ -337,8 +373,7 @@ class Ledger:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._attempts: dict[str, int] | None = None
-        # paper_id → (attempt, sha256, bytes) of a started line awaiting its verdict
-        self._started: dict[str, tuple[int, str | None, int | None]] = {}
+        self._started: dict[str, _Started] = {}
         self._tail_checked = False
 
     # -- reading ---------------------------------------------------------
@@ -353,14 +388,16 @@ class Ledger:
             return []
         entries: list[dict[str, Any]] = []
         bad = 0
-        with self.path.open("r", encoding="utf-8") as handle:
+        # A crash can split a UTF-8 character. Decode each line separately
+        # so a torn record cannot hide the valid lines on either side.
+        with self.path.open("rb") as handle:
             for raw in handle:
                 line = raw.strip()
                 if not line:
                     continue
                 try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
+                    entry = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     bad += 1
                     continue
                 if isinstance(entry, dict) and entry.get("paper_id"):
@@ -383,13 +420,15 @@ class Ledger:
     def attempts(self, entries: Iterable[Mapping[str, Any]] | None = None) -> dict[str, int]:
         """Attempts per ``paper_id``: a verdict closes the attempt its started line opened."""
         counts: dict[str, int] = {}
-        open_attempts: set[str] = set()
+        open_attempts: dict[str, tuple[Any, Any]] = {}
         for entry in self.read(started=True) if entries is None else entries:
             pid = str(entry["paper_id"])
+            identity = entry.get("run_id"), entry.get("attempt")
             if entry.get("status") == STARTED:
-                open_attempts.add(pid)
-            elif pid in open_attempts:
-                open_attempts.discard(pid)
+                open_attempts[pid] = identity
+            elif open_attempts.pop(pid, None) == identity:
+                # A remote attempt has no started line of its own. It
+                # doesn't close a previous local run killed mid-extraction.
                 continue
             counts[pid] = counts.get(pid, 0) + 1
         return counts
@@ -403,6 +442,7 @@ class Ledger:
         force: bool = False,
         retry_failed: bool = False,
         entries: Sequence[Mapping[str, Any]] | None = None,
+        missing_outputs: Collection[str] = (),
     ) -> ResumePlan:
         """Split *items* into run / skip buckets from the latest verdict per paper.
 
@@ -443,9 +483,9 @@ class Ledger:
             last = latest.get(pid)
             n_unsettled = unsettled.get(pid, 0)
             if last is not None and last.get("status") == "ok" and not force:
-                # The export of that ok line is intact: a later killed attempt
-                # (a --force re-run) never replaced it.
-                if not _same_input(last, item):
+                # A later killed extraction can leave this version intact.
+                # The batch planner also checks the actual published shard.
+                if pid in missing_outputs or not _same_input(last, item):
                     plan.to_run.append(item)
                 elif not fell_back_on_override(last):
                     plan.skipped_ok.append(item)
@@ -501,9 +541,15 @@ class Ledger:
             self._tail_checked = True
             if self._ends_mid_line():
                 line = "\n" + line
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
-            handle.flush()
+        try:
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+                handle.flush()
+        except OSError:
+            # A caller that can continue (e.g. the shard journal) must
+            # check again before appending after a partially written line.
+            self._tail_checked = False
+            raise
 
     def _ends_mid_line(self) -> bool:
         try:
@@ -536,13 +582,15 @@ class Ledger:
         except OSError:
             pass
         attempt = self.next_attempt(item.paper_id)
-        self._started[item.paper_id] = (attempt, sha256, size)
+        companion = _companion_fields(item.companion_pdf)
+        self._started[item.paper_id] = _Started(attempt, sha256, size, companion)
         entry: dict[str, Any] = {
             "paper_id": item.paper_id,
             "stem": item.stem,
             "path": str(item.path),
             "sha256": sha256,
             "bytes": size,
+            **companion,
             "status": STARTED,
             "started_at": utc_now_iso(),
             "bibr_version": context.bibr_version,
@@ -561,7 +609,19 @@ class Ledger:
         *,
         context: LedgerContext,
     ) -> dict[str, Any]:
-        """Append one line for *item* and return it.
+        """Append one line for *item* and return it."""
+        entry = self.prepare(item, outcome, context=context)
+        self.append(entry)
+        return entry
+
+    def prepare(
+        self,
+        item: BatchItem,
+        outcome: Outcome,
+        *,
+        context: LedgerContext,
+    ) -> dict[str, Any]:
+        """Build a verdict without retaining the export or publishing the verdict.
 
         ``sha256``/``bytes`` come from the outcome when the executor already
         read the file (remote uploads), or from the :meth:`start` line of
@@ -569,11 +629,13 @@ class Ledger:
         """
         sha256 = outcome.sha256
         size = outcome.size
-        attempt: int | None = None
-        if (started := self._started.pop(item.paper_id, None)) is not None:
-            attempt, started_sha256, started_size = started
-            sha256 = sha256 or started_sha256
-            size = size if size is not None else started_size
+        started = self._started.pop(item.paper_id, None)
+        if started is None:
+            companion = _companion_fields(item.companion_pdf)
+        else:
+            sha256 = sha256 or started.sha256
+            size = size if size is not None else started.size
+            companion = started.companion
         if sha256 is None or size is None:
             try:
                 sha256 = sha256 or sha256_file(item.path)
@@ -590,6 +652,7 @@ class Ledger:
             "path": str(item.path),
             "sha256": sha256,
             "bytes": size,
+            **companion,
             "status": outcome.status,
             "error_code": outcome.error_code,
             "failed_stage": outcome.failed_stage,
@@ -611,9 +674,8 @@ class Ledger:
             "bibr_version": context.bibr_version,
             "build_sha": context.build_sha,
             "executor": context.executor,
-            "attempt": attempt if attempt is not None else self.next_attempt(item.paper_id),
+            "attempt": started.attempt if started is not None else self.next_attempt(item.paper_id),
             "run_id": context.run_id,
         }
         entry.update(outcome.extra)
-        self.append(entry)
         return entry

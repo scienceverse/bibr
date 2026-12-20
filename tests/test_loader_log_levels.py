@@ -17,7 +17,7 @@ _BUNDLE = Path("/very/long/hub/cache/models--org--bundle/snapshots/" + "a" * 40 
 class _Loaded:
     """Stands in for any ONNX model class: construction takes the bundle and a device."""
 
-    def __init__(self, bundle, device=None):
+    def __init__(self, bundle, device=None, *, cpu_settings=None):
         self.bundle = bundle
 
     def check_graph(self):

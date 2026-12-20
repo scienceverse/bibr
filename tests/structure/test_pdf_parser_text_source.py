@@ -80,6 +80,56 @@ def test_paragraph_joined_from_text_layer_and_ocr_regions_is_ocr_text(first_nati
     assert _sentence(contents, "first half").from_ocr is True
 
 
+@pytest.mark.parametrize(
+    ("left_native", "right_native", "left_style"),
+    [(True, True, False), (True, True, True), (True, False, True), (False, True, True)],
+)
+def test_dehyphenation_preserves_both_regions_in_the_pdf_export(
+    left_native, right_native, left_style
+):
+    from bibr.export import export_paper_to_json
+    from tests.test_export_units import _minimal_paper
+
+    left = _region("text", "The R2 values were ro-", 800, native=left_native)
+    right = _region("text", "bust across samples. We measured H2O.", 70, native=right_native)
+    left["bbox_2d"] = [100, 800, 450, 900]
+    right.update(bbox_2d=[500, 70, 900, 200], _page_w=600, _page_h=800)
+    if not left_native:
+        left["content"] = "The $R^{2}$ values were ro-"
+    elif left_style:
+        left["_styled"] = "The R<sup>2</sup> values were ro-"
+    if right_native:
+        right["_styled"] = "bust across samples. We measured H<sub>2</sub>O."
+    else:
+        right["content"] = "bust across samples. We measured H$_{2}$O."
+        right["_ocr_consensus"] = {"chosen_backend": "glm-http"}
+    heading = _region("paragraph_title", "Results", 50, native=True)
+    contents = _parse([[heading, left, right]])
+    contents.finalize_text()
+
+    for sentence in contents.sentences:
+        assert [(p.page_no, p.bbox) for p in sentence.provenance] == [
+            (1, (100, 800, 450, 900)),
+            (1, (500, 70, 900, 200)),
+        ]
+    payload = export_paper_to_json(
+        _minimal_paper(contents=contents), include_regions=True, include_region_meta=True
+    )
+    first, second = payload["text"]
+    assert first["text"] == "The R2 values were robust across samples."
+    assert first["formatted"] == (
+        "The R<sup>2</sup> values were robust across samples." if left_style else None
+    )
+    assert second["text"] == "We measured H2O."
+    assert second["formatted"] == "We measured H<sub>2</sub>O."
+    _, region = payload["extraction"]["regions"]
+    assert region["source"] == ("text_layer" if left_native and right_native else "ocr")
+    if not right_native:
+        assert region["ocr_backend"] == "glm-http"
+    assert region["bbox"] == [60, 56, 540, 720]
+    assert [r["bbox"] for r in payload["extraction"]["text_regions"]] == [region["bbox"]] * 2
+
+
 def test_paragraph_joined_across_pages_from_the_text_layer_stays_text_layer():
     contents = _parse(
         [

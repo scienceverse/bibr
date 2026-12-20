@@ -364,6 +364,34 @@ def test_pdf_sentences_carry_text_layer_and_ocr_formatting():
     assert formatted["A plain paragraph."] is None
 
 
+@pytest.mark.parametrize("backend", ["native", "text-layer"])
+def test_pdfium_hyphen_at_a_region_boundary_retains_text_and_styles(backend):
+    """PDFium can return a line-end hyphen as STX even in a born-digital PDF."""
+    from bibr.ocr.native_text import fill_regions_from_native_text
+    from bibr.ocr.text_layer import read_text_layer
+    from bibr.pipeline.stages.ocr import _postprocess_ocr_regions
+
+    pdf = _styled_pdf(
+        "BT /R 12 Tf 72 770 Td (The ) Tj /B 12 Tf (results) Tj /R 12 Tf ( were ) Tj "
+        "/I 12 Tf (ro-) Tj ET\n"
+        "BT /I 12 Tf 72 710 Td (bust) Tj /R 12 Tf ( across samples. We measured H) Tj "
+        "/R 8 Tf -3 Ts (2) Tj /R 12 Tf 0 Ts (O concentrations.) Tj ET\n"
+    )
+    layout = [[_region("", [50, 50, 960, 90]), _region("", [50, 132, 960, 195])]]
+    if backend == "native":
+        pages = fill_regions_from_native_text(pdf, layout, min_chars=5)
+    else:
+        pages = read_text_layer(pdf, layout).layout_results
+    parser = PDFParser(_postprocess_ocr_regions(pages))
+    contents = parser.parse()
+    _segment(parser, contents)
+    contents.finalize_text()
+    assert _formatted(_export(contents)) == {
+        "The results were robust across samples.": "The <b>results</b> were <i>robust</i> across samples.",
+        "We measured H2O concentrations.": "We measured H<sub>2</sub>O concentrations.",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Native inputs
 # ---------------------------------------------------------------------------

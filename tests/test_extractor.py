@@ -1717,16 +1717,14 @@ class TestRefExtractionStrategy:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("fresh_ref_models")
 class TestNerLoaderSplit:
     """Segmenter and parser load independently (LLM-parse path must not load
     the parser)."""
 
-    def test_get_ner_segmenter_does_not_load_parser(self, monkeypatch):
+    def test_get_ner_segmenter_does_not_load_parser(self):
         pytest.importorskip("torch")
         import bibr.extract.ref_extractor as ex
-
-        monkeypatch.setattr(ex, "_NER_SEGMENTER", None, raising=False)
-        monkeypatch.setattr(ex, "_NER_PARSER", None, raising=False)
 
         seg_sentinel = object()
         with (
@@ -1739,6 +1737,7 @@ class TestNerLoaderSplit:
         parser_cls.assert_not_called()
 
 
+@pytest.mark.usefixtures("fresh_ref_models")
 class TestNerGetterConcurrency:
     """Concurrent calls to the lazy NER getters initialize the model once."""
 
@@ -1774,11 +1773,10 @@ class TestNerGetterConcurrency:
 
         return CountingModel, calls
 
-    def test_segmenter_initialized_once(self, monkeypatch):
+    def test_segmenter_initialized_once(self):
         pytest.importorskip("torch")
         import bibr.extract.ref_extractor as ex
 
-        monkeypatch.setattr(ex, "_NER_SEGMENTER", None, raising=False)
         counting_cls, calls = self._counting_cls()
         with mock.patch("bibr.ner.segmenter.RefSegmenter", counting_cls):
             results = self._race(ex._get_ner_segmenter)
@@ -1789,7 +1787,6 @@ class TestNerGetterConcurrency:
         pytest.importorskip("torch")
         import bibr.extract.ref_extractor as ex
 
-        monkeypatch.setattr(ex, "_NER_PARSER", None, raising=False)
         monkeypatch.setattr("bibr.ner.checkpoint.has_torch_checkpoint", lambda *a: True)
         counting_cls, calls = self._counting_cls()
         with mock.patch("bibr.ner.parser.RefParser", counting_cls):

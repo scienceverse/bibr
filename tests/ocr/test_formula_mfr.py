@@ -27,7 +27,7 @@ from bibr.ocr.formula_mfr import (
 from bibr.ocr.profiles import text_layer_identity
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.ocr_cache import _key as ocr_cache_key
-from bibr.pipeline.stages.ocr import OcrStage
+from bibr.pipeline.ocr_specialists import run_formula_specialist
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
 
@@ -315,7 +315,7 @@ class TestOcrStageFormulaSpecialistIntegration:
             ],
         )
 
-        await OcrStage._run_formula_specialist(ctx, [fs])
+        await run_formula_specialist(ctx, [fs])
 
         # Inline formula inside text block was untouched.
         assert page_regions[1]["_formula_source"] == "text_layer"
@@ -365,7 +365,7 @@ class TestOcrStageFormulaSpecialistIntegration:
             warnings=[],
         )
 
-        await OcrStage._run_formula_specialist(ctx, [fs])
+        await run_formula_specialist(ctx, [fs])
 
         assert page_regions[0]["content"] == "y = a / b"
         assert page_regions[0]["_formula_source"] == "text_layer"
@@ -393,9 +393,8 @@ class TestOcrStageFormulaSpecialistIntegration:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_formula_specialist(ctx, [fs_plain])
+        assert await run_formula_specialist(ctx, [fs_plain]) == set()
         ctx.resources.ensure_formula_mfr.assert_not_called()
-        assert not ctx.scratch.get("formula_specialist_missing_files")
 
         # 2. Has display formula but model unavailable -> recorded so OCR cache isn't poisoned.
         fs_eq = SimpleNamespace(
@@ -417,9 +416,8 @@ class TestOcrStageFormulaSpecialistIntegration:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_formula_specialist(ctx, [fs_eq])
+        assert await run_formula_specialist(ctx, [fs_eq]) == {id(fs_eq)}
         ctx.resources.ensure_formula_mfr.assert_called_once()
-        assert id(fs_eq) in ctx.scratch["formula_specialist_missing_files"]
 
     async def test_uses_recognize_batch_and_falls_back_per_item_on_batch_error(self):
         import numpy as np
@@ -467,7 +465,7 @@ class TestOcrStageFormulaSpecialistIntegration:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_formula_specialist(self._ctx(rec_ok), [fs])
+        await run_formula_specialist(self._ctx(rec_ok), [fs])
         assert batch_calls == [2]
         rec_ok.recognize.assert_not_called()
         assert [r["_formula_source"] for r in regs] == ["mfr", "mfr"]
@@ -503,6 +501,6 @@ class TestOcrStageFormulaSpecialistIntegration:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_formula_specialist(self._ctx(rec_fb), [fs2])
+        assert await run_formula_specialist(self._ctx(rec_fb), [fs2]) == {id(fs2)}
         assert regs2[0]["_formula_source"] == "mfr"
         assert regs2[1]["_mfr_gate"] == "error"

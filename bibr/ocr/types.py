@@ -78,13 +78,15 @@ class OcrRegionResult:
     # "unread". None on every other route.
     text_layer_kind: str | None = None
     # The region's inline formatting as a styled source (bibr.utils.inline_markup),
-    # read from the PDF text layer by bibr.ocr.char_styles; None when the region
-    # has none or its text came from OCR.
+    # read from the PDF text layer by bibr.ocr.char_styles. A merge with OCR
+    # text also includes styles from that text's markers.
     styled: str | None = None
     # Pre-parsed 2D cell grid and header-row count from text_layer_tables so
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
     text_layer_table_rows: list[list[str]] | None = None
     text_layer_table_header_rows: int | None = None
+    # Original layout-space boxes when dehyphenation joins two regions.
+    source_boxes: list[list[float]] | None = None
 
     @classmethod
     def from_layout_region(
@@ -166,6 +168,7 @@ class OcrRegionResult:
             styled=d.get("_styled"),
             text_layer_table_rows=d.get("_text_layer_table_rows"),
             text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
+            source_boxes=d.get("_source_boxes"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -217,4 +220,6 @@ class OcrRegionResult:
             out["_text_layer_table_rows"] = self.text_layer_table_rows
         if self.text_layer_table_header_rows is not None:
             out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
+        if self.source_boxes is not None:
+            out["_source_boxes"] = self.source_boxes
         return out

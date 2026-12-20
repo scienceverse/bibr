@@ -28,7 +28,7 @@ from bibr.ocr.text_layer_tables import (
 )
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.ocr_cache import _key as ocr_cache_key
-from bibr.pipeline.stages.ocr import OcrStage
+from bibr.pipeline.ocr_specialists import run_table_specialist
 from tests.ocr.test_phase1_tables_and_math_fonts import _placed
 from tests.ocr.test_table_tsr import _make_tatr_outputs
 
@@ -366,7 +366,7 @@ async def test_stage_renders_only_candidates_and_falls_back_from_batch_with_rule
     ctx = SimpleNamespace(
         resources=SimpleNamespace(ensure_table_tsr=lambda: rec), settings=GlobalSettings()
     )
-    await OcrStage._run_table_specialist(ctx, [fs])
+    await run_table_specialist(ctx, [fs])
     assert len(rec.recognize_batch.call_args.args[0]) == 8
     assert rec.recognize.call_count == 9
     crop, norm = crop_table_image_with_norm_box(low, box, pdf_bytes=pdf, page_index=1)
@@ -402,7 +402,7 @@ async def test_stage_invalid_pdf_bytes_falls_back_without_deadlock(renders):
     ctx = SimpleNamespace(
         resources=SimpleNamespace(ensure_table_tsr=lambda: rec), settings=GlobalSettings()
     )
-    await OcrStage._run_table_specialist(ctx, [fs])
+    await run_table_specialist(ctx, [fs])
     assert rec.recognize.call_count == 1
     expected_crop, _ = crop_table_image_with_norm_box(low, box)
     assert rec.recognize.call_args.args[0] == expected_crop

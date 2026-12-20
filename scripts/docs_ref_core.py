@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import re
 import typing
 from types import UnionType
 
@@ -154,6 +155,15 @@ def _expand_help(action: argparse.Action) -> str:
         return help_text
 
 
+def _cli_help_md(text: str) -> str:
+    """Keep placeholders and globs literal, including the rest of each path.
+
+    Markdown otherwise reads ``<table>`` as HTML and paired wildcards as
+    emphasis. Leave a sentence-ending period outside the code span.
+    """
+    return re.sub(r"[\w./-]*(?:<\w+>|\*)[\w./<>*-]*(?<!\.)", r"`\g<0>`", text)
+
+
 def _documented(actions: list[argparse.Action]) -> list[argparse.Action]:
     return [
         a
@@ -173,7 +183,8 @@ def _actions_table(actions: list[argparse.Action]) -> str | None:
     for action in rows:
         flags = ", ".join(f"`{s}`" for s in action.option_strings) or f"`{action.dest}`"
         default = "" if action.default in (None, argparse.SUPPRESS) else f"`{action.default!r}`"
-        lines.append(f"| {flags} | {default} | {_md_escape(_expand_help(action))} |")
+        description = _md_escape(_cli_help_md(_expand_help(action)))
+        lines.append(f"| {flags} | {default} | {description} |")
     return "\n".join(lines)
 
 
@@ -218,8 +229,10 @@ def _grouped_options(parser: argparse.ArgumentParser) -> list[str] | None:
         title = group.title or ""
         parts.append(f"### {title[:1].upper()}{title[1:]}\n")
         if group.description:
-            parts.append(" ".join(group.description.split()) + "\n")
-        parts.append(_actions_table(group._group_actions) + "\n")  # noqa: SLF001
+            parts.append(_cli_help_md(" ".join(group.description.split())) + "\n")
+        table = _actions_table(group._group_actions)  # noqa: SLF001
+        if table is not None:
+            parts.append(table + "\n")
     return parts
 
 
@@ -247,7 +260,8 @@ CLI_CHEAT_SHEET: tuple[tuple[str, str], ...] = (
         "bibr references results/ -o refs.bib",
     ),
     ("Results to Parquet tables", "bibr tables results/ --out tables/"),
-    ("A large corpus, resumable", "bibr batch papers/ --out corpus/"),
+    ("Run a resumable batch (partitioned Parquet by default)", "bibr batch papers/ --out corpus/"),
+    ("Export the latest JSON for each paper", "bibr export-json corpus/ -o papers-json/"),
     ("Check this machine and your configuration", "bibr doctor"),
     ("Add an LLM or OCR", "bibr setup"),
     ("Where each setting comes from", "bibr config show --sources"),
@@ -314,10 +328,10 @@ def render_cli_md() -> str:
     for prog, sub, desc in _walk_commands(_build_parser(), "bibr")[1:]:  # skip the root parser
         if prog == "bibr demo":
             sub = demo_parser()
-            desc = sub.description
+            desc = sub.description or desc
         parts.append(f"## {prog}\n")
         if desc:
-            parts.append(desc + "\n")
+            parts.append(_cli_help_md(desc) + "\n")
         grouped = _grouped_options(sub)
         if grouped is not None:
             parts.extend(grouped)
@@ -424,13 +438,14 @@ def render_schema_md() -> str:
             "scores, citation-detector tiers, consolidation receipts, figure/table "
             "piece locations, layout features and the validation result live under "
             "`extraction`, keyed by the rows' IDs.\n",
-            "The root `schema_version` identifies the output schema; "
-            "`extraction.producer` identifies the software that wrote it. Every record "
-            "table has an integer primary key named after it (`text_id`, `xref_id`, "
-            "…); other `*_id` columns are foreign keys: `text.section_id` points to "
-            "`section.section_id`, and `xref.target_id` points to the row named by "
-            "`xref_type`. Do not treat IDs as array positions. Absent values are "
-            "`null`, never an empty string.\n",
+            "The root `schema_version` identifies the output schema. "
+            "`extraction.producer` identifies the software that wrote it. "
+            "Use IDs within each paper to join records. For example, "
+            "`stat.text_id` points to the sentence reporting the comparison. "
+            "`xref.target_id` points to the table selected by `xref_type`, "
+            "including `equation` for a mathematical expression. In corpus "
+            "tables also join on `paper_id`. Do not treat IDs as array "
+            "positions.\n",
             "`bib` holds the parsed printed references. `bib_match` and "
             "`metadata_match` hold external enrichment separately. Explicit "
             "consolidation (`fill` or `replace`) can update reference fields and lists "

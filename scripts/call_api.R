@@ -55,7 +55,10 @@ url_df      <- to_df(data$url)
 xref_df     <- to_df(data$xref)
 figure_df   <- to_df(data$figure)
 table_df    <- to_df(data$table)
-eq_df       <- to_df(data$eq)
+# Exact lookup avoids R matching the legacy "eq" key to "equation".
+stats       <- if ("stat" %in% names(data)) data[["stat"]] else data[["eq"]]
+stat_df     <- to_df(stats)
+equation_df <- to_df(data[["equation"]])
 
 # ── Print summary ──────────────────────────────────────────────────────────────
 
@@ -76,7 +79,8 @@ cat("URLs:       ", nrow(url_df), "\n")
 cat("Tables:     ", nrow(table_df), "\n")
 cat("Xrefs:      ", nrow(xref_df), "\n")
 cat("Figures:    ", nrow(figure_df), "\n")
-cat("Equations:  ", nrow(eq_df), "\n")
+cat("Statistics: ", nrow(stat_df), "\n")
+cat("Equations:  ", nrow(equation_df), "\n")
 
 # Show authors
 if (nrow(author_df) > 0) {

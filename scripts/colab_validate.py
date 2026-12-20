@@ -695,7 +695,7 @@ def build_remote_extract_script(
                     f'Content-Disposition: form-data; name="file"; filename="{{pdf_path.name}}"\\r\\n'
                     f"Content-Type: application/pdf\\r\\n\\r\\n"
                 ).encode("utf-8") + data + f"\\r\\n--{{boundary}}--\\r\\n".encode("utf-8")
-                url = f"http://127.0.0.1:{{port}}/papers/extract?standard=true&ocr_mode=text-layer&use_crossref=false&pair_pdf=false"
+                url = f"http://127.0.0.1:{{port}}/papers/extract"
                 req = urllib.request.Request(
                     url,
                     data=body,
@@ -1274,15 +1274,23 @@ def run_local_evaluation(
     fail_on_regression: bool,
 ) -> int:
     """Score extracted JSONs locally via ``evaluation.evaluate`` and optional ``compare_runs``."""
-    score_json = output_dir / "_eval_core_v8.json"
+    # Resolve caller-relative paths before running from the repository. The
+    # evaluator treats every top-level *.json in output_dir as a prediction.
+    output_dir = output_dir.resolve()
+    score_json = output_dir / "scores" / "core_v8.json"
+    if baseline_score is not None:
+        baseline_score = baseline_score.resolve()
+        if baseline_score == score_json.resolve():
+            raise ValueError("Scoring would overwrite the baseline. Use a separate --output-dir.")
+    score_json.parent.mkdir(exist_ok=True)
     eval_cmd = [
         sys.executable,
         "-m",
         "evaluation.evaluate",
-        "--extracted-dir",
+        "--results-dir",
         str(output_dir),
         "--gold-dir",
-        str(gold_dir),
+        str(gold_dir.resolve()),
         "--output",
         str(score_json),
     ]
@@ -1401,7 +1409,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--gzip", action="store_true", help="Write .json.gz files for large-scale runs"
     )
     out_g.add_argument(
-        "--gold-dir", type=Path, help="Optional gold directory to run evaluation.evaluate"
+        "--gold-dir",
+        type=Path,
+        help="Score against this gold directory and write scores/core_v8.json under --output-dir",
     )
     out_g.add_argument(
         "--baseline-score",

@@ -669,6 +669,43 @@ def _ocr_rm():
 
 
 @pytest.mark.asyncio
+async def test_stage_retries_a_failed_ocr_region_then_caches_the_recovery(enabled_cache):
+    from PIL import Image
+
+    cfg = RunConfig(ocr_backend="glm-llama")
+    rm = _ocr_rm()
+    # One successful region keeps the partial result above the failure threshold.
+    rm.ocr.recognize.side_effect = [
+        RuntimeError("busy"),
+        "Other text.",
+        "Recovered text.",
+        "Other text.",
+    ]
+
+    async def read():
+        fs = _fs()
+        fs.page_images = [Image.new("RGB", (200, 200), "white")]
+        fs.page_indices = [0]
+        fs.layout_results = [
+            [
+                {"label": "text", "task_type": "text", "bbox_2d": [0, 0, 900, 200]},
+                {"label": "text", "task_type": "text", "bbox_2d": [0, 400, 900, 600]},
+            ]
+        ]
+        await OcrStage().run(_ctx([fs], resources=rm, config=cfg))
+        assert fs.error is None
+        return fs
+
+    failed = await read()
+    assert any(w.code == WarningCode.OCR_REGION_FAILED for w in failed.warnings)
+    for _ in range(2):
+        healthy = await read()
+        assert not healthy.warnings
+        assert healthy.ocr_regions[0][0].content == "Recovered text."
+    assert rm.ocr.recognize.await_count == 4
+
+
+@pytest.mark.asyncio
 async def test_stage_populates_cache_then_second_run_skips_ocr(enabled_cache):
     cfg = RunConfig(ocr_backend="glm-llama")
 

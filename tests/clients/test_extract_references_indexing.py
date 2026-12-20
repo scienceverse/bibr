@@ -126,6 +126,16 @@ async def test_a_pure_renumbering_stays_trusted(client):
     assert all(r.index_trusted for r in refs)
 
 
+@pytest.mark.parametrize("indices", [(2, 1), (1, 3)], ids=["reversed", "gap"])
+async def test_full_batch_with_disordered_local_indices_is_untrusted(client, indices):
+    text = "6. Ref A text\n7. Ref B text"
+    refs = await _extract(client, [_llm_ref(i, f"Ref {i}") for i in indices], text, 6)
+    # Keep positional output for ordinary parsing, but never let a positional
+    # guess anchor a native citation or copy a DOI from another entry.
+    assert [r.index for r in refs] == [6, 7]
+    assert not any(r.index_trusted for r in refs)
+
+
 async def test_a_complete_in_order_batch_stays_trusted(client):
     text = "1. Ref A text\n2. Ref B text\n3. Ref C text"
     refs = await _extract(client, [_llm_ref(1, "A"), _llm_ref(2, "B"), _llm_ref(3, "C")], text, 1)

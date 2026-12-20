@@ -43,15 +43,11 @@ bibr chew --sample -o sample.json
   [1/1] sample_paper.pdf
   [1/6] Checking file...
   [2/6] Analyzing layout...
-        2.4s
   [3/6] Reading the PDF text layer...
   [4/6] Structuring content...
-        2.8s
   [5/6] Extracting metadata...
-        2.0s
   [6/6] Writing output...
-  ✓ Wrote sample.json (7.8s)
-    4 warnings to review (abstract, authors, in-text citations) · 1 processing note · details: bibr inspect sample.json
+  ✓ Wrote sample.json (6.5s)
 ```
 
 The first line says what kind of run this is. By default, bibr runs in
@@ -94,25 +90,28 @@ DOI: —
 Paper type: empirical
 
 Sections: 7
-Sentences: 29
-Tables: 1   Figures: 0   Footnotes: 0   Equations: 10
+Sentences: 32
+Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
   Bibliography entries: 10
-  In-text citations: not present
+  In-text citations: 22 linked → 10 of 10 references cited (100%)
   Enrichment: not present
 
 Validation
-  4 warnings to review (abstract, authors, in-text citations) · 1 processing note
-  ! abstract: abstract suspicion: non_reference_share_gt_20pct  [VAL_ABSTRACT_SUSPECT]
-  ! authors: 2 extracted author(s) could not be checked: the selected front matter carries no byline row  [VAL_AUTHOR_UNCHECKED]
-  ...
+  clean (0 errors, 0 warnings)
+
+Processing notes
+  none
+
+LLM usage
+  not present
 ```
 
-The warnings are not errors. Each one names a field bibr could not fully check, so look
-at that field in the paper before you rely on it. `sample.json` itself is one JSON object
-with a table per kind of thing (`metadata`, `author`, `section`, `text`, `bib`, …)
-linked by IDs; [What you get](output.md) walks through it with real rows.
+The sample has 12 statistical comparisons in `stat`. Its `equation` table,
+which holds mathematical formulas, is empty. The [output guide](output.md)
+shows how to follow a statistic back to its sentence and page. On papers
+with validation warnings, check the named fields against the source.
 
 To put the reference list into a reference manager:
 
@@ -144,12 +143,15 @@ they are, and [Batch runs](../guides/batch.md) covers them for large corpora.
 | See more detail while it runs | `bibr chew paper.pdf -v` |
 | References of a folder of results for a reference manager | `bibr references results/ -o refs.bib` |
 | Results as Parquet tables for pandas, DuckDB or R | `bibr tables results/ --out tables/` |
-| A large corpus, resumable | `bibr batch papers/ --out corpus/` |
+| A resumable corpus in Parquet parts | `bibr batch papers/ --out corpus/` |
+| The latest paper JSON files from that corpus | `bibr export-json corpus/ -o exports/` |
+| A resumable corpus with per-paper JSON and flat Parquet tables | `bibr batch papers/ --out json-corpus/ --format json` |
 | Check your setup | `bibr doctor` |
 
-A folder, a glob or several inputs always write one file per paper into the `-o`
-directory; `-o` names a single file only when you give one input file. Every flag is in
-the [CLI reference](../reference/cli.md).
+For `bibr chew`, a folder, a glob or several inputs write one JSON file per
+paper into the `-o` directory. Only a single input file can take a file name
+as `-o`. For `bibr batch`, `--out` always names a directory. See the
+[batch layout](../guides/batch.md#output-layout) and the [CLI reference](../reference/cli.md).
 
 ## 5. Optional: bibr XL (OCR + LLM)
 

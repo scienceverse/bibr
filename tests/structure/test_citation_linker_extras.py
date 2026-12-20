@@ -1,5 +1,7 @@
 """Extra coverage for bibr.structure.citation_linker — Tier 3 bracket scan."""
 
+import pytest
+
 from bibr.models import PaperReference
 from bibr.paper_contents import CanonicalSection, PaperSection, PaperSentence
 from bibr.structure.citation_linker import (
@@ -293,7 +295,8 @@ async def test_equation_numbers_in_prose_not_cited_in_author_year_paper():
     )
 
 
-async def test_equation_tag_collisions_rejected_even_without_author_year_evidence():
+@pytest.mark.parametrize("separate_label", [False, True], ids=["trailing-tag", "native-label"])
+async def test_equation_tag_collisions_rejected_even_without_author_year_evidence(separate_label):
     """Prose "(N)" where N is a known equation tag must not link, veto or not.
 
     Mined from the xref FP-miner residual (10.5018_economics-ejournal.ja.2009-39,
@@ -307,7 +310,9 @@ async def test_equation_tag_collisions_rejected_even_without_author_year_evidenc
     formulas = [
         PaperSentence(
             text_id=tid,
-            text=rf"U(C, T) = C^{{1-\eta}} e^{{-\beta T}} , \quad ({n})",
+            text=r"U(C, T) = C^{1-\eta} e^{-\beta T}"
+            + ("" if separate_label else rf" , \quad ({n})"),
+            formula_label=str(n) if separate_label else None,
             section_id=1,
             paragraph_id=tid,
             page_number=1,

@@ -17,7 +17,7 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from rapidfuzz import fuzz
@@ -1532,18 +1532,6 @@ def _resolver_search_eligible(ref) -> bool:
     return not ref.doi and bool(ref.title) and len(ref.title) >= 10
 
 
-def _effective_fallback_sources(settings: GlobalSettings) -> list[str]:
-    """Return fallback sources not already queried by the primary pass."""
-    primary = set(settings.resolver.sources)
-    seen: set[str] = set()
-    effective: list[str] = []
-    for source in settings.resolver.fallback_sources:
-        if source not in primary and source not in seen:
-            effective.append(source)
-            seen.add(source)
-    return effective
-
-
 def _resolver_fallback_eligible(ref: PaperReference) -> bool:
     """A second-pass search only considers still-unmatched, title-bearing refs."""
     return not ref.match and bool(ref.title) and len(ref.title) >= 10
@@ -1563,7 +1551,7 @@ async def _enrich_resolver_fallback(
     batched call returned nothing until its slowest query had, and a timeout
     threw away every search that had already come back.
     """
-    sources = _effective_fallback_sources(settings)
+    sources = settings.resolver.effective_fallback_sources
     eligible = [ref for ref in references if _resolver_fallback_eligible(ref)]
     if not sources or not eligible:
         return
@@ -1685,7 +1673,9 @@ def _raw_candidate_score(raw: str, cand: _TitleCandidate | None) -> float | None
     return score if pinned else None
 
 
-def _best_raw_candidate(raw: str, candidates: list[dict]) -> tuple[dict, float] | None | str:
+def _best_raw_candidate(
+    raw: str, candidates: list[dict]
+) -> tuple[dict, float] | None | Literal["ambiguous"]:
     """The one candidate *raw* prints, ``None`` for none, or ``"ambiguous"``
     when two different works are printed about equally well."""
     scored = []
@@ -1707,7 +1697,7 @@ def _best_raw_candidate(raw: str, candidates: list[dict]) -> tuple[dict, float] 
 
 
 def _raw_search_eligible(ref: PaperReference, raw: str | None) -> bool:
-    return not ref.match and bool(raw) and len(raw.split()) >= 5
+    return not ref.match and raw is not None and len(raw.split()) >= 5
 
 
 async def _enrich_raw_strings(
@@ -1914,7 +1904,7 @@ async def _resolve_reference(
 
     When ``resolver_authoritative`` is set the resolver is asserted to be backed by the
     same corpus as CrossRef, so a *clean* resolver miss skips the redundant CrossRef
-    re-query. A resolver *error* (transport failure) still falls through to CrossRef —
+    re-query. A resolver *error* (transport failure or invalid reply) falls through to CrossRef —
     ``_try_resolver`` runs with ``raise_on_error`` so a miss and an error are distinguishable."""
     if resolver_client is not None:
         resolver_raised = False

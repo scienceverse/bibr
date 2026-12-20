@@ -5,16 +5,18 @@ from __future__ import annotations
 import base64
 import io
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from PIL import Image
 
 from bibr.batch.ledger import Ledger
 from bibr.batch.runner import BatchOptions, build_plan
+from bibr.exceptions import InputValidationError
 from bibr.fusion.fuse import fuse_jats_with_pdf
 from bibr.fusion.pairing import is_jats_xml_path, pair_companion_pdfs
 from bibr.input.jats_native import JatsParser
+from bibr.input.validate import validate_input_file
 from bibr.processing_warnings import WarningCode
 
 # ---------------------------------------------------------------------------
@@ -239,6 +241,67 @@ def _matching_companion_pdf(*, drift_stats: bool = False) -> bytes:
 
 
 class TestCompanionPdfPairing:
+    @pytest.mark.parametrize(
+        ("content", "accepted"),
+        [
+            (b"<?xml version='1.0'?><catalog><article/></catalog>", False),
+            (b"<?xml version='1.0'?><!-- <article/> --><catalog/>", False),
+            (b"<!DOCTYPE article><catalog/>", False),
+            (b"<Article/>", False),
+            (b"<article><body>", False),
+            (b"<article><body></article>", False),
+            (b"<pmc-articleset><article/><article/></pmc-articleset>", False),
+            (b"<pmc-articleset><article/></pmc-articleset>", True),
+            (b"<!-- preamble --><j:article xmlns:j='urn:jats'/>", True),
+            (b"<!DOCTYPE article SYSTEM 'article.dtd'><article/>", True),
+            pytest.param(
+                "<article><body>Methods</body></article>".encode("utf-16"), True, id="utf16"
+            ),
+            pytest.param("<?xml version='1.0'?><article/>".encode("utf-16-be"), True, id="utf16be"),
+        ],
+    )
+    def test_pairing_agrees_with_validation_for_short_xml(
+        self, tmp_path: Path, content: bytes, accepted: bool
+    ):
+        xml, pdf = tmp_path / "study.xml", tmp_path / "study.pdf"
+        xml.write_bytes(content)
+        pdf.write_bytes(_build_pdf([{}]))
+        try:
+            valid = validate_input_file(xml, content).is_valid
+        except InputValidationError:
+            valid = False
+        assert valid is accepted
+        expected = ([xml], {xml: pdf}) if accepted else ([pdf, xml], {})
+        assert pair_companion_pdfs([pdf, xml]) == expected
+
+    @pytest.mark.parametrize(
+        ("document", "pair"),
+        [
+            ("<article xmlns='urn:jats'><body>{}</body></article>", True),
+            ("<?xml version='1.0'?><catalog><article>{}</article></catalog>", False),
+            ("<article><body></front>{}</article>", False),
+            ("<!-- <article/> {} --><article/>", False),
+            ("<article title='{}'/>", False),
+            ("<pmc-articleset><article>{}</article></pmc-articleset>", False),
+        ],
+    )
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
+    def test_pairing_requires_unambiguous_root_within_prefix(
+        self, tmp_path: Path, document: str, pair: bool, encoding: str
+    ):
+        xml = tmp_path / "study.xml"
+        xml.write_bytes(document.format("文" * 8192).encode(encoding))
+        assert is_jats_xml_path(xml) is pair
+
+    @pytest.mark.parametrize("extra", ["STUDY.XML", "STUDY.PDF"])
+    def test_ambiguous_stems_keep_all_inputs(self, tmp_path: Path, extra: str):
+        xml, pdf = tmp_path / "study.xml", tmp_path / "study.pdf"
+        xml.write_bytes(SAMPLE_JATS)
+        pdf.write_bytes(_build_pdf([{}]))
+        (tmp_path / extra).write_bytes(SAMPLE_JATS if extra.endswith(".XML") else pdf.read_bytes())
+        files = [pdf, tmp_path / extra, xml]
+        assert pair_companion_pdfs(files) == (files, {})
+
     def test_pairs_same_dir_jats_and_pdf_and_ignores_non_jats_xml(self, tmp_path: Path):
         xml_a = tmp_path / "paper_a.xml"
         pdf_a = tmp_path / "paper_a.pdf"
@@ -404,7 +467,7 @@ class TestJatsPdfMultimodalFusion:
 
 
 class TestJatsPdfDiscrepanciesAndSafety:
-    def test_statistical_drift_flagged_with_exact_text_id_and_values(self):
+    def test_statistical_drift_flagged_with_page_and_values(self):
         contents = _parse_jats(SAMPLE_JATS)
         pdf_bytes = _matching_companion_pdf(drift_stats=True)
 
@@ -413,6 +476,7 @@ class TestJatsPdfDiscrepanciesAndSafety:
         assert report.succeeded is True
         disc = [w for w in report.warnings if w.code == WarningCode.JATS_PDF_DISCREPANCY]
         messages = "\n".join(w.message for w in disc)
+        assert "page 2" in messages and "text_id=" not in messages
         assert "p-value" in messages and "0.049" in messages and "0.051" in messages
         assert "sample-size" in messages and "120" in messages and "102" in messages
         # t(42) = 2.31 matches in both XML and PDF — must NOT false-positive.
@@ -493,7 +557,7 @@ class TestFusionEndToEnd:
         finally:
             await pipeline.aclose()
 
-        # Validates against the strict v12.6 Pydantic export schema!
+        # Validate the full export after fusion and text ID remapping.
         exported = PaperExport.model_validate(data)
         assert exported.source.input_format == "jats"
         assert exported.extraction.ocr is None
@@ -502,6 +566,8 @@ class TestFusionEndToEnd:
 
         pages_seen = {row.page_number for row in exported.text if row.page_number is not None}
         assert pages_seen == {1, 2}
+        assert [(eq.latex, eq.page_number) for eq in exported.equation] == [("x = 1", 2)]
+        assert all(row.text != "x = 1" for row in exported.text)
         assert exported.extraction.text_regions is not None
         assert len(exported.extraction.text_regions) >= 4
 
@@ -566,7 +632,7 @@ class TestFusionEndToEnd:
 
     @pytest.mark.asyncio
     async def test_api_companion_pdf_validation_and_directory_auto_pairing(self, tmp_path: Path):
-        from bibr.api import _chew_on, achew
+        from bibr.api import achew
         from bibr.exceptions import InputFileNotFoundError
 
         xml_path = tmp_path / "paper.xml"
@@ -594,12 +660,14 @@ class TestFusionEndToEnd:
         fake_pipeline.memory_mode = "balanced"
         fake_pipeline.settings = None
         fake_pipeline.process_chunk = fake_process_chunk
+        fake_pipeline.aclose = AsyncMock()
 
         with (
+            patch("bibr.local.pipeline.LocalPipeline", return_value=fake_pipeline),
             patch("bibr.api._release_heap_after_chunk", return_value=None),
             patch("bibr.api.Result", side_effect=lambda d: d),
         ):
-            results = await _chew_on(fake_pipeline, tmp_path, pair_pdf=True)
+            results = await achew(tmp_path, pair_pdf=True, mode="standard")
 
         assert len(results) == 1
         assert len(seen_states) == 1

@@ -66,50 +66,48 @@ no LLM and no API key.
 
 ## What you get
 
-`bibr inspect` summarizes a result:
+Running `bibr inspect sample.json` on the bundled sample gives this summary.
 
 ```text
-$ bibr inspect sample.json
 Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
 Authors: 2 (Ada Vole, Boris Capybarov)
 DOI: —
 Paper type: empirical
 
 Sections: 7
-Sentences: 29
-Tables: 1   Figures: 0   Footnotes: 0   Equations: 10
+Sentences: 32
+Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
   Bibliography entries: 10
-...
+  In-text citations: 22 linked → 10 of 10 references cited (100%)
+  Enrichment: not present
+
 Validation
-  4 warnings to review (abstract, authors, in-text citations) · 1 processing note
-...
+  clean (0 errors, 0 warnings)
 ```
 
-The JSON holds one table per kind of thing, linked by IDs. Trimmed, with `"...": "..."`
-standing for the fields left out:
+The JSON links tables by ID. In this excerpt, the first reported statistic
+points to sentence 3 in the abstract. Its `start` and `end` locate the exact
+phrase in that sentence. Mathematical formulas have a separate `equation`
+table, which is empty for this sample.
 
 ```json
 {
-  "schema_version": "12.6",
+  "paper_id": "sample_paper",
+  "schema_version": "13.0",
   "metadata": {"title": "The Coefficient of Rodential Efficiency: A Synthetic Benchmark",
-               "language": "en", "paper_type": "empirical", "doi": null, "...": "..."},
-  "author": [{"author_id": 1, "given": "Ada", "family": "Vole", "orcid": null, "...": "..."}],
-  "affiliation": [{"affiliation_id": 1, "author_ids": [1, 2],
-                   "text": "Department of Synthetic Studies, Institute for Fictional Research",
-                   "...": "..."}],
-  "section": [{"section_id": 2, "header": "Abstract", "section_type": "abstract", "...": "..."}],
-  "text": [{"text_id": 4, "section_id": 2, "page_number": 1,
-            "text": "CRE separates the groups with a reported effect size of d = 0.82.",
-            "...": "..."}],
-  "eq": [{"eq_id": 1, "text_id": 4, "verbatim": "d = 0.82", "lhs": "d", "comp": "=",
-          "rhs": "0.82", "...": "..."}],
+               "language": "en", "paper_type": "empirical", "doi": null},
+  "author": [{"author_id": 1, "given": "Ada", "family": "Vole", "orcid": null}],
+  "section": [{"section_id": 2, "header": "Abstract", "section_type": "abstract"}],
+  "text": [{"text_id": 3, "section_id": 2, "page_number": 1, "kind": "abstract",
+            "text": "Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82."}],
+  "stat": [{"stat_id": 1, "text_id": 3, "start": 134, "end": 142,
+            "verbatim": "d = 0.82", "lhs": "d", "comp": "=", "rhs": "0.82"}],
+  "equation": [],
   "bib": [{"bib_id": 1, "title": "Synthetic coefficients for pipeline testing", "year": 2023,
-           "container": "Journal of Fabricated Metrics", "doi": "10.9999/jfm.2023.0145",
-           "...": "..."}],
-  "extraction": {"validation": {"errors": 0, "warnings": 4, "...": "..."},
-                 "settings": {"mode": "standard", "...": "..."}, "...": "..."}
+           "container": "Journal of Fabricated Metrics", "doi": "10.9999/jfm.2023.0145"}],
+  "extraction": {"validation": {"errors": 0, "warnings": 0}, "settings": {"mode": "standard"}}
 }
 ```
 
@@ -122,12 +120,15 @@ validation block and the files written next to the result.
 
 ```bash
 bibr chew papers/ -o results/          # every paper in a folder, one JSON each
-bibr batch papers/ --out corpus/       # large corpus: resumable, plus Parquet tables
+bibr batch papers/ --out corpus/       # resumable Parquet parts in corpus/tables/
+bibr export-json corpus/ -o exports/   # latest version of each paper as JSON
 bibr tables results/ --out tables/     # JSON results → one Parquet file per table
 bibr references results/ -o refs.bib   # reference lists → BibTeX (.ris, CSL-JSON .json)
 ```
 
-See [Batch runs](https://bibr.org/guides/batch/).
+For per-paper JSON and one Parquet file per table in the same run, use
+`bibr batch papers/ --format json --out json-corpus/`. See
+[Batch runs](https://bibr.org/guides/batch/).
 
 **Python.**
 

@@ -22,7 +22,10 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
 from concurrent.futures import wait as _wait_futures
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, NamedTuple, TypeVar
+
+if TYPE_CHECKING:
+    from bibr.config import MlOptions
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +325,7 @@ def _ensure_shared_cuda_arena(ort, device_id: int) -> bool:
     alloc_type = getattr(ort, "OrtAllocatorType", None)
     mem_type = getattr(ort, "OrtMemType", None)
     arena_cfg_cls = getattr(ort, "OrtArenaCfg", None)
-    if not all((create_v2, mem_info_cls, alloc_type, mem_type, arena_cfg_cls)):
+    if not (create_v2 and mem_info_cls and alloc_type and mem_type and arena_cfg_cls):
         return False
     with _CUDA_ARENA_LOCK:
         if device_id in _REGISTERED_CUDA_ARENAS:
@@ -744,8 +747,6 @@ _DEFAULT_CPU_INTRA_THREADS = 4
 _cpu_pool_lock = threading.Lock()
 _cpu_inference_pool: ThreadPoolExecutor | None = None
 _cpu_inference_pool_workers: int = 0
-_ml_settings_cache_key: tuple | None = None
-_ml_settings_cache_val: tuple[int, bool, bool, bool] = (0, False, False, True)
 
 
 def cpu_session_threads(requested: int = 0) -> int:
@@ -872,9 +873,30 @@ def run_cpu_dp_bounded(
     return run_bounded_pool(get_cpu_inference_pool(), fn, items, cap)
 
 
-def _read_onnx_ml_settings() -> tuple[int, bool, bool, bool]:
+class OnnxCpuSettings(NamedTuple):
+    """Immutable CPU options shared by the model cache and its ONNX sessions."""
+
+    threads: int
+    spinning: bool
+    arena: bool
+    shrink: bool
+
+    @classmethod
+    def from_ml(cls, ml: MlOptions) -> OnnxCpuSettings:
+        return cls(
+            int(ml.onnx_threads),
+            bool(ml.onnx_spinning),
+            bool(ml.onnx_cpu_arena),
+            bool(ml.onnx_cpu_arena_shrink),
+        )
+
+
+_ml_settings_cache: tuple[tuple, OnnxCpuSettings] | None = None
+
+
+def _read_onnx_ml_settings() -> OnnxCpuSettings:
     """Read all 4 ONNX CPU settings from one ``MlOptions`` construction (env-cached)."""
-    global _ml_settings_cache_key, _ml_settings_cache_val
+    global _ml_settings_cache
     try:
         from bibr.config import MlOptions
 
@@ -887,21 +909,15 @@ def _read_onnx_ml_settings() -> tuple[int, bool, bool, bool]:
             os.environ.get("BIBR_ENV_FILE"),
             os.environ.get("BIBR_DISABLE_DOTENV"),
         )
-        if _ml_settings_cache_key == key:
-            return _ml_settings_cache_val
+        cached = _ml_settings_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
 
-        options = MlOptions()  # type: ignore[call-arg]
-        val = (
-            int(options.onnx_threads),
-            bool(options.onnx_spinning),
-            bool(options.onnx_cpu_arena),
-            bool(options.onnx_cpu_arena_shrink),
-        )
-        _ml_settings_cache_key = key
-        _ml_settings_cache_val = val
+        val = OnnxCpuSettings.from_ml(MlOptions())  # type: ignore[call-arg]
+        _ml_settings_cache = key, val
         return val
     except Exception:  # noqa: BLE001 — a bad .env never stops a session from opening
-        return 0, False, False, True
+        return OnnxCpuSettings(0, False, False, True)
 
 
 def _onnx_thread_settings() -> tuple[int, bool]:
@@ -940,12 +956,6 @@ def _onnx_cpu_arena_setting() -> bool:
     """``ML_ONNX_CPU_ARENA``: the environment, then bibr's ``.env`` chain; ``False`` when unreadable."""
     _threads, _spinning, arena, _shrink = _read_onnx_ml_settings()
     return arena
-
-
-def _onnx_cpu_arena_shrink_setting() -> bool:
-    """``ML_ONNX_CPU_ARENA_SHRINK``: the environment, then ``.env``; ``True`` when unreadable."""
-    _threads, _spinning, _arena, shrink = _read_onnx_ml_settings()
-    return shrink
 
 
 def apply_cpu_memory(
@@ -1217,6 +1227,7 @@ def create_session(
     allow_mlx: bool = True,
     allow_graph_opt: bool = True,
     cpu_intra_threads: int | None = None,
+    cpu_settings: OnnxCpuSettings | None = None,
 ):
     """Open an ``InferenceSession`` on ``model_path`` and report its device.
 
@@ -1225,6 +1236,10 @@ def create_session(
     back wrapped by :func:`shrink_arena_after_runs`. Graph optimisations are
     left at ORT's default (all), which is what the wtpsplit segmenter already
     runs with.
+
+    When provided, ``cpu_settings`` replaces the process defaults, including
+    for a CPU fallback after GPU failure. ``cpu_intra_threads`` is a model's
+    preferred thread count when the configured thread count is automatic.
 
     A CPU-only session runs without ORT's CPU memory arena unless
     ``ML_ONNX_CPU_ARENA=true`` (see :func:`apply_cpu_memory`).
@@ -1318,7 +1333,11 @@ def create_session(
 
         if should_use_openvino_cpu(Path(model_path), model_name=model_name):
             try:
-                ov_session = create_openvino_session(model_path, model_name=model_name)
+                ov_session = create_openvino_session(
+                    model_path,
+                    model_name=model_name,
+                    requested_threads=cpu_settings.threads if cpu_settings is not None else None,
+                )
                 return ov_session, "cpu"
             except Exception as exc:  # noqa: BLE001 — auto mode falls back cleanly to ORT
                 if openvino_backend_mode() == "openvino":
@@ -1328,12 +1347,24 @@ def create_session(
                     model_name or Path(model_path).name,
                     exc,
                 )
-    options = ort.SessionOptions()
-    options.log_severity_level = 3  # errors only; ORT's warnings are noisy at load
-    cpu_arena_enabled = False
+
+    def _cpu_options():
+        cpu = cpu_settings if cpu_settings is not None else _read_onnx_ml_settings()
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3
+        apply_cpu_threading(
+            opts, requested=cpu.threads or cpu_intra_threads or 0, spinning=cpu.spinning
+        )
+        enabled = apply_cpu_memory(
+            opts, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu.arena
+        )
+        return opts, enabled and cpu.shrink
+
+    shrink_cpu = False
     shared_cuda_arena = False
-    onnx_ml_settings: tuple[int, bool, bool, bool] | None = None
     if selected_device(providers) == "cuda":
+        options = ort.SessionOptions()
+        options.log_severity_level = 3
         cuda_dev_id = cuda_device_id_for(device)
         eff_dev_id = int(cuda_dev_id) if cuda_dev_id is not None else 0
         if _cuda_shared_arena_enabled(gpu_mem_limit) and eff_dev_id in _REGISTERED_CUDA_ARENAS:
@@ -1341,13 +1372,7 @@ def create_session(
                 options.add_session_config_entry("session.use_env_allocators", "1")
                 shared_cuda_arena = True
     else:
-        onnx_ml_settings = _read_onnx_ml_settings()
-        req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
-        eff_threads = req_threads if req_threads > 0 else (cpu_intra_threads or 0)
-        apply_cpu_threading(options, requested=eff_threads, spinning=spinning)
-        cpu_arena_enabled = apply_cpu_memory(
-            options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
-        )
+        options, shrink_cpu = _cpu_options()
 
     def _resolve_opt(target_dev: str) -> Path:
         if not allow_graph_opt:
@@ -1385,16 +1410,7 @@ def create_session(
         # released first. The CPU session gets the options a CPU request for
         # this model would have had.
         providers = get_ort_providers(enable_cuda=False, enable_coreml=False, model_name=model_name)
-        options = ort.SessionOptions()
-        options.log_severity_level = 3
-        if onnx_ml_settings is None:
-            onnx_ml_settings = _read_onnx_ml_settings()
-        req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
-        eff_threads = req_threads if req_threads > 0 else (cpu_intra_threads or 0)
-        apply_cpu_threading(options, requested=eff_threads, spinning=spinning)
-        cpu_arena_enabled = apply_cpu_memory(
-            options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
-        )
+        options, shrink_cpu = _cpu_options()
         session = _open_with_fallback("cpu", options, providers)
     device = session_device(session, providers, model_name=model_name)
     if device == "cpu" and selected_device(providers) == "cuda":
@@ -1405,24 +1421,12 @@ def create_session(
         cpu_providers = get_ort_providers(
             enable_cuda=False, enable_coreml=False, model_name=model_name
         )
-        cpu_options = ort.SessionOptions()
-        cpu_options.log_severity_level = 3
-        if onnx_ml_settings is None:
-            onnx_ml_settings = _read_onnx_ml_settings()
-        req_threads, spinning, cpu_arena_opt, _shrink_opt = onnx_ml_settings
-        apply_cpu_threading(cpu_options, requested=req_threads, spinning=spinning)
-        cpu_arena_enabled = apply_cpu_memory(
-            cpu_options, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu_arena_opt
-        )
-        session = _open_with_fallback("cpu", cpu_options, cpu_providers)
-    shrink_opt = (
-        onnx_ml_settings[3] if onnx_ml_settings is not None else _onnx_cpu_arena_shrink_setting()
-    )
-    shrink_cpu = device == "cpu" and cpu_arena_enabled and shrink_opt
+        options, shrink_cpu = _cpu_options()
+        session = _open_with_fallback("cpu", options, cpu_providers)
     return (
         shrink_arena_after_runs(
             session,
-            shrink_cpu_arena=shrink_cpu,
+            shrink_cpu_arena=device == "cpu" and shrink_cpu,
             gpu_mem_limit=gpu_mem_limit,
             shared_cuda_arena=shared_cuda_arena,
         ),

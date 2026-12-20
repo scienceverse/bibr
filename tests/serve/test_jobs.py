@@ -173,6 +173,40 @@ class TestJobStore:
         assert got.status_dict()["error"] == {"detail": "bad parse"}
         assert got.result_size == 0
 
+    @pytest.mark.parametrize("first", ["succeeded", "failed", "cancelled"])
+    async def test_first_terminal_transition_keeps_its_verdict_and_expiry(
+        self, harness, monkeypatch, first
+    ):
+        monkeypatch.setattr(Settings.jobs, "ttl_seconds", 100)
+        clock = _Clock()
+        store = harness.make(clock)
+        jid = (await store.create(filename="a.pdf")).job_id
+        if first == "cancelled":
+            await store.cancel(jid)
+        else:
+            assert await store.set_running(jid)
+            if first == "succeeded":
+                await store.set_succeeded(jid, {"paper_id": "original"})
+            else:
+                await store.set_failed(jid, http_status=422, error={"detail": "bad parse"})
+        original = await store.get(jid)
+        status = original.status_dict()
+        body = original.raw_json_bytes()
+        size = original.result_size
+
+        clock.advance(50)
+        assert not await store.set_running(jid)
+        await store.set_succeeded(jid, {"paper_id": "late"})
+        await store.set_failed(jid, http_status=503, error={"detail": "late"})
+        await store.set_failed(jid, http_status=500, error={}, required=original.status)
+        await store.cancel(jid)
+        done = await store.get(jid)
+        assert done.status_dict() == status
+        assert done.raw_json_bytes() == body
+        assert done.result_size == size
+        clock.advance(51)
+        assert await store.get(jid) is None
+
     async def test_ttl_purge_on_access(self, harness, monkeypatch):
         monkeypatch.setattr(Settings.jobs, "ttl_seconds", 100)
         clock = _Clock()

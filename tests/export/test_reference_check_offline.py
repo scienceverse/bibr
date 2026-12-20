@@ -56,6 +56,40 @@ def test_another_title_disagrees_and_says_which_field():
     assert {note["field"] for note in data["bib_check"][0]["notes"]} >= {"title"}
 
 
+def test_short_title_containment_needs_printed_identity_even_after_consolidation():
+    from bibr.enrich.consolidate import consolidate_bibs
+    from bibr.enrich.verify import verify_bibs
+
+    title = "The enduring legacy of power posing in marketing"
+    data = {
+        "extraction": {},
+        "text": [
+            {"text_id": 1, "text": f"{title}. Journal of Things, 7, 101."},
+            {"text_id": 2, "text": f"{title}. Journal of Things (7), 101."},
+        ],
+        "bib": [
+            _bib(1, title=title),
+            _bib(2, title=title, doi="10.1234/prior"),
+            _bib(3, title=title, text_id=1),
+            _bib(4, title=title, text_id=2, issue="7", first_page="101"),
+        ],
+        "bib_match": [
+            _match(i, title="Power posing", volume="7", first_page="101") for i in (1, 2, 3, 4)
+        ],
+    }
+    assert _statuses(data) == ["fields_disagree", "matched", "fields_disagree", "fields_disagree"]
+    verify_bibs(data)
+    # The second prints a DOI, the third both locators. In the fourth,
+    # the printed 7 is the issue and cannot also establish the volume.
+    expected = ["fields_disagree", "matched", "matched", "fields_disagree"]
+    assert _statuses(data) == expected
+    consolidate_bibs(data, "fill")
+    assert _statuses(data) == expected
+    assert all(row["doi"] == "10.1234/prior" for row in data["bib"])
+    verify_bibs(data)
+    assert _statuses(data) == expected
+
+
 def test_without_a_record_or_lookup_nothing_is_compared():
     data = {"bib": [_bib(1)], "bib_match": []}
     assert _statuses(data) == ["unchecked"]

@@ -26,11 +26,16 @@ import bisect
 import itertools
 import logging
 import re
+from collections import defaultdict
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import replace
+from typing import Protocol
 
 import pandas as pd
 
 from bibr.input.inline_styles import styled_from_xml
 from bibr.input.mathml_whitespace import FlatText, mspace_separates
+from bibr.input.sentence_offsets import SentenceIndex, printed_links
 from bibr.input.xml_entities import parse_xml, resolve_entity_refs
 from bibr.models import (
     ORGANIZATION_ROLE,
@@ -44,6 +49,7 @@ from bibr.models import (
 )
 from bibr.paper_contents import (
     CanonicalSection,
+    NativeReferenceAnchor,
     PaperContents,
     PaperContributor,
     PaperFigure,
@@ -59,16 +65,17 @@ from bibr.paper_contents import (
     PaperURLLink,
     PaperXref,
 )
-from bibr.structure.assembler import DocumentAssembler
+from bibr.structure.assembler import DeferredText, DocumentAssembler
 from bibr.structure.float_labels import FloatKind, caption_label, label_element_label
 from bibr.structure.html_table import (
     _MAX_COLSPAN,
     _MAX_ROWSPAN,
     TableBudget,
+    TableSpans,
     _span,
     max_table_width,
 )
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import detect_xrefs, printed_number, tagged_equation_labels
 from bibr.utils.inline_markup import join_styled
 from bibr.utils.inline_markup import parse as parse_inline
 from bibr.utils.inline_markup import render as render_inline
@@ -76,7 +83,6 @@ from bibr.utils.text import (
     CollapsedLength,
     clean_extracted_url,
     collapse_ws,
-    find_text_links,
     normalize_doi,
 )
 
@@ -151,15 +157,10 @@ _JATS_XREF_TYPE_MAP: dict[str, str] = {
     "disp-formula": "equation",
     "formula": "equation",
     "sec": "section",
+    "app": "section",
 }
 _IGNORED_XREF_REF_TYPES: frozenset[str] = frozenset({"aff", "corresp", "author-notes", "contrib"})
 _FLOAT_OVERLAP_TYPES: frozenset[str] = frozenset({"figure", "table", "supplementary"})
-_XREF_NUM_RE = re.compile(r"\d+")
-
-
-def _xref_printed_number(text: str) -> int:
-    match = _XREF_NUM_RE.search(text)
-    return int(match.group()) if match else 0
 
 
 def _locate_xref_span(
@@ -182,7 +183,19 @@ def _locate_xref_span(
     return None
 
 
-def _leading_text(el) -> str | None:
+class _XmlElement(Protocol):
+    """The read-only subset of the lxml element API used by the text helpers."""
+
+    @property
+    def text(self) -> str | None: ...
+
+    @property
+    def attrib(self) -> Mapping[str, str]: ...
+
+    def __iter__(self) -> Iterator[_XmlElement]: ...
+
+
+def _leading_text(el: _XmlElement) -> str | None:
     if el.text:
         return el.text
     for child in el:
@@ -283,33 +296,32 @@ def _first_desc(el, name: str):
     return None
 
 
-# Subtrees that never belong to the enclosing <contrib>: a consortium
-# <collab> nests member <contrib>s whose names, emails and affiliations must
-# not stand in for the group's own.
-_CONTRIB_PRUNE = frozenset({"collab", "contrib-group"})
-
-
-def _iter_contrib_descs(contrib, names: set[str]):
-    """Yield descendants of *contrib* named in *names*, pruning collab groups."""
+def _iter_contrib_descs(contrib, names: Collection[str]):
+    """Collect a contributor's fields without reading any nested members."""
     for child in contrib:
         if not isinstance(getattr(child, "tag", None), str):
             continue
         ln = _ln(child)
         if not ln:
             continue
-        if ln in _CONTRIB_PRUNE:
+        if ln in {"contrib-group", "contrib"}:
+            continue
+        if ln == "collab":
+            # A consortium's own affiliation marker can sit inside its
+            # printed name. Its members' markers stay inside contrib-group.
+            if "xref" in names:
+                yield from _iter_contrib_descs(child, {"xref"})
             continue
         if ln in names:
             yield child
         yield from _iter_contrib_descs(child, names)
 
 
-def _first_contrib_desc(contrib, name: str):
-    """First pruned-descendant with local name *name*, or ``None``."""
-    return next(_iter_contrib_descs(contrib, {name}), None)
+def _collab_name(collab) -> str:
+    return collapse_ws(_flatten_excluding(collab, {"contrib-group", "contrib", "xref"})).strip()
 
 
-def _attr(el, name: str) -> str | None:
+def _attr(el: _XmlElement, name: str) -> str | None:
     """Attribute value matched by local name (handles ``xlink:href`` etc.)."""
     for key, value in el.attrib.items():
         if key.rsplit("}", 1)[-1] == name:
@@ -744,6 +756,42 @@ def _choose_alternative(alt, cut=()) -> tuple[object | None, str | None]:
     return target, None
 
 
+def _display_expression(formula) -> str:
+    """Keep a single display expression, preferring TeX when alternatives are supplied.
+
+    A MathML semantics annotation can encode the same expression a second
+    time. Only an annotation on the whole expression can stand in for it.
+    Inline formulas retain their usual rendered MathML representation.
+    """
+    exclude = {"label", "object-id", "annotation", "annotation-xml"}
+    parts = [child for child in formula if _ln(child) and _ln(child) not in exclude]
+    # A formula can also contain prose or multiple math fragments. In that
+    # case a single fragment's TeX would discard the rest of the expression.
+    if (
+        len(parts) != 1
+        or (formula.text or "").strip()
+        or any((child.tail or "").strip() for child in formula)
+    ):
+        return collapse_ws(_flatten_excluding(formula, exclude)).strip()
+
+    expr = parts[0]
+    if _ln(expr) == "alternatives":
+        for tex in _iter_children(expr, "tex-math"):
+            if body := _trim_tex_math(_text(tex)):
+                return body
+        expr = _first_child(expr, "math")
+    if expr is not None and _ln(expr) == "math":
+        semantics = _first_child(expr, "semantics")
+        if semantics is not None:
+            for annotation in _iter_children(semantics, "annotation"):
+                encoding = (_attr(annotation, "encoding") or "").strip().lower()
+                if encoding in ("application/x-tex", "application/x-latex", "tex", "latex") and (
+                    body := _trim_tex_math(_text(annotation))
+                ):
+                    return body
+    return collapse_ws(_flatten_excluding(formula, exclude)).strip()
+
+
 def _anchor_offset(pre_len: int, trail: bool, lead_raw: str | None, link_text: str) -> int:
     """Character offset where an anchor's display text starts in entry text.
 
@@ -757,79 +805,6 @@ def _anchor_offset(pre_len: int, trail: bool, lead_raw: str | None, link_text: s
         return pre_len
     lead = bool(lead_raw and lead_raw[:1].isspace())
     return pre_len + (1 if trail or lead else 0)
-
-
-def _sentence_starts(candidates, entry_text: str) -> list[int]:
-    """Where each candidate sentence starts in *entry_text*, in order.
-
-    Sentence spans are recovered with the same progressive ``find`` the
-    assembler uses at emission, so externally-segmented sentences map back
-    onto the entry they were split from.
-    """
-    starts = []
-    cursor = 0
-    for sent in candidates:
-        found = entry_text.find(sent.text, cursor)
-        start = found if found >= 0 else cursor
-        starts.append(start)
-        cursor = start + len(sent.text)
-    return starts
-
-
-def _sentence_at_offset(candidates, entry_text: str, offset: int, starts: list[int] | None = None):
-    """Return the candidate sentence covering *offset* in *entry_text*.
-
-    *starts* is :func:`_sentence_starts` of the candidates, which a caller
-    resolving many anchors in one entry computes once.
-    """
-    if not candidates:
-        return None
-    if starts is None:
-        starts = _sentence_starts(candidates, entry_text)
-    return candidates[max(bisect.bisect_right(starts, offset) - 1, 0)]
-
-
-def _resolve_link_sentence(
-    candidates,
-    url: str,
-    link_text: str,
-    fallback_id: int | None,
-    entry_text: str = "",
-    anchor_offset: int | None = None,
-    starts: list[int] | None = None,
-):
-    """Pick the sentence of one deferred entry that holds an anchor.
-
-    Anchors are recorded per paragraph entry but emitted per sentence, so a
-    pending link must resolve to the sentence holding its display text (or,
-    failing that, its href) — not blindly to the entry's last sentence, which
-    duplicates URL-as-text links and misattributes named ones. The anchor's
-    character offset picks its sentence directly; the text search below is
-    the fallback for links recorded without one. A plain substring search
-    would land a short anchor on the wrong sentence ('here' inside 'There'),
-    so an offset pick stands only when it carries the anchor's evidence.
-    *starts* is passed on to :func:`_sentence_at_offset`.
-    """
-    if anchor_offset is not None and entry_text:
-        picked = _sentence_at_offset(candidates, entry_text, anchor_offset, starts)
-        if picked is not None:
-            needle = (link_text or "").strip()
-            if not needle or needle in picked.text or url in picked.text:
-                return picked
-    if link_text:
-        needle = link_text.strip()
-        if needle:
-            for sent in candidates:
-                if needle in sent.text:
-                    return sent
-    for sent in candidates:
-        if url in sent.text:
-            return sent
-    if fallback_id is not None:
-        for sent in candidates:
-            if sent.text_id == fallback_id:
-                return sent
-    return candidates[-1] if candidates else None
 
 
 # The most unsettled MathML pieces, and characters, an anchor's offset joins
@@ -1111,15 +1086,16 @@ class JatsParser:
         self._table_id_to_internal: dict[str, int] = {}
         self._fig_id_to_internal: dict[str, int] = {}
         self._fn_id_to_index: dict[str, int] = {}
-        self._sec_id_to_internal: dict[str, int] = {}
-        self._supp_xml_ids: set[str] = set()
-        self._formula_xml_ids: set[str] = set()
+        # XML id -> (kind, section/supplement ID or deferred formula entry).
+        # None marks a duplicate ID or an equation with no readable body.
+        self._structural_targets: dict[str, tuple[str, int | None]] = {}
         # Reference accumulation across every <ref-list> (fix: a later list
         # must extend the bibliography, not replace it). Rows and structured
         # refs collect here with one continuous bib_id counter; the
         # structured-vs-strings invariant is decided once, over the union, in
         # _finalize_references after the whole back matter is walked.
         self._ref_rows: list[str] = []
+        self._ref_anchors: dict[int, NativeReferenceAnchor] = {}
         self._ref_structured: list[PaperReference] = []
         self._ref_structured_by_pos: dict[int, PaperReference] = {}
         self._ref_all_structured = True
@@ -1218,7 +1194,9 @@ class JatsParser:
             review_texts=self.review_texts,
         )
 
-    def _make_sentence(self, entry, text: str, text_id: int, paragraph_id: int) -> PaperSentence:
+    def _make_sentence(
+        self, entry: DeferredText, text: str, text_id: int, paragraph_id: int
+    ) -> PaperSentence:
         """Build a sentence — no provenance/region_meta side-channels, never OCR text
         (like DOCX)."""
         return PaperSentence(
@@ -1227,6 +1205,8 @@ class JatsParser:
             section_id=entry.section_id,
             paragraph_id=paragraph_id,
             page_number=entry.page_number,
+            is_display_formula=entry.is_formula,
+            formula_label=entry.formula_label,
             from_ocr=False,
             styled_source=entry.styled,
         )
@@ -1241,64 +1221,42 @@ class JatsParser:
             paragraph_counter=self._paragraph_counter,
         )
 
-        by_paragraph: dict[int, list] = {}
-        for sent in self.sentences:
-            by_paragraph.setdefault(sent.paragraph_id, []).append(sent)
-        covered: set[tuple[str, int]] = set()
-        # Sentence starts per entry, found once for all of the entry's anchors.
-        entry_starts: dict[int, list[int]] = {}
-        for url, link_text, section_id, deferred_index, anchor_offset in self._pending_url_links:
-            if deferred_index >= len(self.assembler.last_text_id):
-                continue
-            fallback_id = self.assembler.last_text_id[deferred_index]
-            if fallback_id is None:
-                continue
-            entry_para = start_paragraph + deferred_index + 1
-            candidates = by_paragraph.get(entry_para, [])
-            if not candidates:
-                continue
-            entry_text = ""
-            if 0 <= deferred_index < len(self.assembler.entries):
-                entry_text = self.assembler.entries[deferred_index].text
-            starts = entry_starts.get(deferred_index)
-            if starts is None:
-                starts = entry_starts[deferred_index] = _sentence_starts(candidates, entry_text)
-            sentence = _resolve_link_sentence(
-                candidates, url, link_text, fallback_id, entry_text, anchor_offset, starts
-            )
-            if sentence is None:
-                continue
-            text_id = sentence.text_id
-            paragraph_id = sentence.paragraph_id
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=section_id,
-                    paragraph_id=paragraph_id,
-                    text_id=text_id,
-                    link_text=link_text or None,
-                )
-            )
-            covered.add((url, text_id))
-
-        for sent in self.sentences:
-            self._detect_urls(sent, covered)
-
-        for supp, deferred_index in self._supplement_deferred:
-            entry_para = start_paragraph + deferred_index + 1
-            candidates = by_paragraph.get(entry_para, [])
-            if candidates:
+        index = SentenceIndex(self.assembler, self.sentences, start_paragraph)
+        self.links.extend(index.links(self._pending_url_links))
+        # A <ref> is an atomic assembler entry. Keep its label and parent
+        # list even when the field parser later declines the entry.
+        for entry, anchor in self._ref_anchors.items():
+            row = index.by_entry[entry][0]
+            row.native_reference = anchor
+            if structured := self._ref_structured_by_pos.get(anchor.position):
+                structured._native_position = anchor.position
+                structured.text_id = row.text_id
+        for supp, entry in self._supplement_deferred:
+            if candidates := index.by_entry.get(entry):
                 supp.text_id = candidates[0].text_id
 
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
-        native_non_bib, native_bib = self._resolve_native_xrefs(
-            start_paragraph, by_paragraph, entry_starts
-        )
-        contents.native_bib_xrefs = native_bib
-        detected = detect_xrefs(self.sentences, self.tables, self.figures)
-        contents.xrefs = self._merge_non_bib_xrefs(native_non_bib, detected)
+        contents.xrefs, contents.native_bib_xrefs = self._resolve_native_xrefs(index)
+
+    def _register_target(self, el: _XmlElement, kind: str, position: int | None) -> None:
+        if xml_id := (_attr(el, "id") or "").strip():
+            if xml_id in self._structural_targets:
+                position = None
+            self._structural_targets[xml_id] = (kind, position)
+
+    def _native_target_id(self, kind: str, rid: str) -> int | None:
+        """Translate an XML target to an internal ID before export renumbers the rows."""
+        if not rid:
+            return None
+        target = self._structural_targets.get(rid)
+        if target is None or target[0] != kind or target[1] is None:
+            return 0
+        if kind == "equation":
+            # A formula is an atomic entry, even after a many-sentence paragraph.
+            return self.assembler.last_text_id[target[1]] or 0
+        return target[1]
 
     def _infer_xref_type(self, ref_type: str, rid: str) -> str | None:
         if ref_type:
@@ -1313,60 +1271,57 @@ class JatsParser:
             return "table"
         if rid in self._fn_id_to_index:
             return "foot"
-        if rid in self._supp_xml_ids:
-            return "supplementary"
-        if rid in self._formula_xml_ids:
-            return "equation"
-        if rid in self._sec_id_to_internal:
-            return "section"
+        if target := self._structural_targets.get(rid):
+            return target[0]
         return None
 
     def _resolve_native_xrefs(
         self,
-        start_paragraph: int,
-        by_paragraph: dict[int, list[PaperSentence]],
-        entry_starts: dict[int, list[int]],
+        index: SentenceIndex,
     ) -> tuple[list[PaperXref], list[PaperXref]]:
         """Resolve captured inline ``<xref>`` elements against parsed XML ``@id`` maps."""
         non_bib: list[PaperXref] = []
         bib: list[PaperXref] = []
-        seen_bib: set[tuple[int, int]] = set()
+        untyped: dict[int, list[tuple[int, int]]] = {}
         self._resolved_fn_xrefs.clear()
 
         for ref_type, rids, xref_text, deferred_index, anchor_offset in self._pending_xrefs:
             if ref_type in _IGNORED_XREF_REF_TYPES:
                 continue
-            entry_para = start_paragraph + deferred_index + 1
-            candidates = by_paragraph.get(entry_para, [])
+            candidates = index.by_entry.get(deferred_index)
             if not candidates:
                 continue
-            entry_text = (
-                self.assembler.entries[deferred_index].text
-                if 0 <= deferred_index < len(self.assembler.entries)
-                else ""
-            )
-            starts = entry_starts.get(deferred_index)
-            if starts is None:
-                starts = entry_starts[deferred_index] = _sentence_starts(candidates, entry_text)
+            starts = index.starts(deferred_index)
+            entry_text = self.assembler.entries[deferred_index].text
             sentence, sent_idx = _resolve_xref_sentence(
                 candidates, xref_text, entry_text, anchor_offset, starts
             )
             if sentence is None:
                 continue
             local_offset = anchor_offset - starts[sent_idx]
+            if not ref_type and all(self._infer_xref_type("", rid) is None for rid in rids):
+                # An unknown RID without ref-type can still be recognizable
+                # as "Section 1". Keep the mention, suppress the number guess.
+                if span := _locate_xref_span(sentence.text, local_offset, xref_text):
+                    untyped.setdefault(sentence.text_id, []).append(span)
+                continue
             self._emit_native_xrefs_for_sentence(
                 sentence,
                 [(ref_type, rids, xref_text, local_offset)],
                 non_bib,
                 bib,
-                seen_bib,
             )
-        return non_bib, bib
+        detected = detect_xrefs(self.sentences, self.tables, self.figures)
+        return self._merge_non_bib_xrefs(non_bib, detected, untyped), bib
 
     @staticmethod
-    def _merge_non_bib_xrefs(native: list[PaperXref], detected: list[PaperXref]) -> list[PaperXref]:
+    def _merge_non_bib_xrefs(
+        native: list[PaperXref],
+        detected: list[PaperXref],
+        untyped: dict[int, list[tuple[int, int]]],
+    ) -> list[PaperXref]:
         """Keep authoritative native XML xrefs and append non-overlapping regex xrefs."""
-        if not native:
+        if not native and not untyped:
             return detected
         spans_by_sentence: dict[int, list[tuple[int, int, str]]] = {}
         for xref in native:
@@ -1376,21 +1331,24 @@ class JatsParser:
                 )
         merged = list(native)
         for xref in detected:
-            existing = spans_by_sentence.get(xref.text_id)
-            if existing and xref.start is not None and xref.end is not None:
-                overlaps = any(
-                    ns < xref.end
-                    and xref.start < ne
+            start, end = xref.start, xref.end
+            if start is not None and end is not None:
+                if any(
+                    ns < end
+                    and start < ne
                     and (
                         ntype == xref.xref_type
                         or (
                             ntype in _FLOAT_OVERLAP_TYPES and xref.xref_type in _FLOAT_OVERLAP_TYPES
                         )
                     )
-                    for ns, ne, ntype in existing
-                )
-                if overlaps:
+                    for ns, ne, ntype in spans_by_sentence.get(xref.text_id, ())
+                ):
                     continue
+                if xref.xref_type in ("section", "equation", "supplementary") and any(
+                    ns < end and start < ne for ns, ne in untyped.get(xref.text_id, ())
+                ):
+                    xref.native_target_id = 0
             merged.append(xref)
         return merged
 
@@ -1400,7 +1358,6 @@ class JatsParser:
         captured: list[tuple[str, tuple[str, ...], str, int]],
         non_bib: list[PaperXref],
         bib: list[PaperXref],
-        seen_bib: set[tuple[int, int]],
     ) -> None:
         """Resolve captured ``<xref>`` items whose offsets are already local to *sentence*."""
         for ref_type, rids, xref_text, local_offset in captured:
@@ -1413,97 +1370,61 @@ class JatsParser:
                 mapped_type = self._infer_xref_type(ref_type, rid)
                 if mapped_type is None:
                     continue
-                if mapped_type == "bib":
-                    bib_id = self._ref_id_to_bib_id.get(rid)
-                    if bib_id is not None and (sentence.text_id, bib_id) not in seen_bib:
-                        seen_bib.add((sentence.text_id, bib_id))
-                        bib.append(
-                            PaperXref(
-                                xref_id=bib_id,
-                                xref_type="bib",
-                                contents=xref_text,
-                                text_id=sentence.text_id,
-                                tier="native",
-                                start=start,
-                                end=end,
-                            )
-                        )
-                elif mapped_type == "figure":
-                    fig_id = self._fig_id_to_internal.get(rid)
-                    if fig_id is not None:
-                        non_bib.append(
-                            PaperXref(
-                                xref_id=fig_id,
-                                xref_type="figure",
-                                contents=xref_text,
-                                text_id=sentence.text_id,
-                                tier="native",
-                                start=start,
-                                end=end,
-                            )
-                        )
-                    elif rid in self._supp_xml_ids:
-                        non_bib.append(
-                            PaperXref(
-                                xref_id=_xref_printed_number(xref_text),
-                                xref_type="supplementary",
-                                contents=xref_text,
-                                text_id=sentence.text_id,
-                                tier="native",
-                                start=start,
-                                end=end,
-                            )
-                        )
-                elif mapped_type == "table":
-                    tbl_id = self._table_id_to_internal.get(rid)
-                    if tbl_id is not None:
-                        non_bib.append(
-                            PaperXref(
-                                xref_id=tbl_id,
-                                xref_type="table",
-                                contents=xref_text,
-                                text_id=sentence.text_id,
-                                tier="native",
-                                start=start,
-                                end=end,
-                            )
-                        )
-                    elif rid in self._supp_xml_ids:
-                        non_bib.append(
-                            PaperXref(
-                                xref_id=_xref_printed_number(xref_text),
-                                xref_type="supplementary",
-                                contents=xref_text,
-                                text_id=sentence.text_id,
-                                tier="native",
-                                start=start,
-                                end=end,
-                            )
-                        )
-                elif mapped_type == "foot":
+                if mapped_type == "foot":
                     fn_idx = self._fn_id_to_index.get(rid)
                     if fn_idx is not None:
                         self._resolved_fn_xrefs.append(
                             (sentence.text_id, start, end, xref_text, fn_idx)
                         )
-                elif mapped_type in ("supplementary", "equation", "section"):
-                    non_bib.append(
-                        PaperXref(
-                            xref_id=_xref_printed_number(xref_text),
-                            xref_type=mapped_type,
-                            contents=xref_text,
-                            text_id=sentence.text_id,
-                            tier="native",
-                            start=start,
-                            end=end,
-                        )
+                    continue
+
+                native_target_id = None
+                if mapped_type == "bib":
+                    # Preserve every tagged span until the citation linker has
+                    # suppressed competing numeric guesses at each occurrence.
+                    item_id = self._ref_id_to_bib_id.get(rid)
+                elif mapped_type in ("figure", "table"):
+                    floats = (
+                        self._fig_id_to_internal
+                        if mapped_type == "figure"
+                        else self._table_id_to_internal
                     )
+                    item_id = floats.get(rid)
+                    if item_id is None and self._infer_xref_type("", rid) == "supplementary":
+                        mapped_type = "supplementary"
+                else:
+                    item_id = None
+
+                if mapped_type in ("supplementary", "equation", "section"):
+                    item_id = printed_number(xref_text)
+                    native_target_id = self._native_target_id(mapped_type, rid)
+                if item_id is None:
+                    continue
+                links = bib if mapped_type == "bib" else non_bib
+                xref = PaperXref(
+                    xref_id=item_id,
+                    xref_type=mapped_type,
+                    contents=xref_text,
+                    text_id=sentence.text_id,
+                    tier="native",
+                    start=start,
+                    end=end,
+                    native_target_id=native_target_id,
+                )
+                if (
+                    mapped_type == "equation"
+                    and not rid
+                    and (labels := tagged_equation_labels(xref_text))
+                ):
+                    links.extend(
+                        replace(xref, xref_id=printed_number(label), equation_label=label)
+                        for label in labels
+                    )
+                else:
+                    links.append(xref)
 
     def create_content_sections(self, contents: PaperContents) -> None:
         """Create dedicated sections for figures, tables, and footnotes (mirrors DOCX)."""
-        seen_bib: set[tuple[int, int]] = {
-            (x.text_id, x.xref_id) for x in contents.native_bib_xrefs if x.xref_type == "bib"
-        }
         extra_non_bib: list[PaperXref] = []
         extra_bib: list[PaperXref] = []
 
@@ -1536,10 +1457,10 @@ class JatsParser:
                 if fig._in_paragraph:
                     # Met inside a <p>: the caption merged into the paragraph
                     # sentence, so its URLs were linked — keep that regex pass.
-                    self._detect_urls(caption_sent)
+                    self.links.extend(printed_links(caption_sent))
                 if cap_xrefs := self._fig_caption_xrefs.get(fig.figure_id):
                     self._emit_native_xrefs_for_sentence(
-                        caption_sent, cap_xrefs, extra_non_bib, extra_bib, seen_bib
+                        caption_sent, cap_xrefs, extra_non_bib, extra_bib
                     )
                 self._sentence_counter += 1
 
@@ -1571,10 +1492,10 @@ class JatsParser:
                 contents.sentences.append(caption_sent)
                 if tbl._in_paragraph:
                     # As for figures met inside a <p>.
-                    self._detect_urls(caption_sent)
+                    self.links.extend(printed_links(caption_sent))
                 if cap_xrefs := self._table_caption_xrefs.get(tbl.table_id):
                     self._emit_native_xrefs_for_sentence(
-                        caption_sent, cap_xrefs, extra_non_bib, extra_bib, seen_bib
+                        caption_sent, cap_xrefs, extra_non_bib, extra_bib
                     )
                 self._sentence_counter += 1
 
@@ -1608,9 +1529,7 @@ class JatsParser:
             )
             contents.sentences.append(fn_sent)
             if fn_xrefs := self._fn_body_xrefs.get(fn_idx):
-                self._emit_native_xrefs_for_sentence(
-                    fn_sent, fn_xrefs, extra_non_bib, extra_bib, seen_bib
-                )
+                self._emit_native_xrefs_for_sentence(fn_sent, fn_xrefs, extra_non_bib, extra_bib)
             self._sentence_counter += 1
         if extra_non_bib:
             contents.xrefs.extend(extra_non_bib)
@@ -1987,7 +1906,7 @@ class JatsParser:
             else:
                 family = _text(string_name_el) or None
         elif collab is not None:
-            literal = collapse_ws(_flatten_excluding(collab, {"contrib-group"})).strip() or None
+            literal = _collab_name(collab) or None
 
         if not given and not family and not literal:
             return None
@@ -2023,10 +1942,10 @@ class JatsParser:
         for xref in _iter_contrib_descs(contrib, frozenset({"xref"})):
             if (_attr(xref, "ref-type") or "").lower() == "aff":
                 for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
-                    txt = aff_map.get(rid)
-                    if txt and txt not in seen_aff:
-                        seen_aff.add(txt)
-                        aff_texts.append(txt)
+                    linked = aff_map.get(rid)
+                    if linked and linked not in seen_aff:
+                        seen_aff.add(linked)
+                        aff_texts.append(linked)
         affiliation = "; ".join(aff_texts) or None
 
         dedup_key = (
@@ -2091,8 +2010,6 @@ class JatsParser:
 
     def _record_supplement(self, el, start_entry: int, end_entry: int) -> None:
         """Record a ``<supplementary-material>`` element in ``self.supplements``."""
-        if supp_id := (_attr(el, "id") or "").strip():
-            self._supp_xml_ids.add(supp_id)
         label_el = _first_child(el, "label")
         label = _text(label_el) if label_el is not None else None
         caption_el = _first_child(el, "caption")
@@ -2153,6 +2070,7 @@ class JatsParser:
             media_type=media_type,
         )
         self.supplements.append(supp)
+        self._register_target(el, "supplementary", supp.supplement_id)
         if end_entry > start_entry:
             self._supplement_deferred.append((supp, start_entry))
 
@@ -2327,24 +2245,30 @@ class JatsParser:
     def _parse_authors(self, article_meta) -> list[PaperAuthor]:
         authors: list[PaperAuthor] = []
         idx = 0
-        # Article-meta-level <aff> elements: last-resort fallback when there
-        # is exactly one (id-less ones count — _aff_map only holds ids).
-        meta_affs = [self._aff_text(aff) for aff in _iter_children(article_meta, "aff")]
-        meta_affs = [t for t in meta_affs if t]
+        # A contributor in a later group or inside a consortium can claim an
+        # affiliation printed anywhere in the article metadata.
+        claimed: set[str] = set()
+        for contrib in article_meta.iter():
+            if _ln(contrib) != "contrib":
+                continue
+            for xref in _iter_contrib_descs(contrib, {"xref"}):
+                if (_attr(xref, "ref-type") or "").lower() == "aff":
+                    claimed.update((_attr(xref, "rid") or "").split())
 
-        def _group_fallback(
-            group_affs: list[tuple[str | None, str]], referenced: set[str]
-        ) -> list[str]:
-            """Shared <aff>s an xref-less author may inherit: only unclaimed ones."""
-            return [t for aid, t in group_affs if t and (aid is None or aid not in referenced)]
+        def _shared_affiliations(scope) -> list[str]:
+            """Only unclaimed affiliations can be shared with xref-less authors."""
+            affs = [
+                (_attr(aff, "id"), text)
+                for aff in _iter_children(scope, "aff")
+                if (text := self._aff_text(aff))
+            ]
+            # Several article-level affiliations are ambiguous even if just
+            # one remains unclaimed. Group-level affiliations can be shared.
+            if scope is article_meta and len(affs) != 1:
+                return []
+            return [text for aid, text in affs if aid not in claimed]
 
-        def _referenced_aff_ids(contribs: list) -> set[str]:
-            rids: set[str] = set()
-            for contrib in contribs:
-                for xref in _iter_contrib_descs(contrib, {"xref"}):
-                    if (_attr(xref, "ref-type") or "").lower() == "aff":
-                        rids.update((_attr(xref, "rid") or "").split())
-            return rids
+        meta_fallback = _shared_affiliations(article_meta)
 
         _CONTRIB_FIELDS = frozenset(
             {"name", "string-name", "email", "contrib-id", "aff", "xref", "role"}
@@ -2414,7 +2338,7 @@ class JatsParser:
                 # member lists are not part of the name.
                 collab = _first_child(contrib, "collab")
                 if collab is not None:
-                    family = collapse_ws(_flatten_excluding(collab, {"contrib-group"})).strip()
+                    family = _collab_name(collab)
                     roles = [ORGANIZATION_ROLE]
                     is_group = True
 
@@ -2462,16 +2386,12 @@ class JatsParser:
                 elif ref_type == "aff":
                     # @rid is IDREFS: one author may cite several affs.
                     for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
-                        text = self._aff_map.get(rid)
-                        if text and text not in seen_affs:
-                            seen_affs.add(text)
-                            aff_texts.append(text)
+                        linked = self._aff_map.get(rid)
+                        if linked and linked not in seen_affs:
+                            seen_affs.add(linked)
+                            aff_texts.append(linked)
             if not aff_texts and not is_group:
-                # No xref or nested aff: the JATS convention for a shared
-                # affiliation is an <aff> beside the contribs, else a single
-                # article-meta-level one. An xref-less author must not inherit
-                # affiliations other authors claim by id — only unclaimed ones.
-                aff_texts = group_fallback or (meta_affs if len(meta_affs) == 1 else [])
+                aff_texts = group_fallback or meta_fallback
 
             affiliation = "; ".join(t for t in aff_texts if t)
             authors.append(
@@ -2492,38 +2412,17 @@ class JatsParser:
                 # the group, instead of dropping them or folding their names
                 # into the group row.
                 for group in _iter_children(collab, "contrib-group"):
-                    nested_affs = [
-                        (_attr(a, "id"), self._aff_text(a)) for a in _iter_children(group, "aff")
-                    ]
-                    members = list(_iter_children(group, "contrib"))
-                    nested_ref = _referenced_aff_ids(members)
-                    nested_fallback = _group_fallback(nested_affs, nested_ref)
-                    for member in members:
-                        handle_contrib(member, nested_fallback)
+                    handle_group(group)
 
-        # Affiliation ids claimed by any author in <article-meta>: an xref-less
-        # author must not inherit an <aff> another author claims, even from a
-        # later <contrib-group> — the claimed set is computed once, globally.
-        all_contribs: list = []
-        for child in article_meta:
-            if _ln(child) == "contrib-group":
-                all_contribs.extend(_iter_children(child, "contrib"))
-            elif _ln(child) == "contrib":
-                all_contribs.append(child)
-        claimed_everywhere = _referenced_aff_ids(all_contribs)
+        def handle_group(group) -> None:
+            fallback = _shared_affiliations(group)
+            for contrib in _iter_children(group, "contrib"):
+                handle_contrib(contrib, fallback)
 
         for child in article_meta:
             ln = _ln(child)
             if ln == "contrib-group":
-                # Member contribs nested in a <collab> are not authors of
-                # their own; only the group's direct contribs are.
-                group_affs = [
-                    (_attr(aff, "id"), self._aff_text(aff)) for aff in _iter_children(child, "aff")
-                ]
-                group_fallback = _group_fallback(group_affs, claimed_everywhere)
-                contribs = list(_iter_children(child, "contrib"))
-                for contrib in contribs:
-                    handle_contrib(contrib, group_fallback)
+                handle_group(child)
             elif ln == "contrib":
                 handle_contrib(child, [])
         return authors
@@ -2654,20 +2553,26 @@ class JatsParser:
                 if styled := styled_from_xml(fn):
                     self._footnote_styles[fn_text] = styled
 
-    def _handle_sec(self, sec, depth: int, parent_id: int) -> int:
-        title_el = _first_child(sec, "title")
-        header = _text(title_el) if title_el is not None else ""
+    def _handle_sec(
+        self,
+        sec,
+        depth: int,
+        parent_id: int,
+        *,
+        section_type: CanonicalSection | None = None,
+        header_fallback: str = "",
+    ) -> int:
         self._section_counter += 1
         sid = self._section_counter
-        if sec_id := (_attr(sec, "id") or "").strip():
-            self._sec_id_to_internal.setdefault(sec_id, sid)
+        self._register_target(sec, "section", sid)
         self.sections.append(
             PaperSection(
                 section_id=sid,
-                header=header,
+                header=_text(_first_child(sec, "title")) or header_fallback,
+                section_label=_text(_first_child(sec, "label")) or None,
                 level=depth,
                 parent_section_id=parent_id,
-                section_type=self._map_sec_type(sec),
+                section_type=self._map_sec_type(sec) if section_type is None else section_type,
             )
         )
         self._process_container(sec, sid, depth)
@@ -2797,12 +2702,21 @@ class JatsParser:
         flush()
 
     def _handle_formula(self, formula, section_id: int) -> None:
-        if formula_id := (_attr(formula, "id") or "").strip():
-            self._formula_xml_ids.add(formula_id)
-        math = _text(formula)
-        if not math:
-            return
-        self.assembler.append(math, None, section_id, needs_segmentation=False, is_formula=True)
+        label = _text(_first_child(formula, "label"))
+        if label.startswith("(") and label.endswith(")"):
+            label = label[1:-1].strip()
+        math = _display_expression(formula)
+        entry = None
+        if math:
+            entry = self.assembler.append(
+                math,
+                None,
+                section_id,
+                needs_segmentation=False,
+                is_formula=True,
+                formula_label=label or None,
+            )
+        self._register_target(formula, "equation", entry)
 
     def _handle_table_wrap(self, table_wrap, section_id: int, in_paragraph: bool = False) -> None:
         caption = self._caption_text(table_wrap)
@@ -2926,7 +2840,7 @@ class JatsParser:
 
             # The table/tgroup a row belongs to, for the rowspans that run down
             # it: its parent, or that section's parent (<thead>, <tbody>).
-            owners: dict[object, object] = {}
+            owners: dict[object, _XmlElement | None] = {}
             for tr in all_trs:
                 parent = tr.getparent()
                 if parent is not None and _ln(parent) in ("table", "tgroup"):
@@ -2958,7 +2872,7 @@ class JatsParser:
                 len(all_trs), sum(map(len, row_cells)), max(map(len, row_cells), default=0)
             )
             # The rowspans still open below each table's rows so far.
-            pending: dict[object, list[tuple[int, str, int]]] = {}
+            spans: dict[object, TableSpans] = defaultdict(lambda: TableSpans(max_width))
             cut_tags = ("table", "tgroup", "row") if cals_mode else ("table", "tr")
 
             def _cals_spans(cell, owner) -> tuple[int, int]:
@@ -2975,51 +2889,20 @@ class JatsParser:
                 return rowspan, colspan
 
             def cells(tr, row_els) -> list[str] | None:
-                # A nested table's rows, and a <tr>/<row> put straight in a cell,
-                # are rows of their own, so their text is left out of the cell
-                # around them: every cell up the nesting repeated it, and
-                # walked it again. A cell spanning columns or rows repeats its
-                # text in every slot it covers, as the HTML tables do.
                 owner = owners[tr]
-                above = pending.get(owner, [])
-                if len(row_els) + len(above) > max_width:
-                    return None
-                texts: list[str] = []
-                still_open: list[tuple[int, str, int]] = []
-                index = placed = 0
 
-                def take_open() -> None:
-                    nonlocal index, placed
-                    col, text, left = above[placed]
-                    placed += 1
-                    texts.append(text)
-                    if left > 1:
-                        still_open.append((col, text, left - 1))
-                    index += 1
-
-                for k, c in enumerate(row_els):
-                    while placed < len(above) and above[placed][0] <= index:
-                        take_open()
+                def read_cell(c) -> tuple[str, int, int]:
+                    # Nested tables and rows are read separately. Stop at
+                    # their boundaries to avoid walking their text twice.
                     text = collapse_ws(_Walker(None, cut=cut_tags).run(c)).strip()
                     if cals_mode:
-                        rowspan, raw_colspan = _cals_spans(c, owner)
+                        rowspan, colspan = _cals_spans(c, owner)
                     else:
                         rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
-                        raw_colspan = _span(c.get("colspan"), _MAX_COLSPAN)
-                    room = max_width - len(texts) - (len(row_els) - k - 1) - (len(above) - placed)
-                    for _ in range(min(raw_colspan, room)):
-                        while placed < len(above) and above[placed][0] <= index:
-                            take_open()
-                        if len(texts) >= max_width:
-                            break
-                        texts.append(text)
-                        if rowspan > 1:
-                            still_open.append((index, text, rowspan - 1))
-                        index += 1
-                while placed < len(above):
-                    take_open()
-                pending[owner] = still_open
-                return texts
+                        colspan = _span(c.get("colspan"), _MAX_COLSPAN)
+                    return text, rowspan, colspan
+
+                return spans[owner].expand_row(row_els, read_cell)
 
             row_tag = "row" if cals_mode else "tr"
             thead = _first_desc(tables[0], "thead")
@@ -3228,20 +3111,7 @@ class JatsParser:
         self, el, section_type: CanonicalSection, header_fallback: str
     ) -> None:
         """Emit one back-matter section (notes/app/glossary/bio) from its <title>."""
-        title_el = _first_child(el, "title")
-        header = _text(title_el) if title_el is not None else ""
-        self._section_counter += 1
-        sid = self._section_counter
-        self.sections.append(
-            PaperSection(
-                section_id=sid,
-                header=header or header_fallback,
-                level=1,
-                parent_section_id=0,
-                section_type=section_type,
-            )
-        )
-        self._process_container(el, sid, 1)
+        self._handle_sec(el, 1, 0, section_type=section_type, header_fallback=header_fallback)
 
     @staticmethod
     def _sec_is_reflist_wrapper(sec) -> bool:
@@ -3327,6 +3197,7 @@ class JatsParser:
         # Refs accumulate across every ref-list with one continuous bib_id
         # counter (a later list extends the bibliography); nested groupings
         # contribute their refs and rows to the enclosing list's section.
+        list_ids: dict[object, int] = {}
         for ref in self._collect_refs(ref_list):
             pos = self._ref_next_id
             self._ref_next_id += 1
@@ -3355,7 +3226,11 @@ class JatsParser:
                 self._ref_all_structured = False
             # One atomic sentence per ref (needs_segmentation=False) so each ref
             # stays a single row in the REFERENCES section for RefLocator.
-            self.assembler.append(text, None, ref_sid, needs_segmentation=False, is_formula=False)
+            index = self.assembler.append(
+                text, None, ref_sid, needs_segmentation=False, is_formula=False
+            )
+            list_id = list_ids.setdefault(ref.getparent(), pos)
+            self._ref_anchors[index] = NativeReferenceAnchor(pos, list_id, label_text)
             self._ref_rows.append(text)
 
     def _build_reference(self, ec, pos: int) -> PaperReference:
@@ -3467,29 +3342,3 @@ class JatsParser:
                 if value:
                     names.append(value)
         return "; ".join(names)
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    def _detect_urls(
-        self, sent: PaperSentence, covered: set[tuple[str, int]] | None = None
-    ) -> None:
-        """Find the URLs written out in the sentence and append PaperURLLink entries.
-
-        *(url, text_id)* pairs in *covered* (anchor targets collected while
-        walking paragraphs) are skipped so one link is not recorded twice.
-        """
-        for found in find_text_links(sent.text, bare=False):
-            url = found.url
-            if covered is not None and (url, sent.text_id) in covered:
-                continue
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=sent.section_id,
-                    paragraph_id=sent.paragraph_id,
-                    text_id=sent.text_id,
-                    link_text=None,
-                )
-            )
