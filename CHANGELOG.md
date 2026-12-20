@@ -52,6 +52,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Standalone paper and section classifiers now honor changes to the model,
+  revision, device and runtime between calls, including re-enabling a model.
+- Appendix subsections attach only to preceding roots. Introduction recovery
+  respects the selected front-matter record, and corrected header links no
+  longer duplicate body URLs.
+- Cancelling layout, streaming OCR or paper assembly now settles outstanding
+  work and releases prefetch handles. A caller handling an unrelated exception
+  can still finish streaming OCR.
+- Per-run OCR profile overrides select the matching served model. ONNX layout
+  retains fixed-batch padding when GPU preprocessing falls back to CPU resize.
+
 - Reference detection handles repeated row labels and missing page numbers.
   Front matter selection tolerates sections with unknown confidence.
 - The server releases the original upload even if a worker updates its

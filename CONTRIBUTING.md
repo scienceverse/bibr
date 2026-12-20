@@ -73,17 +73,22 @@ uv run ruff format --check .
 
 ### Type checking
 
-Run both checks from the pull request workflow.
+The pull request workflow checks three dependency environments.
 
 ```bash
 uv run --locked mypy
 uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
+uv run --locked --extra all --extra mcp mypy bibr/structure bibr/pipeline
 ```
 
 The first command checks the `files` listed under `[tool.mypy]` in
 `pyproject.toml`, including the typing fixtures and the full extraction, local,
-OCR and export packages. Add modules as they become clean. The second command
-checks the serving and MCP code against the installed framework types.
+OCR and export packages, and the ONNX layout backend. Add modules as they
+become clean. The second command checks serving and MCP against the installed
+framework types. The third uses the primary test environment to check every
+structure and pipeline module, including the optional PyTorch classifiers.
+The core check retains coverage of the parser and pipeline stages it already
+checks without PyTorch.
 
 To reproduce the advisory check, run
 `uv run --locked --extra serve --extra mcp mypy bibr/ --exclude 'bibr/_vendor/'`.
