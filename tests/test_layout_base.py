@@ -68,6 +68,14 @@ def _bare_detector(compiled: bool):
     return det, captured
 
 
+def test_torch_inference_reports_missing_image_processor():
+    det, _ = _bare_detector(compiled=False)
+    det._image_processor = None
+
+    with pytest.raises(RuntimeError, match="Layout image processor unavailable"):
+        det._detect_pytorch([Image.new("RGB", (10, 10))], [(10, 10)])
+
+
 def test_eager_path_does_not_pad_the_batch():
     det, captured = _bare_detector(compiled=False)
     imgs = [Image.new("RGB", (800, 1000)), Image.new("RGB", (800, 1000))]

@@ -481,14 +481,15 @@ def test_onnx_graph_opt_rope_and_local_window_attention(tmp_path):
 
 
 def test_serve_layout_detector_decouples_preprocess_and_postprocess():
-    from bibr.serve.batching import GpuBatcher
+    from bibr.config import GlobalSettings
     from bibr.serve.deployments.layout import LayoutDetector, _PreprocessedPage
 
     det = object.__new__(LayoutDetector)
     det._runtime = "onnx"
     det._cpu_dp = False
     det._device = MagicMock(type="cuda")
-    det._settings = MagicMock()
+    det._settings = GlobalSettings()
+    det._settings.layout.batch_size = 2
     det._settings.layout.batch_timeout_ms = 0
 
     calls = []
@@ -506,9 +507,7 @@ def test_serve_layout_detector_decouples_preprocess_and_postprocess():
 
     det._model = _FakeOnnxModel()
     det._postprocess = lambda raw, w, h: [{"i": raw["idx"], "w": w, "h": h}]
-    det._batcher = GpuBatcher(
-        det._detect_images, max_batch_size=2, batch_timeout=0.0, name="test-layout"
-    )
+    det._batcher = det._build_batcher()
     imgs = [Image.new("RGB", (100 + i * 10, 200)) for i in range(3)]
 
     async def _go():
