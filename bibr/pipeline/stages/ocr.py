@@ -1534,6 +1534,7 @@ class OcrStage:
         from bibr.ocr.table_tsr import (
             arbitrate_table_structure,
             crop_table_image_with_norm_box,
+            normalize_rules_to_crop,
             normalize_words_to_crop,
         )
         from bibr.ocr.text_layer_tables import RebuiltTable
@@ -1587,45 +1588,88 @@ class OcrStage:
             ctx.scratch["table_specialist_missing_files"] = {id(c[0]) for c in candidates}
             return
 
-        def _run_all() -> tuple[int, int, set[int]]:
+        layout = getattr(getattr(ctx, "settings", None), "layout", None)
+
+        def _run_batch(batch: list[tuple]) -> tuple[int, int, set[int]]:
+            from contextlib import ExitStack, closing
+
             accepted = 0
             rejected = 0
             touched_files: set[int] = set()
             prepared: list[tuple[tuple, Any, list[tuple[str, float, float, float, float]]]] = []
-            for cand in candidates:
-                fs, page_num, region, page_img, tsr_meta = cand
-                try:
-                    if hasattr(page_img, "load"):
-                        page_img.load()
-                    turn = int(tsr_meta.get("turn") or 0)
-                    crop, exact_norm = crop_table_image_with_norm_box(
-                        page_img, tsr_meta["crop_bbox"], turn, pad_px=4
-                    )
-                    words_rel = normalize_words_to_crop(tsr_meta["words_turned"], exact_norm, turn)
-                    prepared.append((cand, crop, words_rel))
-                except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
-                    logger.debug(
-                        "Table structure specialist crop failed on %s page %d",
-                        getattr(getattr(fs, "path", None), "name", "pdf"),
-                        page_num,
-                        exc_info=True,
-                    )
-                    region["_tsr_gate"] = "error"
-                    region.pop("_text_layer_table_tsr_meta", None)
-                    rejected += 1
+            # Open each PDF once per batch under pdfium_lock when rerendering crops,
+            # then close all documents and release the lock before ONNX inference.
+            has_pdf_bytes = any(getattr(cand[0], "pdf_bytes", None) for cand in batch)
+            with ExitStack() as stack:
+                open_docs: dict[int, Any] = {}
+                failed_docs: set[int] = set()
+                if has_pdf_bytes:
+                    import pypdfium2
+
+                    from bibr.ocr.utils import pdfium_lock
+
+                    stack.enter_context(pdfium_lock)
+                for cand in batch:
+                    fs, page_num, region, page_img, tsr_meta = cand
+                    try:
+                        if hasattr(page_img, "load"):
+                            page_img.load()
+                        turn = int(tsr_meta.get("turn") or 0)
+                        pdf_bytes = getattr(fs, "pdf_bytes", None)
+                        pdf_doc = None
+                        if pdf_bytes and id(fs) not in failed_docs:
+                            pdf_doc = open_docs.get(id(fs))
+                            if pdf_doc is None:
+                                try:
+                                    pdf_doc = stack.enter_context(
+                                        closing(pypdfium2.PdfDocument(pdf_bytes))
+                                    )
+                                    open_docs[id(fs)] = pdf_doc
+                                except Exception:  # noqa: BLE001 — fall back to layout image
+                                    failed_docs.add(id(fs))
+                                    pdf_doc = None
+                        crop, exact_norm = crop_table_image_with_norm_box(
+                            page_img,
+                            tsr_meta["crop_bbox"],
+                            turn,
+                            pad_px=4,
+                            pdf_bytes=None,
+                            pdf_doc=pdf_doc,
+                            page_index=page_num - 1,
+                            dpi=getattr(layout, "dpi", 200),
+                            max_pixels=getattr(layout, "max_render_pixels", 2_560_000),
+                            max_dimension=getattr(layout, "max_render_dimension", 10_000),
+                        )
+                        for axis in ("h_rules", "v_rules"):
+                            tsr_meta[axis + "_rel"] = normalize_rules_to_crop(
+                                tsr_meta.get(axis, ()), exact_norm, turn
+                            )
+                        words_rel = normalize_words_to_crop(
+                            tsr_meta["words_turned"], exact_norm, turn
+                        )
+                        prepared.append((cand, crop, words_rel))
+                    except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
+                        logger.debug(
+                            "Table structure specialist crop failed on %s page %d",
+                            getattr(getattr(fs, "path", None), "name", "pdf"),
+                            page_num,
+                            exc_info=True,
+                        )
+                        region["_tsr_gate"] = "error"
+                        region.pop("_text_layer_table_tsr_meta", None)
+                        rejected += 1
 
             preds: list[Any] | None = None
             recognize_batch = getattr(recognizer, "recognize_batch", None)
             if len(prepared) > 1 and callable(recognize_batch):
                 try:
-                    batch_items = [
-                        (
-                            (crop, words_rel, cand[4]["words_html"])
-                            if cand[4].get("words_html")
-                            else (crop, words_rel)
-                        )
-                        for cand, crop, words_rel in prepared
-                    ]
+                    batch_items = []
+                    for cand, crop, words_rel in prepared:
+                        meta = cand[4]
+                        item: tuple[Any, ...] = (crop, words_rel, meta.get("words_html"))
+                        if meta["h_rules_rel"] or meta["v_rules_rel"]:
+                            item += (meta["h_rules_rel"], meta["v_rules_rel"])
+                        batch_items.append(item)
                     preds = list(recognize_batch(batch_items))
                 except Exception:  # noqa: BLE001 — fall back per-table so one error never drops all
                     logger.debug(
@@ -1640,12 +1684,12 @@ class OcrStage:
                     pred = preds[idx]
                 else:
                     try:
-                        whtml = tsr_meta.get("words_html")
-                        pred = (
-                            recognizer.recognize(crop, words_rel, words_html=whtml)
-                            if whtml
-                            else recognizer.recognize(crop, words_rel)
-                        )
+                        extras = {
+                            key: tsr_meta[key]
+                            for key in ("words_html", "h_rules_rel", "v_rules_rel")
+                            if tsr_meta.get(key)
+                        }
+                        pred = recognizer.recognize(crop, words_rel, **extras)
                     except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
                         logger.debug(
                             "Table structure specialist failed on %s page %d",
@@ -1669,6 +1713,8 @@ class OcrStage:
                     words_rel=words_rel,
                     n_h_rules=int(tsr_meta.get("n_h_rules") or 0),
                     tl_has_spans=bool(tsr_meta.get("tl_has_spans")),
+                    h_rules_rel=tsr_meta["h_rules_rel"],
+                    v_rules_rel=tsr_meta["v_rules_rel"],
                 )
                 region["_tsr_gate"] = reason
                 region.pop("_text_layer_table_tsr_meta", None)
@@ -1683,7 +1729,15 @@ class OcrStage:
                     rejected += 1
             return accepted, rejected, touched_files
 
-        accepted, rejected, touched_files = await asyncio.to_thread(_run_all)
+        # Up to two waves of four CPU workers. Release each batch's high-DPI
+        # crops before preparing the next, even on a table-heavy document.
+        accepted = rejected = 0
+        touched_files: set[int] = set()
+        for start in range(0, len(candidates), 8):
+            used, kept, touched = await asyncio.to_thread(_run_batch, candidates[start : start + 8])
+            accepted += used
+            rejected += kept
+            touched_files.update(touched)
         if accepted or rejected:
             logger.info(
                 "Table structure specialist: %d/%d accepted (%d kept text-layer fallback)",

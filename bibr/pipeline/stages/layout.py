@@ -32,8 +32,8 @@ def effective_render_dpi(ctx: PipelineContext) -> int:
     """Resolve the page rasterization DPI for *ctx*.
 
     In ``text-layer`` mode with figure crops disabled and no consensus OCR,
-    rendered pages are consumed only by layout detection (which resizes to
-    800x800), so ``settings.layout.text_layer_dpi`` caps the render DPI.
+    layout detection resizes to 800x800, so ``settings.layout.text_layer_dpi``
+    caps the render DPI. The table specialist can rerender small crops on demand.
     """
     settings = ctx.settings
     base_dpi = int(settings.layout.dpi)
