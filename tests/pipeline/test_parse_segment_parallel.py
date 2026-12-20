@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,6 +22,8 @@ def _make_fs() -> FileState:
 
 def _make_ctx(file_states):
     rm = MagicMock()
+    rm.ensure_front_role.return_value = None
+    rm.ensure_front_tagger.return_value = None
     rm.ensure_segmenter = MagicMock()
     rm.unload_segmenter = MagicMock()
     rm.segmenter.segment_batch = AsyncMock(return_value=[])
@@ -39,38 +40,22 @@ def _make_ctx(file_states):
 
 @pytest.mark.asyncio
 async def test_parse_runs_concurrently_across_files(monkeypatch):
-    """Five files × 100ms each must complete in < 300ms (parallel)
-    rather than ~500ms (sequential)."""
+    """Each worker must enter the parser before any of them can finish."""
     files = [_make_fs() for _ in range(5)]
     ctx = _make_ctx(files)
+    # A serial implementation breaks the barrier. A slow runner or unrelated
+    # work elsewhere in the stage does not change the overlap being measured.
+    overlap = threading.Barrier(len(files), timeout=10)
 
-    parse_started = []
-    parse_finished = []
+    def parse_fn(ocr_regions, *, settings, first_page_index=0):  # noqa: ARG001
+        overlap.wait()
+        return MagicMock(assembler=[]), MagicMock()
 
-    def slow_parse(ocr_regions, *, settings, first_page_index=0):  # noqa: ARG001
-        parse_started.append(time.monotonic())
-        time.sleep(0.1)  # synchronous sleep — runs on the thread-pool worker
-        parse_finished.append(time.monotonic())
-        parser = MagicMock()
-        parser._deferred_texts = []
-        parser.create_content_sections = MagicMock()
-        return parser, MagicMock()
-
-    monkeypatch.setattr("bibr.pipeline.stages.parse_segment._parse_pdf", slow_parse)
-
-    t0 = time.monotonic()
+    monkeypatch.setattr("bibr.pipeline.stages.parse_segment._parse_pdf", parse_fn)
     await ParseSegmentStage().run(ctx)
-    elapsed = time.monotonic() - t0
 
-    assert len(parse_started) == 5
-    # All 5 must have started before any of the first finishes (true parallelism).
-    first_finish = min(parse_finished)
-    starts_before_first_finish = sum(1 for s in parse_started if s < first_finish)
-    assert starts_before_first_finish >= 4, (
-        f"only {starts_before_first_finish}/5 parses started before first finish — sequential"
-    )
-    # Wall time must be much less than 5 * 100ms.
-    assert elapsed < 0.5, f"too slow ({elapsed:.2f}s) — files probably ran sequentially"
+    assert not overlap.broken
+    assert all(fs.error is None and fs.contents is not None for fs in files)
 
 
 @pytest.mark.asyncio
