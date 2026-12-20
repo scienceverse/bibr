@@ -26,6 +26,7 @@ class WarningCode(StrEnum):
     # OCR and layout parsing
     OCR_REGION_FAILED = "OCR_REGION_FAILED"
     OCR_PAGE_FAILED = "OCR_PAGE_FAILED"
+    OCR_SPECIALIST_FAILED = "OCR_SPECIALIST_FAILED"
     OCR_OUTPUT_TRUNCATED = "OCR_OUTPUT_TRUNCATED"
     OCR_TABLE_INCOMPLETE = "OCR_TABLE_INCOMPLETE"
     OCR_TABLE_MALFORMED = "OCR_TABLE_MALFORMED"
@@ -129,6 +130,8 @@ class WarningCode(StrEnum):
 DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.OCR_REGION_FAILED: "OCR of a layout region failed; its text is missing.",
     WarningCode.OCR_PAGE_FAILED: "OCR of a whole page failed; its text is missing.",
+    WarningCode.OCR_SPECIALIST_FAILED: "A formula or table specialist could not finish. "
+    "Affected regions retain their text-layer reading, which may be empty.",
     WarningCode.OCR_OUTPUT_TRUNCATED: "OCR output for a region stopped at the generation "
     "limit; its text may be cut off.",
     WarningCode.OCR_TABLE_INCOMPLETE: "OCR output for a table stopped early or is not a closed "
@@ -261,8 +264,8 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.REF_SEG_MERGE_SPLIT: "Reference strings holding several references were split.",
     WarningCode.REF_PARSE_NER_FALLBACK: "LLM reference parsing failed or skipped entries; the "
     "local NER parser parsed them.",
-    WarningCode.REF_PARSE_LOST: "References were dropped: LLM parsing failed on them or returned "
-    "them empty, and no fallback recovered them.",
+    WarningCode.REF_PARSE_LOST: "Reference parsing failed or produced unusable entries that "
+    "could not be recovered.",
     WarningCode.REF_PARSE_SALVAGE_RECOVERY: "Complete references were salvaged from a truncated "
     "LLM completion.",
     WarningCode.REF_PARSE_SPLIT_RECOVERY: "References were re-parsed in smaller LLM batches "
@@ -339,6 +342,7 @@ NOT_FINAL_CODES: frozenset[WarningCode] = frozenset(
     {
         WarningCode.OCR_REGION_FAILED,
         WarningCode.OCR_PAGE_FAILED,
+        WarningCode.OCR_SPECIALIST_FAILED,
         WarningCode.OCR_TEXT_LAYER_FALLBACK,
         WarningCode.SECTION_CLASSIFIER_FAILED,
         # An OCR engine that could not start may start next time. The other

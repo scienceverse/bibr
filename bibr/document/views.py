@@ -34,6 +34,7 @@ from bibr.document.model import (
     DocumentLayer,
     Link,
     Page,
+    PageColumns,
     StructElem,
     as_box,
 )
@@ -117,6 +118,18 @@ def block_for_region(layer: DocumentLayer, *, page_no: int, region_index: int) -
     return page.blocks[region_index]
 
 
+def _record_mask(cols: PageColumns, box: Box) -> np.ndarray:
+    """Non-newline records with centres inside a box in PDF points."""
+    left, bottom, right, top = box
+    return (
+        ~cols.rec_newline
+        & (cols.rec_cx >= left)
+        & (cols.rec_cx <= right)
+        & (cols.rec_cy >= bottom)
+        & (cols.rec_cy <= top)
+    )
+
+
 def text_in_box(page: Page, box: Box) -> str:
     """Text of the records whose centre lies in *box* (PDF points).
 
@@ -127,19 +140,10 @@ def text_in_box(page: Page, box: Box) -> str:
     cols = page.cols
     if cols is None:
         return ""
-    left, bottom, right, top = box
-    newline = cols.rec_newline
-    inside = (
-        ~newline
-        & (cols.rec_cx >= left)
-        & (cols.rec_cx <= right)
-        & (cols.rec_cy >= bottom)
-        & (cols.rec_cy <= top)
-    )
-    kept = np.flatnonzero(inside).tolist()
+    kept = np.flatnonzero(_record_mask(cols, box)).tolist()
     if not kept:
         return ""
-    breaks = np.cumsum(newline).tolist()
+    breaks = np.cumsum(cols.rec_newline).tolist()
     parts: list[str] = []
     previous: int | None = None
     for index in kept:
@@ -154,16 +158,16 @@ def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> s
     """A block's text from *source*.
 
     ``native`` reads the text layer in the block's box as the native-text
-    fill does (centre containment, then the fill's line-end hyphen repair), so
-    for a region the fill took it equals the region's content. It reads only
-    born-digital text layers: None unless ``Page.text_source`` is ``native``.
+    fill does (centre containment, then the fill's line-end hyphen repair).
+    It returns None unless ``Page.text_source`` is ``native``.
     ``invisible_layer`` is the same read, only on pages whose text layer is a
     hidden OCR layer. ``ocr`` is the region's OCR text, which exists only when
     OCR was the region's chosen source. None when the block or the source is
     absent.
 
-    ``Block.text`` keeps only the chosen source's text; this is how the text
-    layer under any block is read.
+    A text-layer read covers the full rectangle, even for blocks merged
+    across columns. For the postprocessed text use ``Block.text[Block.chosen]``
+    when the block has a chosen source.
     """
     if source not in TEXT_SOURCES:
         raise ValueError(f"unknown text source {source!r}")
@@ -177,9 +181,9 @@ def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> s
         return None
     text = text_in_box(page, block.bbox_pdf)
     if "\x02" in text:
-        from bibr.input.consolidate_text import fix_ocr_artifacts
+        from bibr.ocr.native_text import _resolve_region_hyphens
 
-        text = fix_ocr_artifacts(text)
+        text = _resolve_region_hyphens(text, block.label)
     return text
 
 

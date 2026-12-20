@@ -31,11 +31,15 @@ import weakref
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
 from bibr.ocr.char_styles import page_char_styles, styled_text_in_box
 from bibr.ocr.utils import pdfium_lock
+
+if TYPE_CHECKING:
+    from bibr.utils.link_targets import LinkTargets
 
 logger = logging.getLogger(__name__)
 
@@ -1297,6 +1301,29 @@ def _printed_capitals(
     return frozenset(words)
 
 
+def _resolve_region_hyphens(
+    text: str,
+    label: str | None,
+    records: list[tuple[str, float, float, bool]] | None = None,
+    links: LinkTargets | None = None,
+) -> str:
+    """Resolve PDFium's line-end hyphens before the control-character gate.
+
+    Internal STX marks have both word fragments available. At a text region's
+    end, keep the hyphen for the join with the next region ("ro-" / "bust").
+    """
+    if label == "text":
+        end = text.rstrip()
+        if end.endswith("\x02") and end[-2:-1].isalpha():
+            text = end[:-1] + "-"
+    return fix_ocr_artifacts(
+        text,
+        reference=label in _REFERENCE_LABELS,
+        links=links,
+        printed_capitals=_printed_capitals(text, records),
+    )
+
+
 _ADDRESS_START = re.compile(r"https?://|www\.|(?<!\d)10\.\d{4,9}/", re.I)
 _WRAPPED_ADDRESS = re.compile(rf"(?:{_ADDRESS_START.pattern})\S*[/_.=-]\s*$", re.I)
 
@@ -2259,19 +2286,8 @@ def _fill_page_regions_from_textpage(
         )
         if not native_text:
             continue
-        # Some born-digital PDFs expose a line-end hyphen as STX (U+0002),
-        # the same marker GLM-OCR uses.  It is not a corrupt CMap byte: the
-        # artifact normalizer can distinguish a wrapped word (``con\x02ducted``)
-        # from a literal compound (``self\x02proclaimed``).  Resolve it before
-        # the control-character corruption gate, otherwise one benign marker
-        # sends an entire, otherwise clean region through the vision model.
         if "\x02" in native_text:
-            native_text = fix_ocr_artifacts(
-                native_text,
-                reference=label in _REFERENCE_LABELS,
-                links=links,
-                printed_capitals=_printed_capitals(native_text, records),
-            )
+            native_text = _resolve_region_hyphens(native_text, label, records, links)
         if label in _CITATION_CRITICAL_NATIVE_LABELS and _PRIVATE_USE_RE.search(native_text):
             region["_native_text_candidate"] = native_text
             region["_native_text_rejection_reason"] = _PRIVATE_USE_REJECTION_REASON

@@ -8,10 +8,11 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
+from bibr.ocr.layout import bbox_containment, contained_formula_indices
 from bibr.ocr.normalization import normalize_ocr_output
 from bibr.ocr.otsl import check_otsl_completeness
 from bibr.ocr.profiles import (
@@ -25,7 +26,7 @@ from bibr.ocr.profiles import (
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
 from bibr.ocr.types import OcrRegionResult
-from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.processing_warnings import NOT_FINAL_CODES, ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error, redact_urls
 from bibr.utils.semaphore import DualSemaphore as _DualSemaphore
 from bibr.utils.semaphore import clamped_semaphore as _clamped_semaphore
@@ -280,68 +281,6 @@ _NON_TEXT_LABELS = (
 )
 
 
-def _bbox_containment(inner: list, outer: list) -> float:
-    """Fraction of *inner* bbox's area that overlaps with *outer*.
-
-    Returns intersection_area / inner_area.  A value of 1.0 means the inner
-    bbox is fully contained within the outer bbox.  Unlike IoU this correctly
-    detects small regions inside large ones (e.g., an inline formula inside
-    a text block).
-    """
-    x1 = max(inner[0], outer[0])
-    y1 = max(inner[1], outer[1])
-    x2 = min(inner[2], outer[2])
-    y2 = min(inner[3], outer[3])
-    inter = max(0, x2 - x1) * max(0, y2 - y1)
-    if inter == 0:
-        return 0.0
-    inner_area = max(0, inner[2] - inner[0]) * max(0, inner[3] - inner[1])
-    return inter / inner_area if inner_area > 0 else 0.0
-
-
-_FORMULA_DEDUP_LABELS = frozenset({"formula", "display_formula", "inline_formula"})
-_TEXT_DEDUP_LABELS = frozenset({"text", "content"})
-
-
-def _contained_formula_indices(
-    page_regions: list[dict],
-    containment_threshold: float,
-    *,
-    pre_ocr: bool = False,
-) -> set[int]:
-    """Return indices of formula regions contained inside a text region on the same page."""
-    text_bboxes = []
-    for r in page_regions:
-        if not r:
-            continue
-        if pre_ocr and r.get("task_type", "text") == "abandon":
-            continue
-        text_label = r.get("label", "text") if pre_ocr else r.get("native_label")
-        if text_label in _TEXT_DEDUP_LABELS:
-            bbox = r.get("bbox_2d")
-            if bbox:
-                text_bboxes.append(bbox)
-    if not text_bboxes:
-        return set()
-
-    to_remove: set[int] = set()
-    for i, region in enumerate(page_regions):
-        if not region:
-            continue
-        if pre_ocr and region.get("task_type", "text") == "abandon":
-            continue
-        if region.get("label") not in _FORMULA_DEDUP_LABELS:
-            continue
-        bbox = region.get("bbox_2d")
-        if not bbox:
-            continue
-        for text_bbox in text_bboxes:
-            if _bbox_containment(bbox, text_bbox) > containment_threshold:
-                to_remove.add(i)
-                break
-    return to_remove
-
-
 def _deduplicate_formula_text_regions(
     pages: list[list[dict]], settings: GlobalSettings | None = None
 ) -> list[list[dict]]:
@@ -356,7 +295,7 @@ def _deduplicate_formula_text_regions(
     containment_threshold = _effective_settings(settings).layout.containment_threshold
 
     for page_regions in pages:
-        to_remove = _contained_formula_indices(page_regions, containment_threshold, pre_ocr=False)
+        to_remove = contained_formula_indices(page_regions, containment_threshold, pre_ocr=False)
         if to_remove:
             page_regions[:] = [r for i, r in enumerate(page_regions) if i not in to_remove]
 
@@ -421,8 +360,8 @@ def _deduplicate_reference_regions(
             overlapping = [
                 rc_r
                 for rc_r in ref_content_regions
-                if _bbox_containment(bbox, rc_r["bbox_2d"]) > containment_threshold
-                or _bbox_containment(rc_r["bbox_2d"], bbox) > containment_threshold
+                if bbox_containment(bbox, rc_r["bbox_2d"]) > containment_threshold
+                or bbox_containment(rc_r["bbox_2d"], bbox) > containment_threshold
             ]
             if overlapping and alnum_text_covered(
                 alnum_key(region.get("content") or ""),
@@ -649,7 +588,7 @@ async def _ocr_page_regions_impl(
     # Drop formula regions already contained inside a text region BEFORE OCR
     # so we don't spend crop + VLM OCR calls on regions _deduplicate_formula_text_regions
     # would discard immediately afterwards.
-    dropped_formulas = _contained_formula_indices(
+    dropped_formulas = contained_formula_indices(
         regions, effective.layout.containment_threshold, pre_ocr=True
     )
 
@@ -657,10 +596,6 @@ async def _ocr_page_regions_impl(
     region_list: list[dict | None] = []
     slot_map: dict[int, int] = {}
     ocr_tasks = []
-
-    # Ensure lazy file-backed PIL images are decoded before concurrent worker crops.
-    if hasattr(page_img, "load"):
-        page_img.load()
 
     def _encode_figure(fig_bbox) -> str:
         import io
@@ -730,6 +665,11 @@ async def _ocr_page_regions_impl(
         bbox = region.get("bbox_2d", [0, 0, 1000, 1000])
         ocr_task: OcrTask = task_type if task_type in {"text", "table", "formula"} else "text"
         ocr_tasks.append((i, region, bbox, ocr_task, profile.prompt_for(ocr_task)))
+
+    # Decode lazy images before concurrent crops. A page read entirely from
+    # its text layer can still be used when a specialist couldn't load it.
+    if (ocr_tasks or figure_encode_tasks) and hasattr(page_img, "load"):
+        page_img.load()
 
     # Send OCR requests concurrently (throttled by semaphore)
     if ocr_tasks:
@@ -906,7 +846,9 @@ async def _ocr_page_regions_impl(
         layer_tasks = [task for task in ocr_tasks if task[1].get("_invisible_layer_text")]
         if layer_tasks:
             page_blank = not any(
-                region_list[slot_map[task[0]]]["content"].strip() for task in ocr_tasks
+                slot["content"].strip()
+                for task in ocr_tasks
+                if (slot := region_list[slot_map[task[0]]]) is not None
             )
             refilled = [task for task in layer_tasks if page_blank or task[0] in failed_regions]
             for orig_idx, region, *_ in refilled:
@@ -1199,24 +1141,14 @@ class OcrStage:
             consensus_missing = (
                 bool(settings.ocr.consensus_backend) and engine_needed and recognizers is None
             )
-            mfr_missing_files: set[int] = (
-                ctx.scratch.get("formula_specialist_missing_files") or set()
-            )
-            tsr_missing_files: set[int] = ctx.scratch.get("table_specialist_missing_files") or set()
             if cache_on and (engine_needed or not automatic_backend) and not consensus_missing:
                 for fs in pending:
-                    # A page read from its text layer while OCR returned
-                    # nothing is OCR'd again by the next run, not replayed.
-                    layer_read = any(
-                        warning.code == WarningCode.OCR_TEXT_LAYER_FALLBACK
-                        for warning in fs.warnings
-                    )
+                    # Apply the same retry policy as the serve response cache.
+                    # A transient failure must never freeze a fallback reading.
                     if (
                         fs.error is None
                         and fs.ocr_regions is not None
-                        and not layer_read
-                        and id(fs) not in mfr_missing_files
-                        and id(fs) not in tsr_missing_files
+                        and not any(w.code in NOT_FINAL_CODES for w in fs.warnings)
                     ):
                         ocr_cache.store(fs, cfg, identity, fs.ocr_regions, settings)
         finally:
@@ -1224,8 +1156,6 @@ class OcrStage:
             # mid-stage exception doesn't leave the terminal in alt-screen mode.
             ctx.progress.ocr_end()
             ctx.scratch.pop("scan_recognizers", None)
-            ctx.scratch.pop("formula_specialist_missing_files", None)
-            ctx.scratch.pop("table_specialist_missing_files", None)
             ctx.scratch.pop("text_layer_specialist_time", None)
             if recognizers is not None:
                 for recognizer in recognizers:
@@ -1250,16 +1180,17 @@ class OcrStage:
 
     @staticmethod
     async def _read_pending_text_layer(ctx, pending: list) -> None:
-        """Read the pending files' regions from their text layer; nothing goes to OCR.
+        """Read the pending files' regions from their text layer.
 
         The native-text stage reads them when the run starts in text-layer
         mode. A file it passed before the automatic backend fell back is read
         here. Any region still waiting for OCR after that is marked unread,
-        and standalone ``display_formula`` regions on usable pages are
-        optionally upgraded to verified LaTeX by the local ONNX formula
-        specialist (``OCR_FORMULA_SPECIALIST=auto``).
+        and local specialists may upgrade display formulas and table structure.
+        Keep fallback readings for this run but retry files with a specialist
+        error or missing model on the next run.
         """
         from bibr.ocr.text_layer import read_file_text_layer, text_layer_fallback_reason
+        from bibr.pipeline.ocr_specialists import run_specialists
 
         fallback_reason = text_layer_fallback_reason(ctx.resources)
         for fs in pending:
@@ -1272,505 +1203,7 @@ class OcrStage:
                     if not region.get("_native_text_used"):
                         region["_text_layer_unread"] = True
 
-        run_mfr = getattr(getattr(ctx.settings, "ocr", None), "formula_specialist", "off") == "auto"
-        run_tsr = getattr(getattr(ctx.settings, "ocr", None), "table_specialist", "off") == "auto"
-        if run_mfr or run_tsr:
-            spec_t0 = time.monotonic()
-            # Pre-load lazy PIL page images on the event loop thread before
-            # specialists crop/dispatch them across worker threads.
-            if run_mfr and run_tsr:
-                for fs in pending:
-                    for page_img in getattr(fs, "page_images", None) or []:
-                        if page_img is not None and hasattr(page_img, "load"):
-                            page_img.load()
-                await asyncio.gather(
-                    OcrStage._run_formula_specialist(ctx, pending),
-                    OcrStage._run_table_specialist(ctx, pending),
-                )
-            elif run_mfr:
-                await OcrStage._run_formula_specialist(ctx, pending)
-            else:
-                await OcrStage._run_table_specialist(ctx, pending)
-            spec_dt = time.monotonic() - spec_t0
-            if pending and spec_dt > 0.0:
-                per_file = spec_dt / len(pending)
-                ctx.scratch["text_layer_specialist_time"] = {id(fs): per_file for fs in pending}
-
-    @staticmethod
-    async def _run_formula_specialist(ctx, pending: list) -> None:
-        """Upgrade standalone display formulas on text-layer-ok pages with Pix2Text MFR 1.5."""
-        from collections import Counter
-
-        from bibr.ocr.formula_mfr import (
-            crop_excluding_formula_numbers,
-            verify_mfr_output,
-        )
-
-        containment_threshold = getattr(
-            getattr(ctx.settings, "layout", None), "containment_threshold", 0.5
-        )
-        # Collect (fs, page_pos, page_number_1based, region, page_img, fnum_boxes, was_unread)
-        candidates: list[tuple] = []
-        for fs in pending:
-            layout_results = getattr(fs, "layout_results", None) or []
-            page_images = getattr(fs, "page_images", None) or []
-            if not layout_results or not page_images:
-                continue
-            page_indices = getattr(fs, "page_indices", None)
-            inspection = getattr(fs, "pdf_inspection", None)
-            if inspection is not None and getattr(inspection, "pages", None):
-                ok_pages = {p.index for p in inspection.pages if p.text_layer_ok is True}
-            else:
-                ok_pages = None
-            for pos, page_regions in enumerate(layout_results):
-                if pos >= len(page_images) or page_images[pos] is None:
-                    continue
-                pdf_idx = page_indices[pos] if page_indices and pos < len(page_indices) else pos
-                if ok_pages is not None:
-                    if pdf_idx not in ok_pages:
-                        continue
-                elif not any(r.get("_native_text_used") for r in page_regions):
-                    continue
-                dropped = _contained_formula_indices(
-                    page_regions, containment_threshold, pre_ocr=True
-                )
-                fnum_boxes = [
-                    r["bbox_2d"]
-                    for r in page_regions
-                    if r.get("label") == "formula_number"
-                    and r.get("bbox_2d")
-                    and len(r["bbox_2d"]) >= 4
-                ]
-                for idx, region in enumerate(page_regions):
-                    if idx in dropped:
-                        continue
-                    if region.get("task_type", "text") in ("abandon", "skip"):
-                        continue
-                    if region.get("label") not in {"display_formula", "formula"}:
-                        continue
-                    bbox = region.get("bbox_2d")
-                    if not bbox or len(bbox) < 4:
-                        continue
-                    if region.get("_formula_source") == "mfr":
-                        continue
-                    was_unread = bool(region.get("_text_layer_unread")) and not region.get(
-                        "_native_text_used"
-                    )
-                    candidates.append(
-                        (fs, pos, pdf_idx + 1, region, page_images[pos], fnum_boxes, was_unread)
-                    )
-
-        if not candidates:
-            return
-        ensure_mfr = getattr(ctx.resources, "ensure_formula_mfr", None)
-        if not callable(ensure_mfr):
-            ctx.scratch["formula_specialist_missing_files"] = {id(c[0]) for c in candidates}
-            return
-        recognizer = await asyncio.to_thread(ensure_mfr)
-        if recognizer is None:
-            ctx.scratch["formula_specialist_missing_files"] = {id(c[0]) for c in candidates}
-            return
-
-        def _run_all() -> tuple[int, int, set[int], set[tuple[int, int]]]:
-            accepted = 0
-            rejected = 0
-            touched_files: set[int] = set()
-            rescued_pages: set[tuple[int, int]] = set()
-            prepared: list[tuple[tuple, Any]] = []
-            for cand in candidates:
-                fs, _pos, page_num, region, page_img, fnum_boxes, _was_unread = cand
-                try:
-                    if hasattr(page_img, "load"):
-                        page_img.load()
-                    crop = crop_excluding_formula_numbers(
-                        page_img, region["bbox_2d"], fnum_boxes, pad_px=4
-                    )
-                    prepared.append((cand, crop))
-                except Exception:  # noqa: BLE001 — single formula failure keeps text-layer fallback
-                    logger.debug(
-                        "Display formula specialist crop failed on %s page %d",
-                        getattr(getattr(fs, "path", None), "name", "pdf"),
-                        page_num,
-                        exc_info=True,
-                    )
-                    region["_mfr_gate"] = "error"
-                    rejected += 1
-
-            preds: list[Any] | None = None
-            recognize_batch = getattr(recognizer, "recognize_batch", None)
-            if len(prepared) > 1 and callable(recognize_batch):
-                try:
-                    preds = list(recognize_batch([crop for _, crop in prepared]))
-                except Exception:  # noqa: BLE001 — fall back per-formula so one error never drops all
-                    logger.debug(
-                        "Batched formula specialist failed; retrying per formula",
-                        exc_info=True,
-                    )
-                    preds = None
-
-            for idx, (cand, crop) in enumerate(prepared):
-                fs, _pos, page_num, region, _page_img, _fnum_boxes, was_unread = cand
-                if preds is not None:
-                    pred = preds[idx]
-                else:
-                    try:
-                        pred = recognizer.recognize(crop)
-                    except Exception:  # noqa: BLE001 — single formula failure keeps text-layer fallback
-                        logger.debug(
-                            "Display formula specialist failed on %s page %d",
-                            getattr(getattr(fs, "path", None), "name", "pdf"),
-                            page_num,
-                            exc_info=True,
-                        )
-                        region["_mfr_gate"] = "error"
-                        rejected += 1
-                        continue
-
-                plain_text = region.get("_text_layer_formula_plain") or (
-                    region.get("content") if region.get("_formula_source") == "text_layer" else None
-                )
-                has_pua = (
-                    bool(region.get("_private_use_dropped"))
-                    or region.get("_native_gate") == "pua_math_glyph"
-                )
-                ok, reason = verify_mfr_output(
-                    pred.latex,
-                    hit_eos=pred.hit_eos and not pred.aborted_repeat,
-                    n_tokens=pred.n_tokens,
-                    plain_text=plain_text,
-                    has_pua_glyphs=has_pua,
-                )
-                region["_mfr_gate"] = reason
-                if ok:
-                    region["content"] = pred.latex
-                    region["_native_text_used"] = True
-                    region.pop("_text_layer_unread", None)
-                    region["_formula_source"] = "mfr"
-                    region["_text_layer_kind"] = "formula_latex"
-                    accepted += 1
-                    touched_files.add(id(fs))
-                    if was_unread:
-                        rescued_pages.add((id(fs), page_num))
-                else:
-                    rejected += 1
-            return accepted, rejected, touched_files, rescued_pages
-
-        accepted, rejected, touched_files, rescued_pages = await asyncio.to_thread(_run_all)
-        if accepted or rejected:
-            logger.info(
-                "Display formula specialist: %d/%d accepted as LaTeX (%d kept text-layer fallback)",
-                accepted,
-                accepted + rejected,
-                rejected,
-            )
-
-        # Reconcile file warnings so TEXT_LAYER_FORMULA_TEXT and
-        # TEXT_LAYER_REGION_UNREAD reflect only formulas still plain/unread.
-        for fs in pending:
-            if id(fs) not in touched_files:
-                continue
-            remaining_plain = sum(
-                1
-                for page in fs.layout_results or []
-                for region in page
-                if region.get("_formula_source") == "text_layer"
-            )
-            page_indices = getattr(fs, "page_indices", None)
-            unread_by_page: dict[int, Counter] = {}
-            for pos, page in enumerate(fs.layout_results or []):
-                pnum = (page_indices[pos] if page_indices and pos < len(page_indices) else pos) + 1
-                if (id(fs), pnum) not in rescued_pages:
-                    continue
-                counts: Counter = Counter()
-                for region in page:
-                    if region.get("task_type", "text") in ("abandon", "skip"):
-                        continue
-                    if region.get("_text_layer_unread") and not region.get("_native_text_used"):
-                        counts[str(region.get("label") or "")] += 1
-                unread_by_page[pnum] = counts
-
-            updated_warnings: list[ProcessingWarning] = []
-            for warning in fs.warnings:
-                if warning.code == WarningCode.TEXT_LAYER_FORMULA_TEXT:
-                    if remaining_plain > 0:
-                        updated_warnings.append(
-                            ProcessingWarning(
-                                WarningCode.TEXT_LAYER_FORMULA_TEXT,
-                                f"{remaining_plain} formula region(s) were read from the PDF "
-                                "text layer as plain text, not LaTeX",
-                            )
-                        )
-                    continue
-                if warning.code == WarningCode.TEXT_LAYER_REGION_UNREAD and unread_by_page:
-                    matched_pnum = next(
-                        (
-                            pnum
-                            for pnum in unread_by_page
-                            if warning.message.startswith(f"page {pnum}: ")
-                        ),
-                        None,
-                    )
-                    if matched_pnum is not None:
-                        counts = unread_by_page[matched_pnum]
-                        if counts:
-                            listed = ", ".join(
-                                f"{lbl} x{cnt}" for lbl, cnt in sorted(counts.items())
-                            )
-                            updated_warnings.append(
-                                ProcessingWarning(
-                                    WarningCode.TEXT_LAYER_REGION_UNREAD,
-                                    f"page {matched_pnum}: {sum(counts.values())} region(s) have "
-                                    "no usable text in the PDF text layer and are empty without "
-                                    f"OCR ({listed})",
-                                )
-                            )
-                        continue
-                updated_warnings.append(warning)
-            fs.warnings = updated_warnings
-
-    @staticmethod
-    async def _run_table_specialist(ctx, pending: list) -> None:
-        """Refine text-layer tables on text-layer-ok pages with gated TATR v1.1 FP32."""
-        from bibr.ocr.table_tsr import (
-            arbitrate_table_structure,
-            crop_table_image_with_norm_box,
-            normalize_rules_to_crop,
-            normalize_words_to_crop,
-        )
-        from bibr.ocr.text_layer_tables import RebuiltTable
-
-        # Collect (fs, page_num_1based, region, page_img, tsr_meta)
-        candidates: list[tuple] = []
-        for fs in pending:
-            layout_results = getattr(fs, "layout_results", None) or []
-            page_images = getattr(fs, "page_images", None) or []
-            if not layout_results or not page_images:
-                continue
-            page_indices = getattr(fs, "page_indices", None)
-            inspection = getattr(fs, "pdf_inspection", None)
-            if inspection is not None and getattr(inspection, "pages", None):
-                ok_pages = {p.index for p in inspection.pages if p.text_layer_ok is True}
-            else:
-                ok_pages = None
-            for pos, page_regions in enumerate(layout_results):
-                if pos >= len(page_images) or page_images[pos] is None:
-                    continue
-                pdf_idx = page_indices[pos] if page_indices and pos < len(page_indices) else pos
-                if ok_pages is not None:
-                    if pdf_idx not in ok_pages:
-                        continue
-                elif not any(r.get("_native_text_used") for r in page_regions):
-                    continue
-                for region in page_regions:
-                    if not region.get("_text_layer_table"):
-                        continue
-                    if region.get("_text_layer_kind") == "table_tsr":
-                        continue
-                    tsr_meta = region.get("_text_layer_table_tsr_meta")
-                    tl_rows = region.get("_text_layer_table_rows")
-                    if (
-                        not isinstance(tsr_meta, dict)
-                        or not tsr_meta.get("words_turned")
-                        or not tsr_meta.get("crop_bbox")
-                        or not tl_rows
-                    ):
-                        continue
-                    candidates.append((fs, pdf_idx + 1, region, page_images[pos], tsr_meta))
-
-        if not candidates:
-            return
-        ensure_tsr = getattr(ctx.resources, "ensure_table_tsr", None)
-        if not callable(ensure_tsr):
-            ctx.scratch["table_specialist_missing_files"] = {id(c[0]) for c in candidates}
-            return
-        recognizer = await asyncio.to_thread(ensure_tsr)
-        if recognizer is None:
-            ctx.scratch["table_specialist_missing_files"] = {id(c[0]) for c in candidates}
-            return
-
-        layout = getattr(getattr(ctx, "settings", None), "layout", None)
-
-        def _run_batch(batch: list[tuple]) -> tuple[int, int, set[int]]:
-            from contextlib import ExitStack, closing
-
-            accepted = 0
-            rejected = 0
-            touched_files: set[int] = set()
-            prepared: list[tuple[tuple, Any, list[tuple[str, float, float, float, float]]]] = []
-            # Open each PDF once per batch under pdfium_lock when rerendering crops,
-            # then close all documents and release the lock before ONNX inference.
-            has_pdf_bytes = any(getattr(cand[0], "pdf_bytes", None) for cand in batch)
-            with ExitStack() as stack:
-                open_docs: dict[int, Any] = {}
-                failed_docs: set[int] = set()
-                if has_pdf_bytes:
-                    import pypdfium2
-
-                    from bibr.ocr.utils import pdfium_lock
-
-                    stack.enter_context(pdfium_lock)
-                for cand in batch:
-                    fs, page_num, region, page_img, tsr_meta = cand
-                    try:
-                        if hasattr(page_img, "load"):
-                            page_img.load()
-                        turn = int(tsr_meta.get("turn") or 0)
-                        pdf_bytes = getattr(fs, "pdf_bytes", None)
-                        pdf_doc = None
-                        if pdf_bytes and id(fs) not in failed_docs:
-                            pdf_doc = open_docs.get(id(fs))
-                            if pdf_doc is None:
-                                try:
-                                    pdf_doc = stack.enter_context(
-                                        closing(pypdfium2.PdfDocument(pdf_bytes))
-                                    )
-                                    open_docs[id(fs)] = pdf_doc
-                                except Exception:  # noqa: BLE001 — fall back to layout image
-                                    failed_docs.add(id(fs))
-                                    pdf_doc = None
-                        crop, exact_norm = crop_table_image_with_norm_box(
-                            page_img,
-                            tsr_meta["crop_bbox"],
-                            turn,
-                            pad_px=4,
-                            pdf_bytes=None,
-                            pdf_doc=pdf_doc,
-                            page_index=page_num - 1,
-                            dpi=getattr(layout, "dpi", 200),
-                            max_pixels=getattr(layout, "max_render_pixels", 2_560_000),
-                            max_dimension=getattr(layout, "max_render_dimension", 10_000),
-                        )
-                        for axis in ("h_rules", "v_rules"):
-                            tsr_meta[axis + "_rel"] = normalize_rules_to_crop(
-                                tsr_meta.get(axis, ()), exact_norm, turn
-                            )
-                        words_rel = normalize_words_to_crop(
-                            tsr_meta["words_turned"], exact_norm, turn
-                        )
-                        prepared.append((cand, crop, words_rel))
-                    except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
-                        logger.debug(
-                            "Table structure specialist crop failed on %s page %d",
-                            getattr(getattr(fs, "path", None), "name", "pdf"),
-                            page_num,
-                            exc_info=True,
-                        )
-                        region["_tsr_gate"] = "error"
-                        region.pop("_text_layer_table_tsr_meta", None)
-                        rejected += 1
-
-            preds: list[Any] | None = None
-            recognize_batch = getattr(recognizer, "recognize_batch", None)
-            if len(prepared) > 1 and callable(recognize_batch):
-                try:
-                    batch_items = []
-                    for cand, crop, words_rel in prepared:
-                        meta = cand[4]
-                        item: tuple[Any, ...] = (crop, words_rel, meta.get("words_html"))
-                        if meta["h_rules_rel"] or meta["v_rules_rel"]:
-                            item += (meta["h_rules_rel"], meta["v_rules_rel"])
-                        batch_items.append(item)
-                    preds = list(recognize_batch(batch_items))
-                except Exception:  # noqa: BLE001 — fall back per-table so one error never drops all
-                    logger.debug(
-                        "Batched table specialist failed; retrying per table",
-                        exc_info=True,
-                    )
-                    preds = None
-
-            for idx, (cand, crop, words_rel) in enumerate(prepared):
-                fs, page_num, region, _page_img, tsr_meta = cand
-                if preds is not None:
-                    pred = preds[idx]
-                else:
-                    try:
-                        extras = {
-                            key: tsr_meta[key]
-                            for key in ("words_html", "h_rules_rel", "v_rules_rel")
-                            if tsr_meta.get(key)
-                        }
-                        pred = recognizer.recognize(crop, words_rel, **extras)
-                    except Exception:  # noqa: BLE001 — single table failure keeps text-layer fallback
-                        logger.debug(
-                            "Table structure specialist failed on %s page %d",
-                            getattr(getattr(fs, "path", None), "name", "pdf"),
-                            page_num,
-                            exc_info=True,
-                        )
-                        region["_tsr_gate"] = "error"
-                        region.pop("_text_layer_table_tsr_meta", None)
-                        rejected += 1
-                        continue
-
-                tl_rebuilt = RebuiltTable(
-                    str(region.get("content") or ""),
-                    region["_text_layer_table_rows"],
-                    int(region.get("_text_layer_table_header_rows") or 0),
-                )
-                chosen, reason, used_tsr = arbitrate_table_structure(
-                    tl_rebuilt,
-                    pred,
-                    words_rel=words_rel,
-                    n_h_rules=int(tsr_meta.get("n_h_rules") or 0),
-                    tl_has_spans=bool(tsr_meta.get("tl_has_spans")),
-                    h_rules_rel=tsr_meta["h_rules_rel"],
-                    v_rules_rel=tsr_meta["v_rules_rel"],
-                )
-                region["_tsr_gate"] = reason
-                region.pop("_text_layer_table_tsr_meta", None)
-                if used_tsr:
-                    region["content"] = chosen.html
-                    region["_text_layer_table_rows"] = chosen.grid
-                    region["_text_layer_table_header_rows"] = chosen.header_rows
-                    region["_text_layer_kind"] = "table_tsr"
-                    accepted += 1
-                    touched_files.add(id(fs))
-                else:
-                    rejected += 1
-            return accepted, rejected, touched_files
-
-        # Up to two waves of four CPU workers. Release each batch's high-DPI
-        # crops before preparing the next, even on a table-heavy document.
-        accepted = rejected = 0
-        touched_files: set[int] = set()
-        for start in range(0, len(candidates), 8):
-            used, kept, touched = await asyncio.to_thread(_run_batch, candidates[start : start + 8])
-            accepted += used
-            rejected += kept
-            touched_files.update(touched)
-        if accepted or rejected:
-            logger.info(
-                "Table structure specialist: %d/%d accepted (%d kept text-layer fallback)",
-                accepted,
-                accepted + rejected,
-                rejected,
-            )
-
-        # Reconcile TEXT_LAYER_TABLE_REBUILT warning so only heuristic-rebuilt tables are listed.
-        for fs in pending:
-            if id(fs) not in touched_files:
-                continue
-            remaining_rebuilt = sum(
-                1
-                for page in fs.layout_results or []
-                for region in page
-                if region.get("_text_layer_table")
-                and region.get("_text_layer_kind") == "table_rebuilt"
-            )
-            updated_warnings: list[ProcessingWarning] = []
-            for warning in fs.warnings:
-                if warning.code == WarningCode.TEXT_LAYER_TABLE_REBUILT:
-                    if remaining_rebuilt > 0:
-                        updated_warnings.append(
-                            ProcessingWarning(
-                                WarningCode.TEXT_LAYER_TABLE_REBUILT,
-                                f"{remaining_rebuilt} table(s) were rebuilt from text-layer "
-                                "glyph positions, not read by an OCR model",
-                            )
-                        )
-                    continue
-                updated_warnings.append(warning)
-            fs.warnings = updated_warnings
+        await run_specialists(ctx, pending)
 
     @staticmethod
     def _check_text_layer_success(fs, threshold: float) -> None:
@@ -1974,7 +1407,9 @@ class OcrStage:
             # UpstreamServiceError goes first: the serve answers 502 for it but
             # 422 for a raw transport error, so a breaker that opened after an
             # earlier page's refused connection must still give the 502.
-            upstream = next((e for e in errors if isinstance(e, UpstreamServiceError)), None)
+            upstream: BaseException | None = next(
+                (e for e in errors if isinstance(e, UpstreamServiceError)), None
+            )
             if upstream is None:
                 upstream = next((e for e in errors if _ocr_server_gone(e)), None)
             if upstream is not None:

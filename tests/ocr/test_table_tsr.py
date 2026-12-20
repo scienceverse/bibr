@@ -28,7 +28,7 @@ from bibr.ocr.table_tsr import (
 from bibr.ocr.text_layer_tables import RebuiltTable
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.ocr_cache import _key as ocr_cache_key
-from bibr.pipeline.stages.ocr import OcrStage
+from bibr.pipeline.ocr_specialists import run_table_specialist
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from evaluation.table_metrics import check_html_contents_consistency
 
@@ -447,7 +447,7 @@ class TestTsrModelResolutionConfigAndOcrStage:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_table_specialist(ctx_skip, [fs_plain])
+        await run_table_specialist(ctx_skip, [fs_plain])
         rm_skip.ensure_table_tsr.assert_not_called()
 
         # 2. Table paper upgraded by TATR -> read_as="table_tsr", warning dropped, meta popped.
@@ -510,14 +510,14 @@ class TestTsrModelResolutionConfigAndOcrStage:
                 )
             ],
         )
-        await OcrStage._run_table_specialist(ctx, [fs])
+        await run_table_specialist(ctx, [fs])
         assert tbl_region["_text_layer_kind"] == "table_tsr"
         assert tbl_region["_text_layer_table_header_rows"] == 2
         assert tbl_region["_text_layer_table_rows"] == upgraded.grid
         assert "_text_layer_table_tsr_meta" not in tbl_region
         assert not fs.warnings
 
-        # 3. Offline missing model -> recorded in table_specialist_missing_files so cache isn't poisoned.
+        # 3. Offline missing model -> only the candidate file must be retried.
         rm_off = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=None))
         ctx_off = SimpleNamespace(settings=GlobalSettings(), resources=rm_off, scratch={})
         tbl_region2 = dict(tbl_region)
@@ -537,8 +537,7 @@ class TestTsrModelResolutionConfigAndOcrStage:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_table_specialist(ctx_off, [fs_off])
-        assert id(fs_off) in ctx_off.scratch["table_specialist_missing_files"]
+        assert await run_table_specialist(ctx_off, [fs_off]) == {id(fs_off)}
 
     async def test_preprocess_lut_bit_exact_and_uses_recognize_batch(self):
         from bibr.ocr.table_tsr import _IMAGENET_MEAN, _IMAGENET_STD, TatrTableRecognizer
@@ -605,7 +604,7 @@ class TestTsrModelResolutionConfigAndOcrStage:
             pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
             warnings=[],
         )
-        await OcrStage._run_table_specialist(ctx, [fs])
+        await run_table_specialist(ctx, [fs])
         assert batch_calls == [2]
         rec.recognize.assert_not_called()
         assert [r["_text_layer_kind"] for r in regs] == ["table_tsr", "table_tsr"]

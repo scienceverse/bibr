@@ -158,8 +158,6 @@ def is_text_layer_mode(ctx: Any) -> bool:
 _UNREAD_TASKS = frozenset({"skip", "abandon"})
 _FORMULA_LABELS = frozenset({"formula", "display_formula", "inline_formula"})
 _CAPTION_LABELS = frozenset({"figure_title", "table_title", "chart_title"})
-# Layout labels of reference entries and lists (see ``fix_ocr_artifacts``).
-_REFERENCE_LABELS = frozenset({"reference", "reference_content"})
 # Formula numbers ("(3)") and one-symbol formulas are shorter than the
 # three-character allowance every other region gets.
 _FORMULA_MIN_CHARS = 1
@@ -929,14 +927,13 @@ def _fill_region(
     page_regions: Sequence[dict[str, Any]] = (),
 ) -> str:
     """Fill one region from the text layer: "filled", "rejected" or "empty"."""
-    from bibr.input.consolidate_text import fix_ocr_artifacts
     from bibr.ocr.char_styles import styled_text_in_box
     from bibr.ocr.native_text import (
         _SHORT_NATIVE_TEXT_MIN_CHARS,
         STYLED_LABELS,
         _is_native_text_usable,
         _normalized_bbox_to_pdf_points,
-        _printed_capitals,
+        _resolve_region_hyphens,
     )
     from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 
@@ -1013,12 +1010,7 @@ def _fill_region(
         read_box = _snapped_caption_box(page, bbox) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = fix_ocr_artifacts(
-            text,
-            reference=label in _REFERENCE_LABELS,
-            links=page.links,
-            printed_capitals=_printed_capitals(text, page.records),
-        )
+        text = _resolve_region_hyphens(text, label, page.records, page.links)
     if not text.strip():
         return "empty"
     is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
