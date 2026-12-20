@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The byte response cache and Crossref JSON cache now share a Redis backend
+  as separate classes. Code that checks for `ResponseCache` with `isinstance`
+  should check for `RedisResponseCache` separately when it accepts both.
 - Custom clients implementing the `LlmClient` protocol need
   `extract_research_integrity`, the method used for integrity statements.
 
@@ -55,6 +58,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Crossref fetches fresh metadata when a shared cache entry contains malformed
+  JSON or a non-object value, or when Redis setup fails.
+- Anthropic batch jobs retain all results for requests supplied by generators.
+  An invalid batch ID or malformed saved manifest now stops resumption before
+  a duplicate batch can be submitted.
+- LLM calls tolerate malformed provider usage counters, propagate cancellation
+  across concurrent requests and close HTTP pools even if limiter shutdown fails.
+- DOCX keeps captions in the text when the corresponding picture is missing
+  or exceeds the figure limit. EPUB prefers the package's own attributes over
+  duplicates from extensions. OCR preserves unbalanced LaTeX text wrappers.
+- Model provenance reports explicit overrides per run, even when the selected
+  revision matches a cached default. Tree models reject malformed index arrays
+  before inference.
 - Bulk job polling works with custom stores that delegate or disable the
   optional `get_many` method.
 - Standalone paper and section classifiers now honor changes to the model,

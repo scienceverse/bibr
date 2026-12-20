@@ -109,6 +109,7 @@ dev = [
     # runtime dependency: inference only needs onnxruntime, which is core.
     "onnx>=1.17.0",
     "numind>=0.3,<0.3.1",  # tests for the nuextract-native backend (the nuextract extra)
+    "types-tqdm>=4.70.0.20261217",
 ]
 docs = [
     "mkdocs>=1.6",
@@ -359,8 +360,8 @@ skip_covered = true
 python_version = "3.13"
 plugins = ["pydantic.mypy"]
 # Required core check. Keep these targets clean without serving or Torch
-# extras. CI also checks all of structure and pipeline with the full ML
-# environment, and serving and MCP with their own framework dependencies.
+# extras. CI also checks structure, pipeline, clients and utilities with
+# ML and provider dependencies, and serving and MCP with their frameworks.
 files = [
     "bibr/models.py",
     "bibr/exceptions.py",
@@ -370,6 +371,8 @@ files = [
     "bibr/config.py",
     "bibr/config_introspect.py",
     "bibr/api.py",
+    "bibr/cache.py",
+    "bibr/input/",
     "tests/typing/",
     "bibr/clients/llm_protocol.py",
     "bibr/clients/prompts.py",
@@ -475,3 +478,8 @@ module = [
     "nncf.*",
 ]
 ignore_missing_imports = true
+
+# The pinned converter ships annotations but lacks a py.typed marker.
+[[tool.mypy.overrides]]
+module = ["numind.nuextract_utils", "numind.nuextract_utils.*"]
+follow_untyped_imports = true

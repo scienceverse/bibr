@@ -78,15 +78,16 @@ The pull request workflow checks three dependency environments.
 ```bash
 uv run --locked mypy
 uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
-uv run --locked --extra all --extra mcp mypy bibr/structure bibr/pipeline
+uv run --locked --extra all --extra mcp mypy bibr/structure bibr/pipeline bibr/clients bibr/utils
 ```
 
 The first command checks the `files` listed under `[tool.mypy]` in
-`pyproject.toml`, including the typing fixtures and the full extraction, local,
-OCR and export packages, and the ONNX layout backend. Add modules as they
+`pyproject.toml`, including the typing fixtures, Redis cache, ONNX layout backend
+and the full input, extraction, local, OCR and export packages. Add modules as they
 become clean. The second command checks serving and MCP against the installed
 framework types. The third uses the primary test environment to check every
-structure and pipeline module, including the optional PyTorch classifiers.
+structure, pipeline, client and utility module, including the optional PyTorch
+classifiers and the Anthropic SDK.
 The core check retains coverage of the parser and pipeline stages it already
 checks without PyTorch.
 

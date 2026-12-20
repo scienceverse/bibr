@@ -115,7 +115,7 @@ jobs:
       - name: Check formatting
         run: uv run --locked ruff format --check .
 
-      - name: Type check core, extraction, local processing and exports
+      - name: Type check core, inputs, extraction, local processing and exports
         run: uv run --locked mypy
 
       - name: Type check serving and MCP with their optional dependencies
@@ -171,8 +171,8 @@ jobs:
       - name: Install the canonical full environment
         run: uv sync --locked --extra all --extra mcp
 
-      - name: Type check document structure and pipeline with Torch installed
-        run: uv run --locked --extra all --extra mcp mypy bibr/structure bibr/pipeline
+      - name: Type check structure, pipeline, clients and utilities with ML and provider dependencies
+        run: uv run --locked --extra all --extra mcp mypy bibr/structure bibr/pipeline bibr/clients bibr/utils
 
       - name: Run the non-slow suite once with coverage
         run: >-
