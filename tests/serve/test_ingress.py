@@ -18,6 +18,26 @@ def _upload(content: bytes, filename: str = "paper.pdf") -> UploadFile:
     return UploadFile(file=io.BytesIO(content), filename=filename)
 
 
+async def test_dispatch_cleans_original_upload_when_descriptor_changes():
+    from bibr.serve.ingress import InferenceDispatchTracker, UploadStore
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    try:
+        original = await store.persist(_upload(b"paper"))
+        other = await store.persist(_upload(b"another paper"))
+
+        async def dispatch(descriptor):
+            descriptor["upload_id"] = other.upload_id
+
+        tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
+        await tracker.submit(original.to_descriptor({}))
+        await tracker.close()
+        assert not (store.root / original.upload_id).exists()
+        assert (store.root / other.upload_id).read_bytes() == b"another paper"
+    finally:
+        await store.close()
+
+
 @pytest.mark.parametrize("close_before_dispatch", [False, True])
 async def test_cancelled_waiter_keeps_admission_until_dispatch_finishes(close_before_dispatch):
     import asyncio

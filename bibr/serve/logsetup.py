@@ -49,8 +49,11 @@ def serve_log_level(settings) -> int:
     return getattr(logging, str(settings.SERVE_LOG_LEVEL).upper(), logging.INFO)
 
 
-def _serve_sink(root: logging.Logger) -> logging.Handler | None:
-    return next((h for h in root.handlers if getattr(h, _SINK_MARKER, False)), None)
+def _serve_sink(root: logging.Logger) -> logging.StreamHandler | None:
+    for handler in root.handlers:
+        if isinstance(handler, logging.StreamHandler) and getattr(handler, _SINK_MARKER, False):
+            return handler
+    return None
 
 
 def configure_serve_logging(settings, *, stream=None) -> logging.Handler:

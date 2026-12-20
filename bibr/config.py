@@ -3794,7 +3794,9 @@ class _SettingsProxy:
 
 # Lazy singleton used throughout the application. Attribute access constructs
 # and validates the real settings on first use — see ``_SettingsProxy``.
-Settings = _SettingsProxy()
+# The proxy forwards attribute reads and writes to GlobalSettings. Expose that
+# interface at this boundary so every consumer gets typed sections and fields.
+Settings = cast(GlobalSettings, _SettingsProxy())
 
 
 def snapshot_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
@@ -3806,4 +3808,4 @@ def snapshot_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     change a running pipeline or leak between pipeline instances.
     """
     source = settings if settings is not None else Settings
-    return cast(GlobalSettings, source.model_copy(deep=True))
+    return source.model_copy(deep=True)

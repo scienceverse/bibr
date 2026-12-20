@@ -5,9 +5,20 @@ import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from bibr.local.cli.parser import normalize_ocr_backend
+from bibr.pipeline.context import (
+    ConsolidationMode,
+    MemoryMode,
+    RefParseStrategy,
+    RefSegStrategy,
+    RunMode,
+)
 from bibr.utils.pages import parse_pages as _parse_pages
+
+if TYPE_CHECKING:
+    from bibr.config import GlobalSettings
 
 
 @dataclass
@@ -18,7 +29,7 @@ class ResolvedRunConfig:
     """
 
     ocr_backend: str
-    memory_mode: str
+    memory_mode: MemoryMode
     llm_backend: str
     ocr_url: str | None = None
     ocr_model: str | None = None
@@ -35,12 +46,12 @@ class ResolvedRunConfig:
     include_diagnostics: bool = False
     start_page: int | None = None
     end_page: int | None = None
-    consolidate: str | None = None
+    consolidate: ConsolidationMode | None = None
     chunk_size: int = 1
-    ref_seg: str | None = None
-    refs: str | None = None
+    ref_seg: RefSegStrategy | None = None
+    refs: RefParseStrategy | None = None
     ocr_summary_model: str | None = None
-    mode: str = "xl"
+    mode: RunMode = "xl"
     """The run mode: ``standard`` makes no LLM call, ``xl`` uses the configured LLM
     (``--no-llm`` is an ``xl`` run that skips the LLM stages, see ``skips_llm``)."""
     ocr_summary_backend: str | None = None
@@ -515,9 +526,9 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
             from bibr.run_mode import standard_settings
 
             settings = standard_settings(settings)
-        if getattr(config, "refs", None):
+        if config.refs:
             settings.REF_PARSE_STRATEGY = config.refs
-        if getattr(config, "ref_seg", None):
+        if config.ref_seg:
             settings.REF_SEG_STRATEGY = config.ref_seg
     except Exception as exc:  # noqa: BLE001 - the preflight reports, it never crashes
         return f"Model override problem: the run's settings could not be read ({exc})"
@@ -693,7 +704,7 @@ def _preflight_opencv() -> tuple[str, str] | None:
     return f"Layout/OCR image runtime unavailable: {reason}", repair
 
 
-def _managed_llm_model(backend: str, settings) -> str:
+def _managed_llm_model(backend: str, settings: "GlobalSettings") -> str:
     """The model a managed backend will serve — mirrors each server's own resolution."""
     if backend == "llmster":
         return settings.llm.llmster_model or settings.llm.llmster_model_id
@@ -706,7 +717,7 @@ def _managed_llm_model(backend: str, settings) -> str:
     return default_local_model(backend)
 
 
-def _managed_llm_weight_repo(backend: str, settings) -> str | None:
+def _managed_llm_weight_repo(backend: str, settings: "GlobalSettings") -> str | None:
     if backend == "llmster":
         return None
     return _managed_llm_model(backend, settings)

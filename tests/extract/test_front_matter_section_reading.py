@@ -39,7 +39,7 @@ def _section(
     level: int = 1,
     parent: int | None = 0,
     source: str | None = None,
-    score: float = 0.0,
+    score: float | None = 0.0,
 ) -> PaperSection:
     return PaperSection(
         section_id=section_id,
@@ -343,7 +343,7 @@ def _byline_heading_paper(
     section_type: CanonicalSection,
     *,
     source: str | None,
-    score: float,
+    score: float | None,
     header: str = HEADED_NAME,
     abstract_first: bool = False,
 ) -> PaperContents:
@@ -377,8 +377,9 @@ def _byline_heading_paper(
     return _contents(sections, sentences, title=HEADED_TITLE)
 
 
-def test_guessed_body_type_under_the_title_reads_as_untyped():
-    guessed = _byline_heading_paper(CanonicalSection.INTRODUCTION, source="model", score=0.6)
+@pytest.mark.parametrize("score", [0.6, None])
+def test_guessed_body_type_under_the_title_reads_as_untyped(score):
+    guessed = _byline_heading_paper(CanonicalSection.INTRODUCTION, source="model", score=score)
     untyped = _byline_heading_paper(U, source=None, score=0.99)
 
     assert _reading(guessed) == _reading(untyped)

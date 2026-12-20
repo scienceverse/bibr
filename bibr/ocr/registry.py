@@ -16,8 +16,9 @@ import math
 import os
 import platform
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Never, TypeVar, overload
 
 from bibr.ocr.backend import OcrBackend
 
@@ -27,7 +28,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_BACKENDS: dict[str, type[OcrBackend]] = {}
+# A retired backend can keep its existing name and raise a migration error
+# on construction. Every constructor that returns must produce an OcrBackend.
+_BackendFactory = type[OcrBackend] | Callable[..., Never]
+_Factory = TypeVar("_Factory", bound=_BackendFactory)
+_BACKENDS: dict[str, _BackendFactory] = {}
 
 
 @dataclass(frozen=True)
@@ -785,10 +790,10 @@ def resolve_backend_name(name: str | None, settings: GlobalSettings | None = Non
     return resolve_backend_candidates(name, effective)[0].backend
 
 
-def register(cls: type[OcrBackend]) -> type[OcrBackend]:
+def register(cls: _Factory) -> _Factory:
     """Class decorator that registers an `OcrBackend` under ``cls.name``."""
     name = getattr(cls, "name", None)
-    if not name:
+    if not isinstance(name, str) or not name:
         raise ValueError(f"{cls.__name__} must declare a class-level `name` attribute")
     if name in _BACKENDS and _BACKENDS[name] is not cls:
         raise ValueError(f"OCR backend {name!r} already registered to {_BACKENDS[name].__name__}")

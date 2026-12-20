@@ -14,7 +14,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from bibr.config import snapshot_settings
+from bibr.config import GlobalSettings, snapshot_settings
 from bibr.exceptions import UpstreamServiceError
 from bibr.local.http_runtime import MANAGED_LOCAL_LLM_RATE_LIMIT_RPM, request_bytes
 
@@ -107,7 +107,7 @@ class LlmsterLlmServer:
         context_length: int | None = None,
         load_args: str | None = None,
         runner: CommandRunner | None = None,
-        settings=None,
+        settings: GlobalSettings | None = None,
     ) -> None:
         self._settings = settings if settings is not None else snapshot_settings()
         lms = find_lms()
@@ -120,21 +120,14 @@ class LlmsterLlmServer:
             )
 
         self._lms = lms
-        self._model = model or getattr(self._settings.llm, "llmster_model", "")
-        self._identifier = identifier or getattr(
-            self._settings.llm, "llmster_model_id", "bibr-local"
-        )
-        self._port = port if port is not None else getattr(self._settings.llm, "llmster_port", 1234)
+        llm = self._settings.llm
+        self._model = model or llm.llmster_model
+        self._identifier = identifier or llm.llmster_model_id
+        self._port = port if port is not None else llm.llmster_port
         self._context_length = (
-            context_length
-            if context_length is not None
-            else getattr(self._settings.llm, "llmster_context_length", 32768)
+            context_length if context_length is not None else llm.llmster_context_length
         )
-        self._load_args = (
-            load_args
-            if load_args is not None
-            else getattr(self._settings.llm, "llmster_load_args", "")
-        )
+        self._load_args = load_args if load_args is not None else llm.llmster_load_args
         self._runner = runner or self._run
         self._started_daemon = False
         self._started_server = False
@@ -147,8 +140,8 @@ class LlmsterLlmServer:
             raise
 
     @property
-    def _effective_settings(self):
-        settings = getattr(self, "_settings", None)
+    def _effective_settings(self) -> GlobalSettings:
+        settings: GlobalSettings | None = getattr(self, "_settings", None)
         return settings if settings is not None else snapshot_settings()
 
     def _run(self, args: list[str], *, json_output: bool = False) -> Any:

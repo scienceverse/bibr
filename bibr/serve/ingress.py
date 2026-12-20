@@ -308,13 +308,14 @@ class UploadStore:
             return upload_id in self._leased_uploads
 
     def _remove_canonical_id(self, upload_id: object) -> None:
-        if _canonical_upload_id(upload_id) is None:
+        canonical_id = _canonical_upload_id(upload_id)
+        if canonical_id is None:
             return
         try:
-            _remove_owned_entry(self.root / str(upload_id))
+            _remove_owned_entry(self.root / canonical_id)
         finally:
             with self._lease_lock:
-                self._leased_uploads.discard(str(upload_id))
+                self._leased_uploads.discard(canonical_id)
 
     def close_sync(self) -> None:
         """Synchronously close the owned root, including during failed construction."""
@@ -359,8 +360,8 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
     # FastAPI's prior Form(None) dependency normalized an empty optional text
     # part to None. Preserve that public behavior under explicit parsing.
     bounded = {name: value for name, value in values.items() if value != ""}
-    for name, value in bounded.items():
-        if len(value.encode("utf-8")) > FORM_OPTION_MAX_BYTES:
+    for name, raw_value in bounded.items():
+        if len(raw_value.encode("utf-8")) > FORM_OPTION_MAX_BYTES:
             raise InvalidUploadOptionError(f"{name} exceeds the {FORM_OPTION_MAX_BYTES}-byte limit")
 
     def _optional_int(name: str) -> int | None:
@@ -610,12 +611,16 @@ class InferenceDispatchTracker:
         self._dispatch = dispatch
         self._store = store
         self._tasks: set[asyncio.Task[Any]] = set()
-        self._owned_uploads: dict[asyncio.Task[Any], object] = {}
+        self._owned_uploads: dict[asyncio.Task[Any], str | None] = {}
         self._closed = False
 
     @property
     def outstanding(self) -> int:
         return sum(not task.done() for task in self._tasks)
+
+    async def _remove_upload(self, upload_id: str | None) -> None:
+        if upload_id is not None:
+            await self._store.remove(upload_id)
 
     async def submit(
         self,
@@ -624,19 +629,21 @@ class InferenceDispatchTracker:
         *,
         admission: UploadAdmission | None = None,
     ) -> Any:
+        # Dispatch may mutate its descriptor. Always release the original upload.
+        upload_id = _canonical_upload_id(descriptor.get("upload_id"))
         if self._closed:
-            await self._store.remove(descriptor.get("upload_id"))
+            await self._remove_upload(upload_id)
             raise RuntimeError("inference dispatch tracker is closed")
 
         async def _run() -> Any:
             try:
                 return await self._dispatch(descriptor)
             finally:
-                await self._store.remove(descriptor.get("upload_id"))
+                await self._remove_upload(upload_id)
 
         task = asyncio.create_task(_run(), name="bibr-inference-dispatch")
         self._tasks.add(task)
-        self._owned_uploads[task] = descriptor.get("upload_id")
+        self._owned_uploads[task] = upload_id
         release_inflight = admission.detach_inflight() if admission is not None else None
 
         def _release_ownership(done_task: asyncio.Task[Any]) -> None:
@@ -670,7 +677,7 @@ class InferenceDispatchTracker:
 
     async def discard(self, descriptor: Mapping[str, object]) -> None:
         """Remove an upload descriptor that will never be dispatched."""
-        await self._store.remove(descriptor.get("upload_id"))
+        await self._remove_upload(_canonical_upload_id(descriptor.get("upload_id")))
 
     async def wait_closed_tasks(self) -> None:
         tasks = tuple(self._tasks)
@@ -689,7 +696,7 @@ class InferenceDispatchTracker:
             await asyncio.gather(*tasks, return_exceptions=True)
         if upload_ids:
             cleanup_results = await asyncio.gather(
-                *(self._store.remove(upload_id) for upload_id in upload_ids),
+                *(self._remove_upload(upload_id) for upload_id in upload_ids),
                 return_exceptions=True,
             )
             for result in cleanup_results:
@@ -809,7 +816,7 @@ def render_json_response(
         from fastapi.encoders import jsonable_encoder
 
         response = JSONResponse(jsonable_encoder(content))
-        body = response.body
+        body = bytes(response.body)
         media_type = response.media_type
 
     if len(body) < GZIP_MIN_BYTES or encoding is None:

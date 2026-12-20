@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import replace
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
@@ -509,13 +510,12 @@ _RESYNC_REACH = 512
 # can become a hyphen) are set aside before the walk, which cannot see across
 # a long one.
 _DELETED_RUN_RE = re.compile(rf"(?:(?!\x02){CONTROL_CHAR_RE.pattern}){{{_RESYNC_WIDTH},}}")
-_SPACE_RUN_RE = re.compile(r"\s+")
 _LONG_SPACE_RE = re.compile(rf"\s{{{_RESYNC_WIDTH},}}")
 
 _Opcode = tuple[str, int, int, int, int]
 
 
-def _shifted(ops: list[_Opcode], i: int, j: int) -> list[_Opcode]:
+def _shifted(ops: Sequence[_Opcode], i: int, j: int) -> list[_Opcode]:
     return [(tag, i + a1, i + a2, j + b1, j + b2) for tag, a1, a2, b1, b2 in ops]
 
 
@@ -576,10 +576,9 @@ def _repaired_stretch(source: str, i: int, cleaned: str, j: int) -> tuple[list[_
     # A wrap or URL bridge took out a whitespace run the window cannot see
     # past: it is deleted whole, and no alignment of the window crosses one
     # the repaired text lacks.
+    if not b[0].isspace() and (run := _LONG_SPACE_RE.match(source, i)):
+        return [("delete", i, run.end(), j, j)], run.end(), j
     space = _LONG_SPACE_RE.search(source, i, i + width + _RESYNC_WIDTH)
-    if space is not None and space.start() == i and not b[0].isspace():
-        end = _SPACE_RUN_RE.match(source, i).end()
-        return [("delete", i, end, j, j)], end, j
     cut = len(source)
     if space is not None and not _LONG_SPACE_RE.search(cleaned, j, j + width + _RESYNC_WIDTH):
         cut = space.start()
@@ -1267,11 +1266,12 @@ def collect_doi_candidates(
     )
 
     preparsed = getattr(contents, "preparsed_metadata", None)
-    structured_doi = _canonical_doi(getattr(preparsed, "doi", None))
+    raw_doi = getattr(preparsed, "doi", None)
+    structured_doi = _canonical_doi(raw_doi)
     if structured_doi:
         candidates.append(
             DoiCandidate(
-                raw=str(preparsed.doi),
+                raw=str(raw_doi),
                 normalized=structured_doi,
                 source_kind="structured_metadata",
                 page=None,

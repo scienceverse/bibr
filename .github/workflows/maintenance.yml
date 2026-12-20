@@ -72,20 +72,20 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      - name: Install development environment
-        run: uv sync --locked
+      - name: Install development environment with serving dependencies
+        run: uv sync --locked --extra serve --extra mcp
 
       - name: Record full mypy debt
         run: |
           set +e
-          uv run --locked mypy bibr/ --exclude 'bibr/_vendor/' 2>&1 | tee full-mypy.log
+          uv run --locked --extra serve --extra mcp mypy bibr/ --exclude 'bibr/_vendor/' 2>&1 | tee full-mypy.log
           status=${PIPESTATUS[0]}
           {
             echo "## Advisory full-repository mypy"
             echo
             echo "Exit status: $status"
             echo
-            echo "This job is intentionally advisory; strict core typing remains blocking in CI."
+            echo "The full package check is advisory. CI enforces the configured targets, serving and MCP."
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 

@@ -27,7 +27,11 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from bibr.pipeline.context import RunMode
+    from bibr.serve.ingress import UploadStore
 
 logger = logging.getLogger(__name__)
 
@@ -289,9 +293,9 @@ class BibrServer:
             raise SystemExit(1)
 
 
-def build_server():
+def build_server() -> BibrServer:
     """Construct the configured server and clean partial build resources."""
-    upload_stores = []
+    upload_stores: list[UploadStore] = []
     try:
         return _build_server(upload_stores)
     except BaseException:
@@ -303,7 +307,7 @@ def build_server():
         raise
 
 
-def _build_server(upload_stores):
+def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
     """Construct the configured app and its (not yet started) inference worker."""
     from fastapi import FastAPI
     from fastapi.middleware.cors import CORSMiddleware
@@ -840,6 +844,27 @@ def _register_readiness_route(server, Settings) -> None:
         # A caller that disconnects must not cancel the round others wait on.
         return await asyncio.shield(probe)
 
+    async def _cached_classifier() -> tuple[str, bool]:
+        # A cached ``ok`` stands: re-probing it on every request would put
+        # model resolution on the probe path. Anything else is retried after a
+        # bounded interval, so a probe that raced worker startup (or a local
+        # path that has since appeared) recovers without a restart.
+        cached: tuple[float, tuple[str, bool]] | None = state.get("classifier_check")
+        if cached is not None:
+            checked_at, verdict = cached
+            if (
+                verdict[0] == "ok"
+                or time.monotonic() - checked_at < _CLASSIFIER_CHECK_RETRY_SECONDS
+            ):
+                return verdict
+        result = await asyncio.to_thread(
+            classifier_artifact_readiness,
+            Settings,
+            standard=resolve_mode(Settings, backend="cloud") == "standard",
+        )
+        state["classifier_check"] = (time.monotonic(), result)
+        return result
+
     @app.get("/ready")
     async def ready(request: Request):
         # Disclose per-service health + build_sha only to authenticated callers.
@@ -848,31 +873,7 @@ def _register_readiness_route(server, Settings) -> None:
         # anonymous caller gets status-only (audit L1).
         include_detail = check_bearer(request.headers.get("authorization")) is None
         service_checks, service_results = await _cached_services()
-
-        classifier_check = state.get("classifier_check")
-        classifier_checked_at = state.get("classifier_check_at")
-        # A cached ``ok`` stands: re-probing it on every request would put
-        # model resolution on the probe path. Anything else is retried after a
-        # bounded interval, so a probe that raced worker startup (or a local
-        # path that has since appeared) recovers without a restart.
-        if (
-            not isinstance(classifier_check, tuple)
-            or not isinstance(classifier_checked_at, float)
-            or (
-                classifier_check[0] != "ok"
-                and time.monotonic() - classifier_checked_at >= _CLASSIFIER_CHECK_RETRY_SECONDS
-            )
-        ):
-            classifier_check = await asyncio.to_thread(
-                functools.partial(
-                    classifier_artifact_readiness,
-                    Settings,
-                    standard=resolve_mode(Settings, backend="cloud") == "standard",
-                )
-            )
-            state["classifier_check"] = classifier_check
-            state["classifier_check_at"] = time.monotonic()
-        classifier_status, classifier_ok = classifier_check
+        classifier_status, classifier_ok = await _cached_classifier()
 
         # A fresh dict (the probe round is shared), in the usual order: ocr,
         # classifiers, then the stores. If the managed inference worker is
@@ -1002,7 +1003,7 @@ def main():
     require_serve_extra()
 
     # The worker (a fresh interpreter) reads the mode from the environment.
-    chosen_mode = "standard" if args.standard else "xl" if args.xl else None
+    chosen_mode: RunMode | None = "standard" if args.standard else "xl" if args.xl else None
     if chosen_mode:
         os.environ["PIPELINE_MODE"] = chosen_mode
     if args.ocr:

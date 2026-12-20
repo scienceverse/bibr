@@ -74,6 +74,27 @@ def test_provider_subclass_init_passes_provider():
         mock_init.assert_called_once_with(provider="test-init")
 
 
+def test_provider_subclass_uses_injected_settings():
+    from bibr.config import GlobalSettings
+
+    settings = GlobalSettings()
+    cls = _make_provider_backend("test-settings")
+    with patch.object(CloudOcrClient, "__init__", return_value=None) as mock_init:
+        cls(settings=settings, model_path="ignored")
+        mock_init.assert_called_once_with(
+            provider="test-settings", settings=settings, model_path="ignored"
+        )
+
+
+def test_registered_provider_cannot_be_overridden():
+    from bibr.ocr import registry
+
+    with patch.object(CloudOcrClient, "__init__", return_value=None) as mock_init:
+        with pytest.raises(TypeError, match="provider"):
+            registry.create("openai", provider="anthropic")
+        mock_init.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # Prompt mapping
 # ---------------------------------------------------------------------------

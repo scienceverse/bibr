@@ -115,8 +115,11 @@ jobs:
       - name: Check formatting
         run: uv run --locked ruff format --check .
 
-      - name: Type check core, OCR, PDF parsing and exports
+      - name: Type check core, extraction, local processing and exports
         run: uv run --locked mypy
+
+      - name: Type check serving and MCP with their optional dependencies
+        run: uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
 
       - name: Validate general repository files
         run: |

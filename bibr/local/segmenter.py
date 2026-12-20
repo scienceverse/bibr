@@ -10,6 +10,7 @@ and 3.7 GB after one paper under ORT's default CPU memory arena
 still unloads it between phases; balanced mode keeps it resident.
 """
 
+import asyncio
 import logging
 
 from bibr.segmenter.registry import register
@@ -29,6 +30,9 @@ class SentenceSegmenter(BaseSentenceSegmenter):
 
     _variant = "local"
     name = "local"
+    # Each instance binds its lock lazily to the running event loop.
+    _infer_lock: asyncio.Lock | None = None
+    _infer_lock_loop: asyncio.AbstractEventLoop | None = None
 
     def __init__(
         self,
@@ -37,10 +41,6 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         threshold: float | None = None,
         settings=None,
     ):
-        # Serializes access to the non-thread-safe model; lazily bound to the
-        # running loop in ``segment_batch`` (see ``_inference_lock``).
-        self._infer_lock = None
-        self._infer_lock_loop = None
         super().__init__(
             model_name=model_name,
             use_gpu=use_gpu,
@@ -70,7 +70,7 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         self._loaded = False
         logger.info("SentenceSegmenter unloaded")
 
-    def _inference_lock(self):
+    def _inference_lock(self) -> asyncio.Lock:
         """Return a per-event-loop ``asyncio.Lock`` serializing model access.
 
         Rebinds if the running loop changed (an ``asyncio.Lock`` binds to the
@@ -78,15 +78,11 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         safe. Construction is race-free: this method has no ``await``, so it
         runs atomically within the single-threaded event loop.
         """
-        import asyncio
-
         loop = asyncio.get_running_loop()
-        lock = getattr(self, "_infer_lock", None)
-        if lock is None or getattr(self, "_infer_lock_loop", None) is not loop:
-            lock = asyncio.Lock()
-            self._infer_lock = lock
+        if self._infer_lock is None or self._infer_lock_loop is not loop:
+            self._infer_lock = asyncio.Lock()
             self._infer_lock_loop = loop
-        return lock
+        return self._infer_lock
 
     async def segment_batch(self, texts: list[str]) -> list[list[str]]:
         """Segment a batch of texts into sentences.
@@ -99,8 +95,6 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         """
         if not texts:
             return []
-        import asyncio
-
         loop = asyncio.get_running_loop()
         has_real_ort = (
             getattr(getattr(getattr(self, "model", None), "model", None), "ort_session", None)

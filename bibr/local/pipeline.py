@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from bibr.pipeline.pipeline import Pipeline
 
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         RefParseStrategy,
         RefSegStrategy,
     )
+    from bibr.pipeline.enricher import Enricher
 
 logger = logging.getLogger(__name__)
 
@@ -274,7 +275,7 @@ def _default_memory_mode(
     effective = settings if settings is not None else snapshot_settings()
     configured = effective.pipeline.memory_mode
     if configured:
-        return cast("MemoryMode", configured)
+        return configured
     system_ram_gb = _get_system_memory_gb()
     if _cuda_card_stays_empty(ocr_backend, ocr_url, llm_backend):
         return _auto_memory_mode(None, None, system_ram_gb)
@@ -646,7 +647,7 @@ class LocalPipeline(Pipeline):
             ref_parse_strategy or settings_snapshot.REF_PARSE_STRATEGY or ""
         ).lower() == "off"
 
-        enrichers = []
+        enrichers: list[Enricher] = []
         if config.enrichment_enabled(settings_snapshot) and not refs_off:
             enrichers.append(CrossrefEnricher(settings=settings_snapshot))
             if settings_snapshot.ror.enrich:

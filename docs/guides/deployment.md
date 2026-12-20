@@ -153,6 +153,7 @@ Scale concurrency with these settings:
 | `LAYOUT_MAX_RENDER_PIXELS` | `25000000` | Pixel budget for one rasterized PDF page. A page over it (or over `LAYOUT_MAX_RENDER_DIMENSION` on a side) at the configured DPI renders at the largest DPI that fits, down to 24, with a `PAGE_DPI_REDUCED` warning; a page that does not fit even at 24 DPI is rejected before rasterization. |
 | `LAYOUT_MAX_RENDER_DIMENSION` | `10000` | Largest rasterized width or height for one PDF page, handled like `LAYOUT_MAX_RENDER_PIXELS`. |
 | `LAYOUT_BATCH_TIMEOUT_MS` | `5` | Coalescing window for the layout `GpuBatcher` — how long it waits for more concurrent pages before flushing a partial batch. |
+| `BIBR_GPU_LAYOUT_PREPROCESS` | `1` | Use GPU resizing for compatible PP-DocLayoutV4 ONNX models on CUDA. Set to `0` for CPU resizing. The server selects a single queue format when the detector starts. Restart the worker after changing this setting. |
 | `SEGMENTER_BATCH_TIMEOUT_MS` | `5` | Same coalescing window for the sentence segmenter's `GpuBatcher`. |
 | `LLM_MAX_CONCURRENCY` | `6` in serve | Shared limit for concurrent LLM calls. An explicit setting overrides the server default. |
 | `JOBS_MAX_RUNNING` | `8` | Maximum async jobs dispatched to inference at once. |

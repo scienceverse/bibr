@@ -9,9 +9,12 @@ pages from concurrent requests coalesce into fuller padded batches while a
 single GPU thread bounds peak VRAM to one batch.
 """
 
+from __future__ import annotations
+
+import asyncio
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
@@ -36,8 +39,14 @@ from bibr.layout_utils import (
     _nms,
     effective_layout_batch_size,
 )
+from bibr.serve.batching import GpuBatcher
+from bibr.utils.device import _torch_module
 
 if TYPE_CHECKING:
+    from concurrent.futures import Executor
+
+    from PIL import Image
+
     from bibr.layout_onnx import OnnxLayoutBackend
 
 logger = logging.getLogger(__name__)
@@ -75,7 +84,7 @@ _PREPROCESS_STREAM_CHUNK = 8
 class _PreprocessedPage:
     """One CPU-preprocessed page queued for the GPU layout batcher."""
 
-    image: Any
+    image: Image.Image
     pixel_values: np.ndarray
     orig_h: int
     orig_w: int
@@ -85,8 +94,58 @@ class _PreprocessedPage:
 class _GpuU8Page:
     """One uint8 RGB page queued for zero-copy GPU ONNX resize + V4 forward."""
 
-    image: Any
+    image: Image.Image
     u8: np.ndarray
+
+
+class _BatcherOptions(TypedDict):
+    max_batch_size: int
+    batch_timeout: float
+    executor: Executor | None
+    name: str
+
+
+class _GpuU8Batcher(GpuBatcher[_GpuU8Page, dict]):
+    """Queue RGB bytes for GPU preprocessing, leaving extraction off the GPU thread."""
+
+    async def submit_images(self, images: list[Image.Image]) -> list[dict]:
+        def _to_u8(img: Image.Image) -> _GpuU8Page:
+            rgb = img if img.mode == "RGB" else img.convert("RGB")
+            return _GpuU8Page(img, np.asarray(rgb, dtype=np.uint8))
+
+        pages = await asyncio.to_thread(lambda: [_to_u8(im) for im in images])
+        return await asyncio.gather(*(self.submit(page) for page in pages))
+
+
+class _PreprocessedBatcher(GpuBatcher[_PreprocessedPage, dict]):
+    """Overlap bounded chunks of CPU resize with GPU inference."""
+
+    async def submit_images(
+        self, images: list[Image.Image], model: OnnxLayoutBackend
+    ) -> list[dict]:
+        loop = asyncio.get_running_loop()
+        chunks = [
+            images[start : start + _PREPROCESS_STREAM_CHUNK]
+            for start in range(0, len(images), _PREPROCESS_STREAM_CHUNK)
+        ]
+        pending = loop.run_in_executor(None, model.preprocess, chunks[0])
+        gpu_tasks: list[asyncio.Task[dict]] = []
+        try:
+            for idx, chunk in enumerate(chunks):
+                pv = await pending
+                if idx + 1 < len(chunks):
+                    pending = loop.run_in_executor(None, model.preprocess, chunks[idx + 1])
+                for i, img in enumerate(chunk):
+                    page = _PreprocessedPage(img, pv[i], img.height, img.width)
+                    gpu_tasks.append(asyncio.create_task(self.submit(page)))
+            return await asyncio.gather(*gpu_tasks)
+        except BaseException:
+            # A later resize can fail after earlier chunks have entered the queue.
+            pending.cancel()
+            for task in gpu_tasks:
+                task.cancel()
+            await asyncio.gather(pending, *gpu_tasks, return_exceptions=True)
+            raise
 
 
 class LayoutDetector(BaseLayoutDetector):
@@ -126,31 +185,40 @@ class LayoutDetector(BaseLayoutDetector):
         self._gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="layout-gpu")
         self._batcher = self._build_batcher()
 
-    def _build_batcher(self):
-        """Construct the per-detector micro-batcher over ``_detect_images``."""
-        from bibr.serve.batching import GpuBatcher
-
-        timeout = max(0.0, self._settings.layout.batch_timeout_ms / 1000.0)
-        return GpuBatcher(
-            self._detect_images,
+    def _build_batcher(
+        self,
+    ) -> _GpuU8Batcher | _PreprocessedBatcher | GpuBatcher[Image.Image, list[dict]]:
+        """Choose one input format and result type for this detector's single queue."""
+        options = _BatcherOptions(
             max_batch_size=effective_layout_batch_size(
                 self._settings,
                 getattr(getattr(self, "_device", None), "type", None),
                 runtime=getattr(self, "_runtime", None),
             ),
-            batch_timeout=timeout,
+            batch_timeout=max(0.0, self._settings.layout.batch_timeout_ms / 1000.0),
             executor=getattr(self, "_gpu_executor", None),
             name="layout",
         )
+        if (
+            getattr(self, "_runtime", None) == "onnx"
+            and getattr(self._detect_images, "__func__", None) is BaseLayoutDetector._detect_images
+        ):
+            model = self._model
+            if getattr(model, "supports_gpu_preprocess", False) and hasattr(model, "run_u8_pages"):
+                return _GpuU8Batcher(self._run_u8_gpu, **options)
+            if callable(getattr(model, "preprocess", None)) and hasattr(model, "run_preprocessed"):
+                return _PreprocessedBatcher(self._run_preprocessed_gpu, **options)
+        return GpuBatcher(self._detect_images, **options)
 
     def _run_preprocessed_gpu(self, items: list[_PreprocessedPage]) -> list[dict]:
         """Run ONNX GPU forward + decode on pre-resized pages, with OOM split/CPU fallback."""
         from bibr.layout_base import _is_oom_error
 
+        model: OnnxLayoutBackend = self._model
         batch_pv = np.stack([it.pixel_values for it in items], axis=0)
         orig_sizes = [(it.orig_h, it.orig_w) for it in items]
         try:
-            return self._model.run_preprocessed(batch_pv, orig_sizes)
+            return model.run_preprocessed(batch_pv, orig_sizes)
         except Exception as exc:
             on_gpu = self._runs_on_gpu()
             if not _is_oom_error(exc, on_gpu=on_gpu):
@@ -159,7 +227,7 @@ class LayoutDetector(BaseLayoutDetector):
                 if not (on_gpu and self._can_detect_on_cpu()):
                     raise
                 logger.warning("Layout OOM on a single page; running it on the CPU")
-                return self._model.run_on_cpu([items[0].image])
+                return model.run_on_cpu([items[0].image])
             half = max(1, len(items) // 2)
             logger.warning(
                 "Layout OOM with batch size %d, retrying as %d + %d",
@@ -203,17 +271,6 @@ class LayoutDetector(BaseLayoutDetector):
                 items[half:], pad=False
             )
 
-    def _detect_images(self, images: list, *, pixel_values=None) -> list:
-        """GpuBatcher callback: accepts GPU uint8 pages, pre-resized pages, or raw PIL images."""
-        if images and all(isinstance(it, _GpuU8Page) for it in images):
-            return self._run_u8_gpu(images)
-        if images and all(isinstance(it, _PreprocessedPage) for it in images):
-            return self._run_preprocessed_gpu(images)
-        raw_imgs = [
-            it.image if isinstance(it, (_PreprocessedPage, _GpuU8Page)) else it for it in images
-        ]
-        return super()._detect_images(raw_imgs, pixel_values=pixel_values)
-
     async def aclose(self) -> None:
         """Release the batcher + GPU executor (best-effort worker teardown)."""
         await self._batcher.close()
@@ -232,7 +289,7 @@ class LayoutDetector(BaseLayoutDetector):
 
         Returns the eager model unchanged on failure.
         """
-        import torch
+        torch = _torch_module()
 
         try:
             model = torch.compile(model, mode="default")
@@ -267,11 +324,14 @@ class LayoutDetector(BaseLayoutDetector):
                 logger.warning("Layout model warmup failed", exc_info=True)
             return
 
-        import torch
+        torch = _torch_module()
 
         try:
             dummy = Image.new("RGB", (640, 480))
-            inputs = self._image_processor(
+            processor = self._image_processor
+            if processor is None:
+                raise RuntimeError("Layout image processor unavailable for warmup")
+            inputs = processor(
                 images=[dummy]
                 * effective_layout_batch_size(
                     self._settings,
@@ -296,7 +356,7 @@ class LayoutDetector(BaseLayoutDetector):
         except Exception:
             logger.warning("Layout model warmup failed", exc_info=True)
 
-    async def detect_batch(self, images: list) -> list[list[dict]]:
+    async def detect_batch(self, images: list[Image.Image]) -> list[list[dict]]:
         """Detect layout on a batch of PIL images via the shared GpuBatcher.
 
         Pages are submitted individually so that pages from *concurrent requests*
@@ -308,8 +368,6 @@ class LayoutDetector(BaseLayoutDetector):
         """
         if not images:
             return []
-
-        import asyncio
 
         if (
             getattr(self, "_cpu_dp", False)
@@ -336,67 +394,22 @@ class LayoutDetector(BaseLayoutDetector):
                     self._cpu_dp_loop = asyncio.get_running_loop()
                 loop = asyncio.get_running_loop()
 
-                async def _run_page(img):
+                async def _run_page(img: Image.Image) -> list[dict]:
                     async with sem:
                         return await loop.run_in_executor(pool, self._detect_single_cpu_dp, img)
 
                 return await asyncio.gather(*(_run_page(img) for img in images))
 
-        model = getattr(self, "_model", None)
-        preprocess_fn = getattr(model, "preprocess", None)
-        batcher_fn = getattr(self._batcher, "_fn", None)
-        if (
-            getattr(self, "_runtime", "torch") == "onnx"
-            and getattr(model, "supports_gpu_preprocess", False)
-            and hasattr(model, "run_u8_pages")
-            and getattr(batcher_fn, "__func__", None) is LayoutDetector._detect_images
-        ):
-            # Lightweight uint8 extraction outside the GPU thread; GPU ONNX
-            # handles bicubic resize + normalize zero-copy via IOBinding.
-            loop = asyncio.get_running_loop()
+        batcher = self._batcher
+        if isinstance(batcher, _GpuU8Batcher):
+            raw_results = await batcher.submit_images(images)
+        elif isinstance(batcher, _PreprocessedBatcher):
+            raw_results = await batcher.submit_images(images, self._model)
+        else:
+            return await asyncio.gather(*(batcher.submit(img) for img in images))
 
-            def _to_u8(img):
-                rgb = img if img.mode == "RGB" else img.convert("RGB")
-                return _GpuU8Page(img, np.asarray(rgb, dtype=np.uint8))
-
-            u8_pages = await loop.run_in_executor(None, lambda: [_to_u8(im) for im in images])
-            raw_results = await asyncio.gather(*(self._batcher.submit(p) for p in u8_pages))
-            return [
-                self._postprocess(res, img.width, img.height)
-                for res, img in zip(raw_results, images, strict=True)
-            ]
-        if (
-            getattr(self, "_runtime", "torch") == "onnx"
-            and callable(preprocess_fn)
-            and hasattr(model, "run_preprocessed")
-            and getattr(batcher_fn, "__func__", None) is LayoutDetector._detect_images
-        ):
-            # Decouple CPU bicubic resize and CPU postprocess from the single
-            # layout-gpu thread so concurrent requests overlap CPU prep with
-            # GPU inference and stream large documents in bounded chunks.
-            loop = asyncio.get_running_loop()
-            chunks = [
-                images[start : start + _PREPROCESS_STREAM_CHUNK]
-                for start in range(0, len(images), _PREPROCESS_STREAM_CHUNK)
-            ]
-            pre_tasks = [loop.run_in_executor(None, preprocess_fn, chunks[0])]
-            gpu_tasks: list[asyncio.Task[dict]] = []
-            for idx, chunk in enumerate(chunks):
-                pv = await pre_tasks[idx]
-                if idx + 1 < len(chunks):
-                    pre_tasks.append(loop.run_in_executor(None, preprocess_fn, chunks[idx + 1]))
-                for i, img in enumerate(chunk):
-                    gpu_tasks.append(
-                        asyncio.create_task(
-                            self._batcher.submit(
-                                _PreprocessedPage(img, pv[i], img.height, img.width)
-                            )
-                        )
-                    )
-            raw_results = await asyncio.gather(*gpu_tasks)
-            return [
-                self._postprocess(res, img.width, img.height)
-                for res, img in zip(raw_results, images, strict=True)
-            ]
-
-        return await asyncio.gather(*(self._batcher.submit(img) for img in images))
+        # Keep postprocessing off the shared GPU thread.
+        return [
+            self._postprocess(res, img.width, img.height)
+            for res, img in zip(raw_results, images, strict=True)
+        ]

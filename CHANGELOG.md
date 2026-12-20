@@ -52,6 +52,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Reference detection handles repeated row labels and missing page numbers.
+  Front matter selection tolerates sections with unknown confidence.
+- The server releases the original upload even if a worker updates its
+  request. A failed page resize cancels earlier pending layout submissions.
+- `bibr inspect` and the extraction summary keep reporting findings when
+  an export contains a malformed issue severity or processing note code.
 - An immediate PDF parse failure no longer leaves document and front-matter
   coroutines unawaited.
 - PDF region exports accept legacy font weights such as `normal` and `bold`.

@@ -358,8 +358,9 @@ skip_covered = true
 [tool.mypy]
 python_version = "3.13"
 plugins = ["pydantic.mypy"]
-# Default targets for the required CI check. The separate maintenance job
-# passes bibr/ explicitly to track outstanding diagnostics across the package.
+# Default targets for the required CI check. The serving check passes its
+# targets explicitly with the serve and mcp extras installed. Maintenance
+# checks the whole package in that environment.
 files = [
     "bibr/models.py",
     "bibr/exceptions.py",
@@ -369,7 +370,13 @@ files = [
     "bibr/config.py",
     "bibr/config_introspect.py",
     "bibr/api.py",
-    "tests/typing/public_api.py",
+    "tests/typing/",
+    "bibr/clients/llm_protocol.py",
+    "bibr/clients/prompts.py",
+    "bibr/extract/",
+    "bibr/local/",
+    "bibr/run_mode.py",
+    "bibr/segmenter_base.py",
     "bibr/utils/heap.py",
     "bibr/utils/onnx_providers.py",
     "bibr/layout_utils.py",
@@ -387,6 +394,8 @@ files = [
     "bibr/structure/pdf_state.py",
     "bibr/structure/text_repair.py",
     "bibr/pipeline/artifacts.py",
+    "bibr/pipeline/context.py",
+    "bibr/pipeline/enricher.py",
     "bibr/pipeline/stages/native_text.py",
     "bibr/pipeline/stages/parse_segment.py",
     "bibr/pipeline/stages/export.py",

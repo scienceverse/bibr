@@ -750,6 +750,25 @@ def test_server_uses_windows_process_group(monkeypatch):
     server.shutdown()
 
 
+def test_server_shutdown_without_process_group_signals(monkeypatch):
+    from bibr.local import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "os", types.SimpleNamespace(name="posix"))
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.wait.side_effect = [llama_cpp.subprocess.TimeoutExpired("llama", 10), 0]
+    server = object.__new__(llama_cpp.LlamaCppServer)
+    server._process = proc
+    server.api_key = ""
+    server._stderr_fh = None
+
+    server.shutdown()
+
+    proc.terminate.assert_called_once_with()
+    proc.kill.assert_called_once_with()
+    assert server._process is None
+
+
 def test_server_missing_binary_uses_platform_hint(monkeypatch):
     from bibr.exceptions import UpstreamServiceError
     from bibr.local import llama_cpp

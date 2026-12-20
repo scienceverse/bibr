@@ -744,6 +744,9 @@ class BaseSentenceSegmenter:
     """
 
     _variant = "base"
+    _threshold: float | None
+    _block_size: int | None
+    _eval_stride: int | None
 
     def __init__(
         self,
