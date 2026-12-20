@@ -7,7 +7,7 @@ exporter's mapping where the published spelling differs (``open_data``,
 ``meta-analysis``, ``.htm``).
 """
 
-from typing import get_args
+from typing import get_args, get_type_hints
 
 from bibr.export import json_export, models
 
@@ -57,6 +57,14 @@ def test_input_formats_are_the_supported_types_plus_unknown():
     # only a converter from GROBID writes.
     assert exported | {"tei", "unknown"} == set(get_args(models.InputFormatLiteral))
     assert "unknown" not in exported
+
+
+def test_region_readings_match_the_parser():
+    from bibr.paper_contents import RegionSummary
+
+    parsed = get_type_hints(RegionSummary)
+    for field in ("source", "read_as"):
+        assert models.RegionExport.model_fields[field].annotation == parsed[field]
 
 
 def test_xref_tiers_match_the_citation_linker():

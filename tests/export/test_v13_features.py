@@ -431,9 +431,10 @@ def test_opt_in_diagnostics_and_core_paper_export():
 
     diag_payload = _export_paper_payload(paper, include_diagnostics=True)
     full_diag = diag_payload["extraction"]["diagnostics"]
-    assert "citation_linking" in full_diag
-    assert "caption_assignment" in full_diag
-    assert "reference_yield" in full_diag
+    assert full_diag["citation_linking"]["candidates"][0]["bib_ids"] == [1]
+    assert full_diag["caption_assignment"]["candidates"][0]["source_index"] == 0
+    assert full_diag["caption_assignment"]["assignments"][0]["object_id"] == "figure:1"
+    assert full_diag["reference_yield"]["selected_spans"] == [[0, 10]]
 
     # CorePaperExport validates both payloads cleanly (and ignores extra diagnostic fields).
     core = CorePaperExport.model_validate(default_payload)

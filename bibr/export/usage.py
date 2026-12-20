@@ -36,17 +36,20 @@ def build_usage_export(
         label, provider, model = key
         return (label, provider or "", model or "")
 
+    totals = dict.fromkeys(_COUNTERS, 0)
     breakdown = []
     for key in sorted(labels, key=_sort_key):
         label, provider, model = key
         bucket = labels[key] or {}
-        row = {
+        row: dict[str, str | int | None] = {
             "label": label,
             "provider": provider,
             "model": model,
         }
-        row.update({name: int(bucket.get(name, 0) or 0) for name in _COUNTERS})
+        for name in _COUNTERS:
+            count = int(bucket.get(name, 0) or 0)
+            row[name] = count
+            totals[name] += count
         breakdown.append(row)
 
-    totals = {name: sum(row[name] for row in breakdown) for name in _COUNTERS}
     return {"totals": totals, "breakdown": breakdown}
