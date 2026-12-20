@@ -74,7 +74,14 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
         # The suite also executes the public notebooks and examples, and tests the
         # container files (compose wiring, pins, the OCR entrypoint).
         if container_file or _matches_prefix(
-            path, "bibr/", "tests/", "evaluation/", "scripts/", "notebooks/", "examples/"
+            path,
+            "bibr/",
+            "tests/",
+            "evaluation/",
+            "scripts/",
+            "notebooks/",
+            "examples/",
+            "spaces/",
         ):
             result["python"] = True
             recognized = True

@@ -136,6 +136,7 @@ LLM's provider. The options:
 | `--ocr BACKEND` | The OCR backend, as above. |
 | `--memory MODE` | `aggressive`, `balanced` or `keep_all`: how many models stay loaded at once ([Pages and memory](configuration.md#pages-and-memory)). Left out, bibr chooses from the machine. |
 | `--presets` | A preset menu under **Settings in use**, listing the presets saved with `bibr preset save NAME` ([Presets](configuration.md#presets)). A switch applies to everyone using the demo. |
+| `--no-browser` | Do not open the demo URL in a local browser on startup (also disabled automatically when `--host` is non-loopback). |
 
 `--standard` together with `--llm` or `--refs llm` is refused, since both call an LLM.
 
@@ -146,6 +147,31 @@ starts the demo. In PowerShell, for example: `$env:DEMO_CACHE_TTL_SECONDS="1800"
 
 - `DEMO_MAX_FILE_SIZE_MB` (default 10) limits uploads. A larger upload is refused while
   it arrives. A value that is not a positive whole number stops the demo at start.
+- `DEMO_MAX_PAGES` (default 0, no limit) limits PDF page count before extraction starts.
+  Set a positive whole number (for example `50`) on a shared CPU demo so a long book or
+  thesis cannot exhaust memory. Any value that is not a non-negative whole number stops
+  the demo at start.
+- `DEMO_QUEUE_MAX_SIZE` (default 0, Gradio's default) caps the Gradio request queue with
+  a concurrency limit of 1 (for example `16`) so burst traffic cannot pile unbounded
+  requests into memory. Any value that is not a non-negative whole number stops the demo
+  at start.
+- `DEMO_PUBLIC_NOTICE` (unset by default) renders a warning banner directly above the
+  file uploader and redacts uploaded filenames in server logs (logging only the file
+  extension, such as `uploaded .pdf file`). Set it to `true` (or `1` / `default`) for
+  bibr's built-in confidentiality warning, or to any custom Markdown text.
+- `DEMO_WARMUP` (unset by default) loads the Standard models directly onto the demo's
+  pipeline ahead of the first paper. Set `true` to finish loading before the page is
+  served (~7 seconds on two CPU cores with cached graphs), or `background` to bind the
+  web port immediately and warm the pipeline in a background thread (faster cold wakeups
+  on Spaces; a request arriving mid-warmup waits seamlessly for it to finish). Ignored in
+  XL mode and with `DEMO_ZEROGPU`.
+- `DEMO_ZEROGPU` (unset by default) runs paper extraction inside Hugging Face ZeroGPU's
+  `@spaces.GPU`, in a step that keeps CUDA out of the process that serves the page. It
+  is off on ZeroGPU hardware too unless you set it to `true`: see
+  [Hosting on Hugging Face Spaces](#hosting-on-hugging-face-spaces) for what it costs.
+- `DEMO_ZEROGPU_DURATION` (default 60) sets the per-request ZeroGPU lease duration in
+  seconds (`@spaces.GPU(duration=...)`). Any value that is not a positive whole number
+  stops the demo at start.
 - `DEMO_CACHE_TTL_SECONDS` (default 3600) is how long uploaded papers and downloads are
   kept. Gradio looks for old files every five minutes, so a file is deleted at most five
   minutes after it reaches that age. All of them are deleted when the demo stops. `0`
@@ -209,3 +235,47 @@ demo after the session, and do not use it for confidential papers unless the hos
 and data handling have been approved.
 
 For a production service, see [Production deployment](deployment.md).
+
+## Hosting on Hugging Face Spaces
+
+The repository includes a ready-to-deploy Gradio SDK Space scaffold under
+`spaces/huggingface/` in the [bibr repository](https://github.com/scienceverse/bibr/tree/main/spaces/huggingface)
+for hosting a public, Standard-mode demo on Hugging Face's free CPU basic tier or any
+larger one:
+
+- Loads the models once directly onto the shared CPU pipeline in the background while the
+  Space serves the page (`DEMO_WARMUP=background`), so waking a sleeping Space takes ~15
+  seconds instead of waiting for every model first, and each paper takes its reading time
+  only (~5 seconds for the 2-page sample and ~34 seconds for a 15-page paper on free
+  2-vCPU hardware; ~3x faster on 8-vCPU CPU upgrade).
+- Keeps the model files in the Space's image: `README.md` lists the files Standard mode
+  loads, at the commits bibr pins, under `preload_from_hub`, and Hugging Face downloads
+  them when it builds the image. It accepts at most 10 repositories, so the list has the
+  10 largest (all but about 20 MB). At start, `prefetch_models.py` finds them in the
+  cache and downloads the rest, and whatever a newer bibr pins (it never initializes
+  CUDA). Print the list for the installed bibr with
+  `python prefetch_models.py --print-preload`.
+- Leaves **ZeroGPU** off unless you set the Space variable `DEMO_ZEROGPU=true` on
+  ZeroGPU hardware; `app.py` then swaps in `onnxruntime-gpu[cuda,cudnn]` and runs
+  extraction inside `@spaces.GPU`. ZeroGPU starts a new worker for each request, and
+  that worker loads every model again: the one-page sample took 56 seconds on the public
+  Space, most of it loading. Each request also reserves `DEMO_ZEROGPU_DURATION` seconds
+  (times a platform factor, 1.5 when this was measured) of the visitor's daily ZeroGPU
+  quota, so with the Space's 120 seconds a visitor who is not signed in gets one paper a
+  day. It pays off for long papers on a Space whose visitors sign in.
+- Reads scanned PDFs when you set the Space variable `OCR_BACKEND` to an
+  [OCR backend](configuration.md#ocr-backends) the Space can reach, such as `paddle-http`
+  with `OCR_BASE_URL`, or a cloud vision model with its key as a Space secret and its
+  extra in `requirements.txt`. The page stays in Standard mode.
+- Enables the public confidentiality warning and log filename redaction
+  (`DEMO_PUBLIC_NOTICE=true`), caps uploads at 10 MB and 50 PDF pages, caps the queue at
+  16 requests, and deletes uploads/downloads after 5 minutes (`DEMO_CACHE_TTL_SECONDS=300`)
+  alongside a background temp-folder sweeper in `app.py`.
+- Can be uploaded manually with `huggingface_hub` (`hf upload`) or synced automatically
+  when `PUBLISH_HF_SPACE=true` and `HF_SPACE_TOKEN` (in the `huggingface-space` GitHub
+  environment) are configured: `release.yml` updates the Space to the exact released
+  version right after `publish-pypi` succeeds, and `hf-space.yml` syncs changes to
+  `spaces/huggingface/` on `main` (or via manual `workflow_dispatch`) against the latest
+  stable PyPI release. That sync is skipped while the latest release is older than the
+  scaffold needs (0.9.6, the first whose demo reads the public-demo settings above); pass
+  `bibr_spec` to publish another build.
