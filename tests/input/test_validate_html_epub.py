@@ -41,6 +41,27 @@ def test_html_is_supported(name: str):
     assert result.input_format.file_type in {"HTML", "HTM"}
 
 
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_nested_roles_removed_without_losing_article(backend):
+    from bibr.input.html_native import HtmlParser
+
+    html = b"""<html><body>
+      <header role="banner"><div role="navigation">Menu</div></header>
+      <article role="article"><h1>Title</h1>
+        <div role="navigation"><a role="button">Next</a></div>
+        <nav><aside>Noise</aside></nav>
+        <p>Body.</p>
+      </article>
+    </body></html>"""
+    result = validate_input_file("article.html", html, html_parser=backend)
+
+    assert result.is_valid
+    assert result.native_artifact is not None
+    parser = HtmlParser(html, parser=backend, parsed_soup=result.native_artifact)
+    assert parser.parse().detected_title == "Title"
+    assert parser.assembler.segmentable_texts == ["Body."]
+
+
 def test_empty_html_is_corrupted():
     result = validate_input_file(Path("paper.html"), b"<html><body></body></html>")
 

@@ -1499,7 +1499,7 @@
           ]
         },
         "latex": {
-          "description": "Equation expression as extracted (LaTeX from OCR/formula model/XML/DOCX, or plain text when read from a PDF text layer without formula recognition).",
+          "description": "Equation expression as extracted. This can be LaTeX or plain text, including flattened MathML from XML and formulas read from the PDF text layer.",
           "title": "Latex",
           "type": "string"
         },
@@ -5241,7 +5241,7 @@
         },
         "start": {
           "default": null,
-          "description": "Where the printed reference starts in text[].text of text_id: a 0-based offset in Unicode code points; null when it was not located, as for every footnote reference bibr writes.",
+          "description": "Where the printed reference starts in text[].text of text_id: a 0-based offset in Unicode code points. Null when unavailable, including for DOCX note fields that occupy no characters in the text and for PDF note references.",
           "minimum": 0,
           "title": "Start",
           "type": [
@@ -5259,7 +5259,7 @@
           ]
         },
         "text_id": {
-          "description": "text[].text_id of the sentence containing the reference. A footnote reference without start and end was not located in its sentence, so its text_id is approximate. bibr locates no footnote marks: it puts a DOCX note's reference on the last sentence of the paragraph holding the mark and a PDF note's on the sentence before the note, and gives a PDF note printed without a mark no reference.",
+          "description": "text[].text_id of the sentence containing the reference. DOCX footnote and endnote fields follow their position in the paragraph. A mark at a sentence boundary belongs to the preceding sentence. A paragraph without prose can use a nearby sentence. PDF note references use the sentence before the note as an approximation. A PDF note without a printed mark has no reference.",
           "minimum": 1,
           "title": "Text Id",
           "type": "integer"

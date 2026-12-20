@@ -38,14 +38,11 @@ PAPER_FAILURES = {"extraction_failed", "parse_failed", "chunk_error"}
 
 
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch):
-    from bibr.extract import ref_extractor
+def _fresh(monkeypatch, fresh_ref_models):
     from bibr.local.pipeline import LocalPipeline
     from bibr.pipeline.resources import ResourceManager
 
     reset_loaded_model_overrides()
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER", None)
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER_KEY", None)
     monkeypatch.setattr("bibr.batch.runner.local_build_sha", lambda: "deadbeef")
     monkeypatch.setattr(Settings.ocr, "native_text_min_chars", 4)
     monkeypatch.setattr(Settings.ml, "runtime", "onnx")

@@ -18,7 +18,7 @@ import pytest
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.exceptions import ConfigurationError, ModelOverrideError
-from bibr.extract import ref_extractor, text_segmenter
+from bibr.extract import ref_extractor, ref_models, text_segmenter
 from bibr.extract.ref_extractor import ReferenceExtractor
 from bibr.extract.text_segmenter import (
     TAGS,
@@ -119,10 +119,8 @@ def _bundle(
 
 
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch):
+def _fresh(monkeypatch, fresh_ref_models):
     reset_loaded_model_overrides()
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER", None)
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER_KEY", None)
     yield
     reset_loaded_model_overrides()
 
@@ -531,7 +529,7 @@ async def test_a_network_failure_on_a_hub_id_stops(monkeypatch):
     (record,) = run_records()
     assert record["loaded"] is False
     assert record["reason"].startswith("the Hub could not be reached")
-    assert ref_extractor._TEXT_SEGMENTER is None
+    assert "REF_TEXT_SEG_MODEL_ID" not in ref_models._LOADED
 
 
 async def test_a_missing_hub_segmenter_stops(monkeypatch):

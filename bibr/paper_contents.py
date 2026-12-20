@@ -785,6 +785,17 @@ class PaperSection:
     # On a footnote's synthetic section: the marker the note is printed with
     # ("1", "*", "†"); None when none is printed or detected.
     footnote_label: str | None = None
+    # JATS may print a section number separately from the heading.
+    section_label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeReferenceAnchor:
+    """Source identity of a JATS reference row, including unparsed entries."""
+
+    position: int  # 1-based position across all ref-lists
+    list_id: int  # position of the first direct <ref> in this <ref-list>
+    label: str  # explicit <label>, empty when omitted
 
 
 @dataclass
@@ -825,6 +836,9 @@ class PaperSentence:
     # source printed none. Sentences of one paragraph share the same string.
     # The export carries its styles onto the final text as ``text[].formatted``.
     styled_source: str | None = None
+    native_reference: NativeReferenceAnchor | None = None
+    # A display equation's separate printed label, without outer parentheses.
+    formula_label: str | None = None
 
 
 @dataclass
@@ -1006,6 +1020,14 @@ class PaperXref:
     # itself when absent) before emitting ``xref[].start``/``end``.
     start: int | None = None
     end: int | None = None
+    # An explicit structural target from native markup. Section/supplement ID
+    # or formula sentence text_id, 0 for an unresolved ID, None for no ID.
+    # Kept separate from the printed xref_id so a bad ID cannot turn into
+    # a plausible-looking link by number.
+    native_target_id: int | None = None
+    # One member of a printed equation list. The full span is shared, and
+    # the integer xref_id alone cannot distinguish (2), (2a) and (2.1).
+    equation_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1215,10 +1237,11 @@ class PaperContents:
     # references heading (navigation, "Download BibTeX"), which the filter
     # still has to drop.
     native_ref_strings_authoritative: bool = False
-    # Per-position (1-based bib_id) structured references from a hybrid JATS
+    # Per-position (1-based source position) structured references from a hybrid JATS
     # ref-list where some <ref>s carry structured citation tags and others are
     # plain text. ReferenceExtractor parses only the unstructured positions and
-    # merges them back with these pre-parsed entries in exact bib_id order.
+    # merges them back with these pre-parsed entries in source order. The
+    # linker translates the original positions into dense bib_ids.
     native_partial_references: dict[int, PaperReference] | None = None
     # Inline bibliography xrefs parsed directly from native markup (JATS <xref
     # ref-type="bibr" rid="...">). Kept apart from ``xrefs`` until citation

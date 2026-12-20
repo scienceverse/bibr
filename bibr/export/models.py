@@ -1055,18 +1055,18 @@ class XrefExport(BaseModel):
         description="The citation or reference as printed, e.g. '(Smith, 2020)' or 'Table 2'."
     )
     text_id: Id = Field(
-        description="text[].text_id of the sentence containing the reference. A footnote "
-        "reference without start and end was not located in its sentence, so its text_id is "
-        "approximate. bibr locates no footnote marks: it puts a DOCX note's reference on the "
-        "last sentence of the paragraph holding the mark and a PDF note's on the sentence before "
-        "the note, and gives a PDF note printed without a mark no reference."
+        description="text[].text_id of the sentence containing the reference. DOCX footnote "
+        "and endnote fields follow their position in the paragraph. A mark at a sentence "
+        "boundary belongs to the preceding sentence. A paragraph without prose can use a "
+        "nearby sentence. PDF note references use the sentence before the note as an "
+        "approximation. A PDF note without a printed mark has no reference."
     )
     start: int | None = Field(
         default=None,
         ge=0,
         description="Where the printed reference starts in text[].text of text_id: a 0-based "
-        "offset in Unicode code points; null when it was not located, as for every footnote "
-        "reference bibr writes.",
+        "offset in Unicode code points. Null when unavailable, including for DOCX note "
+        "fields that occupy no characters in the text and for PDF note references.",
     )
     end: int | None = Field(
         default=None,
@@ -1304,8 +1304,8 @@ class EquationExport(BaseModel):
         "or '2a'; null when unlabeled.",
     )
     latex: str = Field(
-        description="Equation expression as extracted (LaTeX from OCR/formula model/XML/DOCX, "
-        "or plain text when read from a PDF text layer without formula recognition)."
+        description="Equation expression as extracted. This can be LaTeX or plain text, "
+        "including flattened MathML from XML and formulas read from the PDF text layer."
     )
     section_id: Id | None = Field(
         default=None,
@@ -2896,11 +2896,10 @@ class PaperExport(BaseModel):
     paper says; the ``*_match`` tables hold what external registries returned
     for the paper, its affiliations, funders and references.
 
-    Every record table has an integer primary key named ``<table>_id``,
-    1-based, as its first field; the other ``*_id`` columns are foreign keys to
-    the table they name. Absent values are ``null``, never an empty-string or
-    zero sentinel. Every root key is always present; record tables may be
-    empty. Readers dispatch on the presence of the root ``schema_version``.
+    Use content IDs within one paper, not as array positions. Match rows
+    refer to the paper or the content they enrich (e.g. ``bib_match.bib_id``).
+    Absent values are ``null``. Every root key is present, with empty lists
+    for tables without rows. Check the major version in ``schema_version``.
     Character offsets count Unicode code points of the exported text. Every
     score and confidence is 0–1. Identifiers use each registry's canonical
     form: DOIs bare and lowercase, ORCID iDs and ROR IDs as https URIs. Every

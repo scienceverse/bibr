@@ -26,6 +26,7 @@ import base64
 import io
 import logging
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,6 +61,7 @@ from bibr.input.heading_cues import (
     reads_as_reference_heading,
     starts_as_caption,
 )
+from bibr.input.sentence_offsets import SentenceIndex
 from bibr.paper_contents import (
     CanonicalSection,
     PaperContents,
@@ -74,12 +76,13 @@ from bibr.paper_contents import (
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DeferredText, DocumentAssembler
+from bibr.structure.equation_labels import PARENTHESIZED_LABEL
 from bibr.structure.float_labels import FIGURE_WORD, SUPPLEMENT_WORD, TABLE_WORD, caption_label
 from bibr.structure.html_table import rendered_size as _rendered_size
 from bibr.structure.section_tree import infer_level_from_numbering
 from bibr.structure.xref_utils import detect_xrefs
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
-from bibr.utils.text import YEARISH_RE, find_text_links
+from bibr.utils.text import YEARISH_RE, CollapsedLength, normalize_unicode
 
 logger = logging.getLogger(__name__)
 
@@ -920,14 +923,15 @@ class DocxParser:
         # referenced 20,000 times in a 34 KB file made 1 GB of sentences.
         self._pending_footnotes: list[tuple[str, str, str | None]] = []
         self._note_index: dict[tuple[str, str], int] = {}  # (kind, id) -> queue index
-        # One xref per (queue index, deferred_text_index) pair: each deferred
-        # entry referencing a note links to it once, however many marks it holds.
-        self._note_refs: dict[tuple[int, int], None] = {}
+        # A note can be cited by several sentences in the same paragraph.
+        # Record each (queue index, character offset) by deferred entry until
+        # segmentation supplies the source text_ids. A mark with no text of
+        # its own has no offset and follows the preceding entry.
+        self._note_marks: dict[int, list[tuple[int, int | None]]] = {}
+        self._note_refs: list[tuple[int, int]] = []  # (queue index, source text_id)
         # Hyperlink captures awaiting text_id resolution at segmentation time.
-        # Each entry: (url, link_text, section_id, deferred_text_index)
-        self._pending_url_links: list[tuple[str, str, int, int]] = []
-        # The latest text_id at or before each deferred entry, set at segmentation.
-        self._nearest_text_ids: list[int | None] = []
+        # Each entry: (url, link_text, section_id, deferred_text_index, offset)
+        self._pending_url_links: list[tuple[str, str, int, int, int]] = []
         # Figures awaiting a Caption-styled paragraph immediately after
         self._unfilled_caption_figures: list[PaperFigure] = []
 
@@ -1172,15 +1176,17 @@ class DocxParser:
         a literal "$n$" elsewhere in a paragraph with an equation ``n`` would
         be unwrapped too, and an equation the segmenter splits is not held.
 
-        Formula entries are intentionally left with ``is_display_formula`` at
-        its default of ``False`` (the historical DOCX behaviour).
+        The deferred buffer wraps display math in ``$$``. Replace just those
+        delimiters with the flag used by the equation exporter.
         """
         return PaperSentence(
             text_id=text_id,
-            text=text,
+            text=text[2:-2] if entry.is_formula else text,
             section_id=entry.section_id,
             paragraph_id=paragraph_id,
             page_number=entry.page_number,
+            is_display_formula=entry.is_formula,
+            formula_label=entry.formula_label,
             from_ocr=False,
             inline_math=tuple(span for span in entry.inline_math if span in text),
             styled_source=entry.styled,
@@ -1191,65 +1197,59 @@ class DocxParser:
         contents: PaperContents,
         all_segments: list[list[str]],
     ) -> None:
-        """Populate sentences from externally-segmented results.
-
-        The shared assembler drives sentence emission (also tracking the last
-        text_id per deferred entry for footnote xref linking). URL detection is
-        deferred to a second pass here so hyperlink-resolved entries can guard
-        against duplicate regex matches on the same text.
-        """
+        """Emit sentences, then match Word note fields and hyperlinks by offset."""
+        start_paragraph = self._paragraph_counter
         self.sentences, self._sentence_counter, self._paragraph_counter = self.assembler.emit(
             all_segments,
             sentence_factory=self._make_sentence,
             sentence_counter=self._sentence_counter,
             paragraph_counter=self._paragraph_counter,
         )
-        # Each link and note reference walked back over the entries that made
-        # no sentence to find its text_id; carrying it forward once is linear.
-        latest: int | None = None
-        self._nearest_text_ids = []
-        for text_id in self.assembler.last_text_id:
-            latest = latest if text_id is None else text_id
-            self._nearest_text_ids.append(latest)
-
-        # Resolve pending hyperlink captures: the deferred index points to the
-        # paragraph entry; use its last emitted sentence's text_id (or the next
-        # one if the entry itself produced no sentences). Each link scanned the
-        # sentences for its paragraph, so 100,000 links after 20,000
-        # paragraphs took 53 s; the paragraphs are now indexed once.
-        paragraph_of: dict[int, int] = {}
-        for sent in self.sentences:
-            paragraph_of.setdefault(sent.text_id, sent.paragraph_id)
-        for url, link_text, sec_id, deferred_idx in self._pending_url_links:
-            text_id = self._find_nearest_text_id(deferred_idx)
-            link_paragraph_id = paragraph_of.get(text_id)
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=sec_id,
-                    paragraph_id=link_paragraph_id if link_paragraph_id is not None else 0,
-                    text_id=text_id,
-                    link_text=link_text,
-                )
-            )
-
-        # Second pass: regex-detect URLs in sentence text, skipping any
-        # ``(url, text_id)`` pair already covered by a resolved hyperlink so
-        # ``https://...`` displayed verbatim inside a ``w:hyperlink`` doesn't
-        # produce a duplicate ``PaperURLLink``.
-        # Limitation: ``_find_nearest_text_id`` resolves to the *last* sentence
-        # of a multi-sentence paragraph, so a URL-as-display-text hyperlink in
-        # an earlier sentence of the same paragraph can still produce a regex
-        # duplicate. In practice the fix targets URL-only paragraphs (the
-        # common case for verbatim DOI/repository links).
-        hyperlink_covered = {(link.url, link.text_id) for link in self.links}
-        for sent in self.sentences:
-            self._detect_urls(sent, hyperlink_covered)
+        index = SentenceIndex(self.assembler, self.sentences, start_paragraph)
+        fallback = self._anchor_fallbacks(index)
+        self._resolve_note_marks(index, fallback)
+        self.links.extend(index.links(self._pending_url_links, fallback=fallback))
 
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
         contents.xrefs = detect_xrefs(self.sentences, self.tables, self.figures)
+
+    def _anchor_fallbacks(self, index: SentenceIndex) -> dict[int, PaperSentence]:
+        """Last prose sentence before a gap, or the first after a leading gap.
+
+        Skip display equations because they leave text[] on export. Carry
+        the latest sentence forward once, even across many empty entries.
+        """
+        latest = next((s for s in self.sentences if not s.is_display_formula), None)
+        if latest is None:
+            return {}
+        fallback = {-1: latest}
+        for i in range(len(self.assembler)):
+            group = index.by_entry.get(i)
+            if group and not group[-1].is_display_formula:
+                latest = group[-1]
+            else:
+                fallback[i] = latest
+        fallback[len(self.assembler)] = latest
+        return fallback
+
+    def _resolve_note_marks(self, index: SentenceIndex, fallback: dict[int, PaperSentence]) -> None:
+        """Link each note once per citing sentence within its source entry."""
+        for i, marks in self._note_marks.items():
+            candidates = [fallback[i]] if i in fallback else index.by_entry.get(i, [])
+            if not candidates or candidates[0].is_display_formula:
+                continue
+            starts = index.starts(i) if len(candidates) > 1 else []
+            seen: set[tuple[int, int]] = set()
+            for note, offset in marks:
+                # A Word field has no width. If it coincides with the next
+                # sentence's start, it closes the preceding one.
+                pos = -1 if offset is None else max(bisect_left(starts, offset) - 1, 0)
+                key = (note, candidates[pos].text_id)
+                if key not in seen:
+                    seen.add(key)
+                    self._note_refs.append(key)
 
     def create_content_sections(self, contents: PaperContents) -> None:
         """Create dedicated sections for figures, tables, and footnotes.
@@ -1357,29 +1357,37 @@ class DocxParser:
             self._sentence_counter += 1
             note_rows.append((footnote_text_id, printed_num))
 
-        for index, deferred_idx in self._note_refs:
+        for index, source_text_id in self._note_refs:
             footnote_text_id, printed_num = note_rows[index]
             contents.xrefs.append(
                 PaperXref(
                     xref_id=footnote_text_id,
                     xref_type="foot",
                     contents=str(printed_num),
-                    text_id=self._find_nearest_text_id(deferred_idx),
+                    text_id=source_text_id,
                 )
             )
-
-    def _find_nearest_text_id(self, deferred_idx: int) -> int:
-        """Last text_id at or before ``deferred_idx`` in the deferred-texts stream."""
-        nearest = self._nearest_text_ids
-        if nearest:
-            text_id = nearest[min(max(0, deferred_idx), len(nearest) - 1)]
-            if text_id is not None:
-                return text_id
-        return self.sentences[0].text_id if self.sentences else 1
 
     # ------------------------------------------------------------------
     # Block handlers
     # ------------------------------------------------------------------
+
+    def _record_note_mark(
+        self, kind: str, note_id: str, deferred_idx: int, offset: int | None
+    ) -> None:
+        """Queue the note text on first use and keep each mark's position."""
+        index = self._note_index.get((kind, note_id))
+        if index is None:
+            if kind == "footnote":
+                source, styles = self._footnotes_map, self._footnote_styles_map
+            else:
+                source, styles = self._endnotes_map, self._endnote_styles_map
+            text = source.get(note_id, "").strip()
+            if not text:
+                return
+            index = self._note_index[kind, note_id] = len(self._pending_footnotes)
+            self._pending_footnotes.append((text, kind, styles.get(note_id)))
+        self._note_marks.setdefault(deferred_idx, []).append((index, offset))
 
     def _handle_paragraph(self, paragraph, *, paired_figure_caption_p=None) -> None:
         self._current_paragraph = paragraph._p
@@ -1439,47 +1447,63 @@ class DocxParser:
         math_buf: list[str] = []
         # The same text with its inline formatting (PaperSentence.styled_source).
         styled_buf = StyledText()
-        # (kind, id) pairs — "footnote" and "endnote" ids collide otherwise.
-        pending_note_refs: list[tuple[str, str]] = []
+        # Footnote and endnote ids are independent. Offsets count characters
+        # in the current deferred entry, starting over after display math.
+        pending_note_refs: list[tuple[str, str, int]] = []
+        pending_display: DeferredText | None = None
+        prefix = CollapsedLength()
+        measured = 0
         had_image = False
         w = _NS["w"]
         m = _NS["m"]
 
-        def flush_body() -> None:
-            nonlocal styled_buf
+        def anchor_offset() -> int:
+            """Measure only the runs since the last anchor, including inline math."""
+            nonlocal measured
+            added = "".join(text_buf[measured:])
+            measured = len(text_buf)
+            if not prefix.last:
+                added = added.lstrip()
+            # The assembler composes Unicode across runs but preserves every
+            # interior space. Count each space as a character during measurement.
+            prefix.add(re.sub(r"\s", "_", added))
+            return prefix.length()
+
+        def flush_body(*, final: bool = False) -> None:
+            nonlocal styled_buf, prefix, measured
             txt = "".join(text_buf).strip()
             text_buf.clear()
+            prefix = CollapsedLength()
+            measured = 0
             inline_math = tuple(math_buf)
             math_buf.clear()
             styled = styled_buf.markup()
             styled_buf = StyledText()
-            if not txt:
+            # Only a plain label making up the entire tail of the same
+            # paragraph belongs to the display. Keep marked text as prose
+            # so notes and links still have an exported source sentence.
+            if (
+                final
+                and pending_display is not None
+                and not pending_note_refs
+                and (label := PARENTHESIZED_LABEL.fullmatch(txt))
+            ):
+                pending_display.formula_label = label.group(1)
                 return
-            # Footnote refs collected so far attach to this just-flushed entry.
-            deferred_idx = self.assembler.append(
-                txt,
-                None,
-                self._current_section_id,
-                True,
-                False,
-                inline_math=inline_math,
-                styled=styled,
-            )
-            for kind, note_id in pending_note_refs:
-                index = self._note_index.get((kind, note_id))
-                if index is None:
-                    source = self._footnotes_map if kind == "footnote" else self._endnotes_map
-                    note_text = source.get(note_id, "").strip()
-                    if not note_text:
-                        continue
-                    style_src = (
-                        self._footnote_styles_map
-                        if kind == "footnote"
-                        else self._endnote_styles_map
-                    )
-                    index = self._note_index[kind, note_id] = len(self._pending_footnotes)
-                    self._pending_footnotes.append((note_text, kind, style_src.get(note_id)))
-                self._note_refs[index, deferred_idx] = None
+            if txt:
+                self.assembler.append(
+                    txt,
+                    None,
+                    self._current_section_id,
+                    True,
+                    False,
+                    inline_math=inline_math,
+                    styled=styled,
+                )
+            # A paragraph containing only fields still owns its notes.
+            deferred_idx = len(self.assembler) - 1
+            for kind, note_id, offset in pending_note_refs:
+                self._record_note_mark(kind, note_id, deferred_idx, offset if txt else None)
             pending_note_refs.clear()
 
         def inline_math(math_el, extra_buf: list[str] | None) -> None:
@@ -1499,7 +1523,7 @@ class DocxParser:
             mirrored into it — used so a ``w:hyperlink`` wrapper can capture
             its display text without re-implementing this walk.
             """
-            nonlocal had_image
+            nonlocal had_image, pending_display
 
             def emit_separator() -> None:
                 """Space for markup that ends a run of text, if not already spaced."""
@@ -1523,6 +1547,8 @@ class DocxParser:
                     if extra_buf is not None:
                         extra_buf.append("-")
                 elif rt in _RUN_SEPARATORS:
+                    if rt != _W_TAB:
+                        pending_display = None
                     # A line break, tab or carriage return inside a run carries
                     # no text of its own, so dropping it fused the words on
                     # either side: a Shift+Enter title page collapsed to
@@ -1534,17 +1560,18 @@ class DocxParser:
                 elif rt == f"{{{w}}}footnoteReference":
                     fn_id = run_child.get(f"{{{w}}}id")
                     if fn_id is not None:
-                        pending_note_refs.append(("footnote", fn_id))
+                        pending_note_refs.append(("footnote", fn_id, anchor_offset()))
                 elif rt == f"{{{w}}}endnoteReference":
                     # Endnote references were dropped on the floor, so a
                     # document using endnotes (the humanities convention for
                     # bibliographies) exported none of them.
                     en_id = run_child.get(f"{{{w}}}id")
                     if en_id is not None:
-                        pending_note_refs.append(("endnote", en_id))
+                        pending_note_refs.append(("endnote", en_id, anchor_offset()))
                 elif rt == f"{{{m}}}oMath":
                     inline_math(run_child, extra_buf)
                 elif rt == f"{{{w}}}drawing" or rt == _W_PICT:
+                    pending_display = None
                     had_image = had_image or rt != _W_PICT
                     # A drawing can be a text box rather than a picture, and
                     # its paragraphs are real document text — pull quotes,
@@ -1580,20 +1607,13 @@ class DocxParser:
             capture hyperlink display text for ``PaperURLLink.link_text`` while
             still keeping the text inline in the paragraph stream.
             """
+            nonlocal pending_display
             for child in parent_el.iterchildren():
                 tag = child.tag
                 if tag == f"{{{m}}}oMathPara":
                     # Display math — flush any text so far, then emit math as own entry
                     flush_body()
-                    math_text = _display_math_text(child)
-                    if math_text:
-                        self.assembler.append(
-                            f"$${math_text}$$",
-                            None,
-                            self._current_section_id,
-                            needs_segmentation=False,
-                            is_formula=True,
-                        )
+                    pending_display = self._handle_math_para(child)
                 elif tag == f"{{{m}}}oMath":
                     inline_math(child, into_buf)
                 elif tag == f"{{{w}}}r":
@@ -1601,6 +1621,7 @@ class DocxParser:
                     walk_run(child, into_buf)
                 elif tag == f"{{{w}}}hyperlink":
                     walk_hyperlink(child, into_buf)
+                    pending_display = None
                 elif tag in _INLINE_WRAPPERS:
                     # Tracked insertion, content control, field, smart tag...:
                     # walk its content as paragraph-level text.
@@ -1626,20 +1647,20 @@ class DocxParser:
                 # 250 MB of link text from a 1 MB paragraph 250 deep.
                 walk_content(link_el, into_buf)
                 return
+            deferred_idx = len(self.assembler)
+            offset = anchor_offset()
             link_text_buf: list[str] = []
             walk_content(link_el, link_text_buf)
-            link_text = "".join(link_text_buf).strip() or target_url
-            # text_id is unknown until segmentation; record the deferred
-            # entry index that *will* hold this paragraph's text. Since
-            # we have not yet flushed, the next deferred index is
-            # ``len(self._deferred_texts)`` — apply_segmentation resolves
-            # it once sentences exist.
+            display = normalize_unicode("".join(link_text_buf))
+            if offset:
+                offset += len(display) - len(display.lstrip())
             self._pending_url_links.append(
                 (
                     target_url,
-                    link_text,
+                    display.strip() or target_url,
                     self._current_section_id,
-                    len(self.assembler),
+                    deferred_idx,
+                    offset,
                 )
             )
 
@@ -1680,7 +1701,7 @@ class DocxParser:
                     self._unfilled_caption_figures.append(fig)
                 self._figure_counter += 1
 
-        flush_body()
+        flush_body(final=True)
         if self._in_references and self._under_reference_list_name:
             texts = [e.text for e in self.assembler.entries[first_entry:] if not e.is_formula]
             if texts:
@@ -1779,18 +1800,19 @@ class DocxParser:
         open_headings.append(section)
         self._current_section_id = self._section_counter
 
-    def _handle_math_para(self, omath_para_el) -> None:
+    def _handle_math_para(self, omath_para_el) -> DeferredText | None:
         """Block-level OMML — emit as a non-segmented formula deferred entry."""
         math_text = _display_math_text(omath_para_el)
         if not math_text:
-            return
-        self.assembler.append(
+            return None
+        index = self.assembler.append(
             f"$${math_text}$$",
             None,
             self._current_section_id,
             needs_segmentation=False,
             is_formula=True,
         )
+        return self.assembler.entries[index]
 
     def _table_cells_of(self, table) -> list[list[str]] | None:
         """A table's cell texts, one list per row padded to the widest row, or
@@ -1880,29 +1902,3 @@ class DocxParser:
                 "ascii"
             )
         return image_b64
-
-    def _detect_urls(
-        self,
-        sent: PaperSentence,
-        already_covered: set[tuple[str, int]] | None = None,
-    ) -> None:
-        """Find the URLs written out in the sentence and append PaperURLLink entries.
-
-        ``already_covered`` is an optional ``{(url, text_id)}`` guard set —
-        hits whose ``(url, text_id)`` is in the set are skipped so a
-        ``w:hyperlink`` whose display text equals its URL doesn't produce a
-        second link entry.
-        """
-        for found in find_text_links(sent.text, bare=False):
-            url = found.url
-            if already_covered is not None and (url, sent.text_id) in already_covered:
-                continue
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=sent.section_id,
-                    paragraph_id=sent.paragraph_id,
-                    text_id=sent.text_id,
-                    link_text=None,
-                )
-            )

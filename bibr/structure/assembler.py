@@ -1,32 +1,13 @@
-"""Shared deferred-text buffer + sentence-emission driver.
+"""Collect paragraph text during parsing and emit sentences after batch segmentation.
 
-Both :class:`bibr.structure.pdf_parser.PDFParser` and
-:class:`bibr.input.docx_native.DocxParser` collect body text during parse and
-defer sentence segmentation to a later stage (``apply_segmentation``), so the
-segmenter can run once over a whole batch. Historically each parser hand-rolled
-this machinery: a list of anonymous ``(text, page, section_id, needs_seg,
-is_formula)`` 5-tuples plus, on the PDF side, two *parallel* arrays
-(``_deferred_provenance`` / ``_deferred_region_meta``) that had to be padded to
-length defensively in case an append site forgot one of them.
+Each :class:`DeferredText` carries its own source information and formatting.
+The assembler normalizes text, assigns paragraph and sentence IDs and records
+the final text ID per entry. Display formulas and reference rows pass through
+as atomic entries.
 
-:class:`DocumentAssembler` replaces that with a single typed
-:class:`DeferredText` entry that carries its own optional side-channels
-(provenance, region_meta) inline — so misalignment is structurally impossible
-and the padding logic is gone. It also owns the shared emission loop:
-segmentable counting, iterating entries, splitting segmented vs pass-through
-text, ``text_id``/``paragraph_id`` bookkeeping, and the per-entry
-``last_text_id`` trail used for footnote xref linking.
-
-Genuinely format-specific behaviour stays in each parser and is injected:
-
-* the ``sentence_factory`` builds the :class:`PaperSentence` (PDF attaches
-  provenance/region_meta and marks display formulas; DOCX does neither),
-* the optional ``on_sentence`` hook runs per emitted sentence (PDF detects URLs
-  inline; DOCX defers URL detection to a second pass so hyperlink captures can
-  guard against duplicates),
-* footnote/hyperlink resolution keyed by deferred index reads
-  :attr:`DocumentAssembler.last_text_id` but stays in each parser because the
-  index conventions differ.
+Parser factories build :class:`PaperSentence` objects. PDF attaches page
+geometry and detects URLs as it goes. Native readers match captured links
+to segmented prose with :class:`bibr.input.sentence_offsets.SentenceIndex`.
 """
 
 from __future__ import annotations
@@ -73,6 +54,7 @@ class DeferredText:
     # (bibr.utils.inline_markup); None when it has none. Native parsers set
     # it; the PDF parser finds it from the provenance instead.
     styled: str | None = None
+    formula_label: str | None = None
 
     def page_for_offset(self, offset: int) -> int | None:
         """Page on which the text at ``offset`` was printed.
@@ -123,32 +105,24 @@ class DocumentAssembler:
         from_ocr: bool = True,
         inline_math: tuple[str, ...] = (),
         styled: str | None = None,
+        formula_label: str | None = None,
     ) -> int:
         """Append a deferred entry and return its index in the buffer."""
-        normalized = normalize_unicode(text)
-        if page_spans and normalized != text:
-            # Offsets were measured on the raw text; NFC can change length
-            # (``e`` + combining acute -> ``é``), so re-measure each boundary
-            # through the same normalization to keep the spans aligned.
-            page_spans = [
-                (len(normalize_unicode(text[:offset])), page) for offset, page in page_spans
-            ]
-        self.entries.append(
-            DeferredText(
-                text=normalized,
-                page_number=page_number,
-                section_id=section_id,
-                needs_segmentation=needs_segmentation,
-                is_formula=is_formula,
-                provenance=list(provenance) if provenance else [],
-                region_meta=region_meta,
-                page_spans=list(page_spans) if page_spans else [],
-                from_ocr=from_ocr,
-                inline_math=tuple(normalize_unicode(span) for span in inline_math),
-                styled=normalize_unicode(styled) if styled else None,
-            )
+        return self.insert(
+            len(self.entries),
+            text,
+            page_number,
+            section_id,
+            needs_segmentation,
+            is_formula,
+            provenance=provenance,
+            region_meta=region_meta,
+            page_spans=page_spans,
+            from_ocr=from_ocr,
+            inline_math=inline_math,
+            styled=styled,
+            formula_label=formula_label,
         )
-        return len(self.entries) - 1
 
     def insert(
         self,
@@ -165,6 +139,7 @@ class DocumentAssembler:
         from_ocr: bool = True,
         inline_math: tuple[str, ...] = (),
         styled: str | None = None,
+        formula_label: str | None = None,
     ) -> int:
         """Insert a deferred entry at *position* and return its index.
 
@@ -175,6 +150,8 @@ class DocumentAssembler:
         """
         normalized = normalize_unicode(text)
         if page_spans and normalized != text:
+            # Offsets were measured on the raw text. NFC can change length
+            # (e + combining acute → é), so re-measure each boundary.
             page_spans = [
                 (len(normalize_unicode(text[:offset])), page) for offset, page in page_spans
             ]
@@ -193,6 +170,7 @@ class DocumentAssembler:
                 from_ocr=from_ocr,
                 inline_math=tuple(normalize_unicode(span) for span in inline_math),
                 styled=normalize_unicode(styled) if styled else None,
+                formula_label=normalize_unicode(formula_label) if formula_label else None,
             ),
         )
         return position

@@ -76,7 +76,7 @@ def test_refsegmenter_forwards_revision_to_resolver(monkeypatch):
     assert seen == {"ckpt": "org/repo", "revision": "seg-sha"}
 
 
-def test_extractor_passes_configured_revisions(monkeypatch):
+def test_extractor_passes_configured_revisions(monkeypatch, fresh_ref_models):
     pytest.importorskip("torch")
     import bibr.extract.ref_extractor as ex
     import bibr.ner.parser as parser_mod
@@ -97,8 +97,6 @@ def test_extractor_passes_configured_revisions(monkeypatch):
     monkeypatch.setattr(seg_mod, "RefSegmenter", rec_seg)
     # The torch load, whatever the cache holds of the (ONNX-only) default parser.
     monkeypatch.setattr("bibr.ner.checkpoint.has_torch_checkpoint", lambda *a: True)
-    monkeypatch.setattr(ex, "_NER_PARSER", None)
-    monkeypatch.setattr(ex, "_NER_SEGMENTER", None)
 
     ex._get_ner_parser()
     ex._get_ner_segmenter()

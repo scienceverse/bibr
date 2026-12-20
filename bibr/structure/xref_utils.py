@@ -8,6 +8,7 @@ import logging
 import re
 
 from bibr.paper_contents import PaperFigure, PaperSentence, PaperTable, PaperXref
+from bibr.structure.equation_labels import EQUATION_LABEL
 from bibr.structure.float_labels import (
     FIGURE_WORD,
     LETTERED_LABEL,
@@ -136,14 +137,20 @@ _EQ_NUM_RANGE = rf"(?:\s*[-–]\s*{_EQ_NUM})?"
 _EQ_NUM_LIST = rf"(?:\s*(?:[,&]|\band\b)\s*{_EQ_NUM}{_EQ_NUM_RANGE})*"
 # Each number of a parenthesised list or range printed in its own parens:
 # "Eqs. (1)-(3)", "Equations (2) and (3)", "Eqs. (4), (5) and (7)".
-_EQ_PAREN_MORE = rf"(?:\s*(?:[-–]|,?\s*(?:&|\band\b)|,)\s*\({_EQ_NUM}\))*"
-EQUATION_XREF_RE = re.compile(
-    r"(?<![A-Za-z])(?<!-(?=(?-i:eq)))(?P<word>(?:Equations?|Eqs?\.?))\s*(?P<open>\()?"
-    rf"(?P<nums>{_EQ_NUM}{_EQ_NUM_RANGE}{_EQ_NUM_LIST})"
+_EQ_PAREN_MORE = rf"(?:{_LABEL_SEP}\({EQUATION_LABEL}\))*"
+_EQ_WORD = r"(?P<word>Equations?|Eqs?\.?)\s*"
+_EQ_LABELS = (
+    r"(?P<open>\()?"
+    # A parenthesized label can include an appendix prefix or panel suffix.
+    rf"(?P<nums>{EQUATION_LABEL}(?=\))|{_EQ_NUM}{_EQ_NUM_RANGE}{_EQ_NUM_LIST})"
     rf"(?(open)(?:\)(?P<more>{_EQ_PAREN_MORE}))?)"
-    r"(?![\d.]*\s*%)",
+)
+EQUATION_XREF_RE = re.compile(
+    rf"(?<![A-Za-z])(?<!-(?=(?-i:eq))){_EQ_WORD}{_EQ_LABELS}(?![\d.]*\s*%)",
     re.IGNORECASE,
 )
+# The XML element already identifies the kind, so the word can be outside it.
+_TAGGED_EQUATION_RE = re.compile(rf"(?:{_EQ_WORD})?{_EQ_LABELS}", re.IGNORECASE)
 
 # ── Section xref patterns ─────────────────────────────────────────────────
 # Matches: Section 3, Sections 2 and 3, Subsection 2.4, §2.1, §§3.1-3.3
@@ -178,36 +185,39 @@ def _normalize_xref_text(text: str) -> str:
     return collapse_ws(text)
 
 
-def _expand_nums(num_str: str) -> list[int]:
-    """Expand a number sequence like ``"5-7"`` or ``"1, 3"`` into individual ints.
-
-    Unlike bare ``NUM_SEP_RE.findall`` this properly fills in ranges so that
-    ``"5-7"`` yields ``[5, 6, 7]`` rather than ``[5, 7]``. A reversed range
-    (``"5-3"``) yields ``[]``: it is read as a typo or false positive, not
-    filled ascending (that recovery lives with the citation linker).
-    """
-    result: list[int] = []
-    # Split on list separators first (comma, ampersand, "and")
-    parts = re.split(r"\s*(?:[,&]|\band\b)\s*", num_str)
-    for part in parts:
-        part = part.strip()
-        if "." in part:
-            # Hierarchical ids like "2.3" (or "2.1-2.3"): keep the major
-            # number, mirroring section xref semantics; no range fill.
-            for m in re.finditer(r"(\d+)(?:\.\d+)+", part):
-                major = int(m.group(1))
-                if major not in result:
-                    result.append(major)
+def _expand_labels(text: str) -> list[str]:
+    """Keep distinct printed labels when expanding a list or a bounded range."""
+    labels: list[str] = []
+    for part in re.split(r"[,&]|\band\b", text, flags=re.IGNORECASE):
+        if not part.strip() or re.search(r"\d{10}", part):
             continue
-        # Each part may be a single number or a range like "5-7"
-        range_match = re.match(r"(\d+)\s*[-–]\s*(\d+)", part.strip())
-        if range_match:
-            lo, hi = int(range_match.group(1)), int(range_match.group(2))
-            result.extend(expand_int_range(lo, hi))
+        ends = [s.strip() for s in re.split("[-–]", part)]
+        if len(ends) == 1:
+            labels.append(ends[0])
+        elif len(ends) == 2 and all(s.isdecimal() for s in ends):
+            # A reversed integer range is usually a typo or a false positive.
+            labels.extend(map(str, expand_int_range(int(ends[0]), int(ends[1]))))
         else:
-            digits = NUM_SEP_RE.findall(part)
-            result.extend(int(d) for d in digits)
-    return result
+            labels.append(ends[0])
+            for end in ends[1:]:
+                labels[-1:] = _label_range(labels[-1], end)
+    return labels
+
+
+def _expand_nums(num_str: str) -> list[int]:
+    """Expand the integer labels in a numbered supplement reference."""
+    return [int(label) for label in _expand_labels(num_str) if label.isdecimal()]
+
+
+def _equation_labels(match: re.Match[str]) -> list[str]:
+    labels = match.group("nums") + re.sub(r"[()]", "", match.group("more") or "")
+    return _expand_labels(labels)
+
+
+def tagged_equation_labels(text: str) -> list[str]:
+    """Printed members of an equation xref that supplies no XML target IDs."""
+    match = _TAGGED_EQUATION_RE.fullmatch(text.strip())
+    return _equation_labels(match) if match else []
 
 
 def _label_range(first: str, last: str) -> list[str]:
@@ -273,11 +283,10 @@ def _label_candidates(label: str) -> list[str]:
     return [label]
 
 
-def _printed_number(label: str) -> int:
-    """The first number *label* prints ("S2" → 2), or 0: what a supplementary
-    xref records, which no exported row is keyed by."""
+def printed_number(label: str) -> int:
+    """The first printed number ("S2" → 2) or 0 for an absent or unusable label."""
     number = NUM_SEP_RE.search(label)
-    return int(number.group()) if number else 0
+    return int(number.group()) if number and len(number.group()) <= 9 else 0
 
 
 def _is_software_version_mention(match: re.Match[str]) -> bool:
@@ -352,9 +361,10 @@ class _FloatIndex:
                 (int(candidate) for candidate in _label_candidates(label) if candidate.isdecimal()),
                 None,
             )
-            in_range = number is not None and 1 <= number <= len(self.by_position)
-            return kind, self.by_position[number - 1] if in_range else 0, POSITION_TIER
-        return "supplementary", _printed_number(label), None
+            if number is not None and 1 <= number <= len(self.by_position):
+                return kind, self.by_position[number - 1], POSITION_TIER
+            return kind, 0, POSITION_TIER
+        return "supplementary", printed_number(label), None
 
 
 def detect_xrefs(
@@ -408,9 +418,8 @@ def detect_xrefs(
     )
 
     for sent in sentences:
-        # Display formulas are exported as "[equation]" placeholders — any
-        # match inside the raw math (e.g. "\leq 1", "\tag{2}") would anchor
-        # an xref to text the consumer never sees.
+        # Display formulas leave text[] for equation[]. They have no
+        # exported text_id to anchor an xref.
         if sent.is_display_formula:
             continue
 
@@ -428,7 +437,7 @@ def detect_xrefs(
                 float_spans.append(m.span())
                 for label, supplement_only in labels:
                     xref_type, xref_id, tier = (
-                        ("supplementary", _printed_number(label), None)
+                        ("supplementary", printed_number(label), None)
                         if supplement_only
                         else index.resolve(label, kind)
                     )
@@ -478,12 +487,12 @@ def detect_xrefs(
         for m in EQUATION_XREF_RE.finditer(sent.text):
             if _is_software_version_mention(m):
                 continue
-            nums = _expand_nums(m.group("nums") + re.sub(r"[()]", "", m.group("more") or ""))
-            for num in nums:
+            for label in _equation_labels(m):
                 xrefs.append(
                     PaperXref(
-                        xref_id=num,
+                        xref_id=printed_number(label),
                         xref_type="equation",
+                        equation_label=label,
                         contents=_normalize_xref_text(m.group(0)),
                         text_id=sent.text_id,
                         start=m.start(),
@@ -494,11 +503,10 @@ def detect_xrefs(
         # Section xrefs — no validation
         for m in SECTION_XREF_RE.finditer(sent.text):
             # For section refs like "§2.1", extract the major number as xref_id
-            nums = [int(n) for n in re.findall(r"\d+", m.group(1).split(",")[0].split("&")[0])]
-            if nums:
+            if number := printed_number(m.group(1)):
                 xrefs.append(
                     PaperXref(
-                        xref_id=nums[0],
+                        xref_id=number,
                         xref_type="section",
                         contents=_normalize_xref_text(m.group(0)),
                         text_id=sent.text_id,
