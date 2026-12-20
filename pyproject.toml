@@ -357,8 +357,8 @@ skip_covered = true
 python_version = "3.13"
 plugins = ["pydantic.mypy"]
 # Required core check. Keep these targets clean without serving or Torch
-# extras. CI also checks structure, pipeline, clients and utilities with
-# ML and provider dependencies, and serving and MCP with their frameworks.
+# extras. CI separately checks serving and MCP with their frameworks and
+# the entire bibr package in the primary test environment.
 files = [
     "bibr/models.py",
     "bibr/exceptions.py",
@@ -419,9 +419,9 @@ no_implicit_optional = true
 strict_equality = true
 extra_checks = true
 exclude = [
-    "evaluation/",
-    "scripts/",
-    "notebooks/",
+    "^evaluation/",
+    "^scripts/",
+    "^notebooks/",
 ]
 
 [tool.pydantic-mypy]
@@ -476,7 +476,7 @@ module = [
 ]
 ignore_missing_imports = true
 
-# The pinned converter ships annotations but lacks a py.typed marker.
+# These dependencies ship annotations but lack a py.typed marker.
 [[tool.mypy.overrides]]
-module = ["numind.nuextract_utils", "numind.nuextract_utils.*"]
+module = ["numind.nuextract_utils", "numind.nuextract_utils.*", "torchcrf"]
 follow_untyped_imports = true

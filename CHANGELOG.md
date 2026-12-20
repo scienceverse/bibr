@@ -62,6 +62,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Setup reports the local server URL for both MLX backends and shuts down
+  the test server even if displaying its status fails.
+- Reference verification skips incomplete matches and invalid IDs. Blank
+  locator fields from a service no longer erase parsed values.
+- The front-matter tagger rejects malformed ONNX output before it can assign
+  the same score to every tag. The CRF decoder rejects gaps in padding masks,
+  and the reference segmenter checks that token windows overlap.
 - Crossref fetches fresh metadata when a shared cache entry contains malformed
   JSON or a non-object value, or when Redis setup fails.
 - Anthropic batch jobs retain all results for requests supplied by generators.

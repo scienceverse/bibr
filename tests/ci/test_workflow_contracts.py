@@ -308,11 +308,21 @@ def test_force_push_classifies_every_surface() -> None:
     assert '"$FORCED_PUSH" == "true"' in classify["run"].split("--all")[0]
 
 
-def test_maintenance_names_full_mypy_as_advisory_and_rechecks_security() -> None:
+def test_primary_suite_requires_full_package_type_check() -> None:
+    job = workflow("ci.yml")["jobs"]["test-primary"]
+    check = next(
+        step
+        for step in job["steps"]
+        if step.get("run") == "uv run --locked --extra all --extra mcp mypy bibr"
+    )
+    assert "if" not in check
+    assert not check.get("continue-on-error")
+    assert not job.get("continue-on-error")
+
+
+def test_maintenance_rechecks_security() -> None:
     jobs = workflow("maintenance.yml")["jobs"]
 
-    assert jobs["full-mypy-advisory"]["name"] == "Advisory / full mypy debt"
-    assert "continue-on-error: true" in yaml.dump(jobs["full-mypy-advisory"])
     assert "audit_dependencies.py" in yaml.dump(jobs["security"])
     assert all("timeout-minutes" in job for job in jobs.values())
 
