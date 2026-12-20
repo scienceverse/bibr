@@ -161,6 +161,14 @@ def test_fetch_models_openai_custom_base_url_no_filter():
     assert result == ["gemma-3-27b", "my-embedding-model"]
 
 
+@pytest.mark.parametrize(
+    ("provider", "module"), [("anthropic", "anthropic"), ("google", "google.genai")]
+)
+def test_model_list_falls_back_to_manual_entry_without_optional_sdk(monkeypatch, provider, module):
+    monkeypatch.setitem(sys.modules, module, None)
+    assert _fetch_models(provider, "test-key") == []
+
+
 def test_fetch_models_anthropic():
     """_fetch_models for anthropic returns all models sorted."""
     import sys
@@ -2939,6 +2947,48 @@ def test_smoke_test_failure_without_the_pair_names_no_alternative(monkeypatch):
     ):
         wizard._step_smoke_test()
     assert "--advanced" not in wizard.console.export_text()
+
+
+@pytest.mark.parametrize(
+    ("backend", "runtime"),
+    [
+        ("vllm-mlx", "bibr.local.ocr.VllmMlxServer"),
+        ("rapid-mlx", "bibr.local.rapid_mlx.RapidMlxServer"),
+    ],
+)
+def test_mlx_server_check_reports_url_and_stops_server(monkeypatch, backend, runtime):
+    """Use the real LLM wrappers with only their managed process replaced."""
+    from bibr.config import Settings
+
+    wizard = _recording_wizard()
+    wizard.env_vars = {"LLM_BACKEND": backend, "LLM_LOCAL_MODEL": "test-model"}
+    monkeypatch.setenv("LLM_LOCAL_MODEL", "unset")
+    monkeypatch.setattr(Settings.llm, "local_model", "unset")
+
+    with patch(runtime) as start:
+        server = start.return_value
+        server.base_url = "http://127.0.0.1:8123"
+        wizard._test_local_server()
+
+    assert "Server healthy at http://127.0.0.1:8123" in wizard.console.export_text()
+    server.shutdown.assert_called_once_with()
+
+
+def test_server_check_stops_server_even_if_status_fails(monkeypatch):
+    from bibr.config import Settings
+
+    wizard = _recording_wizard()
+    wizard.env_vars = {"LLM_BACKEND": "vllm", "LLM_LOCAL_MODEL": "test-model"}
+    monkeypatch.setenv("LLM_LOCAL_MODEL", "unset")
+    monkeypatch.setattr(Settings.llm, "local_model", "unset")
+    with (
+        patch("bibr.local.vllm_llm.VllmLlmServer") as start,
+        patch("bibr.setup_wizard.ui.ok", side_effect=RuntimeError("status failed")),
+    ):
+        wizard._test_local_server()
+
+    start.return_value.shutdown.assert_called_once_with()
+    assert "status failed" in wizard.console.export_text()
 
 
 def test_local_server_test_failure_after_the_pair_names_the_w4a16_alternative(monkeypatch):

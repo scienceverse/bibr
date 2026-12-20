@@ -21,14 +21,16 @@ import time
 import traceback
 import zipfile
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from html import escape as _esc
 from importlib import resources
-from typing import Any
+from typing import Any, NotRequired, Protocol, TypedDict
 from urllib.parse import quote
 
 import gradio as gr
 
 from bibr.input.supported_files import SUPPORTED_EXTENSIONS
+from bibr.pipeline.context import MemoryMode, RefParseStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -372,9 +374,17 @@ def _resolve_zerogpu_decorator(*, enabled: bool, duration: int):
     return gpu_decorator(duration=duration)
 
 
+class _ZeroGPUConfig(TypedDict, total=False):
+    mode: str
+    ocr_backend: str | None
+    llm_backend: str | None
+    refs: RefParseStrategy | None
+    memory_mode: MemoryMode
+
+
 def _extract_paper_for_zerogpu(
     file_path: str | None,
-    config: dict[str, str | None],
+    config: _ZeroGPUConfig,
 ) -> dict[str, Any]:
     """Module-level, picklable extraction step for Hugging Face ZeroGPU.
 
@@ -531,6 +541,13 @@ def _warm_up_pipeline(
     return time.perf_counter() - started
 
 
+class _ZeroGPURuntimeError(RuntimeError):
+    """Preserve worker error metadata without importing the remote exception type."""
+
+    error_code: str | None
+    outage: bool
+
+
 def _reconstruct_zerogpu_error(payload: dict[str, Any]) -> Exception:
     """Rebuild a lightweight exception matching *payload* for :func:`_explain_failure`."""
     from bibr.exceptions import InputValidationError, ProcessingError, UpstreamServiceError
@@ -538,21 +555,19 @@ def _reconstruct_zerogpu_error(payload: dict[str, Any]) -> Exception:
     message = str(payload.get("message") or "Extraction failed")
     code = payload.get("error_code")
     outage = bool(payload.get("outage"))
-    exc: Exception
     if payload.get("is_processing"):
-        exc = ProcessingError(message, error_code=code)
-    elif payload.get("is_upstream"):
-        exc = UpstreamServiceError("demo", message)
-    elif payload.get("is_validation"):
-        exc = InputValidationError(message)
+        return ProcessingError(message, error_code=code, outage=outage)
+    if payload.get("is_upstream"):
+        return UpstreamServiceError("demo", message)
+    # An explicit outage takes precedence over a generic validation failure.
+    if payload.get("is_validation") and not outage:
+        validation = InputValidationError(message)
         if code is not None:
-            exc.error_code = code  # type: ignore[attr-defined]
-    else:
-        exc = RuntimeError(message)
-        if code is not None:
-            exc.error_code = code  # type: ignore[attr-defined]
-    if outage:
-        exc.outage = True  # type: ignore[attr-defined]
+            validation.error_code = code
+        return validation
+    exc = _ZeroGPURuntimeError(message)
+    exc.error_code = code
+    exc.outage = outage
     return exc
 
 
@@ -1689,7 +1704,7 @@ def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str |
 
 
 def _build_status_md(
-    ocr_backend: str,
+    ocr_backend: str | None,
     llm_provider: str,
     llm_model: str,
     refs_strategy: str = "llm",
@@ -1920,8 +1935,14 @@ async def _replace_demo_pipeline_with_preset(
     )
 
 
+class _InitialSettings(TypedDict):
+    settings: dict[str, Any]
+    fields_set: NotRequired[set[str]]
+    ocr_backend: str | None
+
+
 async def _restore_demo_pipeline(
-    initial: dict[str, Any],
+    initial: _InitialSettings,
     *,
     settings,
     pipeline_state: dict[str, Any],
@@ -2020,15 +2041,33 @@ async def _swap_demo_pipeline(
     )
 
 
+class _ClosePipeline(Protocol):
+    def __call__(self, timeout: float = ...) -> None: ...
+
+
+class _LocalDemo(gr.Blocks):
+    """Gradio app with the startup and shutdown hooks used by ``bibr demo``."""
+
+    aclose_pipeline: Callable[[], Awaitable[None]]
+    close_pipeline: _ClosePipeline
+    status_summary: str
+    first_run_notice: str
+    public_notice: str | None
+    zerogpu_enabled: bool
+    warm_up_seconds: float | None
+    warmup_done: threading.Event
+    start_background_warmup: Callable[[], bool]
+
+
 def create_local_demo(
     ocr_backend: str | None = None,
-    memory_mode: str | None = None,
+    memory_mode: MemoryMode | None = None,
     llm_backend: str | None = None,
     presets_enabled: bool = False,
-    refs: str | None = None,
+    refs: RefParseStrategy | None = None,
     mode: str | None = None,
     defer_warmup: bool = False,
-) -> gr.Blocks:
+) -> _LocalDemo:
     """Create a Gradio demo that runs the bibr pipeline locally.
 
     ``mode`` is ``"standard"`` (local models only, no LLM call and no key),
@@ -2195,7 +2234,8 @@ def create_local_demo(
     # hide the disabled local-CLI mode toggle so the uploader sits above the fold.
     show_mode_toggle = bool(can_toggle or not public_notice)
 
-    with gr.Blocks(title="bibr demo", delete_cache=cache_lifetime) as demo:
+    demo = _LocalDemo(title="bibr demo", delete_cache=cache_lifetime)
+    with demo:
         gr.Markdown(_HEADER_MD, elem_classes="bibr-header")
         status_line = gr.Markdown(status_summary, elem_classes="bibr-status")
         first_run_notice = gr.Markdown(
@@ -2264,7 +2304,7 @@ def create_local_demo(
                     env_file = effective_env_file()
                     active = manager.get_active(env_file) if env_file is not None else None
                     # What "(current .env)" goes back to after a preset.
-                    initial = {
+                    initial: _InitialSettings = {
                         "settings": copy.deepcopy(vars(Settings)),
                         "fields_set": set(Settings.model_fields_set),
                         "ocr_backend": ocr_backend,
@@ -2320,12 +2360,12 @@ def create_local_demo(
                         fn=_switch_preset,
                         inputs=[preset_dropdown],
                         outputs=[status_display],
-                        api_name=False,
+                        api_visibility="private",
                     ).then(
                         fn=lambda: (_summary_now(), _mode_toggle_update(), _notice_update()),
                         outputs=[status_line, mode_toggle, first_run_notice],
                         show_progress="hidden",
-                        api_name=False,
+                        api_visibility="private",
                     )
 
         async def _on_mode_change(selected_mode):
@@ -2347,7 +2387,7 @@ def create_local_demo(
             inputs=[mode_toggle],
             outputs=[status_line, status_display, first_run_notice, mode_toggle],
             show_progress="hidden",
-            api_name=False,
+            api_visibility="private",
         )
 
         if public_notice:
@@ -2745,15 +2785,14 @@ def create_local_demo(
             start_background_warmup()
 
         if zerogpu_active:
-            gpu_config_state = gr.State(
-                value={
-                    "mode": run_mode,
-                    "ocr_backend": effective_ocr,
-                    "llm_backend": llm_backend,
-                    "refs": refs,
-                    "memory_mode": memory_mode or "balanced",
-                }
-            )
+            gpu_config: _ZeroGPUConfig = {
+                "mode": run_mode,
+                "ocr_backend": effective_ocr,
+                "llm_backend": llm_backend,
+                "refs": refs,
+                "memory_mode": memory_mode or "balanced",
+            }
+            gpu_config_state = gr.State(value=gpu_config)
             gpu_result_state = gr.State(value=None)
             gpu_extract_handler = zerogpu_decorator(_extract_paper_for_zerogpu)
 
@@ -2813,31 +2852,31 @@ def create_local_demo(
                 inputs=[file_input, gpu_config_state],
                 outputs=[gpu_result_state],
                 show_progress_on=[result_card],
-                api_name=False,
+                api_visibility="private",
             ).then(
                 fn=_render_zerogpu_result,
                 inputs=[file_input, gpu_result_state],
                 outputs=result_outputs,
                 show_progress="hidden",
-                api_name=False,
+                api_visibility="private",
             )
             sample_btn.click(
                 fn=_copy_sample_paper,
                 outputs=[file_input],
                 show_progress="hidden",
-                api_name=False,
+                api_visibility="private",
             ).then(
                 fn=gpu_extract_handler,
                 inputs=[file_input, gpu_config_state],
                 outputs=[gpu_result_state],
                 show_progress_on=[result_card],
-                api_name=False,
+                api_visibility="private",
             ).then(
                 fn=_render_zerogpu_result,
                 inputs=[file_input, gpu_result_state],
                 outputs=result_outputs,
                 show_progress="hidden",
-                api_name=False,
+                api_visibility="private",
             )
         else:
             run_btn.click(
@@ -2845,32 +2884,32 @@ def create_local_demo(
                 inputs=[file_input],
                 outputs=result_outputs,
                 show_progress_on=[result_card],
-                api_name=False,
+                api_visibility="private",
             )
             sample_btn.click(
                 fn=_copy_sample_paper,
                 outputs=[file_input],
                 show_progress="hidden",
-                api_name=False,
+                api_visibility="private",
             ).then(
                 fn=_process_file,
                 inputs=[file_input],
                 outputs=result_outputs,
                 show_progress_on=[result_card],
-                api_name=False,
+                api_visibility="private",
             )
         # A new or removed file hides the last paper's results.
         file_input.upload(
             fn=lambda: _cleared(_READY_HTML),
             outputs=result_outputs,
             show_progress="hidden",
-            api_name=False,
+            api_visibility="private",
         )
         file_input.clear(
             fn=lambda: _cleared(_PLACEHOLDER_HTML),
             outputs=result_outputs,
             show_progress="hidden",
-            api_name=False,
+            api_visibility="private",
         )
 
     if queue_max_size is not None:

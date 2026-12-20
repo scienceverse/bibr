@@ -402,7 +402,7 @@ def _cmd_show(args: argparse.Namespace, console) -> int:
         prov = resolve_provenance(doc)
         if not show_all and prov.tier == "default":
             continue
-        value = _default_display(doc) if prov.tier == "default" else format_value(doc, prov.value)
+        value = _default_display(doc) if prov.value is None else format_value(doc, prov.value)
         rows.append((doc, value, prov))
 
     if not rows:
