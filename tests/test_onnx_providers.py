@@ -6,7 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from bibr.utils import onnx_providers
+# Load OpenVINO's adapter and NumPy before any patch.dict restores sys.modules.
+# Otherwise a later test can use a stale adapter or try to load NumPy twice.
+from bibr.utils import onnx_providers, openvino_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -560,8 +562,6 @@ def test_explicit_cpu_options_survive_cuda_oom_or_provider_drop(monkeypatch, fai
 
 
 def test_explicit_threads_reach_openvino_compilation(monkeypatch, tmp_path):
-    from bibr.utils import openvino_runtime
-
     monkeypatch.setenv("ML_ONNX_THREADS", "3")
     monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 4)
     monkeypatch.setattr(openvino_runtime, "should_use_openvino_cpu", lambda *a, **k: True)

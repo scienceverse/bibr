@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
 if TYPE_CHECKING:
+    from bibr.paper import Paper
+    from bibr.pipeline.artifacts import ArtifactSink
     from bibr.pipeline.context import PipelineContext
+    from bibr.pipeline.identity import DoiCandidate, DoiSelection, ExpectedIdentity
+    from bibr.pipeline.state import FileState
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +124,7 @@ def _run_models(ctx: PipelineContext, seg: str, parse: str, *, laid_out: bool) -
     )
 
 
-def _build_extraction(ctx: PipelineContext, paper, fs=None) -> dict:
+def _build_extraction(ctx: PipelineContext, paper: Paper, fs: FileState | None = None) -> dict:
     """Extraction provenance for the v11 ``extraction`` block.
 
     Records the producing engines, the bibr package version, the resolved
@@ -203,13 +207,13 @@ def _build_extraction(ctx: PipelineContext, paper, fs=None) -> dict:
     }
 
     identity_block = {}
-    expected_identity = getattr(paper, "expected_identity", None)
+    expected_identity: ExpectedIdentity | None = getattr(paper, "expected_identity", None)
     if is_dataclass(expected_identity):
         identity_block["expected"] = asdict(expected_identity)
-    doi_selection = getattr(paper, "doi_selection", None)
+    doi_selection: DoiSelection | None = getattr(paper, "doi_selection", None)
     if is_dataclass(doi_selection):
 
-        def _candidate(candidate) -> dict:
+        def _candidate(candidate: DoiCandidate) -> dict:
             row = asdict(candidate)
             row["section_type"] = export_section_type(row.get("section_type"))
             return row
@@ -226,7 +230,7 @@ def _build_extraction(ctx: PipelineContext, paper, fs=None) -> dict:
     return extraction
 
 
-async def build_result_payload(ctx: PipelineContext, fs) -> dict:
+async def build_result_payload(ctx: PipelineContext, fs: FileState) -> dict:
     """Prepare and serialize one paper identically for checkpoint and export."""
 
     import asyncio
@@ -283,14 +287,13 @@ async def _consolidate_payload(ctx: PipelineContext, payload: dict) -> bool:
     return True
 
 
-def _load_checkpoint_core(sink, fs) -> dict:
+def _load_checkpoint_core(sink: ArtifactSink, fs: FileState) -> dict:
     """Read the immutable local core, with protocol-only sink compatibility."""
 
     read_core = getattr(sink, "read_core", None)
-    if callable(read_core):
-        return read_core(fs)
-    if isinstance(fs.result_json, dict):
-        return fs.result_json
+    payload = read_core(fs) if callable(read_core) else fs.result_json
+    if isinstance(payload, dict):
+        return payload
     raise RuntimeError("Checkpoint core is unavailable for enrichment replay")
 
 
@@ -361,16 +364,15 @@ class ExportStage:
                     )
 
                     settings_digest = enrichment_settings_digest(ctx)
-                    completeness = (
-                        "complete"
-                        if enrichment_state == RunState.ENRICHMENT_COMPLETE
-                        else "partial"
-                    )
                     sidecar = make_enrichment_sidecar(
                         enriched_payload,
                         core_sha256=core_hash,
                         settings_digest=settings_digest,
-                        completeness=completeness,
+                        completeness=(
+                            "complete"
+                            if enrichment_state == RunState.ENRICHMENT_COMPLETE
+                            else "partial"
+                        ),
                         warnings=tuple(getattr(fs, "enrichment_warnings", ())),
                         detail=getattr(fs, "enrichment_detail", None),
                     )

@@ -188,7 +188,7 @@ class _NoInterpolationDotEnvSource(DotEnvSettingsSource):
 _SECRET_NAME_MARKERS = ("api_key", "password", "token", "secret", "api_email")
 
 
-def _is_secret_name(name: str) -> bool:
+def _is_secret_name(name: str | None) -> bool:
     return str(name).lower().endswith(_SECRET_NAME_MARKERS)
 
 
@@ -955,6 +955,13 @@ class LlmOptions(_BibrSettings):
             self.model_fields_set.discard("model")
 
 
+_ConsensusPageKind = Literal["scan", "broken_text_layer", "born_digital"]
+
+
+def _default_consensus_page_kinds() -> list[_ConsensusPageKind]:
+    return ["scan"]
+
+
 class OcrOptions(_BibrSettings):
     """OCR service settings. Env: ``OCR_BACKEND``, ``OCR_BASE_URL``, ..."""
 
@@ -1205,10 +1212,8 @@ class OcrOptions(_BibrSettings):
         description="Largest share of a paper's compared regions that is escalated, worst "
         "disagreement first (at least one region when any disagrees).",
     )
-    consensus_page_kinds: Annotated[
-        list[Literal["scan", "broken_text_layer", "born_digital"]], NoDecode
-    ] = Field(
-        default_factory=lambda: ["scan"],
+    consensus_page_kinds: Annotated[list[_ConsensusPageKind], NoDecode] = Field(
+        default_factory=_default_consensus_page_kinds,
         description="Page classes whose OCR'd text regions are compared (comma-separated).",
     )
     escalation_backend: (
@@ -3711,7 +3716,7 @@ def validate_env_overrides(overrides: Mapping[str, str]) -> "GlobalSettings":
                 str_overrides[key] = str(value)
     with _overlaid_environ(str_overrides):
         try:
-            return GlobalSettings()  # type: ignore[call-arg]
+            return GlobalSettings()
         except ValidationError as exc:
             raise _configuration_error(exc) from exc
         except SettingsError as exc:
@@ -3766,7 +3771,7 @@ class _SettingsProxy:
         inst = cast(GlobalSettings | None, object.__getattribute__(self, "_instance"))
         if inst is None:
             try:
-                inst = GlobalSettings()  # type: ignore[call-arg]
+                inst = GlobalSettings()
             except ValidationError as exc:
                 raise _configuration_error(exc) from exc
             except SettingsError as exc:

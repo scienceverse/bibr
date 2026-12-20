@@ -115,14 +115,8 @@ jobs:
       - name: Check formatting
         run: uv run --locked ruff format --check .
 
-      - name: Type check strict core
-        run: >-
-          uv run --locked mypy
-          bibr/models.py bibr/exceptions.py bibr/paper_contents.py bibr/paper.py
-          bibr/maturity.py bibr/config_introspect.py
-          evaluation/stats.py evaluation/table_metrics.py
-          evaluation/aspect_metrics.py evaluation/compare_runs.py
-          evaluation/section_metrics.py evaluation/validation_metrics.py
+      - name: Type check core, OCR, PDF parsing and exports
+        run: uv run --locked mypy
 
       - name: Validate general repository files
         run: |

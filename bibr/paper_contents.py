@@ -10,9 +10,10 @@ import unicodedata
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from bibr.input.consolidate_text import clean_text_content_late
+from bibr.ocr.types import TextLayerKind
 from bibr.processing_warnings import ProcessingWarning
 
 if TYPE_CHECKING:
@@ -850,7 +851,7 @@ class RegionSummary:
     label: str
     bbox: tuple[float, float, float, float] | None
     font_size: float | None = None
-    font_weight: int | None = None
+    font_weight: float | None = None
     font_bold: bool | None = None
     section_id: int | None = None
     content: str | None = None
@@ -866,13 +867,13 @@ class RegionSummary:
     # including a scan's hidden OCR layer kept for an OCR failure) or "ocr".
     # None for a region without text. A region merged from a text-layer half
     # and an OCR half is "ocr".
-    source: str | None = None
+    source: Literal["text_layer", "ocr"] | None = None
     # The backend of the reading a scan-consensus escalation kept instead of
     # the primary OCR's; None when the primary reading stands.
     ocr_backend: str | None = None
     # How the text-layer OCR backend read the region: "text", "table_rebuilt",
     # "table_tsr", "formula_plain", "formula_latex" or "unread"; None on every other route.
-    read_as: str | None = None
+    read_as: TextLayerKind | None = None
     # A text-layer region whose box cuts a printed line (its text may end
     # mid-token); see bibr.ocr.native_text._box_cuts_a_line.
     native_text_edge_cut: bool = False

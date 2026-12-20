@@ -71,6 +71,19 @@ uv run ruff format .
 uv run ruff format --check .
 ```
 
+### Type checking
+
+Run the same check as the pull request workflow with the locked development dependencies.
+
+```bash
+uv run --locked mypy
+```
+
+The `files` list under `[tool.mypy]` in `pyproject.toml` includes the public API
+fixture and the full OCR and export packages. Add modules as they become clean.
+The maintenance workflow also runs `mypy bibr/` to track the rest of the package.
+Missing optional dependencies can affect that broader count.
+
 ### Code style
 
 - Line length: 100 characters

@@ -51,6 +51,24 @@ def test_captions_and_footnotes_are_not_sections(demo_paper):
     assert not {code for code in codes if "DANGLING" in code}
 
 
+def test_malformed_xrefs_do_not_hide_dangling_ids(export_payload):
+    from bibr.export.validation import validate_export
+
+    export_payload["bib"] = [{"bib_id": i} for i in range(1, 11)]
+    export_payload["xref"] = [
+        {"xref_id": 1, "xref_type": [], "text_id": 99},
+        {"xref_id": 2, "xref_type": "bib", "target_id": 99},
+        {"xref_id": 3, "xref_type": "bib", "target_id": {}},
+        {"xref_id": 4, "xref_type": "bib", "target_id": True},
+        {"xref_id": [], "xref_type": "figure", "text_id": []},
+    ]
+    issues = {issue.code: issue.count for issue in validate_export(export_payload)}
+    assert "VAL_INTERNAL" not in issues
+    assert issues["VAL_DANGLING_REF"] == 5
+    assert "VAL_XREF_ZERO" in issues
+    assert issues["VAL_XREF_LOW_COVERAGE"] == 0
+
+
 def test_a_float_without_a_caption_row_points_at_no_text(export_payload):
     """A figure or table the parsers never gave a caption section (or no
     caption) keeps its section and has no caption row."""

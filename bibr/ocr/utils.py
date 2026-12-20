@@ -38,20 +38,16 @@ def release_gpu_cache(device: str | None) -> None:
         Only CUDA and MPS trigger a cache flush; CPU and None are no-ops.
     """
     gc.collect()
-    if device == "cuda":
-        try:
-            import torch
+    if device not in ("cuda", "mps"):
+        return
+    try:
+        from bibr.utils.device import _torch_module
 
-            torch.cuda.empty_cache()
-        except Exception:
-            logger.debug("Could not clear CUDA cache", exc_info=True)
-    elif device == "mps":
-        try:
-            import torch
-
-            torch.mps.empty_cache()
-        except Exception:
-            logger.debug("Could not clear MPS cache", exc_info=True)
+        torch = _torch_module()
+        backend = torch.cuda if device == "cuda" else torch.mps
+        backend.empty_cache()
+    except Exception:
+        logger.debug("Could not clear %s cache", device.upper(), exc_info=True)
 
 
 def render_pdf_pages(

@@ -26,7 +26,7 @@ from bibr.ocr.text_layer_tables import (
     extract_page_ruling_lines,
 )
 from bibr.paper_contents import PaperTable
-from bibr.structure.parse_media import MediaHandlersMixin
+from bibr.structure.pdf_parser import PDFParser
 from evaluation.table_metrics import check_html_contents_consistency
 
 
@@ -567,26 +567,9 @@ class TestB9AndB10AndSchema127:
             ["Acc", "0.92", "0.04"],
         ]
 
-        class _Harness(MediaHandlersMixin):
-            def __init__(self):
-                self.tables = []
-                self._table_counter = 1
-                self._current_section_id = 1
-                self._source_region_index = 0
-                self._table_source_indices = {}
-                self._confirmed_table_caption_owners = {}
-                self._dropped_table_count = 0
-
-            def _rollback_pending_table_caption_fragment(self):
-                pass
-
-            def _expire_pending_table_label_fragment(self):
-                pass
-
-            def _confirm_pending_table_caption_fragment(self, bbox, page_number):
-                return None
-
-        h = _Harness()
+        h = PDFParser([])
+        h._current_section_id = 1
+        h._source_region_index = 0
         h._handle_table(
             html,
             1,

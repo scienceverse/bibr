@@ -323,3 +323,19 @@ def test_caption_text_shared_with_an_ocr_candidate_is_ocr_text(ocr_first):
     captions = [s for s in contents.sentences if s.text == caption]
     assert len(captions) == 2
     assert all(s.from_ocr is True for s in captions)
+
+
+@pytest.mark.parametrize(
+    ("wire_weight", "expected"),
+    [("normal", 400), ("bold", 700), (400, 400), (520.5, 520.5), ("unknown", None), (None, None)],
+)
+def test_region_export_normalizes_legacy_font_weights(wire_weight, expected):
+    from bibr.export import export_paper_to_json
+    from tests.test_export_units import _minimal_paper
+
+    region = _region("text", "The study recruited 24 participants.", 100, native=False)
+    region["_font_weight"] = wire_weight
+    contents = _parse([[region]])
+    payload = export_paper_to_json(_minimal_paper(contents=contents), include_regions=True)
+    (exported,) = payload["extraction"]["regions"]
+    assert exported["font_weight"] == expected

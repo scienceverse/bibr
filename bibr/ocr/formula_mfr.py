@@ -607,10 +607,10 @@ class Pix2TextMfrRecognizer:
         return out
 
     def _extract_next_tokens(self, out0_ov: Any) -> np.ndarray:
-        arr = out0_ov.numpy()
+        arr: np.ndarray = out0_ov.numpy()
         if self._split_has_argmax:
             return arr[:, -1] if arr.ndim >= 2 else arr
-        return arr[:, -1].argmax(axis=-1)
+        return np.asarray(arr[:, -1].argmax(axis=-1))
 
     def _finish_predictions(
         self, seqs: list[list[int]], hit_eos: list[bool], aborted_repeat: list[bool]

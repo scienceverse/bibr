@@ -24,7 +24,8 @@ import ctypes
 import logging
 import math
 import re
-from collections.abc import Iterable
+from _ctypes import CFuncPtr
+from collections.abc import Callable, Iterable
 
 from bibr.ocr import _pdfium_bulk
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
@@ -62,10 +63,11 @@ _ASCII_SPACE = tuple(chr(c).isspace() for c in range(128))
 _ASCII_ALNUM = tuple(chr(c).isalnum() for c in range(128))
 
 
-_TEXT_OBJ_ADDR_CACHE: tuple[object, object] | None = None
+_TextObjectAddress = Callable[[object, int], int | None]
+_TEXT_OBJ_ADDR_CACHE: tuple[CFuncPtr, _TextObjectAddress] | None = None
 
 
-def text_obj_addr_fn(raw_fn):
+def text_obj_addr_fn(raw_fn: object) -> _TextObjectAddress | None:
     """Return a fast ``CFUNCTYPE(c_void_p, c_void_p, c_int)`` alias for
     ``FPDFText_GetTextObject`` (3x faster than pointer wrap + ``ctypes.cast``),
     or ``None`` when *raw_fn* is mocked or not a real ctypes function pointer.
@@ -74,7 +76,7 @@ def text_obj_addr_fn(raw_fn):
     cache = _TEXT_OBJ_ADDR_CACHE
     if cache is not None and cache[0] is raw_fn:
         return cache[1]
-    if not isinstance(raw_fn, ctypes._CFuncPtr):
+    if not isinstance(raw_fn, CFuncPtr):
         return None
     try:
         addr = ctypes.cast(raw_fn, ctypes.c_void_p).value
@@ -127,7 +129,10 @@ def page_char_styles(
 
 
 def _page_char_styles(
-    textpage, codes, boxes, parent_scales: dict[int, float] | None = None
+    textpage,
+    codes: list[int] | None,
+    boxes: list[tuple[float, float, float, float] | None] | None,
+    parent_scales: dict[int, float] | None = None,
 ) -> dict[tuple[float, float], int]:
     import pypdfium2 as pdfium
 
@@ -187,7 +192,6 @@ def _page_char_styles(
     cast = ctypes.cast
     get_unicode = raw.FPDFText_GetUnicode
     get_char_box = raw.FPDFText_GetCharBox
-    import pypdfium2 as pdfium
 
     get_text_obj = raw.FPDFText_GetTextObject
     get_text_obj_addr = (
@@ -213,7 +217,7 @@ def _page_char_styles(
 
     def _effective_size(raw_size: float, obj, address: int) -> float:
         size_eff = raw_size
-        if obj and mat_ref is not None and get_obj_matrix(obj, mat_ref):
+        if obj and mat is not None and get_obj_matrix is not None and get_obj_matrix(obj, mat_ref):
             det = abs(mat.a * mat.d - mat.b * mat.c)
             if det > 1e-6:
                 size_eff *= sqrt(det)

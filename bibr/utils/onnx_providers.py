@@ -913,7 +913,7 @@ def _read_onnx_ml_settings() -> OnnxCpuSettings:
         if cached is not None and cached[0] == key:
             return cached[1]
 
-        val = OnnxCpuSettings.from_ml(MlOptions())  # type: ignore[call-arg]
+        val = OnnxCpuSettings.from_ml(MlOptions())
         _ml_settings_cache = key, val
         return val
     except Exception:  # noqa: BLE001 — a bad .env never stops a session from opening
