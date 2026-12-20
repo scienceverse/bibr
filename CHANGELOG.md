@@ -44,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - DOCX footnote and endnote references now follow the sentence containing
   the mark. Multiple sentences can cite the same note in one paragraph.
 - The checkout, installation examples, Colab validation and primary CI jobs
-  now default to Python 3.13. bibr still supports Python 3.11 through 3.14.
+  now default to Python 3.13.
 - PDFium workers now compress large page images with lossless LZ4 when
   that reduces the bytes sent to the server. Text validation skips repeated
   Unicode category lookups for common characters.

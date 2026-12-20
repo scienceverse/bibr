@@ -9,11 +9,10 @@
 | Disk space | Yes | About 0.7 GB for the Python environment, plus about 1.5 GB of models that bibr downloads from Hugging Face on first use. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
-!!! note "Python 3.15 is not supported yet"
-    onnxruntime, which bibr's models run on, publishes no Python 3.15 wheels. On 3.15
-    (or 3.10), `pip install bibr` cannot install a current release: it fails, or picks
-    the empty early placeholder 0.0.2, after which `bibr` is not a command. The uv
-    commands below avoid this, because they pin Python 3.13.
+!!! note "Check the Python version before installing with pip"
+    On Python versions earlier than 3.11.5 or on 3.15 and later, pip may fail
+    or select an older release. The early placeholder 0.0.2 has no `bibr`
+    command. The uv commands below avoid this by pinning Python 3.13.
 
 ## Install from PyPI
 
