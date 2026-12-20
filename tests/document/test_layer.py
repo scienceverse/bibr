@@ -589,11 +589,24 @@ def _damage(data: dict, damage: str) -> None:
         page["cols"]["cp"]["@a"][0] = "<bogus"
     elif damage == "bad shape":
         page["cols"]["cp"]["@a"][1] = [10**6]
+    elif damage == "inferred shape":
+        page["cols"]["cp"]["@a"][1] = [-1]
+    elif damage == "bad base64":
+        page["cols"]["cp"]["@a"][2] += "!"
 
 
 @pytest.mark.parametrize(
     "damage",
-    ["unknown class", "no class", "unknown field", "missing field", "bad dtype", "bad shape"],
+    [
+        "unknown class",
+        "no class",
+        "unknown field",
+        "missing field",
+        "bad dtype",
+        "bad shape",
+        "inferred shape",
+        "bad base64",
+    ],
 )
 def test_a_layer_that_does_not_decode_raises_value_error(damage):
     data = json.loads(serialize.canonical_bytes(_synthetic_layer()[1]))

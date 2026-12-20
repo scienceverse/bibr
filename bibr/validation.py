@@ -120,7 +120,9 @@ def payload_validation(payload: object) -> dict | None:
     if not isinstance(payload, dict):
         return None
     extraction = payload.get("extraction")
-    if isinstance(extraction, dict) and isinstance(extraction.get("validation"), dict):
-        return extraction["validation"]
+    if isinstance(extraction, dict):
+        validation = extraction.get("validation")
+        if isinstance(validation, dict):
+            return validation
     legacy = payload.get("validation")
     return legacy if isinstance(legacy, dict) else None

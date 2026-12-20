@@ -304,8 +304,8 @@ def block_at(
     point (``destinations.BAND_ABOVE`` points above it to ``BAND_BELOW`` below)
     and whose box reaches the point's x: a destination sits a little above
     what it points at. An open x matches any block; an open y, which is a
-    whole page or its left margin, lands in none. A block without a box (a
-    region the layout gave none) is never the one it lands in.
+    whole page or its left margin, lands in none. Ignore blocks whose box
+    is missing or has non-finite coordinates.
     """
     target = layer.page(page)
     if target is None or xy is None:
@@ -318,16 +318,22 @@ def block_at(
     def reaches(box: Box, slack: float) -> bool:
         return x is None or box[0] - slack <= x <= box[2] + slack
 
-    boxed = [b for b in target.blocks if b.bbox_pdf is not None]
-    holding = [b for b in boxed if b.bbox_pdf[1] <= y <= b.bbox_pdf[3] and reaches(b.bbox_pdf, 0.0)]
-    if holding:
-        return min(
-            holding, key=lambda b: (b.bbox_pdf[2] - b.bbox_pdf[0]) * (b.bbox_pdf[3] - b.bbox_pdf[1])
-        )
-    under = [
-        b for b in boxed if y - below <= b.bbox_pdf[3] <= y + above and reaches(b.bbox_pdf, above)
-    ]
-    return min(under, key=lambda b: (-b.bbox_pdf[3], b.bbox_pdf[0])) if under else None
+    best: Block | None = None
+    best_key: tuple[int, float, float] | None = None
+    for block in target.blocks:
+        box = block.bbox_pdf
+        if box is None or not all(map(math.isfinite, box)):
+            continue
+        left, bottom, right, top = box
+        if bottom <= y <= top and reaches(box, 0.0):
+            key = (0, (right - left) * (top - bottom), 0.0)
+        elif y - below <= top <= y + above and reaches(box, above):
+            key = (1, -top, left)
+        else:
+            continue
+        if best_key is None or key < best_key:
+            best, best_key = block, key
+    return best
 
 
 class StructIndex:
