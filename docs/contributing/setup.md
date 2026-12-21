@@ -144,10 +144,11 @@ and repository Actions access, then verify anonymous pulls for public images.
 Do not expose a legacy private package's old versions as part of that setup.
 See [Docker deployment](../guides/deployment.md#docker-deployment).
 
-1. Update the package version, lockfile, changelog, and public documentation on
-   `main`. Update `version` and `date-released` in `CITATION.cff` for the release,
-   and check its authors and license. Wait for `CI / required` to pass on the
-   exact commit to be released.
+1. Prepare the package version, lockfile, changelog, and public documentation
+   in a pull request targeting `dev`. Update `version` and `date-released` in
+   `CITATION.cff` and check its authors and license. After validation, promote
+   `dev` to `main` through a reviewed pull request. Wait for `CI / required`
+   to pass on the exact commit to be released.
 2. Rehearse the release from `main` with
    `gh workflow run release.yml --repo scienceverse/bibr --ref main`. Wait for
    the Ubuntu, macOS, Windows, and distribution checks to pass. A manual rehearsal

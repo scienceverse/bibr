@@ -6,8 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
 ### Added
 
+- Choose OCR and LLM extraction independently. Use `--ocr` for scanned
+  PDFs, `--llm` for LLM extraction, or `--xl` for both. Use `--no-ocr` to
+  read the PDF text layer even when an OCR backend is configured. The
+  Python API also accepts booleans for `ocr` and `llm`.
 - Official Google Colab quickstart notebook (`notebooks/colab_quickstart.ipynb`)
   with Python 3.13 `uv` setup, automatic CUDA/CPU ONNX Runtime selection, a
   warm local `bibr serve` daemon, single- and multi-file upload with bundled
@@ -29,12 +35,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Soup Sieve 4 or newer. Python 3.12 through 3.14 remain supported.
 - The optional demo now requires Gradio 6.34.0 or newer, removing its
   dependency on orjson.
+- The default PaddleOCR-VL recognizer moves from 1.6 to 1.8 on vLLM and
+  Apple Silicon MLX. The default served model name is `paddle-ocr-vl-1.8`.
+- Standard mode can render small PDF table crops at up to 200 DPI and use
+  ruling lines from the PDF to identify header rows and column spans.
 - The byte response cache and Crossref JSON cache now share a Redis backend
   as separate classes. Code that checks for `ResponseCache` with `isinstance`
   should check for `RedisResponseCache` separately when it accepts both.
 - Custom clients implementing the `LlmClient` protocol need
   `extract_research_integrity`, the method used for integrity statements.
-
 - Enrichment replay now checks the ordered resolver sources and lookup
   budgets. Regenerate older enrichment sidecars before replaying them
   with current settings.
@@ -95,7 +104,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   can still finish streaming OCR.
 - Per-run OCR profile overrides select the matching served model. ONNX layout
   retains fixed-batch padding when GPU preprocessing falls back to CPU resize.
-
 - Reference detection handles repeated row labels and missing page numbers.
   Front matter selection tolerates sections with unknown confidence.
 - The server releases the original upload even if a worker updates its
