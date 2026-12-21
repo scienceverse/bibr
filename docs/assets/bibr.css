@@ -1,147 +1,61 @@
-/* Serve IBM Plex Sans with the docs. See fonts/plex-ofl.txt. */
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-weight: 400 700;
-  font-display: swap;
-  src: url("fonts/plex-sans.woff2") format("woff2");
-}
+/* Material's deep purple palette with the reader's own system fonts. */
 :root {
-  --md-text-font: "IBM Plex Sans";
-  --md-code-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --md-text-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  --md-code-font: ui-monospace, "SFMono-Regular", Menlo, Consolas;
 }
-
-[data-md-color-scheme="default"] {
-  --md-default-fg-color: #272e29;
-  --md-default-fg-color--light: #555f58;
-  --md-typeset-a-color: #245940;
-  --md-accent-fg-color: #096444;
-  --md-accent-bg-color: white;
-  --md-code-bg-color: #f5f5f1;
-  --bibr-rule: #d7dad4;
-  --bibr-highlight: #ffeda9;
+[data-md-color-scheme] {
+  --bibr-tint: #7e56c226;
+  --md-typeset-mark-color: var(--bibr-tint);
+  --md-code-hl-color: transparent;
+  --md-code-hl-color--light: var(--bibr-tint);
+  --md-footer-bg-color: transparent;
+  --md-footer-bg-color--dark: transparent;
+  --md-footer-fg-color: var(--md-default-fg-color);
+  --md-footer-fg-color--light: var(--md-default-fg-color--light);
+  --md-footer-fg-color--lighter: var(--md-default-fg-color--light);
 }
+/* The stock secondary text is just under 4.5:1 on code blocks. */
+[data-md-color-scheme="default"] { --md-default-fg-color--light: #000000a3; }
 [data-md-color-scheme="slate"] {
-  --md-default-bg-color: #1c201e;
-  --md-default-fg-color: #f1f3ee;
-  --md-default-fg-color--light: #bfc9bf;
-  --md-typeset-a-color: #a4dcbc;
-  --md-accent-fg-color: #b8efd1;
-  --md-accent-bg-color: #1c201e;
-  --md-code-bg-color: #282e2a;
-  --md-code-hl-constant-color: #b7acf9;
-  --bibr-rule: #47504a;
-  --bibr-highlight: #594c18;
+  --bibr-tint: #a682e340;
+  --md-default-fg-color--light: hsla(225, 15%, 90%, .72);
+  --md-code-hl-number-color: #ee8478;
+  --md-code-hl-constant-color: #a99cf0;
 }
-[data-md-color-primary="custom"] {
-  --md-primary-fg-color: #30392f;
-  --md-primary-fg-color--dark: #252e25;
-  --md-primary-bg-color: white;
-  --md-footer-bg-color--dark: #30392f;
-}
-.md-copyright { color: #ccd3cb; }
-.md-header__button.md-logo img { width: 1.65rem; height: 1.65rem; }
-.md-header__button.md-logo { display: block; padding: .2rem; }
-.md-header__button[for="__drawer"] { order: -1; }
-.md-header__inner .md-header__title { margin-inline-start: .25rem; }
-.md-header__topic:first-child { font: 600 1.15rem/2.4rem var(--md-code-font-family); }
-.md-tabs__link { font-size: .75rem; opacity: .9; }
-.md-tabs__link:is(:hover, :focus), .md-tabs__item--active .md-tabs__link {
-  text-decoration: underline;
-  text-underline-offset: .3em;
-}
-.md-typeset :is(h1, h2, h3) { font-weight: 600; color: var(--md-default-fg-color); }
-.md-typeset :is(p, li, td, th, dt, dd, blockquote) a { text-decoration: underline; text-underline-offset: .15em; }
-.md-typeset a:hover { text-decoration-thickness: 2px; }
-.md-typeset a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
-.bibr-home { max-width: 46rem; margin: 0 auto 2rem; }
-.bibr-home h1 { margin-bottom: .6em; }
-.bibr-home h2 { margin: 1.2em 0 .4em; }
+.md-typeset :is(h1, h2, h3) {
+  color: var(--md-default-fg-color);
+  font-weight: 600;
+  letter-spacing: -.015em;
+}
+.md-typeset h1 { margin-bottom: .8em; }
+.md-typeset :is(p, li, td, dd) a:not(.md-button) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: .2em;
+}
+.md-typeset :is(p, li, td, dd) a:hover { text-decoration-color: currentColor; }
+/* The shell lexer colours only the "3" of a version such as 3.13. */
+.md-typeset .highlight .m { color: inherit; }
+.md-typeset .hll span { color: inherit; }
+
+.md-header--shadow { box-shadow: none; }
+:is(.md-tabs__link, .md-source__facts) { opacity: .9; }
+.md-tabs__item--active { box-shadow: inset 0 -2px currentColor; }
+.md-footer { border-top: 1px solid var(--md-default-fg-color--lightest); }
+
+.bibr-home { max-width: 38rem; margin: 1rem auto 3rem; }
+.bibr-home h2 { margin-top: 2.2em; }
+.md-typeset .bibr-home blockquote { color: inherit; border-left-width: 2px; }
 .bibr-options dl {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: .55rem 1.4rem;
-  padding: .9rem 0;
-  margin: 1.3rem 0;
-  border-block: 1px solid var(--bibr-rule);
+  gap: .6rem 1.4rem;
+  margin: 1.6rem 0;
 }
-.md-typeset .bibr-options dl :is(dt, dd, p) { margin: 0; }
 .bibr-options dt { font-weight: 600; }
-
-/* Switch the two excerpts together, including when JavaScript is off. */
-.bibr-example fieldset {
-  position: relative;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(3, max-content) 1fr;
-  border: 0;
-  padding: 0;
-  margin: 0;
-}
-.bibr-example legend, .bibr-example input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  white-space: nowrap;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-.bibr-example label {
-  grid-row: 1;
-  cursor: pointer;
-  font-weight: 500;
-  margin-right: 1.25rem;
-  padding: .35rem 0;
-  color: var(--md-default-fg-color--light);
-}
-.bibr-example label:hover { text-decoration: underline; }
-.bibr-example input:checked + label {
-  color: var(--md-typeset-a-color);
-  padding-bottom: calc(.35rem - 3px);
-  border-bottom: 3px solid;
-}
-.bibr-example input:focus-visible + label { outline: 2px solid var(--md-accent-fg-color); }
-.bibr-example section {
-  grid-area: 2 / 1 / 3 / -1;
-  display: none;
-  grid-template-columns: 1fr 1fr;
-  gap: 1.5rem;
-  padding: 1rem 0 0;
-  border-top: 1px solid var(--bibr-rule);
-}
-.bibr-example input:checked + label + section { display: grid; }
-.bibr-paper, .bibr-record { min-width: 0; }
-.bibr-paper > div, .bibr-record > div {
-  color: var(--md-default-fg-color--light);
-  font: .7rem/1.5 var(--md-code-font-family);
-  margin-bottom: .5rem;
-}
-.bibr-paper p { margin: 0; font: .9rem/1.6 Georgia, "Times New Roman", serif; overflow-wrap: anywhere; }
-.bibr-paper mark { white-space: nowrap; }
-.bibr-paper mark, .bibr-record strong {
-  background: var(--bibr-highlight);
-  color: var(--md-default-fg-color);
-  font-weight: normal;
-}
-@media (forced-colors: active) {
-  .bibr-paper mark, .bibr-record strong { font-weight: bold; text-decoration: underline; }
-}
-.bibr-paper table:not([class]) { margin: .5rem 0 0; display: table; width: 100%; }
-.bibr-paper table:not([class]) :is(th, td) { min-width: 0; padding: .11rem .25rem; }
-.bibr-record pre {
-  padding: .65rem .8rem;
-  background: var(--md-code-bg-color);
-  font-size: .7rem;
-  line-height: 1.5;
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.md-typeset .bibr-options dl :is(dt, dd, p) { margin: 0; }
 @media (max-width: 44em) {
-  .bibr-home h1 { font-size: 1.75em; }
   .bibr-options dl { grid-template-columns: 1fr; gap: 0; }
-  .bibr-options dl dt:not(:first-child) { margin-top: .65rem; }
-  .bibr-example section { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-  .bibr-example label { margin-right: .9rem; }
-  .bibr-paper p { font-size: .82rem; }
+  .md-typeset .bibr-options dl dd:not(:last-child) { margin-bottom: .8rem; }
 }

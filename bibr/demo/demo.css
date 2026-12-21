@@ -1,11 +1,11 @@
 /* Shared by the public Space, the local app and embedded demos. */
 gradio-app, .gradio-container {
-    --bibr-ink: #30392f;
-    --bibr-muted: #596156;
+    --bibr-ink: #212121;
+    --bibr-muted: #616161;
     --bibr-paper: #fff;
-    --bibr-border: #d9dbd3;
-    --bibr-green: #245940;
-    --bibr-wash: #f6f5f1;
+    --bibr-border: #e0e0e0;
+    --bibr-accent: #7e56c2;
+    --bibr-wash: #f5f5f5;
     --body-background-fill: var(--bibr-paper);
     --body-text-color: var(--bibr-ink);
     --body-text-color-subdued: var(--bibr-muted);
@@ -13,13 +13,15 @@ gradio-app, .gradio-container {
     --background-fill-secondary: var(--bibr-wash);
     --block-background-fill: var(--bibr-paper);
     --border-color-primary: var(--bibr-border);
-    --link-text-color: var(--bibr-green);
-    --link-text-color-visited: var(--bibr-green);
+    --table-even-background-fill: var(--bibr-paper);
+    --table-odd-background-fill: var(--bibr-wash);
+    --link-text-color: var(--bibr-accent);
+    --link-text-color-visited: var(--bibr-accent);
     --link-text-color-hover: var(--bibr-ink);
-    --color-accent: var(--bibr-green);
+    --color-accent: var(--bibr-accent);
     --color-accent-soft: var(--bibr-wash);
-    --button-primary-background-fill: var(--bibr-green);
-    --button-primary-background-fill-hover: #183e2c;
+    --button-primary-background-fill: var(--bibr-accent);
+    --button-primary-background-fill-hover: #673ab7;
     --button-primary-text-color: white;
     --button-secondary-background-fill: var(--bibr-paper);
     --button-secondary-background-fill-hover: var(--bibr-wash);
@@ -30,24 +32,24 @@ gradio-app, .gradio-container {
     --button-secondary-shadow-hover: none;
     --button-primary-border-color: transparent;
     --button-primary-border-color-hover: transparent;
-    --button-secondary-border-color: #808980;
-    --button-secondary-border-color-hover: var(--bibr-green);
+    --button-secondary-border-color: #8a8a8a;
+    --button-secondary-border-color-hover: var(--bibr-accent);
     --button-border-width: 1px;
     --button-large-radius: 4px;
     --button-medium-radius: 4px;
     --button-small-radius: 4px;
     --block-radius: 4px;
-    --font: "IBM Plex Sans", "Segoe UI", "Helvetica Neue", Arial, system-ui, sans-serif;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 .dark gradio-app, gradio-app.dark, .dark .gradio-container, .gradio-container.dark {
-    --bibr-ink: #f3f4ef;
-    --bibr-muted: #bec4b9;
-    --bibr-paper: #1d201d;
-    --bibr-border: #494e47;
-    --bibr-green: #9ed5ad;
-    --bibr-wash: #282d28;
-    --button-primary-background-fill: #316447;
-    --button-primary-background-fill-hover: #36734f;
+    --bibr-ink: #e8e8ec;
+    --bibr-muted: #b4b6c0;
+    --bibr-paper: #1e2129;
+    --bibr-border: #3c404d;
+    --bibr-accent: #a682e3;
+    --bibr-wash: #282b36;
+    --button-primary-background-fill: #7e56c2;
+    --button-primary-background-fill-hover: #6f49b3;
 }
 gradio-app .gradio-container { width: 100%; max-width: 930px; margin-inline: auto; }
 .gradio-container > .main.app { padding: clamp(12px, 3.5vw, 28px) clamp(12px, 3.5vw, 28px) 12px; }
@@ -57,7 +59,7 @@ gradio-app .gradio-container { width: 100%; max-width: 930px; margin-inline: aut
 .bibr-result:has(> [data-testid="status-tracker"]:not(.hide)) { min-height: 5.5em; }
 .bibr-reader-status { position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip-path: inset(50%); }
-.gradio-container :focus-visible { outline: 3px solid var(--bibr-green); outline-offset: 3px; }
+.gradio-container :focus-visible { outline: 3px solid var(--bibr-accent); outline-offset: 3px; }
 .gradio-container a { text-underline-offset: 3px; }
 .bibr-header h1 { margin: 0 0 12px; font-size: 30px; line-height: 1.25; font-weight: 650; }
 .bibr-header h1 a { color: var(--bibr-ink); text-decoration: none; padding: 0; }
@@ -79,18 +81,18 @@ gradio-app .gradio-container { width: 100%; max-width: 930px; margin-inline: aut
 .bibr-public-notice .md p { font-size: 14px; }
 .bibr-actions .bibr-drop {
     background: var(--bibr-paper); border: 1px dashed var(--bibr-muted);
-    border-radius: 4px; color: var(--bibr-green);
+    border-radius: 4px; color: var(--bibr-accent);
 }
 .bibr-drop .upload-container:focus-visible { outline-offset: -4px; }
 .bibr-drop .upload-container .wrap {
-    color: var(--bibr-green); line-height: 1.4; font-weight: 600;
+    color: var(--bibr-accent); line-height: 1.4; font-weight: 600;
     display: flex; flex-direction: row; justify-content: center;
     min-height: 0; height: auto; padding: 0; gap: 8px; flex-wrap: wrap;
 }
-.bibr-drop .upload-container span { color: var(--bibr-green); }
+.bibr-drop .upload-container span { color: var(--bibr-accent); }
 .bibr-drop .upload-container .icon-wrap { width: 23px; height: 23px; margin: 0; }
 .bibr-actions button.lg { min-height: 44px; font-size: 15px; font-weight: 600; }
-.bibr-sample button.lg { flex: none; width: auto; border: 1px solid var(--bibr-green); color: var(--bibr-green); }
+.bibr-sample button.lg { flex: none; width: auto; border: 1px solid var(--bibr-accent); color: var(--bibr-accent); }
 .bibr-upload button.primary { width: 130px; }
 .bibr-upload button.primary:disabled {
     color: var(--bibr-muted); background: var(--bibr-wash); border-color: var(--bibr-border);
@@ -138,7 +140,7 @@ gradio-app .gradio-container { width: 100%; max-width: 930px; margin-inline: aut
     font-size: 1.15em; font-weight: bold; }
 .bibr-error p { margin: 0.35em 0; }
 .bibr-card code { overflow-wrap: anywhere; }
-.bibr-error a { padding: 0; margin: 0; color: var(--bibr-green); text-decoration: underline; }
+.bibr-error a { padding: 0; margin: 0; color: var(--bibr-accent); text-decoration: underline; }
 .bibr-scroll { max-height: 70vh; overflow: auto; padding: 0 0.6em; line-height: 1.6; }
 .bibr-scroll h3, .bibr-scroll h4, .bibr-scroll h5, .bibr-scroll h6 { margin: 1em 0 0.3em; }
 .bibr-caption { font-style: italic; color: var(--bibr-muted); }

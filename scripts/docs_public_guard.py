@@ -13,8 +13,6 @@ PUBLIC_ASSETS = frozenset(
         "robots.txt",
         "assets/logo.svg",
         "assets/bibr.css",
-        "assets/fonts/plex-sans.woff2",
-        "assets/fonts/plex-ofl.txt",
         "assets/readme-banner.png",
         "assets/demo.png",
         "reference/paper.schema.json",

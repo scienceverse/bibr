@@ -32,67 +32,48 @@ can trace a statistic back to its sentence or follow a citation to the bibliogra
 Compare an excerpt from the synthetic [sample paper](https://github.com/scienceverse/bibr/blob/main/bibr/data/sample_paper.pdf)
 with the corresponding fields in the JSON.
 
-<div class="bibr-example">
-<fieldset>
-<legend>Choose an example from the sample paper</legend>
-<input type="radio" name="example" id="example-stat" checked>
-<label for="example-stat">Statistic</label>
-<section aria-label="Statistic from the abstract">
-<div class="bibr-paper">
-<div>Abstract, page 1 · text_id 3</div>
-<p>Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of <mark>d = 0.82</mark>.</p>
-</div>
-<div class="bibr-record">
-<div>stat[0]</div>
-<pre>{
-  "text_id": 3,
-  "verbatim": <strong>"d = 0.82"</strong>,
-  "lhs": "d",
-  "rhs": "0.82"
-}</pre>
-</div>
-</section>
-<input type="radio" name="example" id="example-ref">
-<label for="example-ref">Reference</label>
-<section aria-label="Parsed reference">
-<div class="bibr-paper">
-<div>References, page 2 · text_id 22</div>
-<p>[1] Vole, A., &amp; Capybarov, B. (2023). Synthetic coefficients for pipeline testing. Journal of Fabricated Metrics, 12(3), 145-158. https://doi.org/<mark>10.9999/jfm.2023.0145</mark></p>
-</div>
-<div class="bibr-record">
-<div>bib[0]</div>
-<pre>{
-  "text_id": 22,
-  "year": 2023,
-  "doi": <strong>"10.9999/jfm.2023.0145"</strong>
-}</pre>
-</div>
-</section>
-<input type="radio" name="example" id="example-table">
-<label for="example-table">Table</label>
-<section aria-label="Extracted table cells">
-<div class="bibr-paper">
-<div>Table 1, page 1 · text_id 32</div>
-<p>Table 1. Simulated sample characteristics by group.</p>
-<table aria-label="Simulated sample characteristics by group">
-<thead><tr><th>Group</th><th>N</th><th>Mean CRE</th><th>SD</th></tr></thead>
-<tbody>
-<tr><td>A</td><td>12</td><td><mark>0.91</mark></td><td>0.14</td></tr>
-<tr><td>B</td><td>12</td><td>0.77</td><td>0.18</td></tr>
-<tr><td>C</td><td>12</td><td>0.69</td><td>0.21</td></tr>
-<tr><td>Control</td><td>12</td><td>0.42</td><td>0.16</td></tr>
-</tbody>
-</table>
-</div>
-<div class="bibr-record">
-<div>table[0].contents[1]</div>
-<pre>["A", "12", <strong>"0.91"</strong>, "0.14"]</pre>
-</div>
-</section>
-</fieldset>
-</div>
+=== "Statistic"
 
-[Explore the sample output](getting-started/output.md) · [JSON schema v{{ schema_version }}](reference/schema.md)
+    > Using simulated burrowing-agent trajectories across four experimental groups, CRE
+    > separates the groups with a reported effect size of <mark>d = 0.82</mark>.
+
+    ```json title="stat[0]" hl_lines="3"
+    {
+      "text_id": 3,
+      "verbatim": "d = 0.82",
+      "lhs": "d",
+      "rhs": "0.82"
+    }
+    ```
+
+=== "Reference"
+
+    > [1] Vole, A., & Capybarov, B. (2023). Synthetic coefficients for pipeline testing.
+    > Journal of Fabricated Metrics, 12(3), 145-158. https://doi.org/<mark>10.9999/jfm.2023.0145</mark>
+
+    ```json title="bib[0]" hl_lines="4"
+    {
+      "text_id": 22,
+      "year": 2023,
+      "doi": "10.9999/jfm.2023.0145"
+    }
+    ```
+
+=== "Table"
+
+    | Group | N | Mean CRE | SD |
+    |---|---|---|---|
+    | A | 12 | <mark>0.91</mark> | 0.14 |
+    | B | 12 | 0.77 | 0.18 |
+    | C | 12 | 0.69 | 0.21 |
+    | Control | 12 | 0.42 | 0.16 |
+
+    ```json title="table[0].contents[1]"
+    ["A", "12", "0.91", "0.14"]
+    ```
+
+Read the [full sample output](getting-started/output.md) or the
+[JSON schema v{{ schema_version }}](reference/schema.md).
 
 ## Run the sample locally
 
@@ -114,7 +95,9 @@ before using external services.
 strongest for English-language social science papers. See
 [known limitations](limitations.md) and [evaluation methods](contributing/evaluation.md).
 
-[Python](guides/library.md) · [R and Metacheck](guides/r.md) · [Batch processing](guides/batch.md) ·
-[Web demo](guides/demo.md) · [CLI](reference/cli.md) · [REST API](reference/rest-api.md) · [MCP](guides/mcp.md)
+There are guides for [Python](guides/library.md), [R and Metacheck](guides/r.md),
+[batch runs](guides/batch.md), the [web demo](guides/demo.md) and the
+[MCP server](guides/mcp.md), and a reference for the [CLI](reference/cli.md) and
+[REST API](reference/rest-api.md).
 
 </div>

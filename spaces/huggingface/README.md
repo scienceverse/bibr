@@ -1,7 +1,7 @@
 ---
 title: bibr
 emoji: 🦫
-colorFrom: green
+colorFrom: purple
 colorTo: yellow
 sdk: gradio
 sdk_version: 6.34.0
