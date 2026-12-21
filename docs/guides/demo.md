@@ -276,6 +276,5 @@ larger one:
   environment) are configured: `release.yml` updates the Space to the exact released
   version right after `publish-pypi` succeeds, and `hf-space.yml` syncs changes to
   `spaces/huggingface/` on `main` (or via manual `workflow_dispatch`) against the latest
-  stable PyPI release. That sync is skipped while the latest release is older than the
-  scaffold needs (0.9.6, the first whose demo reads the public-demo settings above); pass
-  `bibr_spec` to publish another build.
+  stable PyPI release. Automatic sync requires bibr 0.10.0 or newer for the
+  public-demo settings above. Pass `bibr_spec` to publish a specific build.

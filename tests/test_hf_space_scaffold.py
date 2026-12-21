@@ -315,17 +315,17 @@ def test_sync_script_fetches_https_only(url):
         mod._fetch_https_json(url)
 
 
-def test_sync_script_waits_for_the_release_the_space_needs(monkeypatch, capsys):
-    # 0.9.5 ignores DEMO_PUBLIC_NOTICE, DEMO_MAX_PAGES and DEMO_QUEUE_MAX_SIZE:
-    # publishing app.py on it would run the public Space without its limits.
+@pytest.mark.parametrize("old_version", ["0.9.5", "0.9.6", "0.9.10"])
+def test_sync_script_waits_for_the_release_the_space_needs(monkeypatch, capsys, old_version):
+    # A 0.9.x release can lack the controls that limit the public demo.
     mod = _load_sync_module()
     uploads = []
     monkeypatch.setattr(mod, "sync_space", lambda **kwargs: uploads.append(kwargs))
     monkeypatch.setattr(
-        mod, "_fetch_https_json", lambda _url, timeout=15.0: {"info": {"version": "0.9.5"}}
+        mod, "_fetch_https_json", lambda _url, timeout=15.0: {"info": {"version": old_version}}
     )
 
-    with pytest.raises(mod.ReleaseTooOldError, match="needs 0.9.6 or newer"):
+    with pytest.raises(mod.ReleaseTooOldError, match=r"needs 0\.10\.0 or newer"):
         mod.resolve_bibr_spec("")
     assert mod.main(["--source-dir", str(SPACE_DIR)]) == 0
     assert uploads == []
