@@ -156,6 +156,61 @@ def test_reads_a_0_to_100_score():
     assert payload["bib"][0]["volume"] == "368"
 
 
+@pytest.mark.parametrize("score", [True, 101, float("inf"), pytest.param(10**400, id="huge")])
+def test_invalid_scores_never_authorize_corrections(score):
+    payload = _payload({"volume": "12"}, {"volume": "368", "score": score}, VANCOUVER)
+    assert verify_bibs(payload).checked == 0
+    assert payload["bib"][0]["volume"] == "12"
+
+
+@pytest.mark.parametrize("service", [None, "", "   ", []])
+def test_missing_service_cannot_authorize_a_correction(service):
+    payload = _payload({"volume": None}, {"service": service, "volume": "368"}, VANCOUVER)
+    assert verify_bibs(payload).checked == 0
+    assert payload["bib"][0]["volume"] is None
+
+
+def test_service_precedence_then_score_ignores_malformed_matches():
+    payload = _payload({"volume": None}, {"service": "other", "volume": "6469"}, VANCOUVER)
+    payload["bib_match"].extend(
+        [
+            {"bib_id": 1, "service": [], "score": 1, "volume": "339"},
+            {"bib_id": 1, "service": "crossref", "score": 90, "volume": "342"},
+            {"bib_id": 1, "service": "crossref", "score": 0.95, "volume": "368"},
+        ]
+    )
+    verify_bibs(payload)
+    assert payload["bib"][0]["volume"] == "368"
+    assert _row(payload)["service"] == "crossref"
+
+
+def test_whitespace_only_record_cannot_erase_a_parsed_locator():
+    payload = _payload({"volume": "368"}, {"volume": "  "}, VANCOUVER)
+    assert verify_bibs(payload).checked == 0
+    assert payload["bib"][0]["volume"] == "368"
+
+
+@pytest.mark.parametrize("bad_id", [None, True, 0, -1, []])
+def test_invalid_text_ids_cannot_establish_a_printed_locator(bad_id):
+    payload = _payload({"volume": None}, {"volume": "368"}, VANCOUVER)
+    payload["bib"][0]["text_id"] = bad_id
+    payload["text"][0]["text_id"] = bad_id
+    assert verify_bibs(payload).checked == 0
+    assert payload["bib"][0]["volume"] is None
+
+
+def test_malformed_reference_and_match_rows_do_not_preempt_valid_matches():
+    payload = _payload({"volume": None}, {"volume": "368"}, VANCOUVER)
+    payload["bib"].extend([None, {"text_id": 7}])
+    payload["bib_match"][:0] = [
+        None,
+        {"bib_id": True, "service": "crossref", "score": 1, "volume": "339"},
+        {"service": "crossref", "score": 1, "volume": "339"},
+    ]
+    assert verify_bibs(payload).checked == 1
+    assert payload["bib"][0]["volume"] == "368"
+
+
 def test_without_the_reference_string_it_only_compares():
     payload = _payload({"volume": None}, {"volume": "368"}, None)
     verify_bibs(payload)

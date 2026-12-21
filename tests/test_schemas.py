@@ -8,6 +8,7 @@ from bibr.schemas import (
     _NER_ONLY_REFERENCE_FIELDS,
     AffiliationLLM,
     AuthorLLM,
+    AuthorPointerLLM,
     AuthorsLLM,
     CitationMatch,
     CitationResolutionResult,
@@ -112,13 +113,16 @@ class TestAuthorLLM:
         assert author.corresponding is True
         assert author.orcid == "0000-0001-2345-6789"
 
-    def test_literal_none_string_coerced_to_none(self):
+    @pytest.mark.parametrize("model", [AuthorLLM, AuthorPointerLLM])
+    def test_literal_none_string_coerced_to_none(self, model):
         """LLMs occasionally emit ``"None"`` (Python repr) instead of JSON null —
         the literal string must not flow into corresponding-author email
         harvesting downstream."""
-        author = AuthorLLM(given="J", family="D", email="None", orcid="null")
+        raw = {"given": "J", "family": "D", "email": "None", "orcid": "null"}
+        author = model.model_validate(raw)
         assert author.email is None
         assert author.orcid is None
+        assert (raw["email"], raw["orcid"]) == ("None", "null")
 
     def test_missing_required_fields(self):
         with pytest.raises(ValidationError):

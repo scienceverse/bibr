@@ -341,6 +341,22 @@ def test_zerogpu_missing_spaces_package_degrades_gracefully(monkeypatch, caplog)
     assert "not installed" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("payload", "heading"),
+    [
+        ({"is_processing": True, "outage": True}, "A service the demo needs"),
+        ({"is_validation": True, "outage": True}, "A service the demo needs"),
+        ({"is_validation": True, "error_code": "encrypted_file"}, "password-protected"),
+        ({"error_code": "corrupted_file"}, "couldn't open this file"),
+        ({"outage": True}, "A service the demo needs"),
+    ],
+)
+def test_zerogpu_errors_keep_the_worker_explanation(payload, heading):
+    error = local_app._reconstruct_zerogpu_error(payload)
+    shown = local_app._explain_failure(error, file_name="test.pdf", text_layer_only=False)
+    assert heading in shown.heading
+
+
 def test_zerogpu_worker_function_is_module_level_and_returns_json_safe_payloads(
     monkeypatch, tmp_path
 ):
@@ -404,6 +420,23 @@ def _fake_spaces(monkeypatch) -> list[tuple[int, object]]:
     fake_spaces.GPU = fake_gpu  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "spaces", fake_spaces)
     return decorated
+
+
+@pytest.mark.parametrize("zerogpu", [False, True])
+def test_demo_keeps_all_handlers_private_including_chained_events(monkeypatch, zerogpu):
+    if zerogpu:
+        monkeypatch.setenv("DEMO_ZEROGPU", "true")
+        _fake_spaces(monkeypatch)
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", lambda **_: object())
+    monkeypatch.setattr("bibr.presets.PresetManager.list_presets", lambda self: ["test"])
+    monkeypatch.setattr("bibr.presets.effective_env_file", lambda: None)
+    demo = local_app.create_local_demo(mode="standard", presets_enabled=True)
+
+    assert demo.zerogpu_enabled is zerogpu
+    assert demo.fns
+    assert all(fn.api_visibility == "private" for fn in demo.fns.values())
+    api = demo.get_api_info(all_endpoints=True)
+    assert not api["named_endpoints"] and not api["unnamed_endpoints"]
 
 
 def test_zerogpu_hardware_alone_keeps_the_warm_cpu_pipeline(monkeypatch):

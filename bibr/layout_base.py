@@ -23,7 +23,7 @@ import logging
 import time
 from collections.abc import Mapping
 from types import SimpleNamespace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
@@ -37,6 +37,9 @@ from bibr.layout_utils import (
     _nms,
     _resolve_overlaps_rulebook,
 )
+
+if TYPE_CHECKING:
+    import torch
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +213,7 @@ class BaseLayoutDetector:
         # The ORT backend (``OnnxLayoutBackend``) or the torch module, set by
         # ``_install_model``.
         self._model: Any = None
+        self._device: SimpleNamespace | torch.device
         self._image_processor: _LayoutImageProcessor | None = None
 
         # Pre-allocate a dummy image for batch padding (avoids per-call PIL

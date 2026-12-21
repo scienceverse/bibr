@@ -3,6 +3,19 @@
 import pytest
 
 
+@pytest.mark.parametrize(("window", "stride"), [(0, 1), (6, 0), (6, -1), (6, 6), (6, 7)])
+def test_segmenter_requires_overlapping_windows(monkeypatch, window, stride):
+    pytest.importorskip("torch")
+    from bibr.ner.segmenter import AutoTokenizer, RefSegmenter
+
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("Invalid window settings should fail before loading a model")
+
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", unexpected_load)
+    with pytest.raises(ValueError, match="stride"):
+        RefSegmenter("unused", device="cpu", window=window, stride=stride)
+
+
 def test_segmenter_keeps_open_final_reference():
     pytest.importorskip("torch")
     from bibr.ner.segmenter import RefSegmenter
@@ -177,17 +190,18 @@ def test_window_merge_trust_votes_and_ties(monkeypatch):
     assert refs == ["w1"]
 
 
-def test_window_merge_drops_no_boundaries(monkeypatch):
+@pytest.mark.parametrize("stride", [6, 7])
+def test_window_merge_drops_no_boundaries(monkeypatch, stride):
     """A B-REF-everywhere model over many windows returns every word but the
     first (ml-4).
 
     Absolute position 0 only ever sees local position 0 votes, which the +1
     shift maps to O — so the first word can never open a reference. Every
-    other boundary survives all windows.
+    other boundary survives, even with just one token of overlap.
     """
     words = [f"ref{i}" for i in range(25)]
     text = " ".join(words)
-    segmenter = _stubbed_segmenter(monkeypatch, 8, 6, _AllBRefModel())
+    segmenter = _stubbed_segmenter(monkeypatch, 8, stride, _AllBRefModel())
     assert segmenter.segment(text) == words[1:]
 
 

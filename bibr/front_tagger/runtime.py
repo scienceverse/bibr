@@ -23,6 +23,7 @@ import re
 import sys
 import threading
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -107,6 +108,7 @@ class OnnxFrontTagger:
 
     def __init__(self, bundle_dir: str | Path, device: str | None = None) -> None:
         from bibr.exceptions import ConfigurationError
+        from bibr.utils.onnx_probe import check_crf
         from bibr.utils.onnx_providers import create_session, single_call_cpu_threads
         from bibr.utils.onnx_tokenizer import load_tokenizer
 
@@ -119,23 +121,30 @@ class OnnxFrontTagger:
                 f"contract (version {self.manifest.get('contract_version')!r}); this bibr "
                 f"builds version {CONTRACT_VERSION}"
             )
-        self.tags: list[str] = [str(t) for t in self.manifest["bio_tags"]]
+        tags = self.manifest.get("bio_tags")
+        if (
+            not isinstance(tags, list)
+            or not tags
+            or not all(isinstance(tag, str) and tag.strip() for tag in tags)
+        ):
+            raise ConfigurationError(f"{self.bundle_dir}: bio_tags must list non-empty tag names")
+        self.tags: list[str] = tags
+        max_length = self.manifest.get("max_length", 4096)
+        if type(max_length) is not int or max_length <= 0:
+            raise ConfigurationError(f"{self.bundle_dir}: max_length must be a positive integer")
+        self.max_length = max_length
         crf = self.manifest["crf"]
         self.start = np.asarray(crf["start_transitions"], dtype=np.float32)
         self.end = np.asarray(crf["end_transitions"], dtype=np.float32)
         self.transitions = np.asarray(crf["transitions"], dtype=np.float32)
-        if self.transitions.shape != (len(self.tags), len(self.tags)):
-            raise ConfigurationError(
-                f"Front-matter tagger bundle {self.bundle_dir}: transitions shape "
-                f"{self.transitions.shape} does not match {len(self.tags)} tags"
-            )
-        self.max_length = int(self.manifest.get("max_length", 4096))
+        check_crf(self.bundle_dir, self.tags, self.start, self.end, self.transitions)
         self.tokenizer = load_tokenizer(self.bundle_dir, self.manifest)
         # Whole-input encoding: the windows below do the cutting.
         self.tokenizer.no_truncation()
         self.tokenizer.no_padding()
+        self.model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
         self.session, self.device = create_session(
-            self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL),
+            self.model_path,
             device=device,
             model_name="front-matter tagger (ONNX)",
             cpu_intra_threads=single_call_cpu_threads(),
@@ -149,10 +158,20 @@ class OnnxFrontTagger:
             "token_features": feats[None, :, :].astype(np.float32),
         }
         from bibr.utils.locks import inference_lock_for
+        from bibr.utils.onnx_probe import check_output
 
         with inference_lock_for(self.session):
             (emissions,) = self.session.run(["emissions"], feeds)
-        return np.asarray(emissions, dtype=np.float32)[0]
+        # Check before stripping the batch axis. NumPy can otherwise broadcast
+        # a single score over all tags when merging the windows.
+        return check_output(
+            self.model_path,
+            "emissions",
+            np.asarray(emissions, dtype=np.float32),
+            (1, len(ids), len(self.tags)),
+            f"a (1, {len(ids)}) window of front matter",
+            f"one score per tag of the manifest's {len(self.tags)} bio_tags",
+        )
 
     def _token_inputs(self, inp: TaggerInput) -> tuple[np.ndarray, list[list[int]], np.ndarray]:
         """``(token ids, words of each token, token feature rows)`` of ``inp``."""
@@ -187,15 +206,8 @@ class OnnxFrontTagger:
         from bibr.exceptions import ConfigurationError
         from bibr.front_tagger.contract import build_tagger_input
         from bibr.ner.crf_numpy import marginals, viterbi_decode
-        from bibr.utils.onnx_probe import (
-            check_crf,
-            check_output,
-            last_token_id,
-            run_probe,
-            short_length,
-        )
+        from bibr.utils.onnx_probe import last_token_id, run_probe, short_length
 
-        check_crf(self.bundle_dir, self.tags, self.start, self.end, self.transitions)
         ids, _words_of, feats = self._token_inputs(build_tagger_input(_probe_regions()))
         if not len(ids):
             raise ConfigurationError(
@@ -206,7 +218,6 @@ class OnnxFrontTagger:
         if (last := last_token_id(self.tokenizer)) >= 0:
             full_ids[-1] = last
         short = min(short_length(self.max_length), len(ids))
-        model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
         crf = {
             "start_transitions": self.start,
             "end_transitions": self.end,
@@ -218,20 +229,11 @@ class OnnxFrontTagger:
             shape = (
                 f"a (1, {len(window_ids)}) window of front matter with {len(FEATURE_KEYS)} features"
             )
-            emissions = check_output(
-                model_path,
-                "emissions",
-                run_probe(
-                    model_path,
-                    shape,
-                    lambda i=window_ids, f=window_feats: self._emissions(i, f)[None],
-                ),
-                (1, len(window_ids), len(self.tags)),
-                shape,
-                f"one score per tag of the manifest's {len(self.tags)} bio_tags",
-            )[0]
-            viterbi_decode(emissions[None], np.ones((1, len(window_ids)), dtype=bool), **crf)
-            marginals(emissions, **crf)
+            emissions = run_probe(
+                self.model_path, shape, partial(self._emissions, window_ids, window_feats)
+            )
+            viterbi_decode(emissions, np.ones((1, len(window_ids)), dtype=bool), **crf)
+            marginals(emissions[0], **crf)
 
     def tag(self, inp: TaggerInput) -> tuple[list[str], list[float]]:
         """One BIO tag and its posterior per word of ``inp``."""
@@ -244,7 +246,7 @@ class OnnxFrontTagger:
         emissions = np.zeros((len(ids), len(self.tags)), dtype=np.float32)
         depth = np.full(len(ids), -1, dtype=np.int64)
         for lo, hi in _windows(len(ids), self.max_length):
-            window = self._emissions(ids[lo:hi], feats[lo:hi])
+            (window,) = self._emissions(ids[lo:hi], feats[lo:hi])
             for offset in range(hi - lo):
                 t = lo + offset
                 here = min(offset, hi - lo - 1 - offset)
@@ -675,9 +677,9 @@ def _continue_abstract(
     from bibr.front_tagger.contract import build_tagger_input
 
     page = result.abstract_runs_on
-    cut = result.title_keywords.abstract if result.title_keywords else None
-    if page is None or not cut:
+    if page is None or result.title_keywords is None or not result.title_keywords.abstract:
         return result
+    cut = result.title_keywords.abstract
     if not any(
         region.page == page + 1
         and (region.label or "") not in NON_TEXT_LABELS
