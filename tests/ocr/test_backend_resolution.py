@@ -797,9 +797,14 @@ class TestOcrRouteChosen:
 
         assert ocr_route_chosen(self._settings(request_timeout=30)) is False
 
-    def test_the_scan_routes_name_the_cloud_the_gpu_server_and_the_demo(self):
+    def test_scan_routes_include_ocr_options_and_setup_guide(self):
         from bibr.ocr.registry import SCAN_NEEDS_OCR_ROUTES
 
-        for route in ("--ocr anthropic", "--ocr paddle", "--ocr-url", "try.bibr.org"):
+        for route in (
+            "--ocr anthropic",
+            "--ocr paddle",
+            "--ocr-url",
+            "https://bibr.org/guides/configuration/#ocr-backends",
+        ):
             assert route in SCAN_NEEDS_OCR_ROUTES
         assert "llama.cpp" not in SCAN_NEEDS_OCR_ROUTES

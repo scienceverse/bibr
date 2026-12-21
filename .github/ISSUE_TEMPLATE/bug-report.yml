@@ -14,7 +14,8 @@ body:
     attributes:
       label: Where did it happen?
       options:
-        - The online demo (try.bibr.org)
+        - The Hugging Face Space
+        - The Google Colab notebook
         - bibr on my own computer
         - The bibr API, Pytacheck or Metacheck
         - Somewhere else
@@ -45,7 +46,7 @@ body:
       label: bibr --version and bibr doctor
       description: >-
         Output of `uv run bibr --version` and `uv run bibr doctor`. Add
-        `nvidia-smi` for GPU problems. Not needed for the online demo.
+        `nvidia-smi` for GPU problems. Not needed for the Hugging Face Space.
       render: text
 
   - type: input

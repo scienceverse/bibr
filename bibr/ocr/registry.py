@@ -55,18 +55,16 @@ TEXT_LAYER_MODEL = "pdf-text-layer"
 #: The routes that read a scanned PDF, named wherever the text layer cannot
 #: (the refusal of a scan, ``bibr doctor``).
 SCAN_NEEDS_OCR_ROUTES = (
-    "an OCR route: --ocr anthropic (a cloud model; the page images leave this machine), "
-    "a GPU OCR server (--ocr paddle starts PaddleOCR-VL, --ocr-url points at one you run) "
-    "or the hosted demo at try.bibr.org"
+    "an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server "
+    "or --ocr anthropic to send page images to Anthropic. "
+    "See https://bibr.org/guides/configuration/#ocr-backends"
 )
 
-#: The same routes in the Python library's words: :mod:`bibr.api` puts this in
-#: place of :data:`SCAN_NEEDS_OCR_ROUTES` in what ``bibr.chew()`` raises or
-#: records, since a Python caller passes options, not command-line flags.
+#: Python callers pass options instead of command-line flags.
 SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
-    'an OCR route: ocr="anthropic" (a cloud model; the page images leave this machine), '
-    'a GPU OCR server (ocr="paddle" starts PaddleOCR-VL, ocr_url="..." points at one you run) '
-    "or the hosted demo at try.bibr.org"
+    'an OCR backend. Use ocr="paddle" for local OCR, ocr_url="..." for your server '
+    'or ocr="anthropic" to send page images to Anthropic. '
+    "See https://bibr.org/guides/configuration/#ocr-backends"
 )
 
 #: The OCR backend names a caller can ask for (``bibr.chew(ocr=...)``,

@@ -1,9 +1,12 @@
 # Batch runs
 
-`bibr batch` runs a corpus — hundreds to tens of thousands of papers — and
-keeps an append-only **ledger** of what happened to each one, so a run can be
-interrupted, resumed, audited and summarised. It replaces the ad-hoc campaign
-scripts that used to sit next to the repository.
+`bibr batch` processes a folder or list of papers and records each outcome in a
+**ledger**. Run the same command again to resume after an interruption.
+
+For a folder of non-confidential papers in Google Drive, you can also
+[open the Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+and use the Drive batch section. Colab runs on Google's infrastructure.
+For sensitive papers, [check your local settings](privacy.md#keep-a-paper-on-the-machine).
 
 ```bash
 bibr batch papers/ --out results/                     # local: one warm pipeline

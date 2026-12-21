@@ -1,26 +1,77 @@
 # Web demo
 
-`bibr demo` opens a page in your browser where you drop in one paper and see what bibr
-extracts: the title, authors and abstract, the reference list, the full text, the tables,
-and downloads in several formats. It runs the same pipeline as `bibr chew`, on the
-machine where you start it. Use it to try bibr, to check a paper before you rely on it,
-or to show bibr to someone. For many papers, use `bibr chew` on a folder or
-[`bibr batch`](batch.md).
+Open the [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr)
+to read one paper in your browser and download the results. The two-page
+sample lets you try it without uploading a file. For a folder of papers,
+use the [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
 
-![The web demo after a run of the sample paper](../assets/demo.png)
+!!! warning "The Space runs on a public server"
+    Choosing a file uploads it to Hugging Face. Keep confidential papers,
+    unpublished manuscripts and peer-review files on your own machine.
+    [Run the demo locally](#install-the-extra) and check
+    [what leaves your machine](privacy.md).
+
+## What you see
+
+1. Choose **Try a sample paper**. This runs the same synthetic paper as
+   `bibr chew --sample`. If the Space is waking up, the first run can take longer.
+2. Check the title, authors and abstract. On the sample, look for Ada Vole
+   and Boris Capybarov, ten references and one table. A `*` beside an author
+   marks a corresponding author.
+3. Look at **Notes on this extraction** when it appears. It flags fields to
+   double-check and explains decisions such as rebuilding a table from the
+   PDF text layer. The JSON includes [validation details](../getting-started/output.md#validation-and-warnings).
+4. Open **Tables & figures** to check the table against the paper, then
+   **Download JSON** to save the complete result.
+
+![Results from the bundled sample paper in the bibr web demo](../assets/demo.png)
+
+| Tab | What to look for |
+|---|---|
+| **References** | Search the bibliography by title, author, year, venue or DOI. A demo with [Crossref enrichment](configuration.md#crossref-enrichment) enabled also shows matches. |
+| **Full text** | Read by section, with captions in place and footnotes at the end. |
+| **Tables & figures** | Check table cells, figures and captions. |
+| **Authors & sections** | Check affiliations, ORCID, email, corresponding authors and section types. |
+| **More** | Follow citations to references, inspect reported statistics and links, or view the JSON. |
+
+**Try your own file.** The Space accepts a single PDF with selectable text,
+Word (`.docx`), JATS XML, HTML or ePub, up to 10 MB and 50 PDF pages.
+Choose the file, then click **Extract**. Choosing another file clears the
+previous result. If the demo cannot read your paper, the result area shows
+the problem and what to try next.
+
+For [scanned PDFs](#scanned-pdfs) or a Google Drive folder, use the
+[Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+with non-confidential files. Google hosts the notebook. For a local
+collection, use [batch processing](batch.md).
+
+## Downloads
+
+| Button | What you get |
+|---|---|
+| **Download JSON** | The full export, as written by `bibr chew -o`. See [What you get](../getting-started/output.md). |
+| **BibTeX**, **RIS** | The paper's reference list for a reference manager. These appear when bibr finds references. `bibr references` exports the same formats from saved results. |
+| **Parquet (.zip)** | One Parquet file per table (authors, references, sentences and more), keyed by `paper_id`, as written by `bibr tables`. |
+| **Download these tables as CSV (.zip)** | One CSV file per table printed in the paper. Find this on **Tables & figures**. |
+
+With `FIGURE_IMAGES=true`, the JSON includes figure images. **JSON without
+images** gives you the same file with those images removed.
+
+Save your results promptly. Uploads and downloads become eligible for
+periodic cleanup after five minutes on the public Space, or an hour on a
+local demo with [default settings](#settings-for-a-shared-demo).
 
 ## Install the extra
 
-The demo needs Gradio, which comes with the `demo` extra:
+For a browser interface running on your own computer, install the `demo`
+extra. It includes Gradio. Use the command that matches your
+[installation](../getting-started/install.md#extras).
 
-```bash
-uv tool install --python 3.13 'bibr[demo]'  # bibr installed as a tool
-uv add 'bibr[demo]'                         # in a uv project
-python -m pip install 'bibr[demo]'          # in a pip environment
-```
-
-Without the extra, `bibr demo` stops with a message that names the first two commands.
-See [Installation](../getting-started/install.md#extras) for the other extras.
+| Environment | Command |
+|---|---|
+| Command-line tool | `uv tool install --python 3.13 'bibr[demo]'` |
+| uv project | `uv add 'bibr[demo]'` |
+| Python environment with pip | `python -m pip install 'bibr[demo]'` |
 
 ## Start it
 
@@ -28,115 +79,62 @@ See [Installation](../getting-started/install.md#extras) for the other extras.
 bibr demo
 ```
 
-(In a uv project, prefix with `uv run`: `uv run bibr demo`.) The demo
-prints where it runs and opens that page in your browser:
+In a uv project, run `uv run bibr demo`. The command opens your browser and
+prints the address in the terminal, usually `http://127.0.0.1:7860/`.
+Press **Ctrl+C** in that terminal to stop it. If the port is taken, use
+`bibr demo --port 7861`. For more log detail add `--log-level info` or
+`--log-level debug`.
 
-```text
-bibr demo is running at http://127.0.0.1:7860/
-  Standard mode: local models only, no AI language model. PDFs are read from their text layer, so scanned PDFs can't be read.
-  Press Ctrl+C to stop.
-```
+With default settings the demo runs on your computer, reads selectable text
+and needs no API key. The first run may download models from Hugging Face.
+A notice explains what to expect. Later papers reuse the loaded models.
 
-Press **Ctrl+C** in that terminal to stop it. If port 7860 is taken (another demo is
-running, for example), it says so and suggests the next one; pick a port with
-`--port`, as in `bibr demo --port 7861`.
-
-The terminal shows warnings only. `--log-level info` shows bibr's log as well, and
-`--log-level debug` everything.
-
-By default, the demo runs in **standard mode**: local models only, no LLM
-(large language model), no API key, and PDFs read from their text layer. On a fresh
-machine, the demo shows a notice under the status line (and in the terminal banner)
-telling you how much will download from Hugging Face on the first paper and why the first
-paper takes longer; once the first paper finishes, the notice disappears and later papers
-reuse the cached, loaded models.
-
-## What you see
-
-1. A line under the title says how the demo reads papers, followed by the first-paper
-   notice until the first run warms the models and an **Extraction mode** toggle
-   (**Standard** vs. **XL**). When an LLM is configured (and `--standard` was not passed),
-   you can switch between Standard and XL right on the page without restarting the demo.
-   **Settings in use** opens the details: the mode, how PDF text is read, the LLM, and
-   the reference parser (`bibr demo --help` lists the startup options).
-2. Choose a paper: a PDF, Word (.docx), JATS XML, HTML or ePub file, up to 10 MB by default. Then
-   click **Extract**. **Try a sample paper** runs the short, made-up paper that ships
-   with bibr, the one `bibr chew --sample` reads, so you can try the demo without a
-   paper at hand.
-3. The result starts with what you would look for first: the title, the authors (`*`
-   marks a corresponding author), the journal, year, volume, pages and DOI (a link to
-   doi.org), the keywords and the abstract. Below them are the paper type and field,
-   and counts of what was found.
-4. **Notes on this extraction** says in plain words what the run did differently (for
-   example, if tables were rebuilt from the text layer) and which fields bibr is less
-   sure of, so you can check them against the paper. The full list is in
-   `extraction.warnings` and `extraction.validation` of the JSON
-   ([What you get](../getting-started/output.md#validation-and-warnings)).
-5. The tabs:
-
-    | Tab | What it shows |
-    |---|---|
-    | **References** | The reference list: title, authors, year, venue and DOI, with a search box. With Crossref enrichment on (`CROSSREF_ENRICH=true`, see [Configuration](configuration.md#crossref-enrichment)), the Crossref matches are listed under it. |
-    | **Full text** | The text by section, with figure and table captions where they occur, and the footnotes at the end. |
-    | **Tables & figures** | Each table with its caption, and the figures with their captions. |
-    | **Authors & sections** | The authors with affiliation, ORCID, email and corresponding author; the section headings and the kind of section each was read as. |
-    | **More** | In-text citations and what each points to, statistics reported in the text (such as t(28) = 2.10), links, and the whole JSON. |
-
-When a paper cannot be read, the result area says what happened and what to do next,
-and stays until you run another paper. Choosing another file clears the last
-paper's results.
-
-## Downloads
-
-| Button | What you get |
-|---|---|
-| **Download JSON** | The full export, the same file `bibr chew -o` writes. See [What you get](../getting-started/output.md). |
-| **BibTeX**, **RIS** | The paper's reference list, for a reference manager. `bibr references` writes the same from saved exports. Shown when the paper has references. |
-| **Data tables (Parquet, .zip)** | One Parquet file per table (authors, references, sentences, ...), keyed by `paper_id`, as `bibr tables` writes them. |
-| **Download these tables as CSV (.zip)** | On the **Tables & figures** tab: one CSV file per table printed in the paper. |
-
-With `FIGURE_IMAGES=true` the JSON carries the figure images, and a **JSON without
-images** button gives the same file without them.
-
-The demo deletes uploaded papers and downloads after an hour (see
-[Settings for a shared demo](#settings-for-a-shared-demo)), so save what you need.
+Check **Settings in use** for the mode, PDF reader, language model and
+reference parser. If an LLM is configured and the demo allows switching,
+use **Extraction mode** to switch between Standard and XL. To keep the PDF
+reader on selectable text and turn off LLM checks, start with
+`bibr demo --standard --ocr text-layer`. For private work also check that
+`CROSSREF_ENRICH=false`, the default.
 
 ## Scanned PDFs
 
-In standard mode the demo reads a PDF's text layer: the text a born-digital PDF carries. A
-scan has only page images, so the demo says **This PDF is a scan, so the demo can't read
-it**. Word, JATS XML, HTML and ePub files never need OCR (optical character recognition,
-which reads text from page images).
+If the demo says **This PDF is a scan, so the demo can't read it**, try a
+copy with selectable text. For an image-only PDF, choose optical character
+recognition (OCR). The public Space has no OCR backend.
 
-To read scans, start the demo with an OCR backend:
+- **On your computer**, start with `bibr demo --standard --ocr paddle` to
+  add local OCR without LLM checks. Run `bibr doctor` to check your setup.
+  See [Windows and GPU setups](windows-gpu.md).
+- **In Colab**, choose an OCR backend in the first cell of the
+  [notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+  before running it. Use non-confidential files.
+- **With a cloud OCR provider**, page images leave the machine running the
+  demo. For example, install the `demo` and `anthropic` extras, set
+  `ANTHROPIC_API_KEY` and start `bibr demo --standard --ocr anthropic`.
+- **With `--ocr paddle-http`**, page images go to the server at `OCR_BASE_URL`.
+  Check who runs that server before uploading a paper.
 
-- `bibr demo --ocr anthropic` sends the page images to Anthropic's cloud model. Set
-  `ANTHROPIC_API_KEY` first. The page images leave your machine
-  ([What leaves your machine](privacy.md)).
-- On a machine with an NVIDIA GPU or Apple Silicon, `bibr setup` can configure a local
-  OCR model; restart the demo after it. [Configuration](configuration.md#ocr-backends)
-  lists every backend, and `bibr doctor` shows which can run on your machine.
-
-The hosted demo at [try.bibr.org](https://try.bibr.org) reads scans too.
+Word, JATS XML, HTML and ePub files are parsed directly. See
+[all OCR backends](configuration.md#ocr-backends) and
+[what leaves your machine](privacy.md).
 
 ## bibr XL, presets and other options
 
-The demo picks its mode as `bibr chew` does: **standard mode** by default, or **XL
-mode** when `--xl` is passed, `PIPELINE_MODE=xl` is set (for example by `bibr setup`),
-or an explicit LLM option (`--llm`, `--refs llm`) is given. In XL mode, the configured
-LLM reads what the local models are unsure of; parts of the paper's text then go to that
-LLM's provider. The options:
+The local demo reads your configuration at startup. Standard mode uses
+local models for metadata. XL requests OCR and LLM checks. In the demo
+launcher, `--ocr` and `--llm` each take a backend name. To use LLM checks
+with selectable text, specify `--ocr text-layer` as well as an LLM backend.
 
 | Option | What it does |
 |---|---|
-| `--standard` | Standard mode whatever is configured: local models only, no LLM call. |
-| `--xl` | XL mode, with OCR and the configured LLM. |
-| `--llm BACKEND` | The LLM backend: `cloud`, or a managed local server (`local`, `vllm`, `vllm-mlx`, `rapid-mlx`, `llama-cpp`, `llmster`). |
-| `--refs llm` / `--refs ner` | Parse references with the LLM, or with the local model (the default). |
-| `--ocr BACKEND` | The OCR backend, as above. |
-| `--memory MODE` | `aggressive`, `balanced` or `keep_all`: how many models stay loaded at once ([Pages and memory](configuration.md#pages-and-memory)). Left out, bibr chooses from the machine. |
-| `--presets` | A preset menu under **Settings in use**, listing the presets saved with `bibr preset save NAME` ([Presets](configuration.md#presets)). A switch applies to everyone using the demo. |
-| `--no-browser` | Do not open the demo URL in a local browser on startup (also disabled automatically when `--host` is non-loopback). |
+| `--standard` | Disable LLM checks and lock the mode switch. Check OCR and enrichment separately. |
+| `--xl` | Request both OCR and the configured LLM. |
+| `--llm BACKEND` | Choose `cloud` or a managed local server (`local`, `vllm`, `vllm-mlx`, `rapid-mlx`, `llama-cpp`, `llmster`). |
+| `--refs llm` / `--refs ner` | Parse references with the LLM or the local model (default). |
+| `--ocr BACKEND` | Choose the PDF reader, including `text-layer`. |
+| `--memory MODE` | Choose how many models stay loaded with `aggressive`, `balanced` or `keep_all`. By default bibr chooses based on the machine. See [Pages and memory](configuration.md#pages-and-memory). |
+| `--presets` | Show [presets](configuration.md#presets) saved with `bibr preset save NAME` under **Settings in use**. A switch applies to everyone using the demo. |
+| `--no-browser` | Skip opening the demo in a local browser at startup. This is automatic for a non-loopback `--host`. |
 
 `--standard` together with `--llm` or `--refs llm` is refused, since both call an LLM.
 
@@ -172,11 +170,10 @@ starts the demo. In PowerShell, for example: `$env:DEMO_CACHE_TTL_SECONDS="1800"
 - `DEMO_ZEROGPU_DURATION` (default 60) sets the per-request ZeroGPU lease duration in
   seconds (`@spaces.GPU(duration=...)`). Any value that is not a positive whole number
   stops the demo at start.
-- `DEMO_CACHE_TTL_SECONDS` (default 3600) is how long uploaded papers and downloads are
-  kept. Gradio looks for old files every five minutes, so a file is deleted at most five
-  minutes after it reaches that age. All of them are deleted when the demo stops. `0`
-  keeps them. Any other value that is not a whole number of seconds stops the demo at
-  start.
+- `DEMO_CACHE_TTL_SECONDS` (default 3600) sets the age at which uploads and
+  downloads become eligible for cleanup. Gradio checks every five minutes or
+  at this interval if shorter. Cleanup is periodic and can fail. A value of
+  `0` disables the periodic cleanup. Invalid values stop the demo at startup.
 
 While the demo deletes its files, it leaves the OCR disk cache off unless you set
 `CACHE_OCR` yourself. With `DEMO_CACHE_TTL_SECONDS=0` it turns that cache on, so a paper
@@ -224,7 +221,7 @@ with a username and a strong password. In PowerShell:
 ```powershell
 $env:GRADIO_USERNAME="supervisor"
 $env:GRADIO_PASSWORD="replace-with-a-long-random-password"
-uv run bibr demo --share
+bibr demo --share
 ```
 
 On macOS or Linux, use `export GRADIO_USERNAME=...` and `export GRADIO_PASSWORD=...`
@@ -258,19 +255,18 @@ larger one:
 - Leaves **ZeroGPU** off unless you set the Space variable `DEMO_ZEROGPU=true` on
   ZeroGPU hardware; `app.py` then swaps in `onnxruntime-gpu[cuda,cudnn]` and runs
   extraction inside `@spaces.GPU`. ZeroGPU starts a new worker for each request, and
-  that worker loads every model again: the one-page sample took 56 seconds on the public
-  Space, most of it loading. Each request also reserves `DEMO_ZEROGPU_DURATION` seconds
-  (times a platform factor, 1.5 when this was measured) of the visitor's daily ZeroGPU
-  quota, so with the Space's 120 seconds a visitor who is not signed in gets one paper a
-  day. It pays off for long papers on a Space whose visitors sign in.
+  that worker loads every model again. Each request reserves time against
+  the visitor's ZeroGPU quota based on `DEMO_ZEROGPU_DURATION`. This is most
+  useful for longer papers.
 - Reads scanned PDFs when you set the Space variable `OCR_BACKEND` to an
   [OCR backend](configuration.md#ocr-backends) the Space can reach, such as `paddle-http`
   with `OCR_BASE_URL`, or a cloud vision model with its key as a Space secret and its
   extra in `requirements.txt`. The page stays in Standard mode.
 - Enables the public confidentiality warning and log filename redaction
   (`DEMO_PUBLIC_NOTICE=true`), caps uploads at 10 MB and 50 PDF pages, caps the queue at
-  16 requests, and deletes uploads/downloads after 5 minutes (`DEMO_CACHE_TTL_SECONDS=300`)
-  alongside a background temp-folder sweeper in `app.py`.
+  16 requests, and sets a five-minute cleanup threshold for uploads and
+  downloads (`DEMO_CACHE_TTL_SECONDS=300`). A second background task in
+  `app.py` also checks for old files.
 - Can be uploaded manually with `huggingface_hub` (`hf upload`) or synced automatically
   when `PUBLISH_HF_SPACE=true` and `HF_SPACE_TOKEN` (in the `huggingface-space` GitHub
   environment) are configured: `release.yml` updates the Space to the exact released

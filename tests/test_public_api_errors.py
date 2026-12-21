@@ -186,6 +186,7 @@ def test_other_option_errors_are_invalid_option_errors_and_value_errors():
 def test_scan_refusal_uses_the_library_option_names():
     message = f"This looks like a scanned PDF, and needs {registry.SCAN_NEEDS_OCR_ROUTES}"
     worded = _library_wording(message, "scan_needs_ocr")
+    assert "https://bibr.org/guides/configuration/#ocr-backends" in worded
     assert "--ocr" not in worded
     assert 'ocr="anthropic"' in worded and 'ocr="paddle"' in worded and "ocr_url=" in worded
     # Other failures are left as they are.

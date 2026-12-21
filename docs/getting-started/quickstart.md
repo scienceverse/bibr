@@ -1,151 +1,105 @@
 # Quickstart
 
-Install bibr, extract a first paper and look at the result. With uv already installed
-this takes a few minutes, most of it one-time downloads. There is nothing to configure
-first.
+Try bibr on the two-page sample, check one result against the paper, then
+export its references. You can start without a file of your own.
 
-!!! tip "Try without installing"
-    Upload a single paper at [try.bibr.org](https://try.bibr.org) (reads scans too) or the
-    public [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) (Standard
-    mode, non-confidential papers only), or open the
-    [Google Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
-    to extract single files or batch a Google Drive folder on a free T4 GPU.
+- **One paper.** Choose **Try a sample paper** in the
+  [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+  The public Space also accepts non-confidential files up to 10 MB. PDFs
+  need selectable text and can have up to 50 pages.
+- **Several papers or a Google Drive folder.** In the
+  [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb),
+  run the setup and sample cells first. Google hosts the notebook. GPU availability
+  varies. For scans, choose an OCR backend in the setup cell.
+- **Private or unpublished papers.** Follow the local steps below. The defaults
+  keep the paper on your machine. Check [what leaves your machine](../guides/privacy.md)
+  if you have saved settings.
 
 ## 1. Install
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which also
-installs a suitable Python for you:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run
+this command in a terminal. It installs Python 3.13 if needed.
 
 ```bash
 uv tool install --python 3.13 bibr
 ```
 
-`--python 3.13` pins Python 3.13, which bibr supports, and puts `bibr` on your `PATH` so
-you can run it from any folder. If your shell cannot find `bibr` afterwards, run
+You can now run `bibr` from any folder. If your shell cannot find it, run
 `uv tool update-shell` once and open a new terminal.
 
-To use bibr as a Python library in a uv project (`uv add bibr`), prefix the commands
-below with `uv run`; in an existing Python 3.11.5–3.14 environment, `python -m pip install
-bibr` works too. [Installation](install.md) covers extras, GPUs, updating and
-uninstalling.
+For a Python project, use `uv add bibr` and prefix the commands below with
+`uv run`. See [Installation](install.md) for pip, extras and updates.
 
 ## 2. Chew a paper
 
-bibr ships with a short synthetic sample paper, so you can start without a PDF of your
-own:
+Start with the included synthetic PDF. On first use, bibr downloads its
+models from Hugging Face. To preview the downloads before you start,
+run `bibr chew --sample --dry-run`.
 
 ```bash
 bibr chew --sample -o sample.json
 ```
 
-```text
-  mode standard · local models · OCR text-layer (no OCR model; reads the PDF's own text)
-  [1/1] sample_paper.pdf
-  [1/6] Checking file...
-  [2/6] Analyzing layout...
-  [3/6] Reading the PDF text layer...
-  [4/6] Structuring content...
-  [5/6] Extracting metadata...
-  [6/6] Writing output...
-  ✓ Wrote sample.json (6.5s)
-```
+Look for `✓ Wrote sample.json` in the terminal. The file appears in your
+current folder. The first run can take a few minutes. Later runs reuse
+the downloaded models.
 
-The first line says what kind of run this is. By default, bibr runs in
-**standard mode**: its own local models read the paper, and no LLM is called. A
-born-digital PDF is read from its **text layer**, the text the PDF already carries, so no
-OCR model is needed.
-
-Then your own paper:
-
-```bash
-bibr chew paper.pdf -o paper.json
-```
-
-The same command reads Word (`.docx`), JATS XML, HTML and ePub files. These are parsed
-directly and never need OCR.
-
-**The first run is slower.** bibr downloads about 1.5 GB of models from Hugging Face
-once; in our test the whole first run took about a minute and a half. After that, a
-full-length paper took about half a minute on a CPU, and the sample about 10 seconds.
-To see what would download before anything does, run
-`bibr chew paper.pdf --dry-run`.
-
-**A scanned PDF** has no text layer, so standard mode stops with "no usable text layer".
-It needs an OCR backend or bibr XL (`--xl`); see [Troubleshooting](troubleshooting.md#a-scanned-pdf-stops-with-no-usable-text-layer).
+By default, bibr reads the PDF's **text layer**, the text you can select
+on the page. It uses local models and needs no GPU or API key. A PDF made
+entirely of page images [needs OCR](troubleshooting.md#a-scanned-pdf-stops-with-no-usable-text-layer).
 
 ## 3. Look at the result
 
-`bibr inspect` prints a summary:
+Print a summary of the extracted paper and any warnings.
 
 ```bash
 bibr inspect sample.json
 ```
 
-```text
-bibr inspect — sample.json
+The sample should have two authors (Ada Vole and Boris Capybarov), one table
+and ten references. The [full summary](output.md#the-summary) also shows
+12 reported statistics. To check the first one, open `sample.json` and find
+`d = 0.82` in the `stat` table. Its `text_id` points to sentence 3 in `text`,
+in the abstract on page 1. [Follow the links in Python](output.md#following-the-links).
 
-Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
-Authors: 2 (Ada Vole, Boris Capybarov)
-DOI: —
-Paper type: empirical
+Always compare important fields with the original. A clean validation report
+means the checks passed, and extraction errors can still slip through.
 
-Sections: 7
-Sentences: 32
-Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
-
-References
-  Bibliography entries: 10
-  In-text citations: 22 linked → 10 of 10 references cited (100%)
-  Enrichment: not present
-
-Validation
-  clean (0 errors, 0 warnings)
-
-Processing notes
-  none
-
-LLM usage
-  not present
-```
-
-The sample has 12 statistical comparisons in `stat`. Its `equation` table,
-which holds mathematical formulas, is empty. The [output guide](output.md)
-shows how to follow a statistic back to its sentence and page. On papers
-with validation warnings, check the named fields against the source.
-
-To put the reference list into a reference manager:
+**Export the references** for a reference manager.
 
 ```bash
 bibr references sample.json -o refs.bib
 ```
 
-```text
-  ✓ 10 references from 1 paper → refs.bib (bibtex)
+This writes ten entries in BibTeX. Use `refs.ris` for RIS or `refs.json`
+for CSL-JSON.
+
+**Try your own paper.** Replace `paper.pdf` with the path to your file.
+
+```bash
+bibr chew paper.pdf -o paper.json
+bibr inspect paper.json
 ```
 
-A `.ris` file name writes RIS, and a `.json` name CSL-JSON.
-
-`-o` also writes `sample.core.json` and `sample.json.receipt.json` next to the result.
-You can ignore both for now; [What you get](output.md#files-next-to-the-result) says what
-they are, and [Batch runs](../guides/batch.md) covers them for large corpora.
+The same command reads Word (`.docx`), JATS XML, HTML and ePub files directly.
+[What you get](output.md#files-next-to-the-result) explains the extra
+`.core.json` and `.receipt.json` files.
 
 ## 4. Common variations
 
 | Goal | Command |
 |---|---|
-| Every paper in a folder (one `results/<name>.json` each) | `bibr chew papers/ -o results/` |
-| Only pages 1 to 3 | `bibr chew paper.pdf --pages 1-3` |
-| Run in XL mode (OCR + configured LLM) | `bibr chew paper.pdf --xl` |
-| Force standard mode, even if XL is configured | `bibr chew paper.pdf --standard` |
+| Save one JSON file per paper in a folder | `bibr chew papers/ -o results/` |
+| Read only pages 1 to 3 | `bibr chew paper.pdf --pages 1-3` |
 | Skip the reference list | `bibr chew paper.pdf --refs off` |
-| Look references up in Crossref (sends them to Crossref) | `bibr chew paper.pdf --crossref` |
-| See the plan and what would download, process nothing | `bibr chew paper.pdf --dry-run` |
-| See more detail while it runs | `bibr chew paper.pdf -v` |
-| References of a folder of results for a reference manager | `bibr references results/ -o refs.bib` |
-| Results as Parquet tables for pandas, DuckDB or R | `bibr tables results/ --out tables/` |
-| A resumable corpus in Parquet parts | `bibr batch papers/ --out corpus/` |
-| The latest paper JSON files from that corpus | `bibr export-json corpus/ -o exports/` |
-| A resumable corpus with per-paper JSON and flat Parquet tables | `bibr batch papers/ --out json-corpus/ --format json` |
+| Send references to Crossref for lookup | `bibr chew paper.pdf --crossref` |
+| Preview the plan without processing the paper | `bibr chew paper.pdf --dry-run` |
+| See more detail while bibr runs | `bibr chew paper.pdf -v` |
+| Export all reference lists from a folder of results | `bibr references results/ -o refs.bib` |
+| Save Parquet tables for pandas, DuckDB or R | `bibr tables results/ --out tables/` |
+| Process a large folder and resume after an interruption | `bibr batch papers/ --out corpus/` |
+| Export the latest paper JSON files from that batch | `bibr export-json corpus/ -o exports/` |
+| Write per-paper JSON and flat Parquet tables during a batch | `bibr batch papers/ --out json-corpus/ --format json` |
 | Check your setup | `bibr doctor` |
 
 For `bibr chew`, a folder, a glob or several inputs write one JSON file per
@@ -155,39 +109,43 @@ as `-o`. For `bibr batch`, `--out` always names a directory. See the
 
 ## 5. Optional: bibr XL (OCR + LLM)
 
-Standard mode reads titles, authors, abstracts and references with bibr's own local
-models. **bibr XL** (`--xl`) adds OCR and an LLM for scanned PDFs, complex tables and
-LaTeX equations, DOCX authors, and maximum front-matter accuracy. To set it up, run:
+Choose optical character recognition (OCR) to read page images, a large
+language model (LLM) to check uncertain fields, or both. With default
+settings, these commands select each combination.
+
+| Command | PDF reader | Metadata extraction |
+|---|---|---|
+| `bibr chew paper.pdf` | Selectable text | Local models |
+| `bibr chew scan.pdf --ocr` | OCR | Local models |
+| `bibr chew paper.pdf --llm` | Selectable text | With LLM checks |
+| `bibr chew scan.pdf --xl` | OCR | With LLM checks |
+
+`--xl` is shorthand for `--ocr --llm`. A saved OCR setting also applies to
+`--llm`. Use `--no-ocr` to force the text layer. Use `--standard` to skip
+LLM checks and reset the PDF reader unless you also specify an OCR option.
+[Enrichment](../guides/privacy.md#crossref-enrichment) is independent.
+
+To choose and configure the models for your machine, run the setup wizard.
 
 ```bash
 bibr setup
 ```
 
-The wizard first detects your hardware and asks whether to keep standard mode; pressing
-Enter keeps standard mode and finishes. Answer **No** and it proposes an XL setup for
-your machine:
+Press Enter to keep standard mode. Answer **No** to see an XL plan for your
+hardware. Options include local models on an NVIDIA GPU or Apple Silicon,
+a server you run, and Claude Haiku 5.5 with an Anthropic API key. The Claude
+plan sends page images and extracted text to Anthropic and asks for your
+consent first.
 
-- bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
-  Apple Silicon;
-- an OCR/LLM server you run yourself; or
-- Claude Haiku 5.5 in the cloud, with your Anthropic API key. This sends page images and
-  extracted text to Anthropic, so the wizard asks for your consent first (the default
-  answer is No).
-
-It writes `.env` (including `PIPELINE_MODE=standard` or `xl`), can install the extras the
-plan needs, and can run a one-page test on the sample paper. Runs then use XL mode.
-`--standard` still keeps any single run free of LLM calls.
-
-For speeds, GPU memory tiers and OCR backends, see
-[Choosing an extraction model](../guides/extraction-models.md),
+The wizard writes your choices to `.env`. It can install extras and test
+one page of the sample. See [Choosing an extraction model](../guides/extraction-models.md),
 [Configuration](../guides/configuration.md) and
-[Windows and GPU setups](../guides/windows-gpu.md). What each choice sends where is in
-[What leaves your machine](../guides/privacy.md).
+[Windows and GPU setups](../guides/windows-gpu.md).
 
 ## Where to go next
 
-- [What you get](output.md): every table in the JSON, the warnings, the side files.
-- [Troubleshooting](troubleshooting.md): the errors you are most likely to meet.
-- [Python library](../guides/library.md): `bibr.chew()` in your own code.
-- [R and Metacheck](../guides/r.md): the results in R.
-- [Batch runs](../guides/batch.md): thousands of papers, resumable.
+- [Read the JSON and check warnings](output.md)
+- [Fix an error or a slow first run](troubleshooting.md)
+- [Use bibr in Python](../guides/library.md)
+- [Read the results in R or Metacheck](../guides/r.md)
+- [Process a large collection](../guides/batch.md)

@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Official Google Colab quickstart notebook (`notebooks/colab_quickstart.ipynb`)
   with Python 3.13 `uv` setup, automatic CUDA/CPU ONNX Runtime selection, a
   warm local `bibr serve` daemon, single- and multi-file upload with bundled
-  JSON/Markdown/BibTeX/Parquet download, and resumable Google Drive batch
+  JSON/BibTeX/Parquet download, and resumable Google Drive batch
   extraction with DuckDB queries.
 - Public-hosting controls for `bibr demo`: `DEMO_PUBLIC_NOTICE` (warning banner,
   redacted server-log filenames, and hidden local-CLI controls when mode is
@@ -31,6 +31,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The website now shows how sample sentences, references and table cells
+  appear in JSON. Start with the sample in the Hugging Face Space, open
+  the Colab notebook for a batch or follow the local installation guide.
+- The web demo puts the sample first, keeps the public upload notice beside
+  the file picker and enables Extract once a paper is selected.
 - Python 3.11 users now need 3.11.5 or later so all installations can use
   Soup Sieve 4 or newer. Python 3.12 through 3.14 remain supported.
 - The optional demo now requires Gradio 6.34.0 or newer, removing its

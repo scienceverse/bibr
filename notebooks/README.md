@@ -1,11 +1,15 @@
 # bibr examples
 
-- [Google Colab quickstart](colab_quickstart.ipynb)
-  ([Open in Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)):
-  zero-setup official notebook that installs released `bibr` in an isolated `uv`
-  environment (reusing Colab's Python and CUDA GPU), keeps a warm local `bibr serve`
-  worker for ~1–3 s/paper extraction on T4, supports single or multi-file uploads, and
-  runs resumable `bibr batch` over a Google Drive folder with DuckDB Parquet queries.
+[Open the quickstart in Google Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+or [try the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+Both process papers on hosted infrastructure. For confidential files, see
+[local installation](https://bibr.org/getting-started/install/) and
+[privacy settings](https://bibr.org/guides/privacy/).
+
+- [Google Colab quickstart](colab_quickstart.ipynb) starts with the bundled sample.
+  Then upload files to download JSON, Parquet and BibTeX, or run a resumable
+  batch over a Drive folder. Colab can use a GPU when available. Choose an OCR
+  backend for scans. The public Space reads PDFs with selectable text.
 - [Python library](python_library_demo.ipynb): `await bibr.achew_file()` in
   Jupyter on the bundled sample paper, then the metadata, tables and references.
 - [Python REST client](python_api_demo.ipynb): call your local `bibr serve` instance.
@@ -18,11 +22,13 @@
   paired A/B regression gating (with headless multi-GPU CLI companion
   [scripts/colab_validate.py](../scripts/colab_validate.py)).
 
-None of them needs `bibr setup`: by default, bibr runs in standard mode
-(local models only, no API key) and reads each PDF's own text layer. The
-notebooks are written for a clone of the bibr repository: they link to its
-`docs/`, and the R library notebook reads `../scripts/read_json_response.R` and
-uses `../.venv` (from `uv sync`) when it exists. Run them from this folder.
+## Running the local examples
+
+Run the Python and R examples from this folder in a clone of the bibr
+repository. By default, bibr reads each PDF’s text layer with local models
+and needs no API key. The R library notebook reads
+`../scripts/read_json_response.R` and uses `../.venv` (from `uv sync`) when
+it exists.
 
 Set `PAPER_PATH` to an input paper (the Python library notebook falls back to
 the bundled sample). REST clients default to localhost; set `BIBR_API_URL` for

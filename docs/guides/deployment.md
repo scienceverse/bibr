@@ -35,7 +35,7 @@ choose the run mode and the OCR route:
 |---|---|---|
 | `--host` | Host to bind to | `127.0.0.1` |
 | `--port` | Port to bind to | `8000` |
-| `--standard` | Serve in standard mode (default): local models only, no LLM call and no API key (`PIPELINE_MODE=standard`) | follow `PIPELINE_MODE` (default: `standard`) |
+| `--standard` | Use local metadata extraction with no LLM checks. Check OCR and enrichment settings separately (`PIPELINE_MODE=standard`) | follow `PIPELINE_MODE` (default: `standard`) |
 | `--xl` | Serve in XL mode, with OCR and the configured LLM; refuses to start with none (`PIPELINE_MODE=xl`) | follow `PIPELINE_MODE` (default: `standard`) |
 | `--ocr text-layer` | Read each PDF's own text layer and contact no OCR server (`OCR_BACKEND=text-layer`); a scanned PDF is refused | text layer for a standard server with no OCR setting, else the server at `OCR_BASE_URL` |
 
@@ -570,7 +570,7 @@ Set these in `.env` (run `bibr config example --full` or see the
 
 | Variable | Description | Default |
 |---|---|---|
-| `PIPELINE_MODE` | Run mode: `standard` (local models only, no LLM), `xl` (OCR + LLM), or `auto` | `standard` |
+| `PIPELINE_MODE` | Run mode: `standard` (local metadata extraction), `xl` (OCR + LLM) or `auto` | `standard` |
 | `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq`, or `ollama` | `google` |
 | `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
 | `GOOGLE_API_KEY` | Google AI API key (`google` provider) | — |

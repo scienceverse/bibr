@@ -29,16 +29,18 @@ validation:
 
 theme:
   name: material
+  font: false
+  favicon: assets/logo.svg
   palette:
     - scheme: default
       primary: deep purple
-      accent: amber
+      accent: deep purple
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - scheme: slate
       primary: deep purple
-      accent: amber
+      accent: deep purple
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
@@ -51,23 +53,26 @@ theme:
     - search.suggest
   logo: assets/logo.svg
 
+extra_css:
+  - assets/bibr.css
+
 nav:
   - Home: index.md
   - Get started:
       - Quickstart: getting-started/quickstart.md
+      - Try the web demo: guides/demo.md
       - What you get: getting-started/output.md
       - Installation: getting-started/install.md
+      - Privacy and data sharing: guides/privacy.md
       - Troubleshooting: getting-started/troubleshooting.md
   - Guides:
       - Python library: guides/library.md
       - R and Metacheck: guides/r.md
       - Batch runs: guides/batch.md
-      - Web demo: guides/demo.md
       - MCP server: guides/mcp.md
       - Extraction models: guides/extraction-models.md
       - Configuration: guides/configuration.md
       - Windows and GPU setups: guides/windows-gpu.md
-      - What leaves your machine: guides/privacy.md
       - Production deployment: guides/deployment.md
   - Accuracy:
       - Known limitations: limitations.md
@@ -91,9 +96,12 @@ markdown_extensions:
   - admonition
   - pymdownx.details
   - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
   - pymdownx.highlight:
       anchor_linenums: true
   - tables
+  - def_list
   - attr_list
   - md_in_html
 

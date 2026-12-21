@@ -56,8 +56,8 @@ def _demo_with(monkeypatch, process_file, *, mode: str = "standard"):
             self.mode = mode
             self.llm_backend = None
 
-        async def process_file(self, path, progress=None):
-            return await process_file(path, progress)
+        async def process_file(self, path, progress=None, **kwargs):
+            return await process_file(path, progress, **kwargs)
 
         async def aclose(self):
             return None
@@ -238,13 +238,36 @@ def test_public_notice_renders_default_warning_banner(monkeypatch, raw):
 
     assert demo.public_notice is not None
     assert "do not upload confidential" in demo.public_notice.lower()
-    assert "try.bibr.org" in demo.public_notice
+    assert "public server" in demo.public_notice.lower()
     notice = next(
         b
         for b in demo.blocks.values()
         if isinstance(b, gr.Markdown) and "bibr-public-notice" in (b.elem_classes or [])
     )
     assert notice.value == demo.public_notice
+
+
+def test_public_demo_prioritizes_sample_and_keeps_notice_near_upload(monkeypatch):
+    monkeypatch.setenv("DEMO_PUBLIC_NOTICE", "true")
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", lambda **_: object())
+
+    demo = local_app.create_local_demo(mode="standard")
+    blocks = list(demo.blocks.values())
+    sample = next(b for b in blocks if isinstance(b, gr.Button) and b.value == "Try a sample paper")
+    upload = next(b for b in blocks if isinstance(b, gr.File))
+    notice = next(b for b in blocks if "bibr-public-notice" in (b.elem_classes or []))
+    settings = next(
+        b for b in blocks if isinstance(b, gr.Accordion) and b.label == "Settings in use"
+    )
+    links = next(b.value for b in blocks if "bibr-links" in (b.elem_classes or []))
+
+    assert (
+        blocks.index(sample) < blocks.index(notice) < blocks.index(upload) < blocks.index(settings)
+    )
+    assert notice.parent is upload.parent
+    assert "https://colab.research.google.com" in links
+    assert "https://bibr.org/guides/demo/#scanned-pdfs" in links
+    assert "https://bibr.org/getting-started/install/" in links
 
 
 def test_public_notice_supports_custom_markdown(monkeypatch):
@@ -259,7 +282,8 @@ def test_public_notice_supports_custom_markdown(monkeypatch):
 async def test_public_notice_redacts_filenames_in_server_logs(monkeypatch, tmp_path, caplog):
     monkeypatch.setenv("DEMO_PUBLIC_NOTICE", "true")
 
-    async def fail(_path, _progress):
+    async def fail(path, _progress, *, content):
+        logging.getLogger("bibr.pipeline.stages.ocr").warning("%s: scan", path)
         raise RuntimeError("unexpected failure")
 
     _demo, handler = _demo_with(monkeypatch, fail)
@@ -270,9 +294,29 @@ async def test_public_notice_redacts_filenames_in_server_logs(monkeypatch, tmp_p
         updates = await handler(str(secret), progress=_no_progress)
 
     assert "Confidential_Review_2026.pdf" not in caplog.text
+    assert "upload.pdf: scan" in caplog.text
     assert "uploaded .pdf file" in caplog.text
     # The user's own browser card still identifies the file they uploaded.
     assert "Confidential_Review_2026.pdf" in _card(updates)
+
+    secret.unlink()
+    updates = await handler(str(secret), progress=_no_progress)
+    assert "Cannot read the upload" in _card(updates)
+    assert "Confidential_Review_2026.pdf" not in caplog.text
+
+
+async def test_public_demo_restores_upload_identity_only_for_downloads(tmp_path):
+    class Pipeline:
+        async def process_file(self, path, *, content, progress):
+            assert path == "upload.docx"
+            assert content == b"test document"
+            return {"paper_id": "upload", "source": {"file_name": path, "input_format": "docx"}}
+
+    path = tmp_path / "Confidential.Revision.DOCX"
+    path.write_bytes(b"test document")
+    result = await local_app._process_upload(Pipeline(), str(path), redact=True)
+    assert result["source"] == {"file_name": path.name, "input_format": "docx"}
+    assert result["paper_id"] == path.stem
 
 
 def test_no_browser_flag_and_non_loopback_disable_inbrowser(monkeypatch):
@@ -437,6 +481,27 @@ def test_demo_keeps_all_handlers_private_including_chained_events(monkeypatch, z
     assert all(fn.api_visibility == "private" for fn in demo.fns.values())
     api = demo.get_api_info(all_endpoints=True)
     assert not api["named_endpoints"] and not api["unnamed_endpoints"]
+
+
+def test_zerogpu_never_renders_the_previous_upload_after_a_worker_failure(monkeypatch):
+    monkeypatch.setenv("DEMO_ZEROGPU", "true")
+    _fake_spaces(monkeypatch)
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", lambda **_: object())
+    demo = local_app.create_local_demo(mode="standard")
+    handlers = demo.fns.values()
+    workers = [f for f in handlers if f.fn is local_app._extract_paper_for_zerogpu]
+    renderers = [f for f in handlers if getattr(f.fn, "__name__", "") == "_render_zerogpu_result"]
+    assert len(workers) == len(renderers) == 2  # Extract and Try a sample paper
+    assert {f.trigger_after for f in renderers} == {f._id for f in workers}
+    assert all(f.trigger_only_on_success for f in renderers)
+
+    state = workers[0].outputs[0]
+    picker = next(b for b in demo.blocks.values() if isinstance(b, gr.File))
+    for event in ("upload", "clear"):
+        handler = next(f for f in handlers if (picker._id, event) in f.targets)
+        assert state in handler.outputs and handler.fn()[state] is None
+    sample = next(f for f in handlers if getattr(f.fn, "__name__", "") == "_select_sample")
+    assert state in sample.outputs and sample.fn()[state] is None
 
 
 def test_zerogpu_hardware_alone_keeps_the_warm_cpu_pipeline(monkeypatch):
@@ -728,7 +793,7 @@ async def test_each_paper_logs_how_long_it_took_without_its_name(monkeypatch, tm
     monkeypatch.setenv("DEMO_PUBLIC_NOTICE", "true")
     export = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
-    async def _ok(_path, _progress):
+    async def _ok(_path, _progress, *, content):
         return export
 
     _demo, handler = _demo_with(monkeypatch, _ok)
@@ -778,8 +843,8 @@ async def test_zerogpu_opt_in_wires_the_gradio_handler(monkeypatch, tmp_path, ca
             self.mode = "standard"
             self.llm_backend = None
 
-        async def process_file(self, _path, progress=None):
-            raise RuntimeError("boom")
+        async def process_file(self, path, progress=None, *, content):
+            raise RuntimeError(f"boom on {path}")
 
         async def aclose(self):
             return None
@@ -791,7 +856,7 @@ async def test_zerogpu_opt_in_wires_the_gradio_handler(monkeypatch, tmp_path, ca
     assert init_kwargs[0]["memory_mode"] == "balanced"
     assert decorated == [(90, local_app._extract_paper_for_zerogpu)]
     gpu_fns = [f.fn for f in demo.fns.values() if getattr(f.fn, "_is_fake_zerogpu", False)]
-    assert len(gpu_fns) == 2  # run_btn.click and sample_btn.click.then
+    assert len(gpu_fns) == 2  # run_btn.click and sample_loaded.success
 
     render_fn = next(
         f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "_render_zerogpu_result"
@@ -800,7 +865,7 @@ async def test_zerogpu_opt_in_wires_the_gradio_handler(monkeypatch, tmp_path, ca
     secret.write_bytes(b"%PDF-1.4 stand-in")
     # Gradio runs sync handlers in a worker thread (and ZeroGPU in a child process).
     payload = await asyncio.to_thread(
-        gpu_fns[0], str(secret), {"mode": "standard", "memory_mode": "balanced"}
+        gpu_fns[0], str(secret), {"mode": "standard", "memory_mode": "balanced", "redact": True}
     )
 
     with caplog.at_level(logging.ERROR, logger="bibr.demo.local_app"):
@@ -808,5 +873,5 @@ async def test_zerogpu_opt_in_wires_the_gradio_handler(monkeypatch, tmp_path, ca
 
     assert "Private_Draft.pdf" not in caplog.text
     assert "uploaded .pdf file" in caplog.text
-    assert "boom" in caplog.text
+    assert "boom on upload.pdf" in caplog.text
     assert "Private_Draft.pdf" in _card(updates)

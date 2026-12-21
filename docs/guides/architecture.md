@@ -173,24 +173,26 @@ formatting and exports one enclosing region. It keeps both original boxes
 for matching PDF annotations so that a link between columns cannot attach
 to the joined text.
 
-**Text-layer backend.** `bibr/ocr/text_layer.py` is an OCR backend that runs no
-model: it fills every text, table and formula region from the PDF text layer.
-A standard run that names no OCR route uses it (the route is chosen by
-`bibr.ocr.registry.ocr_route_chosen`, which `bibr chew`, `bibr doctor`,
-`--dry-run`, `LocalPipeline` and the demo share), and `--ocr text-layer` or
-`OCR_BACKEND=text-layer` selects it on any run. A page is read only when its
-text layer passes the coverage, corrupt-text and lexical gates
-(`bibr/ocr/text_layer_quality.py`); any other page gets a
-`TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Tables are
-rebuilt from glyph positions (`bibr/ocr/text_layer_tables.py`), display formulas
-are read as plain text, private-use code points are always dropped and counted,
-and rare glyphs with no character mapping are shown as U+FFFD and counted
-(`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr itself fails to read stays empty
-and is reported (`TEXT_LAYER_READ_ERROR`); the rest of the paper is read. `extraction.regions[].read_as` says which of these read each region
-(`text`, `table_rebuilt`, `formula_plain` or `unread`). A file with fewer than
-`OCR_MIN_SUCCESS_RATE` (0.5) of its text regions readable stops with
-`scan_needs_ocr`, which is not retryable. `OCR_FALLBACK_TO_TEXT_LAYER=auto` also
-swaps this backend in for an automatic chain that cannot start on the machine.
+**Text-layer backend.** `bibr/ocr/text_layer.py` reads embedded PDF text
+without starting an OCR server. This is the default for `bibr chew`, even
+when `--llm` alone adds metadata checks. `--no-ocr` and `--ocr text-layer`
+force this reader for a run. See [PDF reader selection](configuration.md#pick-a-mode)
+for the interaction with saved settings.
+
+A page must pass the coverage, corrupt-text and lexical checks in
+`bibr/ocr/text_layer_quality.py`. Otherwise it receives a
+`TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Private-use
+code points are dropped and counted. Glyphs with no character mapping are
+shown as U+FFFD and counted (`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr
+itself fails to read stays empty (`TEXT_LAYER_READ_ERROR`). A file with
+fewer than `OCR_MIN_SUCCESS_RATE` (default 0.5) of its text regions readable
+stops with `scan_needs_ocr`. `OCR_FALLBACK_TO_TEXT_LAYER=auto` also selects
+this backend if the automatic OCR chain cannot start.
+
+The optional `extraction.regions[].read_as` field records how each region
+was read. The initial text-layer pass uses `text`, `table_rebuilt` (glyph
+positions), `formula_plain` or `unread`. The specialist pass can change the
+table and formula values to `table_tsr` and `formula_latex`.
 
 **Formula and table recognition.** On eligible text-layer pages,
 `bibr/pipeline/ocr_specialists.py` can upgrade display formulas to LaTeX
