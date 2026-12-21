@@ -30,7 +30,8 @@ gradio-app, .gradio-container {
     --button-secondary-shadow-hover: none;
     --button-primary-border-color: transparent;
     --button-primary-border-color-hover: transparent;
-    --button-secondary-border-color: var(--bibr-border);
+    --button-secondary-border-color: #808980;
+    --button-secondary-border-color-hover: var(--bibr-green);
     --button-border-width: 1px;
     --button-large-radius: 4px;
     --button-medium-radius: 4px;
@@ -116,15 +117,16 @@ gradio-app .gradio-container { width: 100%; max-width: 930px; margin-inline: aut
 .bibr-card .bibr-authors { font-size: 1.05em; }
 .bibr-card .bibr-meta, .bibr-card .bibr-small { color: var(--bibr-muted); }
 .bibr-card .bibr-small { font-size: var(--text-sm); }
-.bibr-card a { color: var(--link-text-color); }
+.bibr-card a, .bibr-abstract label.bibr-more-label {
+    color: var(--link-text-color); text-decoration: underline;
+}
 .bibr-abstract { margin-top: 0.6em; line-height: 1.55; position: relative; }
 .bibr-abstract .bibr-clamp { display: -webkit-box; -webkit-box-orient: vertical;
     -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
 .bibr-abstract input.bibr-more { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .bibr-abstract input.bibr-more:checked ~ .bibr-clamp { -webkit-line-clamp: unset;
     line-clamp: unset; display: block; }
-.bibr-abstract label.bibr-more-label { cursor: pointer; color: var(--link-text-color);
-    font-size: var(--text-sm); }
+.bibr-abstract label.bibr-more-label { cursor: pointer; font-size: var(--text-sm); }
 .bibr-abstract input.bibr-more:checked ~ label .bibr-show { display: none; }
 .bibr-abstract input.bibr-more:not(:checked) ~ label .bibr-hide { display: none; }
 .bibr-abstract input.bibr-more:focus-visible ~ label { outline: 2px solid var(--color-accent); }
