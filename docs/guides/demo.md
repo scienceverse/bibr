@@ -1,15 +1,9 @@
 # Web demo
 
-Read one paper in your browser and download the results. Start with the
-two-page sample to see the authors, full text, tables and references
-without uploading a file.
-
-<div class="bibr-actions" markdown>
-
-[Try on Hugging Face](https://huggingface.co/spaces/thesanogoeffect/bibr){ .md-button .md-button--primary }
-[Open in Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb){ .md-button }
-
-</div>
+Open the [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr)
+to read one paper in your browser and download the results. The two-page
+sample lets you try it without uploading a file. For a folder of papers,
+use the [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
 
 !!! warning "The Space runs on a public server"
     Choosing a file uploads it to Hugging Face. Keep confidential papers,
@@ -57,7 +51,7 @@ collection, use [batch processing](batch.md).
 |---|---|
 | **Download JSON** | The full export, as written by `bibr chew -o`. See [What you get](../getting-started/output.md). |
 | **BibTeX**, **RIS** | The paper's reference list for a reference manager. These appear when bibr finds references. `bibr references` exports the same formats from saved results. |
-| **Data tables (Parquet, .zip)** | One Parquet file per table (authors, references, sentences and more), keyed by `paper_id`, as written by `bibr tables`. |
+| **Parquet (.zip)** | One Parquet file per table (authors, references, sentences and more), keyed by `paper_id`, as written by `bibr tables`. |
 | **Download these tables as CSV (.zip)** | One CSV file per table printed in the paper. Find this on **Tables & figures**. |
 
 With `FIGURE_IMAGES=true`, the JSON includes figure images. **JSON without

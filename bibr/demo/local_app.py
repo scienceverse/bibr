@@ -74,8 +74,7 @@ _COLAB_URL = (
     "notebooks/colab_quickstart.ipynb"
 )
 
-_DEMO_ASSETS = resources.files("bibr.demo")
-DEMO_CSS = _DEMO_ASSETS.joinpath("demo.css").read_text(encoding="utf-8")
+DEMO_CSS = resources.files("bibr.demo").joinpath("demo.css").read_text(encoding="utf-8")
 
 DEMO_JS = """\
 () => {
@@ -136,14 +135,10 @@ watch("value", () => requestAnimationFrame(() => {
 }));
 """
 
-# Only trusted package assets go into this HTML. No remote images or upload data.
 _HEADER_HTML = (
-    '<div class="bibr-heading">'
-    '<a href="https://bibr.org/" class="bibr-wordmark" target="_blank" rel="noopener noreferrer">'
-    '<span aria-hidden="true">'
-    + _DEMO_ASSETS.joinpath("logo.svg").read_text(encoding="utf-8")
-    + "</span>bibr</a>"
-    "<h1>Explore one paper.</h1></div>"
+    '<h1><a href="https://bibr.org/" target="_blank" rel="noopener noreferrer">'
+    '<span aria-hidden="true">🦫</span> bibr</a></h1>'
+    "<p>Extract text, authors, references, tables and statistics from a research paper.</p>"
 )
 
 _READY_HTML = '<p class="bibr-ready">Ready. Click <strong>Extract</strong> to read this paper.</p>'
@@ -157,16 +152,12 @@ def _paper_actions(
     if max_pages:
         formats += f", PDFs up to {max_pages} pages"
 
-    with gr.Row(elem_classes="bibr-actions", equal_height=True):
-        with gr.Column(scale=5, min_width=280, elem_classes="bibr-sample"):
-            gr.Markdown(
-                "Two-page sample\n\n"
-                "## Start with the example\n\n"
-                "Explore a fictional study of burrowing efficiency without uploading a file."
-            )
-            sample_btn = gr.Button("Try a sample paper", elem_classes="bibr-try")
-        with gr.Column(scale=6, min_width=300, elem_classes="bibr-upload"):
-            gr.Markdown(f"## Use your own paper\n\n{formats}.")
+    with gr.Column(min_width=0, elem_classes="bibr-actions"):
+        with gr.Row(elem_classes="bibr-sample"):
+            sample_btn = gr.Button("Try a sample paper")
+            gr.Markdown("Two-page example. No upload needed.", scale=1, min_width=240)
+        with gr.Column(min_width=0, elem_classes="bibr-upload"):
+            gr.Markdown(f"## Upload a paper\n\n{formats}.")
             if public_notice:
                 gr.Markdown(public_notice, elem_classes="bibr-public-notice")
             file_input = gr.File(
@@ -860,8 +851,8 @@ def _doi_link_md(doi: object) -> str:
     return f"[{_md_text(doi)}]({_doi_url(str(doi))})"
 
 
-def _plural(count: int, word: str, plural: str | None = None) -> str:
-    return f"{count} {word if count == 1 else plural or word + 's'}"
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def _author_name(author: dict) -> str:
@@ -967,30 +958,24 @@ def _build_paper_card_html(result: dict) -> str:
         parts.append(f'<p class="bibr-small">{" · ".join(classification)}</p>')
 
     counts = [
-        (len(authors), "author", None),
-        (len(result.get("bib", []) or []), "reference", None),
+        (len(authors), "author"),
+        (len(result.get("bib", []) or []), "reference"),
         (
             len([s for s in result.get("sections", []) or [] if s.get("level", 0) > 0]),
             "section",
-            None,
         ),
-        (len(result.get("table", []) or []), "table", None),
-        (len(result.get("figure", []) or []), "figure", None),
-        (len(result.get("eq", []) or []), "statistic", None),
+        (len(result.get("table", []) or []), "table"),
+        (len(result.get("figure", []) or []), "figure"),
+        (len(result.get("eq", []) or []), "statistic"),
         (
             sum(x.get("xref_type") == "bib" for x in result.get("xrefs") or []),
             "in-text citation",
-            None,
         ),
-        (len(result.get("urls", []) or []), "link", None),
+        (len(result.get("urls", []) or []), "link"),
     ]
-    chips = [
-        f'<span class="bibr-chip">{_plural(n, word, plural)}</span>'
-        for n, word, plural in counts
-        if n
-    ]
-    if chips:
-        parts.append(f'<div class="bibr-chips">{"".join(chips)}</div>')
+    summary = " · ".join(_plural(n, word) for n, word in counts if n)
+    if summary:
+        parts.append(f'<p class="bibr-counts">{summary}</p>')
     parts.append("</div>")
     return "\n".join(parts)
 
@@ -2422,7 +2407,7 @@ def create_local_demo(
             )
             dl_bib = gr.DownloadButton("BibTeX", size="md", min_width=100)
             dl_ris = gr.DownloadButton("RIS", size="md", min_width=100)
-            dl_data = gr.DownloadButton("Data tables (Parquet, .zip)", size="md")
+            dl_data = gr.DownloadButton("Parquet (.zip)", size="md")
         with gr.Accordion("Notes on this extraction", open=True, visible=False) as notes_box:
             notes_md = gr.Markdown()
 

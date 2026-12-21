@@ -51,7 +51,7 @@ def test_mkdocs_copies_site_policy_assets(tmp_path: Path) -> None:
         ROOT / "docs" / "robots.txt"
     ).read_text(encoding="utf-8")
     assert not (site_dir / "_headers").exists()
-    assert (site_dir / "assets/logo.svg").read_bytes() == (ROOT / "bibr/demo/logo.svg").read_bytes()
+    assert "🦫" in (site_dir / "assets/logo.svg").read_text(encoding="utf-8")
 
     # A strict build can still succeed when Markdown splits nested HTML.
     # Check all three native radio controls and their actual rendered records.

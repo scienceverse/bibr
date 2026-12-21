@@ -3,18 +3,13 @@
 Try bibr on the two-page sample, check one result against the paper, then
 export its references. You can start without a file of your own.
 
-<div class="bibr-actions" markdown>
-
-[Try on Hugging Face](https://huggingface.co/spaces/thesanogoeffect/bibr){ .md-button .md-button--primary }
-[Open in Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb){ .md-button }
-
-</div>
-
-- **One paper.** Choose **Try a sample paper** in the [web demo](../guides/demo.md).
+- **One paper.** Choose **Try a sample paper** in the
+  [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
   The public Space also accepts non-confidential files up to 10 MB. PDFs
   need selectable text and can have up to 50 pages.
-- **Several papers or a Google Drive folder.** In Colab, run the setup and
-  sample cells first. The notebook runs in Google's cloud. GPU availability
+- **Several papers or a Google Drive folder.** In the
+  [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb),
+  run the setup and sample cells first. Google hosts the notebook. GPU availability
   varies. For scans, choose an OCR backend in the setup cell.
 - **Private or unpublished papers.** Follow the local steps below. The defaults
   keep the paper on your machine. Check [what leaves your machine](../guides/privacy.md)

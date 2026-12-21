@@ -217,7 +217,7 @@ async def test_a_finished_run_fills_the_card_notes_and_downloads(
         "Download JSON",
         "BibTeX",
         "RIS",
-        "Data tables (Parquet, .zip)",
+        "Parquet (.zip)",
         "Download these tables as CSV (.zip)",
     }
     for path in shown.values():
@@ -225,7 +225,7 @@ async def test_a_finished_run_fills_the_card_notes_and_downloads(
     assert json.loads(shown["Download JSON"].read_text(encoding="utf-8")) == export
     assert shown["BibTeX"].read_text(encoding="utf-8").count("@") == 2
     assert shown["RIS"].read_text(encoding="utf-8").count("TY  - ") == 2
-    with zipfile.ZipFile(shown["Data tables (Parquet, .zip)"]) as zf:
+    with zipfile.ZipFile(shown["Parquet (.zip)"]) as zf:
         assert "bib.parquet" in zf.namelist()
     with zipfile.ZipFile(shown["Download these tables as CSV (.zip)"]) as zf:
         assert zf.namelist() == ["table_1.csv"]

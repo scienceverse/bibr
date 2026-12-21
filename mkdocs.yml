@@ -99,6 +99,7 @@ markdown_extensions:
   - pymdownx.highlight:
       anchor_linenums: true
   - tables
+  - def_list
   - attr_list
   - md_in_html
 

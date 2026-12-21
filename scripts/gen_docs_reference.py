@@ -32,9 +32,6 @@ with mkdocs_gen_files.open("reference/paper.schema.json", "w") as f:
 # presentation and links for their new location at the docs root.
 root_pages = {"LIMITATIONS.md": "limitations.md", "LLM_POLICY.md": "llm-use.md"}
 repo_root = Path(__file__).resolve().parents[1]
-with mkdocs_gen_files.open("assets/logo.svg", "w") as f:
-    f.write((repo_root / "bibr/demo/logo.svg").read_text(encoding="utf-8"))
-
 for source, target in root_pages.items():
     content = (repo_root / source).read_text(encoding="utf-8")
     content = content.replace(

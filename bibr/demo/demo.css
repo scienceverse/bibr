@@ -1,13 +1,12 @@
 /* Shared by the public Space, the local app and embedded demos. */
 gradio-app, .gradio-container {
-    --bibr-ink: #172e29;
-    --bibr-muted: #52645f;
-    --bibr-paper: #fffefa;
-    --bibr-border: #d3dbd1;
-    --bibr-green: #105846;
-    --bibr-wash: #e4ede5;
-    --bibr-serif: Georgia, "Times New Roman", serif;
-    --body-background-fill: #f8f6ee;
+    --bibr-ink: #30392f;
+    --bibr-muted: #596156;
+    --bibr-paper: #fff;
+    --bibr-border: #d9dbd3;
+    --bibr-green: #245940;
+    --bibr-wash: #f6f5f1;
+    --body-background-fill: var(--bibr-paper);
     --body-text-color: var(--bibr-ink);
     --body-text-color-subdued: var(--bibr-muted);
     --background-fill-primary: var(--bibr-paper);
@@ -19,26 +18,37 @@ gradio-app, .gradio-container {
     --link-text-color-hover: var(--bibr-ink);
     --color-accent: var(--bibr-green);
     --color-accent-soft: var(--bibr-wash);
-    --button-primary-background-fill: #105846;
-    --button-primary-background-fill-hover: #093d31;
+    --button-primary-background-fill: var(--bibr-green);
+    --button-primary-background-fill-hover: #183e2c;
     --button-primary-text-color: white;
     --button-secondary-background-fill: var(--bibr-paper);
     --button-secondary-background-fill-hover: var(--bibr-wash);
     --button-secondary-text-color: var(--bibr-ink);
+    --button-primary-shadow: none;
+    --button-secondary-shadow: none;
+    --button-primary-shadow-hover: none;
+    --button-secondary-shadow-hover: none;
+    --button-primary-border-color: transparent;
+    --button-primary-border-color-hover: transparent;
+    --button-secondary-border-color: var(--bibr-border);
+    --button-border-width: 1px;
+    --button-large-radius: 4px;
+    --button-medium-radius: 4px;
+    --button-small-radius: 4px;
+    --block-radius: 4px;
     --font: "IBM Plex Sans", "Segoe UI", "Helvetica Neue", Arial, system-ui, sans-serif;
 }
 .dark gradio-app, gradio-app.dark, .dark .gradio-container, .gradio-container.dark {
-    --bibr-ink: #f1f5ef;
-    --bibr-muted: #bdcfc4;
-    --bibr-paper: #172925;
-    --bibr-border: #445953;
-    --bibr-green: #99e2be;
-    --bibr-wash: #253f38;
-    --body-background-fill: #101b18;
-    --button-primary-background-fill: #236657;
-    --button-primary-background-fill-hover: #267261;
+    --bibr-ink: #f3f4ef;
+    --bibr-muted: #bec4b9;
+    --bibr-paper: #1d201d;
+    --bibr-border: #494e47;
+    --bibr-green: #9ed5ad;
+    --bibr-wash: #282d28;
+    --button-primary-background-fill: #316447;
+    --button-primary-background-fill-hover: #36734f;
 }
-gradio-app .gradio-container { width: 100%; max-width: 1050px; margin-inline: auto; }
+gradio-app .gradio-container { width: 100%; max-width: 930px; margin-inline: auto; }
 .gradio-container > .main.app { padding: clamp(12px, 3.5vw, 28px) clamp(12px, 3.5vw, 28px) 12px; }
 .gradio-container .bibr-header .html-container,
 .gradio-container .bibr-result .html-container { padding: 0; }
@@ -48,50 +58,27 @@ gradio-app .gradio-container { width: 100%; max-width: 1050px; margin-inline: au
     clip-path: inset(50%); }
 .gradio-container :focus-visible { outline: 3px solid var(--bibr-green); outline-offset: 3px; }
 .gradio-container a { text-underline-offset: 3px; }
-.bibr-heading a.bibr-wordmark {
-    display: inline-flex; gap: 7px; align-items: center;
-    font: bold 34px/1 var(--bibr-serif); letter-spacing: -0.06em;
-    text-decoration: none; color: var(--bibr-ink); padding: 0;
-}
-.bibr-wordmark svg { display: block; width: 44px; height: 44px; }
-.bibr-heading h1 {
-    margin: 20px 0 0; color: var(--bibr-ink);
-    font: bold clamp(30px, 9vw, 52px)/1.1 var(--bibr-serif); letter-spacing: -0.045em;
-}
-.bibr-status .md p { color: var(--bibr-muted); font-size: 16px; margin: 0; }
+.bibr-header h1 { margin: 0 0 12px; font-size: 30px; line-height: 1.25; font-weight: 650; }
+.bibr-header h1 a { color: var(--bibr-ink); text-decoration: none; padding: 0; }
+.bibr-header p { font-size: 17px; margin: 0; }
+.bibr-status .md p, .bibr-sample .md p { color: var(--bibr-muted); font-size: 15px; margin: 0; }
 .bibr-notice p, .bibr-ready {
-    padding: 10px 14px; border-radius: 8px; margin: 0;
+    padding: 10px 12px; border-radius: 4px; margin: 0;
     background: var(--bibr-wash); color: var(--bibr-ink); font-size: 15px;
 }
 .bibr-hint p { margin: 0.4em 0 0; font-size: var(--text-sm); color: var(--bibr-muted); }
-.bibr-actions { margin-top: 12px; }
-.bibr-actions .bibr-upload, .bibr-actions .bibr-sample {
-    padding: 25px; border: 1px solid var(--bibr-border); border-radius: 16px;
-    background: var(--bibr-paper); gap: 14px;
-}
 .bibr-actions .bibr-sample {
-    background: #173c34; border-color: #173c34;
-    --body-text-color: #fffdf1;
+    align-items: center; gap: 8px 16px; padding: 6px 0 20px;
+    border-bottom: 1px solid var(--bibr-border);
 }
-.bibr-actions .md h2 {
-    color: var(--body-text-color); font: bold clamp(21px, 6vw, 28px)/1.15 var(--bibr-serif);
-    margin: 0 0 10px; letter-spacing: -0.035em;
-}
-.bibr-actions .md p { font-size: 16px; line-height: 1.5; margin: 0; color: var(--body-text-color); }
-.bibr-sample .md p:first-child {
-    color: #cfdfd8; font: 13px/1.5 var(--font-mono);
-    text-transform: uppercase; letter-spacing: 0.1em; margin: 0 0 12px;
-}
-.bibr-actions .bibr-public-notice .md {
-    display: block; background: #fff1ce; padding: 10px 13px; border-radius: 7px;
-    color: #533b19; --body-text-color: #533b19;
-    --bibr-green: #105846; --link-text-color: #105846;
-    --link-text-color-visited: #105846; --link-text-color-hover: #093d31;
-}
-.bibr-actions .bibr-public-notice .md p { font-size: 15px; }
+.bibr-actions .bibr-upload { gap: 12px; }
+.bibr-upload .md h2 { font-size: 19px; font-weight: 600; margin: 0 0 5px; }
+.bibr-upload .md p { margin: 0; font-size: 15px; line-height: 1.5; }
+.bibr-public-notice .md { display: block; border-left: 3px solid #ba8125; padding-left: 12px; }
+.bibr-public-notice .md p { font-size: 14px; }
 .bibr-actions .bibr-drop {
-    background: var(--body-background-fill); border: 1px dashed var(--bibr-muted);
-    border-radius: 10px; color: var(--bibr-green);
+    background: var(--bibr-paper); border: 1px dashed var(--bibr-muted);
+    border-radius: 4px; color: var(--bibr-green);
 }
 .bibr-drop .upload-container:focus-visible { outline-offset: -4px; }
 .bibr-drop .upload-container .wrap {
@@ -101,41 +88,27 @@ gradio-app .gradio-container { width: 100%; max-width: 1050px; margin-inline: au
 }
 .bibr-drop .upload-container span { color: var(--bibr-green); }
 .bibr-drop .upload-container .icon-wrap { width: 23px; height: 23px; margin: 0; }
-.bibr-actions button.lg {
-    flex: none; min-height: 48px; margin-top: auto; font-size: 16px; font-weight: 600;
-    box-shadow: none; border-radius: 9px;
+.bibr-actions button.lg { min-height: 44px; font-size: 15px; font-weight: 600; }
+.bibr-sample button.lg { flex: none; width: auto; border: 1px solid var(--bibr-green); color: var(--bibr-green); }
+.bibr-upload button.primary { width: 130px; }
+.bibr-upload button.primary:disabled {
+    color: var(--bibr-muted); background: var(--bibr-wash); border-color: var(--bibr-border);
+    opacity: 1; cursor: not-allowed;
 }
-.bibr-actions button.lg:disabled {
-    color: var(--bibr-muted); background: var(--bibr-wash); opacity: 1; cursor: not-allowed;
-}
-.bibr-actions button.bibr-try { color: #172e29; background: #f6cb60; }
-.bibr-actions button.bibr-try:hover { background: #ffdf89; }
-.bibr-actions button.bibr-try:focus-visible { outline-color: #fffefa; }
-.bibr-links .md p {
-    display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 4px 0;
-}
-.bibr-links .md a { font-weight: 600; font-size: 15px; line-height: 1.8; }
+.bibr-links .md p { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
+.bibr-links .md a { font-size: 15px; line-height: 1.8; }
 .bibr-card {
-    padding: 24px; background: var(--bibr-paper);
-    border: 1px solid var(--bibr-border); border-radius: 15px; overflow-wrap: anywhere;
+    border-top: 1px solid var(--bibr-border); padding-top: 20px; overflow-wrap: anywhere;
 }
 .bibr-result .bibr-card h2 {
-    margin: 0 0 0.35em; font: bold clamp(24px,3vw,33px)/1.2 var(--bibr-serif);
-    color: var(--bibr-ink); letter-spacing: -0.03em;
+    margin: 0 0 0.35em; font-weight: 600; font-size: clamp(20px, 3vw, 25px);
+    line-height: 1.3; color: var(--bibr-ink);
 }
-@media (max-width: 680px) {
-    .bibr-heading a.bibr-wordmark { font-size: 28px; }
-    .bibr-wordmark svg { width: 35px; height: 35px; }
-    .bibr-heading h1 { margin-top: 10px; font-size: clamp(29px, 8.8vw, 36px); }
-    .bibr-actions { margin-top: 0; gap: 12px; }
-    .bibr-actions .bibr-upload, .bibr-actions .bibr-sample, .bibr-card {
-        padding: 16px; gap: 10px;
-    }
-    .bibr-actions .md p, .bibr-status .md p { font-size: 15px; }
-    .bibr-actions .md h2 { margin-bottom: 6px; font-size: clamp(21px, 6vw, 25px); }
-    .bibr-sample .md p:first-child { margin-bottom: 6px; font-size: 11px; }
-    .bibr-actions .bibr-public-notice .md p { font-size: 14px; }
-    .bibr-actions button.lg { min-height: 44px; }
+@media (max-width: 640px) {
+    .bibr-header h1 { font-size: 26px; }
+    .bibr-header p { font-size: 16px; }
+    .bibr-actions .bibr-sample { flex-direction: column; align-items: flex-start; }
+    .bibr-actions button.lg { width: 100%; }
     .bibr-drop .upload-container .wrap { font-size: 13px; gap: 4px; }
     .bibr-drop .upload-container .icon-wrap { display: none; }
 }
@@ -155,10 +128,7 @@ gradio-app .gradio-container { width: 100%; max-width: 1050px; margin-inline: au
 .bibr-abstract input.bibr-more:checked ~ label .bibr-show { display: none; }
 .bibr-abstract input.bibr-more:not(:checked) ~ label .bibr-hide { display: none; }
 .bibr-abstract input.bibr-more:focus-visible ~ label { outline: 2px solid var(--color-accent); }
-.bibr-chips { display: flex; flex-wrap: wrap; gap: 0.4em; margin-top: 0.7em; }
-.bibr-chip { padding: 0.1em 0.65em; border-radius: 999px; font-size: var(--text-sm);
-    border: 1px solid var(--border-color-primary);
-    background: var(--background-fill-secondary); }
+.bibr-card .bibr-counts { margin-top: 0.8em; font-size: var(--text-sm); font-weight: 600; }
 .bibr-error { overflow-wrap: anywhere; padding: 0.9em 1.1em; border-radius: var(--radius-lg);
     border: 1px solid var(--error-border-color); background: var(--error-background-fill);
     color: var(--body-text-color); }
