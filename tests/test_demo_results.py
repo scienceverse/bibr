@@ -118,6 +118,8 @@ async def test_a_scanned_pdf_is_explained_on_the_page(monkeypatch, tmp_path, _de
     # The restart option names the flag; bibr's own message (with its flags) does not show.
     assert "bibr demo --ocr anthropic" in card
     assert "--ocr paddle" not in card
+    assert "https://bibr.org/guides/demo/#scanned-pdfs" in card
+    assert "https://colab.research.google.com" in card
     tabs = next(c for c in updates if isinstance(c, gr.Tabs))
     assert updates[tabs].visible is False  # no stale results beside the error
 
@@ -203,6 +205,7 @@ async def test_a_finished_run_fills_the_card_notes_and_downloads(
     assert "Deep Learning for Something Great" in card
     assert 'href="https://doi.org/10.1234/example.5678"' in card
     assert "2 references" in card
+    assert "2 in-text citations" in card  # the third xref is a table mention
 
     buttons = {b.label: updates[b] for b in updates if isinstance(b, gr.DownloadButton)}
     shown = {
@@ -238,9 +241,14 @@ async def test_a_new_upload_clears_the_last_results(monkeypatch, _demo_env):
 
     demo, _handler = _demo_with(monkeypatch, never)
     file_input = next(b for b in demo.blocks.values() if isinstance(b, gr.File))
-    clear = next(f.fn for f in demo.fns.values() if (file_input._id, "upload") in f.targets)
-    updates = clear()
+    run = next(b for b in demo.blocks.values() if isinstance(b, gr.Button) and b.value == "Extract")
+    assert run.interactive is False
+    upload = next(f.fn for f in demo.fns.values() if (file_input._id, "upload") in f.targets)
+    clear = next(f.fn for f in demo.fns.values() if (file_input._id, "clear") in f.targets)
+    updates = upload()
 
+    assert updates[run].interactive is True
+    assert clear()[run].interactive is False
     assert "Ready" in _card(demo, updates)
     tabs = next(c for c in updates if isinstance(c, gr.Tabs))
     assert updates[tabs].visible is False
@@ -305,7 +313,12 @@ def test_notes_put_warnings_in_plain_words(export):
 def test_status_summary_is_plain_words():
     standard = local_app._build_status_summary("text-layer", "standard", None)
     assert "Standard mode" in standard
-    assert "scanned PDFs can't be read" in standard
+    assert "selectable text" in standard
+    cloud_ocr = local_app._build_status_summary("anthropic", "standard", None)
+    assert "Page images are sent to" in cloud_ocr
+    assert "anthropic" in cloud_ocr
+    server_ocr = local_app._build_status_summary("paddle-http", "standard", None)
+    assert "Page images are sent to the configured PaddleOCR server" in server_ocr
     xl = local_app._build_status_summary("glm-mlx", "xl", "cloud")
     assert "XL mode" in xl
     assert "sent to it" in xl

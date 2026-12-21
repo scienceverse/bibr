@@ -1,107 +1,155 @@
 ---
+title: bibr
+description: Turn research papers into structured data. Try bibr online or run it locally to extract authors, references, tables and statistics from PDF, DOCX, JATS XML, HTML and ePub.
 hide:
+  - navigation
   - toc
 ---
 
-# bibr 🦫
+<div class="bibr-home" markdown>
+<div class="bibr-hero" markdown>
+<div markdown>
 
-**bib**liography **r**odent turns scientific papers (PDF, Word DOCX, JATS XML, HTML and
-ePub) into structured JSON: title, authors and affiliations, abstract, sections and
-sentences, tables, figures, equations and a parsed reference list. Every sentence keeps
-its page number and every row an ID, so you can check each field against the source.
-It runs on a laptop with no API key.
+<p class="bibr-eyebrow">Open-source paper extraction</p>
 
-To try bibr without installing anything, upload one paper at
-[try.bibr.org](https://try.bibr.org) (or the public Standard-mode
-[Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) for non-confidential
-born-digital papers), or open the
-[Google Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
-to run single papers or Google Drive batches on a free GPU.
+# Turn research papers into <span>structured data.</span>
 
-To run it on your machine, install [uv](https://docs.astral.sh/uv/getting-started/installation/)
-and run:
+Extract authors, text, tables, statistics and references from PDF, Word DOCX, JATS XML,
+HTML and ePub. Trace a result to the sentence it came from.
+
+<div class="bibr-actions" markdown>
+[Try on Hugging Face](https://huggingface.co/spaces/thesanogoeffect/bibr){ .md-button .md-button--primary }
+[Open in Colab](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb){ .md-button }
+</div>
+
+Working with a private paper? [Install locally](getting-started/install.md)
+{ .bibr-private }
+
+</div>
+<div class="bibr-example" markdown>
+<fieldset>
+<legend>Explore the synthetic sample paper</legend>
+<input type="radio" name="example" id="example-stat" checked>
+<label for="example-stat">Statistic</label>
+<section aria-label="Statistic from the abstract">
+<div class="bibr-paper">
+<div><span>sample_paper.pdf</span><span>Abstract · p. 1 · ID 3</span></div>
+<p>Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of <mark>d = 0.82</mark>.</p>
+</div>
+<div class="bibr-record">
+<div><span>stat[0]</span><span>JSON excerpt</span></div>
+<pre>{
+  "text_id": 3,
+  "verbatim": <strong>"d = 0.82"</strong>,
+  "lhs": "d",
+  "rhs": "0.82"
+}</pre>
+</div>
+</section>
+<input type="radio" name="example" id="example-ref">
+<label for="example-ref">Reference</label>
+<section aria-label="Parsed reference">
+<div class="bibr-paper">
+<div><span>sample_paper.pdf</span><span>References · p. 2 · ID 22</span></div>
+<p>[1] Vole, A., &amp; Capybarov, B. (2023). Synthetic coefficients for pipeline testing. Journal of Fabricated Metrics, 12(3), 145-158. https://doi.org/<mark>10.9999/jfm.2023.0145</mark></p>
+</div>
+<div class="bibr-record">
+<div><span>bib[0]</span><span>JSON excerpt</span></div>
+<pre>{
+  "text_id": 22,
+  "year": 2023,
+  "doi": <strong>"10.9999/jfm.2023.0145"</strong>
+}</pre>
+</div>
+</section>
+<input type="radio" name="example" id="example-table">
+<label for="example-table">Table</label>
+<section aria-label="Extracted table cells">
+<div class="bibr-paper">
+<div><span>sample_paper.pdf</span><span>Table 1 · p. 1 · ID 32</span></div>
+<p>Table 1. Simulated sample characteristics by group.</p>
+<table aria-label="Simulated sample characteristics by group">
+<thead><tr><th>Group</th><th>N</th><th>Mean CRE</th><th>SD</th></tr></thead>
+<tbody>
+<tr><td>A</td><td>12</td><td><mark>0.91</mark></td><td>0.14</td></tr>
+<tr><td>B</td><td>12</td><td>0.77</td><td>0.18</td></tr>
+<tr><td>C</td><td>12</td><td>0.69</td><td>0.21</td></tr>
+<tr><td>Control</td><td>12</td><td>0.42</td><td>0.16</td></tr>
+</tbody>
+</table>
+</div>
+<div class="bibr-record">
+<div><span>table[0].contents[1]</span><span>JSON excerpt</span></div>
+<pre>["A", "12", <strong>"0.91"</strong>, "0.14"]</pre>
+</div>
+</section>
+</fieldset>
+<p markdown="span">[Explore the sample output →](getting-started/output.md)</p>
+</div>
+</div>
+
+## Where will you run bibr? { #use-it-your-way }
+
+<div class="bibr-routes" markdown>
+<div markdown>
+
+### One public paper
+
+Start with the sample or upload a non-confidential paper to the Space. PDFs need
+selectable text. The limits are 10 MB and 50 PDF pages.
+
+[Try the Space ↗](https://huggingface.co/spaces/thesanogoeffect/bibr)
+
+</div>
+<div markdown>
+
+### A folder of papers
+
+Process files from Drive on Google's infrastructure. Export Parquet and BibTeX.
+For scans, choose an OCR backend in the first cell.
+
+[Open the notebook ↗](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
+
+</div>
+<div markdown>
+
+### On your computer
+
+Run bibr in your terminal, Python or a local browser. Default extraction needs no
+API key. Check [what leaves your machine](guides/privacy.md) before enabling extra services.
+
+[Run the local sample →](getting-started/quickstart.md)
+
+</div>
+</div>
+
+<div class="bibr-start" markdown>
+<div markdown>
+
+## Try a local extraction
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run these
+commands. The first run downloads the models. The sample is a synthetic two-page paper.
+
+</div>
+<div markdown>
 
 ```bash
 uv tool install --python 3.13 bibr
-bibr chew --sample -o sample.json   # the sample paper that ships with bibr
+bibr chew --sample -o sample.json
 bibr inspect sample.json
 ```
 
-There is nothing to configure: by default, bibr runs in standard mode with local
-models only. The first run downloads about 1.5 GB of models once.
-
-[Get started](getting-started/quickstart.md){ .md-button .md-button--primary }
-[See example output](getting-started/output.md){ .md-button }
-
-!!! warning "Alpha: check important extractions against the source"
-    Extraction quality varies by paper, language, layout, and model. Current
-    evaluation is strongest for English social science papers. A valid JSON
-    document can still contain mistakes. See
-    [where bibr is strong and where it isn't](limitations.md) and the
-    [evaluation guide](contributing/evaluation.md) before relying on a field.
-
-<div class="grid cards" markdown>
-
--   **Runs on your laptop, no key**
-
-    ---
-
-    By default, bibr reads a paper with its own local models and makes
-    no LLM call. Born-digital PDFs are read from their text layer; Word, JATS, HTML
-    and ePub files are parsed directly. A scanned PDF needs an OCR backend or bibr XL.
-    [Install bibr](getting-started/install.md).
-
--   **See what you get**
-
-    ---
-
-    `bibr chew` exports each paper as JSON (schema v{{ schema_version }}).
-    IDs link authors, affiliations, sections, sentences, tables, figures,
-    equations, statistics and references. Export reference lists to BibTeX,
-    RIS or CSL-JSON, and whole corpora to Parquet.
-    [Tour the output](getting-started/output.md).
-
--   **Check every field**
-
-    ---
-
-    Trace reported statistics and citations to their sentences, and display
-    equations to their paragraphs. Use validation issues and coded warnings
-    to decide what to double-check. [Known limitations](limitations.md).
-
--   **bibr XL: OCR + LLM for hard papers**
-
-    ---
-
-    `bibr setup` configures **bibr XL** (`--xl`) with bibr's fine-tuned local model on
-    an NVIDIA GPU or Apple Silicon, a server you run, or Claude Haiku 5.5 in the cloud,
-    and asks before anything leaves your machine. [Choose a model](guides/extraction-models.md) ·
-    [What leaves your machine](guides/privacy.md).
-
+</div>
 </div>
 
-## Use it your way
+**bibr is in alpha.** Check important fields against the original paper.
+The strongest evidence is for English-language social science papers.
+[Known limitations](limitations.md) · [Evaluation methods](contributing/evaluation.md)
 
-| You want to… | Go to |
-|---|---|
-| Process your first paper | [Quickstart](getting-started/quickstart.md) |
-| Try on a free GPU or batch Google Drive | [Google Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb) |
-| Try in a browser or host the web demo | [Web demo](guides/demo.md) · [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) |
-| Understand the JSON | [What you get](getting-started/output.md) / [JSON schema](reference/schema.md) |
-| Fix an error or a slow first run | [Troubleshooting](getting-started/troubleshooting.md) |
-| Pick extras, a GPU build, update or uninstall | [Installation](getting-started/install.md) / [Windows and GPU setups](guides/windows-gpu.md) |
-| Work in Python or a notebook | [Python library](guides/library.md) |
-| Work in R or with Metacheck | [R and Metacheck](guides/r.md) |
-| Process a whole corpus | [Batch runs](guides/batch.md) |
-| Connect an agent | [MCP server](guides/mcp.md) |
-| Run an HTTP service | [Deployment](guides/deployment.md) / [REST API](reference/rest-api.md) |
-| Look up a command, setting, or JSON field | [CLI](reference/cli.md) / [Settings](reference/settings.md) / [Schema](reference/schema.md) |
-| Understand model use and accuracy limits | [LLM use](llm-use.md) / [Known limitations](limitations.md) |
-| Contribute or measure extraction quality | [Development](contributing/setup.md) / [Evaluation](contributing/evaluation.md) |
+[Python](guides/library.md) · [R and Metacheck](guides/r.md) · [Batch processing](guides/batch.md) ·
+[Scanned PDFs](guides/configuration.md#ocr-backends) · [Web demo](guides/demo.md) ·
+[CLI](reference/cli.md) · [JSON schema v{{ schema_version }}](reference/schema.md) ·
+[REST API](reference/rest-api.md) · [MCP](guides/mcp.md)
 
-The CLI, settings, and schema references are generated from the code when this
-site is built. Schema validation checks the output's structure; it does not
-establish that an extracted fact is correct.
-
-bibr was originally built as a preprocessing backend for
-[Metacheck](https://github.com/scienceverse/metacheck) and can be used independently.
+</div>

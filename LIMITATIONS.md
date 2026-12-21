@@ -92,8 +92,9 @@ than the 27B, and the 2B passed 4 fewer.
 
 ### Choosing an extraction model
 
-In XL mode (`--xl` or `PIPELINE_MODE=xl`), a language model reads the title,
-authors and other front matter, and `bibr setup` picks one that fits your machine. We scored them the same way on
+With `--llm` or `--xl`, a language model checks titles, authors and other
+front matter. `--xl` requests OCR as well. `bibr setup` suggests a model
+for your machine. We scored the following models the same way on
 252 development papers in October 2026. A paper passes when its title, DOI,
 author names and reference list are all right.
 
@@ -121,7 +122,7 @@ how to use another model.
 **Standard mode** (the default) uses none of these models. It needs no GPU: it
 reads born-digital PDFs from their text layer
 (see [the text-layer route](#the-text-layer-route-reads-born-digital-pdfs-only)),
-and a scanned PDF needs an OCR route (or `--xl`). This page has no standard-mode
+and an image-only PDF needs OCR (`--ocr` or `--xl`). This page has no standard-mode
 score on the 252 papers above. What it does report: on 70 scanned papers of a
 development set, reading the scans' own OCR text layer let a standard run read 64
 instead of 5, and 38 of the 59 it added met the pass floors (title, authors,
@@ -135,7 +136,7 @@ cloud processing. Word, JATS, HTML and ePub files need no OCR.
 
 **Found a paper bibr gets wrong?** Please tell us with the
 [wrong-extraction form](https://github.com/scienceverse/bibr/issues/new?template=wrong-extraction.yml).
-Papers that break bibr are the most useful thing you can send us.
+The issue tracker is public. Attach a paper only if you can share it publicly.
 
 ## Accuracy and scope
 
@@ -206,23 +207,22 @@ Known caveats:
 
 ## The text-layer route reads born-digital PDFs only
 
-A standard run (default, no LLM call) that names no OCR route reads each PDF from its
-embedded text layer and starts no OCR model, whatever GPU the machine has. That
-needs no GPU and no OCR server, but it reads less than OCR does. Naming a route
-(`--ocr`, `--ocr-url`, or `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE`) keeps
-that route; `--ocr text-layer` asks for the text layer on any run.
+By default, bibr reads each PDF from its embedded text layer. This needs
+no GPU or OCR server. `--no-ocr` or `--ocr text-layer` selects this reader
+even with LLM checks. A saved OCR setting may choose a different reader.
+Check the plan with `bibr chew paper.pdf --dry-run`.
 
-Known caveats:
+When region diagnostics are enabled, `extraction.regions[].read_as` records
+how bibr read each region.
 
-- Tables are rebuilt from the positions of the glyphs, not recognised from an
-  image. They have no merged cells (a label printed once beside several rows
-  sits in the first of them), and a table of text whose lines all sit close
-  together keeps each line as a row even where a cell wrapped, so they come out
-  less accurately than with OCR. Each export says so
-  with `TEXT_LAYER_TABLE_REBUILT`, and the table's region carries
-  `read_as: table_rebuilt`.
-- Display formulas are read as plain text, not LaTeX, so sub- and superscripts
-  and fractions can flatten (`TEXT_LAYER_FORMULA_TEXT`, `read_as: formula_plain`).
+- The local table model can infer cells and place PDF words in them
+  (`table_tsr`). When bibr uses glyph positions alone (`table_rebuilt`,
+  `TEXT_LAYER_TABLE_REBUILT`), a merged cell may split or a wrapped line may
+  become a new row. Check merged headers and row counts against the PDF.
+- The local formula model can recover LaTeX for display equations
+  (`formula_latex`). When bibr falls back to plain text (`formula_plain`,
+  `TEXT_LAYER_FORMULA_TEXT`), superscripts, subscripts and fractions can
+  flatten.
 - Private-use glyphs, such as publisher icons and symbols a font draws without
   mapping them to text, are always dropped and counted
   (`TEXT_LAYER_PRIVATE_USE_DROPPED`). A letter a font draws that way inside a word
@@ -231,10 +231,10 @@ Known caveats:
 - A scan needs a real OCR route. A page with no usable text layer (a scan, or
   text in a broken font encoding) stays unread (`TEXT_LAYER_PAGE_UNUSABLE`,
   `read_as: unread`), and the rest of the file is still read. A file with fewer
-  than half of its text regions readable is refused as `scan_needs_ocr`, which
-  is not worth retrying. The routes that read it are `--ocr anthropic` (the page
-  images leave your machine), a GPU OCR server (`--ocr paddle` starts PaddleOCR-VL,
-  `--ocr-url` points at one you run), or the hosted demo.
+  than half of its text regions readable is refused as `scan_needs_ocr`.
+  Use `--ocr paddle` for local OCR, `--ocr-url` for your own server or
+  `--ocr anthropic` to send page images to Anthropic. See the
+  [OCR options](docs/guides/configuration.md#ocr-backends).
 - Many scans carry an OCR text layer of their own: invisible text over the page
   image, added by the scanner or the publisher. This route leaves it unread by
   default, because it is somebody else's OCR and is often less accurate than an

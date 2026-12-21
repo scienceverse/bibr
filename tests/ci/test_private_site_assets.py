@@ -51,6 +51,23 @@ def test_mkdocs_copies_site_policy_assets(tmp_path: Path) -> None:
         ROOT / "docs" / "robots.txt"
     ).read_text(encoding="utf-8")
     assert not (site_dir / "_headers").exists()
+    assert (site_dir / "assets/logo.svg").read_bytes() == (ROOT / "bibr/demo/logo.svg").read_bytes()
+
+    # A strict build can still succeed when Markdown splits nested HTML.
+    # Check all three native radio controls and their actual rendered records.
+    from bs4 import BeautifulSoup
+
+    homepage = BeautifulSoup((site_dir / "index.html").read_bytes(), "html.parser")
+    examples = homepage.select(".bibr-example input[type=radio]")
+    assert len(examples) == 3 and sum(e.has_attr("checked") for e in examples) == 1
+    for radio in examples:
+        label = radio.find_next_sibling()
+        assert label.name == "label" and label["for"] == radio["id"]
+        panel = label.find_next_sibling()
+        assert panel.name == "section"
+        highlight = panel.select_one("mark").get_text()
+        record = json.loads(panel.select_one("pre").get_text())
+        assert highlight in (record.values() if isinstance(record, dict) else record)
 
     # Root docs are published from their canonical sources, and private
     # engineering records remain excluded even though the nav is broader.

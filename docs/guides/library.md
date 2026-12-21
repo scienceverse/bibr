@@ -56,7 +56,8 @@ xl = bibr.chew("scan.pdf", ocr=True, llm=True)  # --xl or mode="xl"
   choice of XL when an LLM is configured. An explicit LLM request can
   override a saved standard preset and does not by itself start OCR.
   `mode="standard"` refuses conflicting LLM requests. Pass `ocr=False,
-  llm=False` to disable both regardless of saved routes.
+  llm=False` to disable both regardless of saved routes. Add `crossref=False`
+  to disable [enrichment](privacy.md#crossref-enrichment) as well.
 
 In schema 13, `extraction.settings.mode` is `standard` when you opt into
 OCR alone. LLM checks use `xl` even with the text layer. A structure-only
@@ -289,7 +290,7 @@ chew` CLI flags:
 
 | Option | CLI equivalent | Description |
 |---|---|---|
-| `mode` | `--standard` / `--xl` | `"standard"` (default): local models only, no LLM call and no key; `"xl"`: adds OCR and the configured LLM (raises when none is configured); `"auto"`: `"xl"` when an LLM is configured, else `"standard"`; omitted follows `PIPELINE_MODE` |
+| `mode` | `--standard` / `--xl` | `"standard"` uses local metadata extraction. Choose OCR and enrichment separately. `"xl"` requests OCR and the configured LLM. `"auto"` requests XL when an LLM is configured. Omit to follow `PIPELINE_MODE` |
 | `ocr` | `--ocr` / `--no-ocr` | `True` selects configured OCR or `paddle`, `False` reads PDF text. Backend names include `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
 | `llm` | `--llm` | `True` selects the configured backend, `False` keeps local metadata extraction. Backend names include `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
@@ -546,7 +547,7 @@ except FileNotFoundError as e:
     print("no such file:", e.filename)
 except bibr.ProcessingError as e:
     if e.error_code == "scan_needs_ocr":
-        print("a scanned PDF: pass an OCR backend, e.g. ocr='anthropic'")
+        print("This scan needs OCR. Try ocr='paddle' for local OCR.")
     else:
         print(f"failed at {e.failed_stage}: {e}")
 ```

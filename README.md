@@ -1,4 +1,4 @@
-# [![bibr 🦫 — bibr chew paper.pdf | bibr.org](https://raw.githubusercontent.com/scienceverse/bibr/main/docs/assets/readme-banner.png)](https://bibr.org)
+# [![bibr — Turn research papers into structured data](https://raw.githubusercontent.com/scienceverse/bibr/main/docs/assets/readme-banner.png)](https://bibr.org)
 
 <!-- badges: start -->
 [![PyPI version](https://img.shields.io/pypi/v/bibr.svg)](https://pypi.org/project/bibr/)
@@ -12,8 +12,8 @@
 
 **bib**liography **r**odent turns scientific papers (PDF, Word DOCX, JATS XML, HTML and
 ePub) into structured JSON: title, authors and affiliations, abstract, sections and
-sentences, tables, figures, equations and a parsed reference list. Every sentence keeps
-its page number and every row an ID, so you can check each field against the source.
+sentences, tables, figures, equations and a parsed reference list. Follow a statistic back
+to its sentence and, when available, its page in the source.
 It runs on a laptop with no API key. bibr was built for
 [Metacheck](https://github.com/scienceverse/metacheck) and metascience research, and works
 on its own.
@@ -26,17 +26,19 @@ on its own.
 
 ## Try it
 
-Without installing anything:
+- [**Try on Hugging Face**](https://huggingface.co/spaces/thesanogoeffect/bibr).
+  Run the sample or upload one non-confidential paper to a public server.
+  PDFs need selectable text. The limits are 10 MB and 50 PDF pages.
+- [**Open in Colab**](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
+  Process one paper or a Drive folder on Google's infrastructure. For scans, choose
+  an OCR backend in the first cell. GPU availability varies.
+- [**Install locally**](https://bibr.org/getting-started/install/).
+  Keep sensitive papers on your own computer. Check
+  [what leaves your machine](https://bibr.org/guides/privacy/) before enabling
+  cloud OCR, a hosted LLM or enrichment.
 
-- **Web demo (including scanned PDFs):** upload one paper at [try.bibr.org](https://try.bibr.org),
-  or try the Standard-mode [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr)
-  (public cloud demo for non-confidential born-digital papers).
-- **Google Colab (free GPU + Google Drive batch):** open the
-  [official Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
-  to extract one paper or batch a Google Drive folder to Parquet and BibTeX.
-
-To run bibr on your machine you need [uv](https://docs.astral.sh/uv/getting-started/installation/)
-(it installs Python for you). Then:
+To try the sample locally, install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+It installs Python for you.
 
 ```bash
 uv tool install --python 3.13 bibr
@@ -54,9 +56,8 @@ To use bibr as a Python library in a project, run `uv add bibr` in a uv project 
 There is nothing to configure. By default, bibr runs locally with its own models,
 no LLM and no API key.
 
-- **First run:** bibr downloads about 1.5 GB of models from Hugging Face, once. In our
-  test the whole first run took about a minute and a half. `bibr chew paper.pdf --dry-run`
-  lists what would download.
+- **First run.** With an empty cache, the sample needs about 2.5 GB of models
+  from Hugging Face. `bibr chew paper.pdf --dry-run` lists what would download.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
@@ -191,12 +192,13 @@ configures (the Anthropic and Google SDKs are the `anthropic` and `google` extra
 can run a one-page test. The [model guide](https://bibr.org/guides/extraction-models/)
 compares the options.
 
-By default, the content of your papers stays on your machine: standard mode calls no LLM
-even if an API key like `GOOGLE_API_KEY` happens to be in your environment, and Crossref
-lookups happen only with `--crossref`. Pass `--xl` (or set `PIPELINE_MODE=xl`) when you
-want OCR + LLM; pass `--standard` to force local-only mode even when XL is configured in
-`.env`. `bibr chew paper.pdf --dry-run` shows the mode and where each stage runs.
-Details: [What leaves your machine](https://bibr.org/guides/privacy/).
+With the defaults, the content of your papers stays on your machine, even if an
+API key such as `GOOGLE_API_KEY` is in your environment. For a PDF with selectable
+text, preview a local run with `bibr chew paper.pdf --standard --no-ocr --no-crossref --dry-run`.
+The last two options disable OCR and enrichment. `--standard` alone still
+allows explicit OCR options and Crossref lookups enabled by `CROSSREF_ENRICH=true`.
+[What leaves your machine](https://bibr.org/guides/privacy/) covers cloud OCR,
+LLMs, enrichment and the two hosted options.
 
 ## Documentation
 

@@ -1,7 +1,7 @@
 ---
 title: bibr
 emoji: 🦫
-colorFrom: purple
+colorFrom: green
 colorTo: yellow
 sdk: gradio
 sdk_version: 6.34.0
@@ -38,26 +38,29 @@ preload_from_hub:
   - segment-any-text/sat-6l-sm config.json,model_optimized.onnx d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905
 ---
 
-# bibr 🦫
+# Explore one paper with bibr
 
-**bib**liography **r**odent turns scientific papers (PDF, Word `.docx`, JATS XML, HTML, and ePub)
-into structured JSON, BibTeX/RIS references, and relational Parquet tables.
+Start with the bundled sample. Inspect the authors, references, tables and statistics,
+then download the results as JSON, BibTeX, RIS or Parquet.
 
-> **Public demo — do not upload confidential papers.**
-> This Space is hosted independently on Hugging Face public cloud infrastructure (not
-> operated by Scienceverse or any affiliated institution). Never submit unpublished
-> manuscripts, peer-review files, or sensitive data here. Uploads and downloads are
-> deleted automatically after 5 minutes, and server logs redact filenames.
+**This Space runs on a public server.** Keep confidential, unpublished and peer-review
+files on your own computer. This independently hosted demo runs on Hugging Face
+infrastructure. It redacts filenames in application logs and periodically cleans up
+uploads and downloads once they are at least five minutes old.
 
-## What this Space runs
+## Choose a paper
 
-- **Standard mode** (local ONNX models only, no LLM and no API key).
-- The models are baked into the Space image and warm directly onto the shared CPU
-  pipeline in the background on startup (so waking a sleeping Space is fast and every
-  paper pays inference time only: ~5 seconds for the 2-page sample, ~34 seconds for a
-  15-page paper on free 2-vCPU hardware).
-- Reads born-digital PDFs (from their text layer), plus Word, JATS XML, HTML, and ePub files.
-- Limits uploads to **10 MB** and **50 PDF pages** to keep the shared demo responsive.
+Upload one PDF with selectable text, Word DOCX, JATS XML, HTML or ePub file.
+The limits are **10 MB** and **50 PDF pages**. Standard mode runs on a shared CPU
+without an LLM or API key. The first request may take longer while models load.
+
+- For scans, [set up OCR](https://bibr.org/guides/configuration/#ocr-backends)
+  or choose an OCR backend in the [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
+  The notebook also handles Google Drive batches on Google infrastructure.
+- For private files, [install bibr locally](https://bibr.org/getting-started/install/)
+  and [review your settings](https://bibr.org/guides/privacy/).
+- [Understand the output](https://bibr.org/getting-started/output/) and
+  [check the limitations](https://bibr.org/limitations/) before relying on a field.
 
 ## Running your own copy
 
@@ -77,16 +80,3 @@ Duplicate the Space, or upload `spaces/huggingface/` from the
   cloud vision model with its API key as a Space secret and its extra in
   `requirements.txt`. The page stays in Standard mode. See
   [OCR backends](https://bibr.org/guides/configuration/#ocr-backends).
-
-## Need scanned PDFs, private offline runs, or batch processing?
-
-- **Scanned PDFs or bibr XL (OCR + LLM):** try [try.bibr.org](https://try.bibr.org).
-- **Batch a Google Drive folder on a free GPU:** open the
-  [official Google Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
-- **Private / offline on your own machine:**
-  ```bash
-  uv tool install --python 3.13 bibr
-  bibr chew paper.pdf -o paper.json
-  ```
-- **Documentation & source:** [bibr.org](https://bibr.org) ·
-  [github.com/scienceverse/bibr](https://github.com/scienceverse/bibr) (AGPL-3.0-or-later).

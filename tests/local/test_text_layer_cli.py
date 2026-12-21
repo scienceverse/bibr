@@ -372,8 +372,11 @@ def test_doctor_passes_the_text_layer_backend(monkeypatch):
 
     [(kind, message, _)] = rec.calls
     assert kind == "ok"
-    assert "text-layer" in message and "A scanned PDF needs an OCR route" in message
-    assert "--ocr anthropic" in message and "try.bibr.org" in message
+    assert "text-layer" in message and "A scanned PDF needs an OCR backend" in message
+    assert (
+        "--ocr anthropic" in message
+        and "https://bibr.org/guides/configuration/#ocr-backends" in message
+    )
 
 
 def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkeypatch):
@@ -391,7 +394,7 @@ def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkey
 
     [(kind, message, _)] = rec.calls
     assert kind == "ok"
-    assert "text-layer" in message and "A scanned PDF needs an OCR route" in message
+    assert "text-layer" in message and "A scanned PDF needs an OCR backend" in message
 
 
 @pytest.mark.parametrize("fallback", ["off", "auto"])

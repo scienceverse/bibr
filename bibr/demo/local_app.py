@@ -24,13 +24,17 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from html import escape as _esc
 from importlib import resources
-from typing import Any, NotRequired, Protocol, TypedDict
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
 from urllib.parse import quote
 
 import gradio as gr
 
 from bibr.input.supported_files import SUPPORTED_EXTENSIONS
 from bibr.pipeline.context import MemoryMode, RefParseStrategy
+
+if TYPE_CHECKING:
+    from bibr.local.pipeline import LocalPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +57,8 @@ _PUBLIC_NOTICE_TRUE = _BOOL_TRUE | {"default"}
 _PUBLIC_NOTICE_FALSE = _BOOL_FALSE
 
 _DEFAULT_PUBLIC_NOTICE_MD = (
-    "**Public demo — do not upload confidential papers.** "
-    "Files uploaded here are processed on a public server and deleted automatically "
-    "after a short time, so never submit unpublished manuscripts, peer-review files, "
-    "or sensitive data. For private or offline work, install bibr locally "
-    "(`uv tool install --python 3.13 bibr`) — nothing leaves your machine. "
-    "For scanned PDFs or bibr XL, try [try.bibr.org](https://try.bibr.org)."
+    "**Public server.** Do not upload confidential papers, unpublished manuscripts "
+    "or peer-review files."
 )
 
 _ALLOWED_EXTENSIONS: list[str] = sorted(SUPPORTED_EXTENSIONS)
@@ -69,102 +69,29 @@ _FORMATS_TEXT = "PDF, Word (.docx), JATS XML, HTML or ePub"
 _ISSUES_URL = "https://github.com/scienceverse/bibr/issues"
 _DEMO_GUIDE_URL = "https://bibr.org/guides/demo/"
 
-# Theme variables only, so the page reads in light and dark mode alike. Secondary
-# text is the body colour at reduced strength: Gradio's own subdued colour is too
-# faint on the light theme (about 2.5:1 against the page) for text that has to be read.
-DEMO_CSS = """\
-.gradio-container { --bibr-muted: color-mix(in srgb, var(--body-text-color) 72%, transparent); }
-.bibr-header h1 { margin-bottom: 0.2em; }
-.bibr-header p { margin: 0.2em 0; }
-.bibr-status p { margin: 0; }
-.bibr-notice { padding: 0.65em 0.9em; border-radius: var(--radius-md);
-    border: 1px solid var(--border-color-primary);
-    background: var(--background-fill-secondary); margin: 0.25em 0; }
-.bibr-notice p { margin: 0; font-size: var(--text-sm); color: var(--body-text-color); }
-.bibr-public-notice { padding: 0.7em 0.95em; border-radius: var(--radius-md);
-    border: 1px solid color-mix(in srgb, var(--error-border-color) 65%, var(--border-color-primary));
-    background: color-mix(in srgb, var(--error-background-fill) 55%, var(--background-fill-secondary));
-    margin: 0.35em 0; }
-.bibr-public-notice p { margin: 0; font-size: var(--text-sm); color: var(--body-text-color); }
-.bibr-mode { margin: 0.2em 0; }
-.bibr-hint p { margin: 0.4em 0 0; font-size: var(--text-sm);
-    color: var(--bibr-muted); }
-.bibr-placeholder { padding: 1.2em 1em; border: 1px dashed var(--border-color-primary);
-    border-radius: var(--radius-lg); color: var(--bibr-muted); min-height: 5.5em; }
-.bibr-placeholder p { margin: 0; }
-.bibr-card { padding: 0.2em 0.1em 0.4em; overflow-wrap: anywhere; }
-.bibr-card h2 { margin: 0 0 0.35em; font-size: 1.45em; line-height: 1.3; }
-.bibr-card p { margin: 0.3em 0; }
-.bibr-card .bibr-authors { font-size: 1.05em; }
-.bibr-card .bibr-meta, .bibr-card .bibr-small { color: var(--bibr-muted); }
-.bibr-card .bibr-small { font-size: var(--text-sm); }
-.bibr-card a { color: var(--link-text-color); }
-.bibr-abstract { margin-top: 0.6em; line-height: 1.55; position: relative; }
-.bibr-abstract .bibr-clamp { display: -webkit-box; -webkit-box-orient: vertical;
-    -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
-.bibr-abstract input.bibr-more { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.bibr-abstract input.bibr-more:checked ~ .bibr-clamp { -webkit-line-clamp: unset;
-    line-clamp: unset; display: block; }
-.bibr-abstract label.bibr-more-label { cursor: pointer; color: var(--link-text-color);
-    font-size: var(--text-sm); }
-.bibr-abstract input.bibr-more:checked ~ label .bibr-show { display: none; }
-.bibr-abstract input.bibr-more:not(:checked) ~ label .bibr-hide { display: none; }
-.bibr-abstract input.bibr-more:focus-visible ~ label { outline: 2px solid var(--color-accent); }
-.bibr-chips { display: flex; flex-wrap: wrap; gap: 0.4em; margin-top: 0.7em; }
-.bibr-chip { padding: 0.1em 0.65em; border-radius: 999px; font-size: var(--text-sm);
-    border: 1px solid var(--border-color-primary);
-    background: var(--background-fill-secondary); }
-.bibr-error { padding: 0.9em 1.1em; border-radius: var(--radius-lg);
-    border: 1px solid var(--error-border-color); background: var(--error-background-fill);
-    color: var(--body-text-color); }
-.bibr-error h3 { margin: 0 0 0.4em; color: var(--error-text-color); }
-.bibr-error p { margin: 0.35em 0; }
-.bibr-error code { white-space: nowrap; }
-.bibr-card code { overflow-wrap: anywhere; }
-.bibr-error a { padding: 0; margin: 0; }
-.bibr-scroll { max-height: 70vh; overflow: auto; padding: 0 0.6em; line-height: 1.6; }
-.bibr-scroll h3, .bibr-scroll h4, .bibr-scroll h5, .bibr-scroll h6 { margin: 1em 0 0.3em; }
-.bibr-caption { font-style: italic; color: var(--bibr-muted); }
-.bibr-xscroll { overflow-x: auto; margin-bottom: 0.4em; }
-.bibr-xscroll table { border-collapse: collapse; font-size: var(--text-sm); }
-.bibr-xscroll th, .bibr-xscroll td { border: 1px solid var(--border-color-primary);
-    padding: 0.25em 0.5em; vertical-align: top; text-align: left; }
-.bibr-xscroll th { background: var(--background-fill-secondary); }
-.bibr-tableblock { margin: 0 0 1.4em; }
-.bibr-tableblock figcaption { margin-bottom: 0.4em; }
-.bibr-figure img { max-width: 100%; height: auto; }
-.bibr-empty p { color: var(--bibr-muted); font-style: italic; }
-.bibr-downloads { align-items: center; gap: 0.5em; }
-.bibr-table, .bibr-table table, .bibr-table th, .bibr-table td, .bibr-table span,
-.bibr-table input { font-family: var(--font); }
-/* Column widths are in px: on a narrow screen a table scrolls inside its box.
-   Gradio draws the visible cells as divs; a long DOI or URL breaks anywhere. */
-.bibr-table .md, .bibr-table .md p { white-space: normal; }
-.bibr-table a { word-break: break-all; }
-@media (max-width: 640px) {
-    /* More tab names fit before the overflow menu. */
-    .tab-wrapper .tab-container button { padding-left: 8px; padding-right: 8px; }
-}
-/* Gradio keeps the divider of the API link this demo does not show. */
-footer .show-api-divider { display: none; }
-/* Tables scroll inside their own box; a shadow shows there is more to see. */
-.table-wrap { scrollbar-width: thin; }
-.table-wrap.can-scroll-right {
-    box-shadow: inset -16px 0 12px -12px
-        color-mix(in srgb, var(--body-text-color) 22%, transparent); }
-.table-wrap.can-scroll-left {
-    box-shadow: inset 16px 0 12px -12px
-        color-mix(in srgb, var(--body-text-color) 22%, transparent); }
-.table-wrap.can-scroll-left.can-scroll-right {
-    box-shadow: inset 16px 0 12px -12px
-            color-mix(in srgb, var(--body-text-color) 22%, transparent),
-        inset -16px 0 12px -12px
-            color-mix(in srgb, var(--body-text-color) 22%, transparent); }
-"""
+_COLAB_URL = (
+    "https://colab.research.google.com/github/scienceverse/bibr/blob/main/"
+    "notebooks/colab_quickstart.ipynb"
+)
+
+_DEMO_ASSETS = resources.files("bibr.demo")
+DEMO_CSS = _DEMO_ASSETS.joinpath("demo.css").read_text(encoding="utf-8")
 
 DEMO_JS = """\
 () => {
-    function initScrollHints() {
+    function syncControls() {
+        // Gradio recreates the file picker when a file is cleared. Prefer
+        // its translated button text to a mismatched aria-label, retaining
+        // the fallback when the target only contains an icon.
+        const upload = document.querySelector('.bibr-drop button.upload-container[aria-label]');
+        if (upload?.innerText.trim()) upload.removeAttribute('aria-label');
+
+        const search = document.querySelector('.bibr-table .search-input[title]:not([aria-label])');
+        if (search?.title) search.setAttribute('aria-label', search.title);
+        document.querySelectorAll('.gradio-container footer button img[alt]:not([alt=""])').forEach(icon => {
+            if (icon.alt === icon.closest('button').textContent.trim()) icon.alt = '';
+        });
+
         document.querySelectorAll('.table-wrap').forEach(el => {
             if (el.dataset.scrollInit) return;
             el.dataset.scrollInit = '1';
@@ -179,31 +106,87 @@ DEMO_JS = """\
             update();
         });
     }
-    new MutationObserver(initScrollHints).observe(
+    new MutationObserver(syncControls).observe(
         document.body, {childList: true, subtree: true}
     );
-    initScrollHints();
+    syncControls();
 }
 """
 
-_HEADER_MD = """\
-# bibr 🦫
-
-Turn a research paper into structured data: title, authors, abstract, full text, \
-references and tables.
+# On a phone the result is below the fold. Skip the empty/ready states and
+# leave the reader alone if they moved on to settings or another control.
+_RESULT_JS = """\
+const status = document.createElement("span");
+status.setAttribute("role", "status");
+status.className = "bibr-reader-status";
+element.before(status);
+watch("value", () => requestAnimationFrame(() => {
+    status.textContent = element.querySelector(".bibr-ready")?.textContent || "";
+    const card = element.querySelector(".bibr-card, .bibr-error");
+    if (!card || !document.activeElement?.closest(".bibr-actions")) return;
+    const bounds = card.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+        card.scrollIntoView({block: "start"});
+    }
+    const heading = card.querySelector("h2, h3");
+    if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({preventScroll: true});
+    }
+}));
 """
 
-_PLACEHOLDER_HTML = (
-    '<div class="bibr-placeholder">'
-    "<p>Choose a paper above and click <strong>Extract</strong>, or try the sample paper. "
-    "The title, authors and abstract show here, with downloads, and the references, "
-    "full text and tables in tabs below them.</p></div>"
+# Only trusted package assets go into this HTML. No remote images or upload data.
+_HEADER_HTML = (
+    '<div class="bibr-heading">'
+    '<a href="https://bibr.org/" class="bibr-wordmark" target="_blank" rel="noopener noreferrer">'
+    '<span aria-hidden="true">'
+    + _DEMO_ASSETS.joinpath("logo.svg").read_text(encoding="utf-8")
+    + "</span>bibr</a>"
+    "<h1>Explore one paper.</h1></div>"
 )
 
-_READY_HTML = (
-    '<div class="bibr-placeholder"><p>Ready. Click <strong>Extract</strong> to read '
-    "this paper.</p></div>"
-)
+_READY_HTML = '<p class="bibr-ready">Ready. Click <strong>Extract</strong> to read this paper.</p>'
+
+
+def _paper_actions(
+    *, limit_mb: int, max_pages: int, public_notice: str | None
+) -> tuple[gr.Button, gr.File, gr.Button]:
+    """The no-upload sample and the separate upload action, in mobile reading order."""
+    formats = f"{_FORMATS_TEXT}. Up to {limit_mb} MB"
+    if max_pages:
+        formats += f", PDFs up to {max_pages} pages"
+
+    with gr.Row(elem_classes="bibr-actions", equal_height=True):
+        with gr.Column(scale=5, min_width=280, elem_classes="bibr-sample"):
+            gr.Markdown(
+                "Two-page sample\n\n"
+                "## Start with the example\n\n"
+                "Explore a fictional study of burrowing efficiency without uploading a file."
+            )
+            sample_btn = gr.Button("Try a sample paper", elem_classes="bibr-try")
+        with gr.Column(scale=6, min_width=300, elem_classes="bibr-upload"):
+            gr.Markdown(f"## Use your own paper\n\n{formats}.")
+            if public_notice:
+                gr.Markdown(public_notice, elem_classes="bibr-public-notice")
+            file_input = gr.File(
+                label=f"Your paper. {formats}.",
+                show_label=False,
+                height=72,
+                file_count="single",
+                file_types=_ALLOWED_EXTENSIONS,
+                elem_classes="bibr-drop",
+            )
+            run_btn = gr.Button("Extract", variant="primary", interactive=False)
+
+    if public_notice:
+        gr.Markdown(
+            f"[Set up OCR for scans]({_DEMO_GUIDE_URL}#scanned-pdfs) "
+            f"[Batch papers in Colab]({_COLAB_URL}) "
+            "[Run locally](https://bibr.org/getting-started/install/)",
+            elem_classes="bibr-links",
+        )
+    return sample_btn, file_input, run_btn
 
 
 def _max_file_size_mb() -> int:
@@ -380,6 +363,31 @@ class _ZeroGPUConfig(TypedDict, total=False):
     llm_backend: str | None
     refs: RefParseStrategy | None
     memory_mode: MemoryMode
+    redact: bool
+
+
+async def _process_upload(
+    pipeline: "LocalPipeline", file_path: str, *, redact: bool, progress=None
+) -> dict:
+    """Keep the original filename out of pipeline warnings on a public demo."""
+    if not redact:
+        return await pipeline.process_file(file_path, progress=progress)
+
+    # Use the same in-memory input as the HTTP API. The parser needs the extension
+    # but no stage (including a failing OCR stage) needs the user's filename.
+    path = Path(file_path)
+    suffix = path.suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise _ShownError("Unsupported file", f"Choose a {_FORMATS_TEXT} file.")
+    try:
+        content = await asyncio.to_thread(path.read_bytes)
+    except OSError:
+        raise _ShownError("Cannot read the upload", "Choose the file again.") from None
+    paper = await pipeline.process_file(f"upload{suffix}", content=content, progress=progress)
+    # Restore the normal source and stem-based ID only in this user's export.
+    paper["source"]["file_name"] = path.name
+    paper["paper_id"] = path.stem
+    return paper
 
 
 def _extract_paper_for_zerogpu(
@@ -421,7 +429,7 @@ def _extract_paper_for_zerogpu(
             mode=config.get("mode") or "standard",
         )
         try:
-            return await pipeline.process_file(file_path)
+            return await _process_upload(pipeline, file_path, redact=config.get("redact", False))
         finally:
             await pipeline.aclose()
 
@@ -576,13 +584,16 @@ def _log_file_label(file_name: str, *, redact: bool) -> str:
     if not redact:
         return file_name
     ext = os.path.splitext(file_name)[1].lower()
-    return f"uploaded {ext} file" if ext else "uploaded file"
+    return f"uploaded {ext} file" if ext in SUPPORTED_EXTENSIONS else "uploaded file"
 
 
 def _check_file_size(file_path: str) -> None:
     """Raise :class:`_ShownError` if the file exceeds the size limit."""
     limit_mb = _max_file_size_mb()
-    size = os.path.getsize(file_path)
+    try:
+        size = os.path.getsize(file_path)
+    except OSError:
+        raise _ShownError("Cannot read the upload", "Choose the file again.") from None
     if size > limit_mb * 1024 * 1024:
         size_mb = size / (1024 * 1024)
         raise _ShownError(
@@ -966,7 +977,11 @@ def _build_paper_card_html(result: dict) -> str:
         (len(result.get("table", []) or []), "table", None),
         (len(result.get("figure", []) or []), "figure", None),
         (len(result.get("eq", []) or []), "statistic", None),
-        (len(result.get("xrefs", []) or []), "in-text citation", None),
+        (
+            sum(x.get("xref_type") == "bib" for x in result.get("xrefs") or []),
+            "in-text citation",
+            None,
+        ),
         (len(result.get("urls", []) or []), "link", None),
     ]
     chips = [
@@ -1121,9 +1136,9 @@ def _explain_failure(exc: BaseException, *, file_name: str, text_layer_only: boo
             "example <code>bibr demo --ocr anthropic</code> (a cloud model that needs an "
             "Anthropic API key; the page images leave the machine the demo runs on). "
             f'<a href="{_DEMO_GUIDE_URL}#scanned-pdfs" target="_blank" '
-            'rel="noopener noreferrer">The web demo guide</a> lists the other options, and '
-            'the hosted demo at <a href="https://try.bibr.org" target="_blank" '
-            'rel="noopener noreferrer">try.bibr.org</a> reads scans too.',
+            'rel="noopener noreferrer">See all OCR options</a> or '
+            f'<a href="{_COLAB_URL}" target="_blank" rel="noopener noreferrer">'
+            "choose OCR in Google Colab</a> for non-confidential papers.",
         )
     if code == "corrupted_file":
         return _ShownError(
@@ -1251,11 +1266,10 @@ def _standard_mode_note(message: str) -> str:
             left,
         )
         return (
-            "This run used local models only (standard mode, no AI language model), so these "
-            f"were left out: {_md_text(left)}."
+            f"This run used standard mode for metadata, so these were left out: {_md_text(left)}."
         )
     return (
-        "This run used local models only (standard mode, no AI language model), so some "
+        "This run used standard mode for metadata, so some "
         "details a language model adds are missing."
     )
 
@@ -1686,7 +1700,7 @@ _LOCAL_LLM_BACKENDS = ("local", "vllm", "vllm-mlx", "rapid-mlx", "llama-cpp", "l
 def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str | None) -> str:
     """One plain sentence on how this demo reads papers, for under the header."""
     if mode == "standard":
-        how = "**Standard mode:** local models only, no AI language model"
+        how = "**Standard mode** uses no LLM for metadata"
     elif llm_backend in _LOCAL_LLM_BACKENDS:
         how = "**XL mode:** local models, plus a language model running on this machine"
     else:
@@ -1695,7 +1709,11 @@ def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str |
             "unsure of (parts of the paper's text are sent to it)"
         )
     if ocr_backend == "text-layer":
-        reading = "PDFs are read from their text layer, so scanned PDFs can't be read"
+        reading = "PDFs need selectable text"
+    elif ocr_backend in {"anthropic", "gemini", "openai"}:
+        reading = f"Page images are sent to the `{ocr_backend}` OCR service"
+    elif ocr_backend == "paddle-http":
+        reading = "Page images are sent to the configured PaddleOCR server"
     elif ocr_backend:
         reading = "scanned pages are read with OCR"
     else:
@@ -1713,10 +1731,10 @@ def _build_status_md(
 ) -> str:
     """The settings this demo runs with, for the "Settings in use" panel."""
     if mode == "standard":
-        mode_line = "standard (local models only, no LLM call)"
+        mode_line = "standard (no LLM for metadata)"
         llm = "none in standard mode"
     else:
-        mode_line = "xl (local models, plus OCR and an LLM for uncertain fields)"
+        mode_line = "xl (an LLM checks uncertain fields)"
         backend = f" via `{llm_backend}`" if llm_backend else ""
         llm = f"`{llm_provider}/{llm_model}`{backend}"
     if ocr_backend == "text-layer":
@@ -1821,7 +1839,7 @@ def _mode_toggle_state(
         )
     return (
         True,
-        "Standard uses local models only; XL also uses OCR and the configured LLM for uncertain fields.",
+        "Standard extracts metadata locally. XL uses the configured LLM to check uncertain fields.",
     )
 
 
@@ -2236,7 +2254,7 @@ def create_local_demo(
 
     demo = _LocalDemo(title="bibr demo", delete_cache=cache_lifetime)
     with demo:
-        gr.Markdown(_HEADER_MD, elem_classes="bibr-header")
+        gr.HTML(_HEADER_HTML, elem_classes="bibr-header", apply_default_css=False)
         status_line = gr.Markdown(status_summary, elem_classes="bibr-status")
         first_run_notice = gr.Markdown(
             initial_notice,
@@ -2278,6 +2296,10 @@ def create_local_demo(
                 info=info,
                 visible=bool(interactive or not public_notice),
             )
+
+        sample_btn, file_input, run_btn = _paper_actions(
+            limit_mb=limit_mb, max_pages=max_pages, public_notice=public_notice
+        )
 
         with gr.Accordion("Settings in use", open=False):
             status_display = gr.Markdown(status_md)
@@ -2390,36 +2412,16 @@ def create_local_demo(
             api_visibility="private",
         )
 
-        if public_notice:
-            gr.Markdown(public_notice, elem_classes="bibr-public-notice")
-
-        upload_label = f"Your paper: {_FORMATS_TEXT}, up to {limit_mb} MB"
-        if max_pages:
-            upload_label += f", PDFs up to {max_pages} pages"
-
-        with gr.Row():
-            with gr.Column(scale=2, min_width=280):
-                file_input = gr.File(
-                    label=upload_label,
-                    file_count="single",
-                    file_types=_ALLOWED_EXTENSIONS,
-                )
-            with gr.Column(scale=1, min_width=220):
-                run_btn = gr.Button("Extract", variant="primary", size="lg")
-                sample_btn = gr.Button("Try a sample paper", variant="secondary")
-                gr.Markdown(
-                    "No paper at hand? The sample is a short, made-up paper that comes with bibr.",
-                    elem_classes="bibr-hint",
-                )
-
-        result_card = gr.HTML(_PLACEHOLDER_HTML, elem_classes="bibr-result")
+        result_card = gr.HTML(
+            "", elem_classes="bibr-result", apply_default_css=False, js_on_load=_RESULT_JS
+        )
         with gr.Row(visible=False, elem_classes="bibr-downloads") as downloads_row:
             dl_json = gr.DownloadButton("Download JSON", size="md", variant="primary")
             dl_json_noimg = (
                 gr.DownloadButton("JSON without images", size="md") if figures_enabled else None
             )
-            dl_bib = gr.DownloadButton("BibTeX", size="md")
-            dl_ris = gr.DownloadButton("RIS", size="md")
+            dl_bib = gr.DownloadButton("BibTeX", size="md", min_width=100)
+            dl_ris = gr.DownloadButton("RIS", size="md", min_width=100)
             dl_data = gr.DownloadButton("Data tables (Parquet, .zip)", size="md")
         with gr.Accordion("Notes on this extraction", open=True, visible=False) as notes_box:
             notes_md = gr.Markdown()
@@ -2664,8 +2666,11 @@ def create_local_demo(
                 )
                 async with pipeline_lock:
                     try:
-                        paper_json = await pipeline_state["pipeline"].process_file(
-                            file_path, progress=tracker
+                        paper_json = await _process_upload(
+                            pipeline_state["pipeline"],
+                            file_path,
+                            redact=bool(public_notice),
+                            progress=tracker,
                         )
                     except Exception as exc:
                         # A file refused before any model loaded leaves them unloaded.
@@ -2784,16 +2789,39 @@ def create_local_demo(
         if pipeline_state["warming"] and not defer_warmup:
             start_background_warmup()
 
-        if zerogpu_active:
+        gpu_result_state = gr.State(value=None) if zerogpu_active else None
+        selection_outputs = [run_btn, *result_outputs]
+        if gpu_result_state is not None:
+            selection_outputs.append(gpu_result_state)
+
+        def _new_selection(*, has_file: bool, message: str = "") -> dict:
+            updates = _cleared(message)
+            updates[run_btn] = gr.Button(interactive=has_file)
+            if gpu_result_state is not None:
+                updates[gpu_result_state] = None
+            return updates
+
+        # A sample also populates the file picker. Only start extraction once
+        # that succeeded, so a failed copy cannot run a previous upload.
+        def _select_sample() -> dict:
+            return {file_input: _copy_sample_paper(), **_new_selection(has_file=True)}
+
+        sample_loaded = sample_btn.click(
+            fn=_select_sample,
+            outputs=[file_input, *selection_outputs],
+            show_progress="hidden",
+            api_visibility="private",
+        )
+        if gpu_result_state is not None:
             gpu_config: _ZeroGPUConfig = {
                 "mode": run_mode,
                 "ocr_backend": effective_ocr,
                 "llm_backend": llm_backend,
                 "refs": refs,
                 "memory_mode": memory_mode or "balanced",
+                "redact": bool(public_notice),
             }
             gpu_config_state = gr.State(value=gpu_config)
-            gpu_result_state = gr.State(value=None)
             gpu_extract_handler = zerogpu_decorator(_extract_paper_for_zerogpu)
 
             async def _render_zerogpu_result(file_path, payload):
@@ -2847,67 +2875,41 @@ def create_local_demo(
                     )
                 )
 
-            run_btn.click(
-                fn=gpu_extract_handler,
-                inputs=[file_input, gpu_config_state],
-                outputs=[gpu_result_state],
-                show_progress_on=[result_card],
-                api_visibility="private",
-            ).then(
-                fn=_render_zerogpu_result,
-                inputs=[file_input, gpu_result_state],
-                outputs=result_outputs,
-                show_progress="hidden",
-                api_visibility="private",
-            )
-            sample_btn.click(
-                fn=_copy_sample_paper,
-                outputs=[file_input],
-                show_progress="hidden",
-                api_visibility="private",
-            ).then(
-                fn=gpu_extract_handler,
-                inputs=[file_input, gpu_config_state],
-                outputs=[gpu_result_state],
-                show_progress_on=[result_card],
-                api_visibility="private",
-            ).then(
-                fn=_render_zerogpu_result,
-                inputs=[file_input, gpu_result_state],
-                outputs=result_outputs,
-                show_progress="hidden",
-                api_visibility="private",
-            )
+            # A failed GPU allocation has no new output. Never render a prior
+            # paper from session state on quota errors or worker timeouts.
+            for trigger in (run_btn.click, sample_loaded.success):
+                trigger(
+                    fn=gpu_extract_handler,
+                    inputs=[file_input, gpu_config_state],
+                    outputs=[gpu_result_state],
+                    show_progress_on=[result_card],
+                    api_visibility="private",
+                ).success(
+                    fn=_render_zerogpu_result,
+                    inputs=[file_input, gpu_result_state],
+                    outputs=result_outputs,
+                    show_progress="hidden",
+                    api_visibility="private",
+                )
         else:
-            run_btn.click(
-                fn=_process_file,
-                inputs=[file_input],
-                outputs=result_outputs,
-                show_progress_on=[result_card],
-                api_visibility="private",
-            )
-            sample_btn.click(
-                fn=_copy_sample_paper,
-                outputs=[file_input],
-                show_progress="hidden",
-                api_visibility="private",
-            ).then(
-                fn=_process_file,
-                inputs=[file_input],
-                outputs=result_outputs,
-                show_progress_on=[result_card],
-                api_visibility="private",
-            )
+            for trigger in (run_btn.click, sample_loaded.success):
+                trigger(
+                    fn=_process_file,
+                    inputs=[file_input],
+                    outputs=result_outputs,
+                    show_progress_on=[result_card],
+                    api_visibility="private",
+                )
         # A new or removed file hides the last paper's results.
         file_input.upload(
-            fn=lambda: _cleared(_READY_HTML),
-            outputs=result_outputs,
+            fn=lambda: _new_selection(has_file=True, message=_READY_HTML),
+            outputs=selection_outputs,
             show_progress="hidden",
             api_visibility="private",
         )
         file_input.clear(
-            fn=lambda: _cleared(_PLACEHOLDER_HTML),
-            outputs=result_outputs,
+            fn=lambda: _new_selection(has_file=False),
+            outputs=selection_outputs,
             show_progress="hidden",
             api_visibility="private",
         )

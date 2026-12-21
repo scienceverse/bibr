@@ -1,20 +1,24 @@
 # What you get
 
 A single `bibr chew` export is a JSON object containing the paper and
-a record of how bibr read it. Try the sample PDF that ships with bibr.
+a record of how bibr read it. To follow along, run this command after the
+[quickstart installation](quickstart.md#1-install) or choose **Try a sample paper**
+and **Download JSON** in the [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+Save the file as `sample.json`.
 
 ```bash
-uv run bibr chew --sample -o sample.json
+bibr chew --sample -o sample.json
 ```
 
-See the [JSON schema reference](../reference/schema.md) for all fields
+To trace a result to the original paper, [follow the links](#following-the-links)
+between a statistic and its sentence. See the [JSON schema reference](../reference/schema.md) for all fields
 and types in schema v{{ schema_version }}.
 [Batch runs](../guides/batch.md#output-layout) write partitioned Parquet by
 default. Use `bibr batch --format json` for one JSON file per paper.
 
 !!! info "Five terms used on this page"
     - **Standard mode** uses bibr's local models by default. It needs no LLM or API key.
-    - **XL mode** (`--xl` or `bibr setup`) combines OCR with a configured LLM.
+    - **bibr XL** (`--xl`) combines OCR with a configured LLM. You can also [use either separately](../guides/configuration.md#pick-a-mode).
     - The **text layer** is the text a born-digital PDF already carries. Standard mode
       reads it by default. A scanned page can lack usable text.
     - An **OCR backend** reads text from page images using a local model, a server
@@ -27,7 +31,7 @@ default. Use `bibr batch --format json` for one JSON file per paper.
 `bibr inspect` prints what a result contains and what to double-check.
 
 ```bash
-uv run bibr inspect sample.json
+bibr inspect sample.json
 ```
 
 ```text
@@ -137,6 +141,7 @@ and department.
 **`text`** holds one sentence per row for the body, abstract and reference
 list. A caption or note occupies one row even if it contains several sentences.
 Use `kind` to select `body`, `abstract`, `reference`, `caption` or `footnote`.
+`page_number` can be `null` for unpaginated sources.
 
 ```json
 {"text_id": 3, "paragraph_id": 2, "section_id": 2, "page_number": 1, "kind": "abstract",
@@ -344,7 +349,7 @@ disposition, and the console says where the result went.
 Use `bibr references` to export the bibliography for a reference manager.
 
 ```bash
-uv run bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (CSL-JSON)
+bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (CSL-JSON)
 ```
 
 ```text
@@ -371,7 +376,7 @@ Use `bibr tables` to write one Parquet file per table for pandas, Polars,
 DuckDB or R. Each row includes the `paper_id`.
 
 ```bash
-uv run bibr tables sample.json --out tables/
+bibr tables sample.json --out tables/
 ```
 
 This writes `tables/paper.parquet`, `tables/author.parquet`, `tables/text.parquet`,
