@@ -1697,8 +1697,8 @@ def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str |
         reading = "PDFs need selectable text"
     elif ocr_backend in {"anthropic", "gemini", "openai"}:
         reading = f"Page images are sent to the `{ocr_backend}` OCR service"
-    elif ocr_backend == "paddle-http":
-        reading = "Page images are sent to the configured PaddleOCR server"
+    elif ocr_backend in {"paddle-http", "glm-http", "serve-http"}:
+        reading = "Page images are sent to the configured OCR server"
     elif ocr_backend:
         reading = "scanned pages are read with OCR"
     else:

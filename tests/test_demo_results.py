@@ -317,8 +317,9 @@ def test_status_summary_is_plain_words():
     cloud_ocr = local_app._build_status_summary("anthropic", "standard", None)
     assert "Page images are sent to" in cloud_ocr
     assert "anthropic" in cloud_ocr
-    server_ocr = local_app._build_status_summary("paddle-http", "standard", None)
-    assert "Page images are sent to the configured PaddleOCR server" in server_ocr
+    for backend in ("paddle-http", "glm-http", "serve-http"):
+        server_ocr = local_app._build_status_summary(backend, "standard", None)
+        assert "Page images are sent to the configured OCR server" in server_ocr
     xl = local_app._build_status_summary("glm-mlx", "xl", "cloud")
     assert "XL mode" in xl
     assert "sent to it" in xl
