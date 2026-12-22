@@ -18,7 +18,7 @@ from docx.oxml import parse_xml
 
 from bibr.front_tagger.assemble import TaggedFrontMatter, assemble
 from bibr.front_tagger.contract import build_tagger_input
-from bibr.input.docx_front import OpeningPages, checked_abstract
+from bibr.input.docx_front import OpeningPages, checked_front_matter
 from bibr.input.docx_native import DocxParser
 from bibr.schemas import TitleKeywordsLLM
 from tests.front_tagger.helpers import label
@@ -204,7 +204,7 @@ def test_the_text_under_an_abstract_heading_is_labelled(body, abstract):
 def test_the_keywords_below_an_abstract_are_no_part_of_it(read, abstract):
     rows = _regions(_p("Abstract") + _p(_ONE) + _p(_TWO) + _p("Keywords: memory, toddlers."))
     tagged = TaggedFrontMatter(TitleKeywordsLLM(title="Memory", abstract=read), byline=None)
-    checked = checked_abstract(tagged, rows, 0.9).title_keywords
+    checked = checked_front_matter(tagged, rows, 0.9).title_keywords
     assert (checked.title, checked.abstract) == ("Memory", abstract)
 
 
@@ -228,7 +228,7 @@ def test_an_abstract_ends_with_its_own_style():
     assert [row.text for row in rows if row.label == "abstract"] == [_ONE, _TWO]
     read = f"{_ONE} {_TWO} {three} Method {_BODY_TEXT.strip()}"
     tagged = TaggedFrontMatter(TitleKeywordsLLM(title="Memory", abstract=read), byline=None)
-    assert checked_abstract(tagged, rows, 0.9).title_keywords.abstract == f"{_ONE} {_TWO}"
+    assert checked_front_matter(tagged, rows, 0.9).title_keywords.abstract == f"{_ONE} {_TWO}"
 
 
 @pytest.mark.parametrize(
@@ -254,8 +254,10 @@ def test_an_abstract_the_tagger_is_unsure_of_needs_a_heading_of_its_own(body, re
     tagged = TaggedFrontMatter(
         TitleKeywordsLLM(title="Memory", abstract=read), byline=None, confidence={"abstract": 0.8}
     )
-    assert checked_abstract(tagged, rows, 0.9).title_keywords.abstract == (read if named else None)
-    assert checked_abstract(tagged, rows, 0.7).title_keywords.abstract == read
+    assert checked_front_matter(tagged, rows, 0.9).title_keywords.abstract == (
+        read if named else None
+    )
+    assert checked_front_matter(tagged, rows, 0.7).title_keywords.abstract == read
 
 
 @pytest.mark.parametrize(
@@ -449,6 +451,29 @@ def test_the_reading_stops_when_the_pages_are_full(body, monkeypatch):
     rows = _regions(body)
     assert {row.page for row in rows} == {0, 1, 2, 3, 4}
     assert len(added) <= len(rows) + 2
+
+
+@pytest.mark.parametrize("label", ["Running head: ", "RUNNING TITLE: ", "Short title : "])
+def test_a_running_head_typed_into_the_text_is_no_row(label):
+    rows = _regions(_p(label + "MEMORY IN TODDLERS") + _p("Running head impacts in toddlers"))
+    assert _texts(rows) == [(0, "Running head impacts in toddlers")]
+
+
+@pytest.mark.parametrize(
+    ("read", "title"),
+    [
+        ("Title: Memory in toddlers", "Memory in toddlers"),
+        ("Full title : Memory: a review", "Memory: a review"),
+        ("Título: La memoria", "La memoria"),
+        ("Title insurance: a review", "Title insurance: a review"),
+        ("Memory title: a review", "Memory title: a review"),
+        ("Title:", ""),
+        ("", ""),
+    ],
+)
+def test_the_name_of_the_title_is_no_part_of_it(read, title):
+    tagged = TaggedFrontMatter(TitleKeywordsLLM(title=read), byline=None)
+    assert checked_front_matter(tagged, [], 0.9).title_keywords.title == title
 
 
 def test_only_what_the_page_prints_is_read():

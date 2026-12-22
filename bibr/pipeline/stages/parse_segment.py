@@ -193,7 +193,7 @@ async def _tag_front_matter(
         from bibr.extract.front_role import build_front_regions
         from bibr.front_tagger.contract import MAX_PAGES
         from bibr.front_tagger.runtime import tag_front_matter
-        from bibr.input.docx_front import checked_abstract
+        from bibr.input.docx_front import checked_front_matter
 
         def run():
             word_file = callable(front_regions)
@@ -211,7 +211,7 @@ async def _tag_front_matter(
             if not word_file:
                 return answer
             return replace(
-                checked_abstract(answer, regions, min_confidence),
+                checked_front_matter(answer, regions, min_confidence),
                 opening_text="\n".join(row.text for row in regions if row.page < MAX_PAGES),
             )
 

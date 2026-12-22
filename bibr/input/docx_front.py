@@ -58,6 +58,12 @@ _ABSTRACT_NAMES = frozenset({*CANONICAL_SECTION_ALIASES[CanonicalSection.ABSTRAC
     "research highlights",
 }
 _KEYWORDS_NAMES = frozenset(CANONICAL_SECTION_ALIASES[CanonicalSection.KEYWORDS])
+# A title page can name what it prints: "Title: Memory in toddlers", "Running head: MEMORY".
+_TITLE_LABEL_RE = re.compile(
+    r"^(?:(?:full|article|manuscript|paper)\s+)?(?:title|titre|titel|titolo|t[ií]tulo)\s*[:：]\s*",
+    re.IGNORECASE,
+)
+_RUNNING_HEAD_RE = re.compile(r"(?:running|short)\s+(?:head|title)\s*[:：]", re.IGNORECASE)
 # What ends a section's name run in before its text: "Abstract: We ...", "Keywords – ...".
 _RUN_IN_END_RE = re.compile(r"(?<=[^\W\d_])\s*(?:[:：.\n–—]|-\s)")
 _BODY_SECTION_NAMES = frozenset(
@@ -160,6 +166,8 @@ class OpeningPages:
             self._filled = 0.0
 
     def add(self, row: OpeningRow) -> None:
+        if _RUNNING_HEAD_RE.match(row.text):
+            return  # It is printed as the title is, and shortens it.
         height = _height(row)
         if self._filled + height > self._limit:
             self.end_page()
@@ -298,19 +306,25 @@ def _is_named(abstract: str, regions: Sequence[FrontRegion]) -> bool:
     return False
 
 
-def checked_abstract(
+def checked_front_matter(
     tagged: TaggedFrontMatter, regions: Sequence[FrontRegion], min_confidence: float | None
 ) -> TaggedFrontMatter:
-    """The tagger's answer, its abstract held against the file's paragraphs.
+    """The tagger's answer, held against the file's paragraphs.
 
-    What stands below an abstract, its keywords or the text of the body, is a
-    paragraph of its own, so it is cut off. And a manuscript prints its abstract
-    under a heading, but not every Word file is one: the opening of a letter, a
-    questionnaire or a book review can pass for an abstract. Where nothing names
-    it and the tagger's confidence is below the bar, there is none.
+    The name of the title ("Title: ...") is cut off it. What stands below an
+    abstract, its keywords or the text of the body, is a paragraph of its own, so
+    it is cut off too. And a manuscript prints its abstract under a heading, but
+    not every Word file is one: the opening of a letter, a questionnaire or a book
+    review can pass for an abstract. Where nothing names it and the tagger's
+    confidence is below the bar, there is none.
     """
     read = tagged.title_keywords
-    if read is None or not read.abstract:
+    if read is None:
+        return tagged
+    if read.title:
+        read = read.model_copy(update={"title": _TITLE_LABEL_RE.sub("", read.title)})
+        tagged = replace(tagged, title_keywords=read)
+    if not read.abstract:
         return tagged
     unsure = tagged.confidence.get("abstract", 1.0) < (min_confidence or 0.0)
     if unsure and not _is_named(read.abstract, regions):
@@ -338,5 +352,5 @@ __all__ = [
     "MAX_HEADING_CHARS",
     "OpeningPages",
     "OpeningRow",
-    "checked_abstract",
+    "checked_front_matter",
 ]
