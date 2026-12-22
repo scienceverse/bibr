@@ -1588,6 +1588,7 @@ class DocxParser:
             nonlocal row
             if row.sizes:
                 row.label = _opening_label(paragraph, traits, row)
+                row.abstract_style = traits.name == "Abstract"
                 pages.add(row)
             row = OpeningRow(align=align)
 

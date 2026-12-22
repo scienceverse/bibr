@@ -98,6 +98,8 @@ class OpeningRow:
 
     label: str = "text"
     align: str | None = None
+    # Whether it is set in a style for abstracts, as in a file made by Quarto.
+    abstract_style: bool = False
     # Whether all of its text is bold, and the characters it prints in each size.
     bold: bool = True
     sizes: Counter[float] = field(default_factory=Counter)
@@ -234,12 +236,13 @@ def _label_abstracts(pages: Sequence[Sequence[OpeningRow]]) -> None:
     """Label the text of an abstract, as the layout model does.
 
     It stands under a heading that names it, or has the name run in, and ends at
-    the next heading, at the keywords or with the page it starts on. Below the
-    first section of the body a "Summary" is the paper's conclusion.
+    the next heading, at the keywords, with its own style or with the page it
+    starts on. Below the first section of the body a "Summary" is the paper's
+    conclusion.
     """
     open_heading = False
     for rows in pages:
-        in_abstract = open_heading
+        in_abstract, in_style = open_heading, False
         for row in rows:
             if names_a_body_section(row.text):
                 return
@@ -247,10 +250,14 @@ def _label_abstracts(pages: Sequence[Sequence[OpeningRow]]) -> None:
             open_heading = name in _ABSTRACT_NAMES and not run_in
             if name in _ABSTRACT_NAMES:
                 in_abstract = True
-            elif row.label != "text" or name in _KEYWORDS_NAMES:
+            elif (
+                row.label != "text"
+                or name in _KEYWORDS_NAMES
+                or (in_style and not row.abstract_style)
+            ):
                 in_abstract = False
             if in_abstract and not open_heading and row.label == "text":
-                row.label = "abstract"
+                row.label, in_style = "abstract", row.abstract_style
 
 
 def _line_width(row: OpeningRow) -> float:
@@ -296,11 +303,11 @@ def checked_abstract(
 ) -> TaggedFrontMatter:
     """The tagger's answer, its abstract held against the file's paragraphs.
 
-    The keywords below an abstract are a paragraph of their own, so they are cut
-    off it. And a manuscript prints its abstract under a heading, but not every
-    Word file is one: the opening of a letter, a questionnaire or a book review
-    can pass for an abstract. Where nothing names it and the tagger's confidence
-    is below the bar, there is none.
+    What stands below an abstract, its keywords or the text of the body, is a
+    paragraph of its own, so it is cut off. And a manuscript prints its abstract
+    under a heading, but not every Word file is one: the opening of a letter, a
+    questionnaire or a book review can pass for an abstract. Where nothing names
+    it and the tagger's confidence is below the bar, there is none.
     """
     read = tagged.title_keywords
     if read is None or not read.abstract:
@@ -313,14 +320,17 @@ def checked_abstract(
             confidence={k: v for k, v in tagged.confidence.items() if k != "abstract"},
             problems=[*(p for p in tagged.problems if p != "short_abstract"), "no_abstract"],
         )
-    abstract = read.abstract
+    abstract, above = read.abstract, None
     for region in regions:
         line = " ".join(region.text.split())
         name = _RUN_IN_END_RE.split(line, maxsplit=1)[0]
-        if normalize_text(name) in _KEYWORDS_NAMES:
+        below = above == ("abstract", region.page) and region.label == "text"
+        if normalize_text(name) in _KEYWORDS_NAMES or (below and not names_a_body_section(line)):
             start = abstract.rfind(name)
-            if start > 0 and line.startswith(abstract[start:].rstrip(" .;,")):
+            rest = abstract[start:].rstrip(" .;,")
+            if start > 0 and (line.startswith(rest) or rest.startswith(line[:_ABSTRACT_START])):
                 abstract = abstract[:start].rstrip()
+        above = (region.label, region.page)
     return replace(tagged, title_keywords=read.model_copy(update={"abstract": abstract}))
 
 

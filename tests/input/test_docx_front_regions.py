@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("docx")
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml import parse_xml
 
 from bibr.front_tagger.assemble import TaggedFrontMatter, assemble
@@ -205,6 +206,29 @@ def test_the_keywords_below_an_abstract_are_no_part_of_it(read, abstract):
     tagged = TaggedFrontMatter(TitleKeywordsLLM(title="Memory", abstract=read), byline=None)
     checked = checked_abstract(tagged, rows, 0.9).title_keywords
     assert (checked.title, checked.abstract) == ("Memory", abstract)
+
+
+def test_an_abstract_ends_with_its_own_style():
+    """A file made by Quarto prints an introduction without a heading below it."""
+
+    def add_styles(doc):
+        for name in ("Abstract", "First Paragraph"):
+            doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+
+    three = "Memory is what is left of an event, and parents ask about it."
+    rows = _regions(
+        _p("Abstract", bold=True)
+        + _p(_ONE, props=_style("Abstract"))
+        + _p(_TWO, props=_style("Abstract"))
+        + _p(three, props=_style("FirstParagraph"))
+        + _p("Method", props=_style("Heading1"))
+        + _p(_BODY_TEXT),
+        add_styles,
+    )
+    assert [row.text for row in rows if row.label == "abstract"] == [_ONE, _TWO]
+    read = f"{_ONE} {_TWO} {three} Method {_BODY_TEXT.strip()}"
+    tagged = TaggedFrontMatter(TitleKeywordsLLM(title="Memory", abstract=read), byline=None)
+    assert checked_abstract(tagged, rows, 0.9).title_keywords.abstract == f"{_ONE} {_TWO}"
 
 
 @pytest.mark.parametrize(
