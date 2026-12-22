@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
+import platform
+import time
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +20,7 @@ from bibr.utils.onnx_graph_opt import (
     _OnnxInit,
     _OnnxModel,
     _OnnxNode,
+    get_optimized_model_path,
 )
 
 ort = pytest.importorskip("onnxruntime")
@@ -185,3 +189,76 @@ def test_a_cache_folder_that_cannot_be_made(source, monkeypatch, caplog):
 
     assert _is_right(_open(source))
     assert not caplog.text
+
+
+_OTHER = "0123456789abcdef01234567"
+
+
+def _put(path: Path, *, read: int, written: int) -> Path:
+    """A file last read and written so many days ago."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    os.utime(path, (time.time() - read * 86_400, time.time() - written * 86_400))
+    return path
+
+
+def test_graphs_unused_for_30_days_go_when_one_is_written(cache, source):
+    names = [
+        f"{_OTHER}.0123456789ab.onnx",
+        f"{_OTHER}.0123456789ab.weights",
+        f"{_OTHER}.onnx",
+        f"{_OTHER}_opt.onnx",
+        f".{_OTHER}.77.0123456789abcdef.tmp.onnx",
+    ]
+    unused = [_put(cache / name, read=31, written=31) for name in names]
+    crashed = _put(cache / f".{_OTHER}.0123456789ab.tmp" / f"{_OTHER}.onnx", read=31, written=31)
+    os.utime(crashed.parent, (0, 0))
+    # bibr 0.10.0 leaves no other trace of a graph it opened than the time of reading.
+    used = _put(cache / "fedcba987654321001234567.onnx", read=29, written=60)
+    foreign = [
+        _put(cache / name, read=99, written=99)
+        for name in (f"gbm_te5_{_OTHER}.onnx", f"{_OTHER}_noop", "model.onnx", "notes.txt")
+    ]
+
+    _open(source)
+
+    assert not [file for file in [*unused, crashed.parent] if file.exists()]
+    assert all(file.exists() for file in [used, *foreign])
+
+
+def test_opening_a_graph_renews_it_and_removes_nothing(cache, source, monkeypatch):
+    _open(source)
+    pair = _files(cache)
+    unused = _put(cache / f"{_OTHER}.onnx", read=31, written=31)
+    for file in pair:
+        os.utime(file, (0, 0))
+
+    _open(source)
+
+    assert all(time.time() - file.stat().st_mtime < 3_600 for file in pair)
+    assert unused.exists()
+
+    # The graphs bibr rewrites itself lie in the same folder.
+    monkeypatch.setenv("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "1")
+    name = "NER reference parser (ONNX)"
+    rewritten = get_optimized_model_path(source, target_device="cpu", model_name=name)
+    os.utime(rewritten, (0, 0))
+    assert get_optimized_model_path(source, target_device="cpu", model_name=name) == rewritten
+    assert time.time() - rewritten.stat().st_mtime < 3_600
+
+
+def test_the_file_of_bibr_0_10_0_goes_when_the_new_ones_are_there(cache, source, monkeypatch):
+    size = source.stat().st_size
+    fingerprint = onnx_providers._model_content_fingerprint(source, source, size)
+    key = f"v2|{fingerprint}|{size}|{ort.__version__}|cpu|{platform.machine()}"
+    old = _put(cache / f"{hashlib.sha256(key.encode()).hexdigest()[:24]}.onnx", read=0, written=0)
+    other_model = _put(cache / f"{_OTHER}.onnx", read=0, written=0)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", _full_disk)
+        _open(source)
+    assert old.exists()  # bibr could not write its own files
+
+    _open(source)
+    assert not old.exists()
+    assert other_model.exists()

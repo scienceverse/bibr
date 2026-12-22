@@ -2994,6 +2994,7 @@ def get_optimized_model_path(
         _model_content_fingerprint,
         cpu_clips_int8_sums,
         import_onnxruntime,
+        mark_graph_used,
     )
 
     if _has_external_data(src) or (resolved != src and _has_external_data(resolved)):
@@ -3019,6 +3020,7 @@ def get_optimized_model_path(
     marker_noop = cache_dir / f"{digest}_noop"
     try:
         if cached.is_file() and cached.stat().st_size > 0:
+            mark_graph_used(cached)
             return cached
         if marker_noop.is_file():
             return src

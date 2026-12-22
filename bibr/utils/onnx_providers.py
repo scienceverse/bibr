@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import platform
+import re
 import shutil
 import sys
 import threading
@@ -1125,8 +1126,11 @@ def _model_content_fingerprint(model_path: Path, resolved: Path, size: int) -> s
     return h.hexdigest()
 
 
-def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
-    """Path without suffix of a CPU-optimized ONNX graph in the cache, or ``None`` to bypass."""
+def _graph_cache_path(model_path: Path, providers, ort, *, old_format=False) -> Path | None:
+    """Path without suffix of a CPU-optimized ONNX graph in the cache, or ``None`` to bypass.
+
+    ``old_format`` asks for the graph of bibr 0.10.0, which had its weights inside.
+    """
     # Only cache pure-CPU chains: CUDA and CoreML perform EP-specific graph
     # partitioning that must not be shared with CPUExecutionProvider cache files.
     if not providers or any(
@@ -1155,15 +1159,46 @@ def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
     if _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved)):
         return None
     fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
-    key = f"v3|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
-    if cpu_clips_int8_sums(ort):
+    key = f"{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
+    key = f"v2|{key}" if old_format else f"v3|{key}"
+    if not old_format and cpu_clips_int8_sums(ort):
         key += "|exact-int8"
-    if _cpu_has_avx512():
+    if not old_format and _cpu_has_avx512():
         # ORT stores convolution weights in blocks of 16 numbers there and of 8
         # elsewhere. The other kind loads without an error and finds nothing.
         key += "|avx512"
     digest = hashlib.sha256(key.encode()).hexdigest()[:24]
     return cache_dir / digest
+
+
+def mark_graph_used(graph: Path) -> None:
+    """Renew the time of a cached graph and its weights: see :func:`_remove_unused_graphs`."""
+    for file in (graph, graph.with_suffix(".weights")):
+        with contextlib.suppress(OSError):  # no weights file, or a read-only cache directory
+            os.utime(file)
+
+
+# Graphs, their weights, and what a crash or bibr 0.10.0 left beside them.
+_GRAPH_FILES = re.compile(r"\.?[0-9a-f]{24}(_opt)?(\..+|_sat|_sat_src)")
+
+
+def _remove_unused_graphs(cache_dir: Path, *, replaced: Path | None) -> None:
+    """Delete the graph ``replaced`` and all that nobody opened for 30 days.
+
+    bibr 0.10.0 does not renew the time of a graph it opens, so the last read
+    counts too, where the system records it.
+    """
+    limit = time.time() - 30 * 86_400
+    for file in list(cache_dir.glob("*")):
+        if not _GRAPH_FILES.fullmatch(file.name):
+            continue
+        with contextlib.suppress(OSError):
+            times = file.lstat()
+            if file == replaced or max(times.st_mtime, times.st_atime) < limit:
+                if file.is_dir():
+                    shutil.rmtree(file)
+                else:
+                    file.unlink()
 
 
 def _open_cached_graph(ort, cached: Path, options, providers):
@@ -1172,12 +1207,15 @@ def _open_cached_graph(ort, cached: Path, options, providers):
     for graph in sorted(cached.parent.glob(f"{cached.name}.*.onnx")):
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
         try:
-            return ort.InferenceSession(str(graph), sess_options=options, providers=providers)
+            session = ort.InferenceSession(str(graph), sess_options=options, providers=providers)
         except Exception:  # noqa: BLE001 — a missing or cut file only costs a rebuild
             logger.debug("Failed to load cached ORT graph %s; rebuilding it", graph, exc_info=True)
-        options.graph_optimization_level = level
-        with contextlib.suppress(OSError):
-            graph.unlink()
+            options.graph_optimization_level = level
+            with contextlib.suppress(OSError):
+                graph.unlink()
+        else:
+            mark_graph_used(graph)
+            return session
     return None
 
 
@@ -1252,7 +1290,10 @@ def open_ort_session(
         if session is None:
             weights = _write_cached_graph(ort, path, cached, options, providers)
             session = _open_cached_graph(ort, cached, options, providers)
-            if session is None and weights is not None:
+            if session is not None:
+                old = _graph_cache_path(path, providers, ort, old_format=True)
+                _remove_unused_graphs(cached.parent, replaced=old and old.with_suffix(".onnx"))
+            elif weights is not None:
                 with contextlib.suppress(OSError):
                     weights.unlink()  # its graph does not load here
         if session is not None:

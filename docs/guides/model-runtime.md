@@ -700,6 +700,8 @@ result in `~/.cache/bibr/ort_opt`, about 3 GB for Standard mode.
 of their own. bibr maps that file instead of copying it, which saves about
 0.8 GB of memory in each process. You can delete the folder while bibr is not
 running. The next start writes missing and damaged files again.
+Whenever bibr writes a graph, it removes those that nobody has used for 30
+days.
 
 ## CPU threads
 
