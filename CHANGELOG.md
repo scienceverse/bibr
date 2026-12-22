@@ -54,6 +54,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   no label gets the links to a number when its labelled neighbours leave no
   other choice. Its `label` then stays empty and
   `extraction.diagnostics.xref_tier` says `inferred`, a new value.
+- On a CPU, a paper's subject field and section types no longer depend on the
+  papers `bibr batch` or `bibr serve` reads at the same time.
+- Award numbers go to the same funder in every run. When a statement named a
+  funder first by its short name and later by both names, the numbers of the
+  later mention went to one entry in some runs and to the other in the rest.
 
 ## [0.10.0] - 2026-12-21
 

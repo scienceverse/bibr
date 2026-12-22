@@ -126,6 +126,14 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
         )
         self.model = model
 
+    def batch_group(self) -> object | None:
+        """What the items of one call share, so that a batch holds no other caller's items.
+
+        On a CPU only: its INT8 models scale a batch by the values in it, and an answer could
+        depend on the paper that is read at the same time.
+        """
+        return object() if self.status.device == "cpu" else None
+
 
 if TYPE_CHECKING:
     _Paper = _ManagedClassifier[PaperClassifierItem, PaperClassificationPrediction]
@@ -249,13 +257,13 @@ class ClassifierResources:
         await self.start()
         if self._paper.batcher is None:
             return None
-        return await self._paper.batcher.submit(item)
+        return await self._paper.batcher.submit(item, group=self._paper.batch_group())
 
     async def classify_section(self, item: HeaderContext) -> SectionPrediction | None:
         await self.start()
         if self._section.batcher is None:
             return None
-        return await self._section.batcher.submit(item)
+        return await self._section.batcher.submit(item, group=self._section.batch_group())
 
     async def _classify_many(
         self, resource: _ManagedClassifier[_Item, _Prediction], items: list[_Item]
@@ -266,7 +274,8 @@ class ClassifierResources:
         batcher = resource.batcher
         if batcher is None:
             return None
-        return await asyncio.gather(*(batcher.submit(item) for item in items))
+        group = resource.batch_group()
+        return await asyncio.gather(*(batcher.submit(item, group=group) for item in items))
 
     async def classify_papers(
         self, items: list[PaperClassifierItem]

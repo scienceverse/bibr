@@ -86,7 +86,7 @@ def test_models_loaded_on_setup_loop_classify_on_request_loop():
     assert asyncio.run(classify_and_close()) == "paper:x"
 
 
-async def test_start_loads_once_and_batches_both_models():
+async def test_start_loads_once_and_runs_both_models():
     from bibr.pipeline.classifier_resources import ClassifierResources, ClassifierState
 
     loads = []
@@ -120,8 +120,6 @@ async def test_start_loads_once_and_batches_both_models():
         )
         assert paper_results == ["paper:a", "paper:b"]
         assert section_results == ["section:x", "section:y"]
-        assert len(paper.calls) == 1
-        assert len(section.calls) == 1
         assert resources.status()["paper"].state is ClassifierState.READY
         assert resources.status()["section"].state is ClassifierState.READY
         assert {load[0] for load in loads} == {"paper", "section"}
@@ -509,6 +507,47 @@ async def test_batch_requests_keep_order_and_skip_empty_batches():
         assert await resources.classify_papers(items) == [f"paper:{i}" for i in items]
         assert [len(batch) for batch in section.calls] == [8, 8, 1]
         assert [len(batch) for batch in paper.calls] == [8, 8, 1]
+    finally:
+        await resources.close()
+
+
+@pytest.mark.parametrize(
+    ("device", "sections", "papers"),
+    [
+        # INT8 models scale a batch by its values: another paper's items must not be in it.
+        ("cpu", [[1, 2, 3], [4, 5]], [["a"], ["b"]]),
+        ("cuda", [[1, 2, 3, 4, 5]], [["a", "b"]]),
+    ],
+)
+async def test_two_papers_share_a_batch_only_on_a_gpu(monkeypatch, device, sections, papers):
+    import asyncio
+
+    from bibr.pipeline import classifier_resources
+    from bibr.pipeline.classifier_resources import ClassifierResources
+
+    monkeypatch.setattr(classifier_resources, "_peak_vram_bytes", lambda _device: None)
+    paper = _Model("paper")
+    section = _Model("section")
+    settings = _settings()
+    settings.ml.paper_classifier_device = settings.ml.section_classifier_device = device
+    resources = ClassifierResources(
+        settings,
+        memory_mode="balanced",
+        managed_vllm_fraction=0.0,
+        cuda_available=False,
+        paper_loader=lambda *_: paper,
+        section_loader=lambda *_: section,
+    )
+    try:
+        await resources.start()
+        assert await asyncio.gather(
+            resources.classify_sections([1, 2, 3]), resources.classify_sections([4, 5])
+        ) == [["section:1", "section:2", "section:3"], ["section:4", "section:5"]]
+        assert await asyncio.gather(
+            resources.classify_paper("a"), resources.classify_paper("b")
+        ) == ["paper:a", "paper:b"]
+        assert section.calls == sections
+        assert paper.calls == papers
     finally:
         await resources.close()
 
