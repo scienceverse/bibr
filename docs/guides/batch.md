@@ -133,9 +133,10 @@ and re-running it by default would never finish.
 Sharded runs keep a temporary `.batch-pending` journal of summaries until
 the shard is published and all its verdicts are in the ledger. Leave it in
 place after an interruption. On the next run, bibr restores missing verdicts
-for published papers and retries papers whose shard never appeared. A failed
-shard does not count towards any paper's crash limit. A dry run previews the
-same decisions without changing the journal or ledger.
+for published papers and retries papers whose shard never appeared. It also
+removes the temporary `tables/.bibr-shard-*` folder that a killed run leaves
+behind. A failed shard does not count towards any paper's crash limit. A dry
+run previews the same decisions without changing any file.
 
 An older ledger may lack shard numbers. If it records a single success,
 bibr checks that the paper exists. Multiple successes for the same id leave

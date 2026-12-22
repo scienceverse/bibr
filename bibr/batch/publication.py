@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -161,6 +162,12 @@ def reconcile(
         for row in pending
     ]
     return recovered, missing
+
+
+def remove_staging(out: Path) -> None:
+    """Remove the unpublished Parquet files of a killed run. Only the batch lock holder may."""
+    for staging in (out / TABLES_DIRNAME).glob(".bibr-shard-*"):
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 class ShardPublisher:

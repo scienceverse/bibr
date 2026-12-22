@@ -365,3 +365,25 @@ def test_success_without_an_export_is_never_acknowledged(batch, monkeypatch):
     assert run_batch(options) == EXIT_FAILURES
     assert ledger.latest()["alpha"]["error_code"] == OUTPUT_WRITE_FAILED
     assert not _part(options).exists()
+
+
+def test_staging_of_a_killed_run_is_removed_only_under_the_lock(batch, monkeypatch):
+    options, _, _ = batch
+    staging = options.out / "tables" / ".bibr-shard-0123456789ab"
+    staging.mkdir(parents=True)
+    (staging / "text.parquet").write_bytes(b"PAR1")
+    options.dry_run = True
+    assert run_batch(options) == EXIT_OK
+    assert staging.is_dir()
+
+    def no_locks(handle):
+        raise OSError("this filesystem has no locks")
+
+    options.dry_run = False
+    with monkeypatch.context() as patch:
+        patch.setattr("bibr.batch.runner._try_lock", no_locks)
+        assert run_batch(options) == EXIT_OK
+    assert staging.is_dir()  # it could belong to a run that is still active
+
+    assert run_batch(options) == EXIT_OK
+    assert not staging.exists()

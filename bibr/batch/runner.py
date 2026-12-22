@@ -66,6 +66,7 @@ from bibr.batch.publication import (
     ShardPublisher,
     check_layout,
     reconcile,
+    remove_staging,
 )
 from bibr.batch.remote import RemoteAuthError, RemoteExecutor, RemoteOptions, configured_value
 from bibr.batch.report import compute_report, render_report
@@ -192,12 +193,13 @@ def _try_lock(handle: IO[bytes]) -> bool:
 
 
 @contextlib.contextmanager
-def out_dir_lock(out_dir: Path) -> Iterator[None]:
+def out_dir_lock(out_dir: Path) -> Iterator[bool]:
     """Hold ``<out>/.lock`` for one run: two runs on one out dir would both
     process the same papers and race on the ledger, ``run_info.json`` and
     the tables.
 
-    Raises :class:`OutDirBusy` at once when another run holds it. The lock
+    Raises :class:`OutDirBusy` at once when another run holds it. Yields False
+    when the filesystem has no locks, so another run could be active. The lock
     is the OS's, so a killed run never leaves a stale one; the file stays.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -215,7 +217,7 @@ def out_dir_lock(out_dir: Path) -> Iterator[None]:
                 f"another bibr batch run is using {out_dir} (it holds {out_dir / LOCK_FILENAME})"
             )
         try:
-            yield
+            yield bool(locked)
         finally:
             if locked and sys.platform == "win32":
                 import msvcrt
@@ -1134,7 +1136,7 @@ def run_batch(
 
     with contextlib.ExitStack() as held:
         try:
-            held.enter_context(out_dir_lock(options.out))
+            locked = held.enter_context(out_dir_lock(options.out))
         except OutDirBusy as exc:
             ui.error(console, f"{exc}.", hint="Wait for it to finish, or pass another --out.")
             return EXIT_USAGE
@@ -1150,6 +1152,8 @@ def run_batch(
                 ledger.append(row)
             if options.output_format != "json":
                 journal.unlink(missing_ok=True)
+                if locked:
+                    remove_staging(options.out)
             return _execute(options, plan, ledger, console=console, transport=transport, stop=stop)
         except OSError as exc:
             from rich.markup import escape
