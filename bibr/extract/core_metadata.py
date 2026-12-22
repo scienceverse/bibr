@@ -3841,13 +3841,15 @@ class CoreMetadataExtractor:
         (``_TAGGER_WITHHELD_FIELDS``).
 
         With no answer the record is empty, and the warning says why: the tagger
-        did not answer (an input with page regions: its model did not load, or
-        it failed on this paper), or the input has no page layout for it to read.
+        did not answer (a PDF or a Word file: its model did not load, or it
+        failed on this paper), or the input has no page layout for it to read.
         """
         parts = frozenset({"title_keywords", "authors"})
         result = getattr(self.contents, "front_tagger_result", None)
         if result is None:
-            if getattr(self.contents, "region_summaries", None):
+            if getattr(self.contents, "region_summaries", None) or getattr(
+                self.contents, "front_tagger_asked", False
+            ):
                 logger.warning(
                     "Front-matter tagger gave no answer (hash=%s); the front matter is empty",
                     self.file_hash,

@@ -2243,8 +2243,8 @@ async def post_parse(
             _start_stmt_task()
             _start_cite_task(paper_metadata)
             _start_printed_cite_task()
-            # A standard run on an input with no page layout (a DOCX) has no
-            # tagger reading to put in the front-matter record's place, so the
+            # A standard run on an input with no page for the tagger to read has
+            # no reading to put in the front-matter record's place, so the
             # record owns nothing: the title and abstract come from the
             # document's headings and sections, and any doc-info can fill.
             front_matter_not_read = any(

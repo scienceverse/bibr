@@ -1195,8 +1195,11 @@ class PaperContents:
     front_role_predictions: FrontRolePredictions | None = None
     # The front-matter tagger's answer (bibr/front_tagger/), assembled into the
     # title/keywords and authors LLM responses. None unless
-    # ML_FRONT_TAGGER_MODE is on and the input had OCR regions. Internal-only.
+    # ML_FRONT_TAGGER_MODE is on and the input had OCR regions, or was a Word
+    # file in a standard run, and also when the tagger was asked and failed.
+    # Internal-only.
     front_tagger_result: TaggedFrontMatter | None = None
+    front_tagger_asked: bool = False
     # Warnings recorded during content-level extraction (e.g. reference
     # segmentation falling back to CRF); surfaced onto
     # ``Paper.processing_warnings`` in post_parse.

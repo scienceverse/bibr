@@ -1218,9 +1218,11 @@ async def _standard_post_parse(contents, name, **kwargs):
     )
 
 
-async def test_a_docx_has_no_layout_for_the_tagger_and_says_so():
+async def test_an_input_the_tagger_had_no_page_of_says_so():
+    # As a Word file's contents are when the parse stage did not ask the tagger.
     contents = _docx_contents(_titled_docx)
     assert contents.region_summaries == [] and contents.front_tagger_result is None
+    assert not contents.front_tagger_asked
 
     paper = await _standard_post_parse(contents, "x.docx")
 
@@ -1233,7 +1235,7 @@ async def test_a_docx_has_no_layout_for_the_tagger_and_says_so():
     assert paper.metadata.authors == []
 
 
-async def test_doc_info_fills_what_a_docx_without_a_layout_leaves_empty():
+async def test_doc_info_fills_what_an_input_the_tagger_had_no_page_of_leaves_empty():
     doc_info = {"title": "Properties Title", "keywords": ["memory"]}
 
     paper = await _standard_post_parse(
@@ -1246,15 +1248,19 @@ async def test_doc_info_fills_what_a_docx_without_a_layout_leaves_empty():
     assert paper.metadata._field_decisions.sources()["title"] == "doc_info"
 
 
-async def test_a_paged_input_the_tagger_missed_keeps_the_front_matter_record_in_charge():
-    # The same text with page regions: the tagger's model failing to load is not
-    # "no layout", so the front-matter record still owns the fields and the
-    # doc-info may not fill them.
+@pytest.mark.parametrize("name", ["x.pdf", "x.docx"])
+async def test_a_paged_input_the_tagger_missed_keeps_the_front_matter_record_in_charge(name):
+    # The same text with page regions, or from a Word file the tagger was asked
+    # about: the tagger's model failing to load is not "no layout", so the
+    # front-matter record still owns the fields and the doc-info may not fill them.
     contents = _docx_contents(_headingless_docx)
-    contents.region_summaries.append(RegionSummary(page=1, index=0, label="text", bbox=None))
+    if name == "x.pdf":
+        contents.region_summaries.append(RegionSummary(page=1, index=0, label="text", bbox=None))
+    else:
+        contents.front_tagger_asked = True
 
     paper = await _standard_post_parse(
-        contents, "x.pdf", ocr_metadata={"title": "Properties Title", "keywords": ["memory"]}
+        contents, name, ocr_metadata={"title": "Properties Title", "keywords": ["memory"]}
     )
 
     codes = _codes(paper.contents.processing_warnings)
@@ -1412,6 +1418,26 @@ def _page_pdf_and_regions(page=_PAGE) -> tuple[bytes, list[dict]]:
     return smoke._build_pdf(lines), regions
 
 
+def _page_docx(page=_PAGE) -> bytes:
+    """The page above as a Word file: the same rows, their styles left at Normal."""
+    import io
+
+    docx = pytest.importorskip("docx")
+    from docx.shared import Pt
+
+    doc = docx.Document()
+    # Whoever set the file up: printed nowhere, so never the paper's author or title.
+    doc.core_properties.author = "Office Person"
+    doc.core_properties.title = "Office Template"
+    for label, size, text in page:
+        run = doc.add_paragraph().add_run(text)
+        run.font.size = Pt(size)
+        run.bold = label in {"doc_title", "paragraph_title"}
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 class _PageLayout:
     loaded = True
 
@@ -1434,14 +1460,15 @@ class _SentenceSegmenter:
 
 
 class PageTagger:
-    """Tags the title, the byline and the abstract of the page above."""
+    """Tags the title, the byline (unless *blinded*) and the abstract of the page above."""
+
+    def __init__(self, blinded=False):
+        self._byline = [] if blinded else [("GIVEN", "Ana"), ("FAMILY", "Ruiz")]
 
     def tag(self, inp):
         from tests.front_tagger.helpers import label
 
-        tags = label(
-            inp, ("TITLE", _TITLE), ("GIVEN", "Ana"), ("FAMILY", "Ruiz"), ("ABSTRACT", _ABSTRACT)
-        )
+        tags = label(inp, ("TITLE", _TITLE), *self._byline, ("ABSTRACT", _ABSTRACT))
         return tags, [1.0] * len(tags)
 
 
@@ -1464,12 +1491,14 @@ async def standard_page_run(
     *,
     tagger=None,
     page=_PAGE,
+    word=False,
     configure=None,
     classifier_loaders=None,
     tagger_loads=None,
     config=None,
 ):
     """The pipeline's stages over a one-page PDF in standard mode, with the models faked.
+    With *word* the page is a Word file's.
 
     The layout detector, the sentence splitter, the reference segmenter and parser
     and the front-matter tagger's session (*tagger*; ``None`` is a bundle that
@@ -1498,8 +1527,8 @@ async def standard_page_run(
     monkeypatch.setattr(ref_extractor, "_get_ner_parser", lambda *_a, **_k: _ReferenceParser())
 
     pdf, regions = _page_pdf_and_regions(page)
-    path = tmp_path / "page.pdf"
-    path.write_bytes(pdf)
+    path = tmp_path / ("page.docx" if word else "page.pdf")
+    path.write_bytes(_page_docx(page) if word else pdf)
     pipeline = LocalPipeline(crossref=False)
     classifiers = None
     if configure is not None:
@@ -1630,6 +1659,50 @@ async def test_a_standard_run_end_to_end(tmp_path, monkeypatch):
         "issues": [],
         "rule": "extracted",
     }
+
+
+async def test_a_standard_run_reads_the_front_matter_of_a_word_file(tmp_path, monkeypatch):
+    reached = _count_llm_reaches(monkeypatch)
+    result = await standard_page_run(tmp_path, monkeypatch, tagger=PageTagger(), word=True)
+
+    assert reached == []
+    codes = _export_codes(result)
+    assert not {"FRONT_MATTER_NOT_READ", "FRONT_TAGGER_UNAVAILABLE", "AUTHORS_EMPTY"} & set(codes)
+    # The same fields from the same source as a PDF of the page gives.
+    assert result["metadata"]["title"] == _TITLE
+    assert result["metadata"]["abstract"] == _ABSTRACT
+    assert [(a["given"], a["family"]) for a in result["author"]] == [("Ana", "Ruiz")]
+    fields = result["extraction"]["fields"]
+    assert {fields[name]["source"] for name in ("title", "author", "abstract")} == {"front_tagger"}
+    # The rest is read from the document's own text, as before.
+    types = {s["section_type"] for s in result["section"]}
+    assert {"abstract", "intro", "results", "funding", "references"} <= types
+    assert [b["title"] for b in result["bib"]] == ["Attention in toddlers", "Memory span"]
+
+
+async def test_a_standard_run_names_no_author_a_blinded_word_file_does_not_print(
+    tmp_path, monkeypatch
+):
+    page = tuple(row for row in _PAGE if row[2] != "Ana Ruiz")
+    result = await standard_page_run(
+        tmp_path, monkeypatch, tagger=PageTagger(blinded=True), page=page, word=True
+    )
+
+    assert result["metadata"]["title"] == _TITLE
+    assert result["author"] == []
+    assert "AUTHORS_EMPTY" in _export_codes(result)
+
+
+async def test_a_standard_run_whose_tagger_failed_on_a_word_file_says_so(tmp_path, monkeypatch):
+    from bibr.serve.final_results import is_final_result as _is_final_result
+
+    result = await standard_page_run(tmp_path, monkeypatch, tagger=_BrokenTagger(), word=True)
+
+    codes = _export_codes(result)
+    assert codes.count("FRONT_TAGGER_UNAVAILABLE") == 1
+    assert "FRONT_MATTER_NOT_READ" not in codes
+    assert result["author"] == []
+    assert not _is_final_result(result)
 
 
 async def test_a_standard_run_loads_the_tagger_from_its_own_settings_and_device(
