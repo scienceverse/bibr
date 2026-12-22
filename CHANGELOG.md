@@ -31,6 +31,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `bibr batch` now publishes Parquet and JSONL+Zstd results about every
+  10 minutes while papers finish, not only after 1,000 papers or at the end.
+  A run that is killed outright (out of memory, a power cut, a removed container
+  or Colab machine) then repeats the papers since the last publication, not all
+  of them. Slow runs leave more, smaller parts.
 - The website now shows how sample sentences, references and table cells
   appear in JSON. Start with the sample in the Hugging Face Space, open
   the Colab notebook for a batch or follow the local installation guide.

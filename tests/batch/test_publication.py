@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import subprocess
+import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from bibr.batch import PUBLISH_INTERVAL_S
 from bibr.batch.ledger import LEDGER_FILENAME, OUTPUT_WRITE_FAILED, Ledger
+from bibr.batch.publication import ShardPublisher
 from bibr.batch.runner import (
     EXIT_FAILURES,
     EXIT_OK,
@@ -365,6 +371,199 @@ def test_success_without_an_export_is_never_acknowledged(batch, monkeypatch):
     assert run_batch(options) == EXIT_FAILURES
     assert ledger.latest()["alpha"]["error_code"] == OUTPUT_WRITE_FAILED
     assert not _part(options).exists()
+
+
+# --- a shard that never fills is published on time ----------------------------------
+
+
+class _SlowChewMany(_V13StubChewMany):
+    """Each call takes half the publish interval, on a clock that only this stub moves."""
+
+    def __init__(self, ledger: Ledger, *, broken: tuple[str, ...] = ()):
+        super().__init__()
+        self.ledger = ledger
+        self.broken = broken
+        self.now = 0.0
+        # The verdicts in the ledger as each call begins.
+        self.verdicts: list[dict[str, str]] = []
+
+    def __call__(self, paths, batch_size):
+        self.verdicts.append({pid: row["status"] for pid, row in self.ledger.latest().items()})
+        self.now += PUBLISH_INTERVAL_S / 2
+        if any(path.stem in self.broken for path in paths):
+            raise RuntimeError("chunk crashed")
+        return super().__call__(paths, batch_size)
+
+    def install(self, patch: pytest.MonkeyPatch) -> None:
+        patch.setattr("bibr.batch.runner.open_chew_many", lambda local: self)
+        patch.setattr(
+            "bibr.batch.runner.ShardPublisher", partial(ShardPublisher, clock=lambda: self.now)
+        )
+
+
+@pytest.fixture
+def slow_batch(batch, monkeypatch):
+    """*batch* with a fourth paper, one paper per chunk and a shard that never fills."""
+    options, ledger, _ = batch
+    (Path(options.inputs[0]) / "delta.pdf").write_bytes(b"delta")
+    options.shard_size = 1000
+    options.local.batch_size = 1
+    stub = _SlowChewMany(ledger)
+    stub.install(monkeypatch)
+    return options, ledger, stub
+
+
+def test_open_shard_is_published_once_the_interval_has_passed(slow_batch):
+    options, ledger, stub = slow_batch
+    assert run_batch(options) == EXIT_OK
+    # Every second paper completes an interval. The papers between do not publish.
+    first_part = {"alpha": "ok", "beta": "ok"}
+    assert stub.verdicts == [{}, {}, first_part, first_part]
+    assert _ids(options) == ["alpha", "beta", "delta", "gamma"]
+    assert {pid: row["shard_index"] for pid, row in ledger.latest().items()} == {
+        "alpha": 1,
+        "beta": 1,
+        "delta": 2,
+        "gamma": 2,
+    }
+    assert not _part(options, 3).exists()
+
+
+def test_papers_that_only_fail_do_not_hold_back_a_finished_one(slow_batch):
+    options, ledger, stub = slow_batch
+    stub.broken = ("beta", "delta", "gamma")
+    assert run_batch(options) == EXIT_FAILURES
+    assert stub.verdicts[:3] == [{}, {}, {"alpha": "ok", "beta": "failed"}]
+    assert _ids(options) == ["alpha"]
+
+
+def test_remote_results_are_published_on_time(slow_batch, monkeypatch):
+    import httpx
+
+    from bibr.batch.remote import RemoteOptions
+    from tests.batch.test_remote import FakeServe
+
+    options, ledger, stub = slow_batch
+    options.local = None
+    options.remote = RemoteOptions(
+        serve_url="http://serve", poll_interval=0.001, concurrency=1, max_concurrency=1
+    )
+    monkeypatch.setattr(
+        "tests.batch.test_remote._export", lambda stem: stub([Path(stem)], 1)[0].data
+    )
+    serve = FakeServe(polls_to_finish=1)
+    assert run_batch(options, transport=httpx.MockTransport(serve.handler)) == EXIT_OK
+    first_part = {"alpha": "ok", "beta": "ok"}
+    assert stub.verdicts == [{}, {}, first_part, first_part]
+    assert _ids(options) == ["alpha", "beta", "delta", "gamma"]
+
+
+def test_failed_timed_publication_retries_only_its_papers(slow_batch, monkeypatch):
+    options, ledger, stub = slow_batch
+    replace = os.replace
+
+    def fail_first_part(src, dest):
+        if Path(dest) == _part(options):
+            raise OSError("no space for shard")
+        return replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_first_part)
+        assert run_batch(options) == EXIT_FAILURES
+    latest = ledger.latest()
+    for pid in ("alpha", "beta"):
+        assert latest[pid]["error_code"] == OUTPUT_WRITE_FAILED
+        assert latest[pid]["failed_stage"] == "shard"
+        assert "no space for shard" in latest[pid]["error"]
+    assert latest["delta"]["status"] == latest["gamma"]["status"] == "ok"
+    assert _ids(options) == ["delta", "gamma"]
+    assert not (options.out / ".batch-pending").exists()
+
+    stub.calls.clear()
+    assert run_batch(options) == EXIT_OK
+    assert stub.calls == [["alpha"], ["beta"]]
+    assert sorted(_ids(options)) == ["alpha", "beta", "delta", "gamma"]
+
+
+@pytest.mark.parametrize("batch", ["jsonl-zst"], indirect=True)
+def test_sync_error_of_a_timed_publication_stops_the_run(slow_batch, monkeypatch):
+    from bibr.local import artifacts
+
+    options, ledger, stub = slow_batch
+    sync = artifacts._fsync_directory
+
+    def fail_shard_sync(directory):
+        if directory == options.out / "shards":
+            raise OSError("sync failed")
+        sync(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts, "_fsync_directory", fail_shard_sync)
+        assert run_batch(options) == EXIT_FAILURES
+    assert stub.calls == [["alpha"], ["beta"]]
+    assert _ids(options) == ["alpha", "beta"]
+    assert ledger.read() == []
+
+    # The file is intact, so its papers get their verdicts without a second extraction.
+    stub.calls.clear()
+    assert run_batch(options) == EXIT_OK
+    assert stub.calls == [["delta"], ["gamma"]]
+    assert _ids(options) == ["alpha", "beta", "delta", "gamma"]
+    assert set(ledger.attempts().values()) == {1}
+
+
+def _run_until_killed(papers: str, out: str, output_format: str) -> None:
+    """The first run of the test below, in a process of its own."""
+
+    class Killed(_SlowChewMany):
+        def __call__(self, paths, batch_size):
+            if len(self.calls) == 3:
+                os.kill(os.getpid(), signal.SIGKILL)
+            return super().__call__(paths, batch_size)
+
+    with pytest.MonkeyPatch.context() as patch:
+        Killed(Ledger(Path(out) / LEDGER_FILENAME)).install(patch)
+        run_batch(
+            BatchOptions(
+                inputs=[papers],
+                out=Path(out),
+                output_format=output_format,
+                local=LocalOptions(batch_size=1),
+            )
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGKILL")
+def test_run_after_a_hard_kill_repeats_only_unpublished_papers(slow_batch):
+    options, ledger, stub = slow_batch
+    killed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from tests.batch.test_publication import _run_until_killed as run; "
+            "run(*sys.argv[1:])",
+            options.inputs[0],
+            str(options.out),
+            options.output_format,
+        ],
+        cwd=Path(__file__).parents[2],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert killed.returncode == -signal.SIGKILL, killed.stderr
+    # alpha and beta are published, delta is finished and gamma was running.
+    assert {pid: row["status"] for pid, row in ledger.latest().items()} == {
+        "alpha": "ok",
+        "beta": "ok",
+    }
+    assert _ids(options) == ["alpha", "beta"]
+
+    assert run_batch(options) == EXIT_OK
+    assert stub.calls == [["delta"], ["gamma"]]
+    assert _ids(options) == ["alpha", "beta", "delta", "gamma"]
+    assert ledger.attempts() == {"alpha": 1, "beta": 1, "delta": 2, "gamma": 2}
+    assert not list(options.out.glob("*/.bibr-*"))
 
 
 def test_staging_of_a_killed_run_is_removed_only_under_the_lock(batch, monkeypatch):

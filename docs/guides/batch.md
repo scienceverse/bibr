@@ -29,7 +29,9 @@ The `--json` flag controls the report. Use `--format json` to choose JSON
 for the papers themselves. See [Output layout](#output-layout).
 
 While it runs, `bibr batch` prints the progress of each chunk, one line per
-finished paper and any warnings. `-v` adds bibr's log (stage decisions, model
+paper and any warnings. A failed paper gets its line at once. Successful papers
+get theirs when their results are [published](#when-results-are-published), so
+these lines arrive in groups. `-v` adds bibr's log (stage decisions, model
 loads, fallbacks), and `-vv` debug detail.
 
 ## Inputs
@@ -88,6 +90,25 @@ resume filtering), `--shuffle` randomises the order (`--seed` makes it
 reproducible; the seed used is recorded in `run_info.json`), `--deadline`
 (ISO-8601 or epoch seconds) stops *submitting* new papers after that time —
 in-flight papers finish, and the next run picks up the rest.
+
+## When results are published
+
+Parquet and JSONL+Zstd results are published one shard at a time: when the
+shard holds `--shard-size` papers (1,000 by default), when 10 minutes have
+passed since the last shard, and when the run ends, also after Ctrl-C. bibr
+checks the time after each chunk, or after each paper with `--serve-url`. The
+success lines, on screen and in `outcomes.jsonl`, come with each shard.
+
+A run that is killed outright (out of memory, a power cut, a removed container
+or Colab machine) keeps every published shard, as long as the output folder
+itself survives. The next run repeats the papers that finished after the last
+shard, at most about 10 minutes' worth, and those that were running when it was
+killed. With `--format json`, each paper's file is written when its result
+comes in, so only the running papers are repeated.
+
+A slow run leaves more and smaller parts. At 30 seconds per paper, each part
+holds about 20 papers. The readers under [Output layout](#output-layout) treat
+all parts as one corpus.
 
 ## Resumability
 
@@ -288,7 +309,8 @@ in-flight much above that only lengthens the queue.
 ## Output layout
 
 Choose one format per output directory. To change formats, use a new
-`--out` directory. The default `--shard-size` is 1,000 papers.
+`--out` directory. A shard holds at most `--shard-size` papers, and fewer when
+[10 minutes pass first](#when-results-are-published).
 
 | Format | Published files |
 |---|---|

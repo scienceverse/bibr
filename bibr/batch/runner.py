@@ -588,11 +588,15 @@ class LocalExecutor:
         deadline: float | None = None,
         stop: threading.Event | None = None,
         on_chunk: Callable[[int, int, Sequence[BatchItem]], None] | None = None,
+        on_chunk_done: Callable[[], None] | None = None,
         alone: Collection[str] = (),
     ) -> str:
         """Returns ``completed`` | ``deadline`` | ``stopped`` | ``interrupted``, or
         ``model_override_failed`` (with :attr:`fatal` set) when a model setting
         changed from its default names a model that does not exist.
+
+        *on_chunk* is called as a chunk begins, *on_chunk_done* once each of its
+        papers has an outcome, unless the run stops there.
 
         Papers whose ids are in *alone* (their last attempt killed the run)
         come last, each in a chunk of its own: one that kills the run again
@@ -621,6 +625,7 @@ class LocalExecutor:
                         deadline=deadline,
                         stop=stop,
                         on_chunk=on_chunk,
+                        on_chunk_done=on_chunk_done,
                     )
                 )
             except KeyboardInterrupt:
@@ -645,8 +650,10 @@ class LocalExecutor:
                 )
                 if reason is not None:
                     return reason
-                continue
-            self._record_results(chunk, results, started_at, utc_now_iso(), t0, on_outcome)
+            else:
+                self._record_results(chunk, results, started_at, utc_now_iso(), t0, on_outcome)
+            if on_chunk_done is not None:
+                on_chunk_done()
         return "completed"
 
     def _stop_reason(self, stop: threading.Event | None, deadline: float | None) -> str | None:
@@ -666,6 +673,7 @@ class LocalExecutor:
         deadline: float | None,
         stop: threading.Event | None,
         on_chunk: Callable[[int, int, Sequence[BatchItem]], None] | None,
+        on_chunk_done: Callable[[], None] | None,
     ) -> str:
         """:meth:`run`'s loop with the next chunk started at the last one's FRONT_HALF_DONE."""
         total_chunks = len(chunks)
@@ -676,7 +684,10 @@ class LocalExecutor:
             index, chunk = running[0]
             await asyncio.wait({chunk.task})
             running.pop(0)
-            return self._settle(chunk, index, total_chunks, on_outcome)
+            stopped = self._settle(chunk, index, total_chunks, on_outcome)
+            if stopped is None and on_chunk_done is not None:
+                on_chunk_done()
+            return stopped
 
         try:
             reason = "completed"
@@ -1343,6 +1354,10 @@ def _execute(
                 )
         show_verdict(ledger.record(item, outcome, context=context))
 
+    def publish_if_due() -> None:
+        if publisher is not None:
+            publisher.publish_if_due()
+
     capped = plan.resume.override_capped
     console.print(
         f"  [dim]{total} to run {ui.SEP} {len(plan.resume.skipped_ok)} already ok "
@@ -1377,11 +1392,15 @@ def _execute(
                     f"in-flight {executor.gate.size}[/dim]"
                 )
 
+            def record_and_publish(item: BatchItem, outcome: Outcome) -> None:
+                record(item, outcome)
+                publish_if_due()
+
             try:
                 reason = _run_remote(
                     executor,
                     plan.to_run,
-                    on_outcome=record,
+                    on_outcome=record_and_publish,
                     on_ready=on_ready,
                     deadline=options.deadline,
                     stop=stop,
@@ -1436,6 +1455,9 @@ def _execute(
                     deadline=options.deadline,
                     stop=stop,
                     on_chunk=on_chunk,
+                    # Not after each paper: a chunk's results arrive together,
+                    # and its first one would leave the others for the next shard.
+                    on_chunk_done=publish_if_due,
                     alone=plan.resume.unfinished,
                 )
             finally:
