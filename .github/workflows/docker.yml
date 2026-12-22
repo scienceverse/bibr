@@ -206,7 +206,7 @@ jobs:
           # builds read no cache at all, because pull request jobs share the hosts
           # and the cache that CI exports.
           no-cache: ${{ inputs.channel == 'release' }}
-          cache-from: ${{ inputs.channel != 'release' && (runner.environment == 'self-hosted' && format('type=local,src={0}/read', steps.cache.outputs.dir) || 'type=gha') || '' }}
+          cache-from: ${{ inputs.channel != 'release' && runner.environment == 'self-hosted' && format('type=local,src={0}/read', steps.cache.outputs.dir) || '' }}
 
       - name: Release the layer cache snapshot
         if: always() && steps.cache.outputs.dir != ''
