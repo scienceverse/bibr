@@ -211,6 +211,10 @@ def build_space_demo():
 if __name__ == "__main__":
     # Build first so GRADIO_TEMP_DIR and GRADIO_ANALYTICS_ENABLED are set before
     # Gradio is imported, and onnxruntime-gpu is swapped before any ML import.
+    # The Space's process is bibr's own, so it caps the malloc arenas first.
+    from bibr.utils.heap import limit_arenas_for_batch
+
+    limit_arenas_for_batch()
     demo = build_space_demo()
 
     import gradio as gr

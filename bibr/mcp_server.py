@@ -969,6 +969,12 @@ def build_server(
 
 def run_mcp(args: argparse.Namespace) -> int:
     """CLI entry for ``bibr mcp``: build the server from flags, serve stdio."""
+    # The process stays up between tool calls and is bibr's own: cap the malloc
+    # arenas before the models start their threads (PIPELINE_MALLOC_ARENAS).
+    from bibr.utils.heap import limit_arenas_for_batch
+
+    limit_arenas_for_batch()
+
     options: ChewOptions = {}
     for opt in ("ocr", "llm", "memory", "device", "ocr_url", "ocr_model", "ocr_profile"):
         value = getattr(args, opt, None)
