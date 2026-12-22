@@ -76,6 +76,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A power cut just after a Parquet part was published could leave an empty
+  file, and `bibr batch` then refused to resume. Parts now reach the disk
+  before they get their names.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
 - Reference verification skips incomplete matches and invalid IDs. Blank
