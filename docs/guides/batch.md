@@ -199,8 +199,9 @@ ended, as before. The other plans, a managed local LLM or `aggressive` memory,
 always run their chunks one after another.
 
 After each chunk the local executor returns the memory the chunk freed to the
-system (`malloc_trim`, Linux with glibc only). Without that, freed page images
-stay in the allocator and a long run keeps every chunk's high-water mark.
+system (`malloc_trim` on Linux with glibc, its counterpart on macOS). Without
+that, freed page images stay in the allocator and a long run keeps every chunk's
+high-water mark.
 `PIPELINE_HEAP_TRIM` sets when this happens: `chunk` (the default), `window`
 (also between the render windows inside a chunk: a lower footprint with a large
 `--batch-size`, at a speed cost; a 24-paper chunk ran 20-30% slower) or
@@ -208,14 +209,15 @@ stay in the allocator and a long run keeps every chunk's high-water mark.
 (`PIPELINE_MALLOC_ARENAS`, default `2`; `0` keeps glibc's default of eight per
 CPU core). Each arena keeps the memory freed into it, and a batch's threads
 otherwise spread over dozens of them. A `MALLOC_ARENA_MAX` already set in the
-environment wins. Both are for Linux with glibc (the trim also runs on macOS).
+environment wins. The arena limit exists only on Linux with glibc.
 
-Long-lived processes outside a batch do the same. A warm `Chewer` trims after
-each paper, a closed pipeline once more, and a `bibr serve` worker when no
-request is left running. The `bibr serve` worker, the demo and the MCP server
-also set the arena limit when they start. A single-paper call never sets it in
-your own program, because it holds for the whole process and cannot be undone;
-set `MALLOC_ARENA_MAX=2` before starting Python if you want it there.
+Outside a batch, memory goes back after each paper in a warm `Chewer`, the demo
+and the MCP server, when a `bibr serve` worker has no request left running, and
+when a pipeline closes, as at the end of a one-shot `bibr.chew()`. The
+`bibr serve` worker, the demo and the MCP server also set the arena limit when
+they start. A single-paper library call does not: the limit would hold for your
+whole program and cannot be undone. Start Python with `MALLOC_ARENA_MAX=2` if
+you want it there.
 
 **Remote** (`--serve-url URL`) submits papers to a
 [`bibr serve`](deployment.md) async job API (`POST /papers/jobs`, poll

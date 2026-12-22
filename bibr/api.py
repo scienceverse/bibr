@@ -599,7 +599,7 @@ def _settled(fs: Any) -> bool:
 async def _release_heap_after_chunk(pipeline: Any) -> None:
     # Collect cyclic garbage from the chunk *before* handing freed pages back
     # to the OS (PIPELINE_HEAP_TRIM, see bibr.utils.heap). A single-file chew
-    # does its own after the paper, in Pipeline.process_file.
+    # never comes through here: Pipeline.process_file trims, without collecting.
     import gc
 
     from bibr.utils.heap import trim_after_chunk

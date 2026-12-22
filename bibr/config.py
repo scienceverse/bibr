@@ -2570,16 +2570,15 @@ class PipelineOptions(_BibrSettings):
         "Windows or musl.",
     )
     # glibc gives threads up to eight malloc arenas per CPU core, and each one
-    # keeps its own free memory (bibr.utils.heap). Only processes bibr owns
-    # set the cap: it holds for the whole process and cannot be undone.
+    # keeps its own free memory (bibr.utils.heap). A single-paper library call
+    # leaves this alone: the cap holds for the whole process and cannot be undone.
     malloc_arenas: int = Field(
         2,
         ge=0,
-        description="malloc arenas bibr's own processes may use (glibc's M_ARENA_MAX): set when "
-        "a batch, the bibr serve worker, the demo or the MCP server starts, and by a library "
-        "batch call. 0 leaves glibc's default of eight per CPU core. Ignored when "
-        "MALLOC_ARENA_MAX is set in the environment; a single-paper library call keeps glibc's "
-        "default; no effect off glibc Linux.",
+        description="malloc arenas a process may use (glibc's M_ARENA_MAX), set when a batch, "
+        "the bibr serve worker, the demo or the MCP server starts. 0 leaves glibc's default of "
+        "eight per CPU core. Ignored when MALLOC_ARENA_MAX is set in the environment; a "
+        "single-paper library call keeps glibc's default; no effect off glibc Linux.",
     )
     # Max requests running the pipeline concurrently per worker (0 = unlimited).
     # The worker's async loop runs unbounded concurrent predicts; this
