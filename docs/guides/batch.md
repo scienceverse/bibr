@@ -103,12 +103,14 @@ A run that is killed outright (out of memory, a power cut, a removed container
 or Colab machine) keeps every published shard, as long as the output folder
 itself survives. The next run repeats the papers that finished after the last
 shard, at most about 10 minutes' worth, and those that were running when it was
-killed. With `--format json`, each paper's file is written when its result
-comes in, so only the running papers are repeated.
+killed: up to two chunks, or the papers in flight with `--serve-url`. With
+`--format json`, each paper's file is written when its result comes in, so only
+the running papers are repeated.
 
 A slow run leaves more and smaller parts. At 30 seconds per paper, each part
 holds about 20 papers. The readers under [Output layout](#output-layout) treat
-all parts as one corpus.
+all parts as one corpus. A Parquet part has one file per table, so a run of a
+day or more leaves thousands of files. A JSONL+Zstd part is a single file.
 
 ## Resumability
 
