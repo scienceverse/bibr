@@ -527,6 +527,7 @@ XrefTierLiteral = Literal[
     "author_year",
     "llm",
     "label",
+    "inferred",
     "position",
     "native",
 ]
@@ -1028,8 +1029,8 @@ class XrefExport(_ExportModel):
         description="Primary key of the referenced row, by xref_type: bib → bib_id, figure → "
         "figure_id, table → table_id, footnote → footnote_id, supplement → supplement_id, "
         "equation → equation_id, section → section_id. A figure or table reference resolves "
-        "by the label it prints; extraction.diagnostics.xref_tier says when a paper with no "
-        "labels fell back to position. Null whenever the reference could not be resolved to an "
+        "by the label it prints; extraction.diagnostics.xref_tier says when it was linked to a "
+        "float without a label instead. Null whenever the reference could not be resolved to an "
         "exported row."
     )
     xref_type: XrefTypeLiteral = Field(
@@ -1069,7 +1070,8 @@ class FigureExport(_ExportModel):
         "'3', '3.1', 'S2', 'A1', 'IV'; a 'Supplementary Figure 4' caption gives 'S4'. In-text "
         "references resolve by it. Not unique: the unmerged pieces of a "
         "figure split across pages repeat it ('Figure 3. Cont.'), and references target "
-        "the piece not marked as continued. Null when none was printed or detected.",
+        "the piece not marked as continued. A PDF figure whose caption was not found can "
+        "still have the label printed next to it. Null when none was printed or detected.",
     )
     section_id: Id | None = Field(
         default=None,
@@ -1988,8 +1990,9 @@ class XrefTierExport(_ExportModel):
         description="How the link was made: 'native' when declared directly by input markup "
         "(such as JATS <xref>); for a detected bib reference, the citation detector that "
         "found it; for a detected figure or table reference, 'label' (matched against the "
-        "printed labels) or 'position' (no float of that kind has a label, so the printed "
-        "number was taken as a position)."
+        "printed labels), 'inferred' (the target has no label, but it is the only one left "
+        "for the printed number) or 'position' (no float of that kind has a label, so the "
+        "printed number was taken as a position)."
     )
 
 

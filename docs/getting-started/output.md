@@ -195,6 +195,12 @@ Here sentence 13 mentions table 1. A mention with several targets produces
 a row for each. In the sample, `[1, 2]` in sentence 5 gives two rows with
 `xref_type` equal to `bib`, pointing to `bib_id` 1 and 2.
 
+A mention of a figure or table is matched to its printed `label`. If bibr
+could not read that label, the link can still be worked out from the labels
+around it. `extraction.diagnostics.xref_tier` lists how each link was made:
+`label`, `inferred` when a single figure or table is left for the number,
+or `position` when none of them has a label.
+
 **`table`** gives the cells as a list of rows (`contents`) and as HTML.
 Its `text_id` points to the caption (row 32), while `section_id` identifies
 the section where the table appears. The sample has one header row.

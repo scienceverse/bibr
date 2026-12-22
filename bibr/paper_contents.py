@@ -994,7 +994,8 @@ class PaperFigure:
     _in_paragraph: bool = field(default=False)
     parts: list[PaperFigurePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "A1"), from the
-    # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
+    # caption (``bibr.structure.float_labels``) or, for a PDF figure without
+    # one, from the page next to it; in-text mentions resolve by it.
     label: str | None = None
 
 
@@ -1013,8 +1014,8 @@ class PaperXref:
     text_id: int  # The sentence containing this reference
     # How the xref was linked: for bib xrefs the detection tier ("numeric",
     # "paren-numeric", "flattened-superscript", "author-year", "llm"), for
-    # table/figure xrefs "label" or "position" (``detect_xrefs``); None for
-    # other types and until the citation linker records it. Exported as
+    # table/figure xrefs "label", "inferred" or "position" (``detect_xrefs``);
+    # None for other types and until the citation linker records it. Exported as
     # ``extraction.diagnostics.xref_tier``.
     tier: str | None = None
     # Character span of the reference in the sentence text, when the detector

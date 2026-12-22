@@ -2,9 +2,11 @@
 
 A float's label is what its caption prints after the word ("3.1", "S2",
 "A1", "IV"). A mention resolves by label when any float of its kind has one,
-else by position; every mention yields a row, with no target when it names
-no float or two.
+or by the number that is left for a float without one, else by position;
+every mention yields a row, with no target when it names no float or two.
 """
+
+import time
 
 import pandas as pd
 import pytest
@@ -14,7 +16,9 @@ from bibr.structure.float_labels import (
     caption_label,
     is_supplementary_label,
     label_element_label,
+    named_otherwise,
     normalize_label,
+    opening_label,
 )
 from bibr.structure.xref_utils import detect_xrefs
 
@@ -64,6 +68,72 @@ def test_caption_label(caption, kind, label):
 )
 def test_label_element_label(text, kind, label):
     assert label_element_label(text, kind) == label
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        # A caption goes on with a title, or ends with its label.
+        ("Figure 2. Mean scores by condition", "2"),
+        ("Fig. 3 Kaplan–Meier survival curves", "3"),
+        ("Fig. 2\u2002\u2009Example interface", "2"),
+        ("FIGURE 1\u202f|\u202fLegend on next page.", "1"),
+        ("Fig. 5 (See legend on previous page.)", "5"),
+        ("Fig. 4 (A) Response to treatment", "4"),
+        ("Fig. 2 a–c Representative images", "2"),
+        ("Figure 3: “Yes” responses", "3"),
+        ("Figure 3: the task and its stimuli", "3"),
+        ("Fig. 2. (continued on next page)", "2"),
+        ("Figure 2. A comparison of both groups", "2"),
+        ("Figure S1. Sensitivity", "S1"),
+        ("Figure 4", "4"),
+        ("Figure 4.", "4"),
+        # A sentence about the figure goes on in lower case or closes a bracket.
+        ("Figure 2 shows the mean scores", None),
+        ("Figures 2 and 3 show the scores", None),
+        ("Figure 2 (left) shows the scores", None),
+        ("Fig. 2 (A) shows the scores", None),
+        ("Fig. 2 B shows the scores", None),
+        ("Fig. 2 A and B show the scores", None),
+        ("Fig. 3). Table 1 summarizes the studies", None),
+        ("Fig. 2 G). Marker genes assigned these cells", None),
+        ("Fig. 3, taken at a lower magnification", None),
+        # It also names panels and ranges, or prints the word in lower case.
+        ("Fig. 2A. The visible shift", None),
+        ("Figs. S5–S8). The model", None),
+        ("figure 3. The groups differ", None),
+        ("Table 2. Mean scores", None),
+    ],
+)
+def test_only_a_text_that_opens_a_caption_gives_its_label(text, label):
+    assert opening_label(text, "figure") == label
+
+
+def test_a_long_list_of_panels_after_a_label_is_read_in_linear_time():
+    start = time.perf_counter()
+    assert opening_label("Fig. 2 " + "(a)-" * 26 + "xy", "figure") is None
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    ("caption", "otherwise"),
+    [
+        ("Scheme 2 Synthesis of the particles", True),
+        ("Graphical abstract", True),
+        ("Table 3. Participants", True),
+        ("Figure 1—figure supplement 1. Controls", True),
+        ("Extended Data Fig. 1 Controls", True),
+        ("Appendix Figure A1: Controls", True),
+        ("Рис. 1. Схема", True),
+        (None, False),
+        ("Figure: Mean scores", False),
+        # Text inside the figure that was taken for its caption.
+        ("High-Frequency words", False),
+        ("Box plots of the scores", False),
+    ],
+)
+def test_a_caption_without_a_label_can_name_something_else(caption, otherwise):
+    assert named_otherwise(caption) is otherwise
 
 
 def test_labels_compare_case_insensitively_without_whitespace():
@@ -250,11 +320,83 @@ class TestPositionFallback:
         ]
 
     def test_one_labelled_float_switches_the_kind_to_labels(self):
-        tables = [_table(1), _table(2, "2")]
+        # Two tables stand before table 2, so neither can be said to be table 1.
+        tables = [_table(1), _table(2), _table(3, "2")]
         assert _links("Tables 1 and 2 list", tables) == [
             ("table", 0, "label"),
-            ("table", 2, "label"),
+            ("table", 3, "label"),
         ]
+
+
+class TestInferredNumber:
+    """An unlabelled float gets the number its labelled neighbours leave open."""
+
+    def test_the_only_figure_between_two_labelled_ones(self):
+        figures = [_figure(1, "1", page=2), _figure(2, page=3), _figure(3, "3", page=5)]
+        assert _links("Figure 2b and Figure 3 show", figures=figures) == [
+            ("figure", 2, "inferred"),
+            ("figure", 3, "label"),
+        ]
+        assert figures[1].label is None
+
+    def test_before_the_first_and_after_the_last(self):
+        tables = [_table(1), _table(2, "2"), _table(3)]
+        assert _links("Tables 1–3 list", tables) == [
+            ("table", 1, "inferred"),
+            ("table", 2, "label"),
+            ("table", 3, "inferred"),
+        ]
+
+    def test_as_many_numbers_as_figures_go_in_page_order(self):
+        figures = [_figure(1, "1"), _figure(2, page=6), _figure(3, page=4), _figure(4, "4", page=7)]
+        assert _links("Figures 2 and 3 show", figures=figures) == [
+            ("figure", 3, "inferred"),
+            ("figure", 2, "inferred"),
+        ]
+
+    def test_labels_outside_the_count_do_not_break_it(self):
+        figures = [_figure(1), _figure(2, "S1"), _figure(3, "2a"), _figure(4, "2b"), _figure(5)]
+        assert _links("Figures 1, 2b and 3 show", figures=figures) == [
+            ("figure", 1, "inferred"),
+            ("figure", 4, "label"),
+            ("figure", 5, "inferred"),
+        ]
+
+    def test_a_scheme_is_no_figure(self):
+        figures = [_figure(1, "1"), _figure(2), _figure(3), _figure(4, "3")]
+        figures[1].caption = "Scheme 1 Synthesis of the particles"
+        assert _links("Figure 2 shows", figures=figures) == [("figure", 3, "inferred")]
+        assert _links("Figure 2 shows", figures=[*figures[:2], figures[3]]) == [
+            ("figure", 0, "label")
+        ]
+
+    @pytest.mark.parametrize(
+        ("labels", "text"),
+        [
+            # More figures than numbers: one may be a panel or a logo.
+            (["1", None, None, "3"], "Figures 1, 2 and 3 show"),
+            # More numbers than figures: one was not extracted.
+            (["1", None, "4"], "Figures 1, 2, 3 and 4 show"),
+            (["1", None], "Figures 1, 2 and 3 show"),
+            # No number is missing, or the text never mentions the one that is.
+            (["1", None, "2"], "Figures 1, 2 and 9 show"),
+            (["1", None, None, "4"], "Figures 1, 2 and 4 show"),
+        ],
+    )
+    def test_no_number_when_the_neighbours_leave_a_choice(self, labels, text):
+        figures = [_figure(k, label) for k, label in enumerate(labels, start=1)]
+        assert "inferred" not in [tier for _type, _id, tier in _links(text, figures=figures)]
+
+    @pytest.mark.parametrize(("page", "target"), [(8, 0), (9, 1)])
+    def test_not_when_the_caption_is_printed_on_another_page(self, page, target):
+        """The figure on page 9 was exported as a table; the one on page 8 is a
+        code listing without a number."""
+        sentences = [
+            PaperSentence(1, "The rows are shaded in Figure 1.", 1, 1, page_number=9),
+            PaperSentence(2, "Figure 1 Example of the exported data.", 1, 2, page_number=9),
+        ]
+        figures = [_figure(1, page=page), _figure(2, "2", page=12)]
+        assert [x.xref_id for x in detect_xrefs(sentences, [], figures)] == [target, target]
 
 
 @pytest.mark.parametrize(

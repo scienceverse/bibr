@@ -48,6 +48,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A caption of a figure or table keeps the line with its label when the layout
   box cuts that line off, as in many Frontiers papers. (Standard mode; the
   version of the OCR cache goes up, so papers in it are read again.)
+- A mention such as "Figure 3" points to the right figure or table in more
+  papers where bibr missed the printed label. In a PDF, a figure without a
+  caption takes the label printed next to it. A figure or table that still has
+  no label gets the links to a number when its labelled neighbours leave no
+  other choice. Its `label` then stays empty and
+  `extraction.diagnostics.xref_tier` says `inferred`, a new value.
 
 ## [0.10.0] - 2026-12-21
 

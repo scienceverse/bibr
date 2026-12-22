@@ -8,6 +8,7 @@ printed ids, and replaying unowned captions as body text.
 
 import html as html_lib
 import logging
+import math
 import re
 from bisect import bisect_left
 from typing import Literal, NamedTuple
@@ -27,7 +28,9 @@ from bibr.paper_contents import (
 )
 from bibr.structure.caption_matcher import (
     CaptionTarget,
+    _horizontal_gap,
     _horizontal_overlap,
+    _vertical_gap,
     _vertical_overlap,
     assign_captions,
 )
@@ -39,7 +42,9 @@ from bibr.structure.float_labels import (
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
     caption_label,
+    named_otherwise,
     normalize_label,
+    opening_label,
 )
 from bibr.structure.floats_normalize import (
     _EDITORIAL_COLOPHON_TABLE_RE,
@@ -444,6 +449,9 @@ class MediaHandlersMixin(PDFParserState):
     # Body regions this long between a region and the group keep them apart.
     _ANCHOR_BODY_LABELS = frozenset({"text", "content", "paragraph_title", "abstract"})
     _ANCHOR_BODY_MIN_CHARS = 80
+    # A figure without a caption takes a label printed at most this far from it,
+    # in 0..1000 page space.
+    _NEARBY_LABEL_GAP = 80.0
     # An explicit figure caption for anchoring: the figure word followed by
     # anything, so "Fig.2" and named labels anchor too.
     _FIGURE_ANCHOR_RE = re.compile(
@@ -2835,6 +2843,39 @@ class MediaHandlersMixin(PDFParserState):
         for figure in dropped:
             figure_by_id.pop(f"figure:{figure.figure_id}", None)
 
+    def _take_nearby_labels(self) -> None:
+        """Give a figure whose caption was not found the label printed next to it.
+
+        Layout can take a caption for a note or for running text, so any region
+        that opens like a figure caption counts. The nearest pair comes first; a
+        figure takes one label, and none that another figure has. A caption with
+        such figures above and below it may be either's, so neither takes it.
+        """
+        waiting = [f for f in self.figures if not f.label and not named_otherwise(f.caption)]
+        taken = {normalize_label(figure.label) for figure in self.figures if figure.label}
+        nearby: list[tuple[float, int, str]] = []
+        for region in self.region_summaries if waiting else ():
+            label = opening_label(region.content, "figure")
+            if label is None or region.bbox is None:
+                continue
+            near: list[tuple[float, int, str]] = []
+            sides: set[str] = set()
+            for index, figure in enumerate(waiting):
+                for part in figure.parts:
+                    if part.page_number != region.page or part.bbox is None:
+                        continue
+                    rise, side = _vertical_gap(region.bbox, part.bbox, 0)
+                    gap = math.hypot(rise, _horizontal_gap(region.bbox, part.bbox))
+                    if gap <= self._NEARBY_LABEL_GAP:
+                        near.append((gap, index, label))
+                        sides.add(side)
+            if not sides >= {"caption_before", "caption_after"}:
+                nearby += near
+        for _gap, index, label in sorted(nearby):
+            if not waiting[index].label and normalize_label(label) not in taken:
+                waiting[index].label = label
+                taken.add(normalize_label(label))
+
     def _finalize_media(self) -> CaptionAssignmentReceipt:
         """Group explicit multipart media, assign captions globally, and retain abstentions."""
 
@@ -3093,6 +3134,7 @@ class MediaHandlersMixin(PDFParserState):
         # survivors only; no assignment can name a deleted figure, so the list
         # it rewrites needs no repair.
         self._suppress_unowned_decoration_figures(finalized, figure_by_id)
+        self._take_nearby_labels()
         finalized = self._reconcile_media_ids(finalized, candidate_by_id)
         duplicate_ids = {item.caption_id for item in duplicate_assignments}
         ownership_failures = [
