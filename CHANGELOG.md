@@ -32,6 +32,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The country of an address is read for 75 more countries, such as Guinea
   and Malawi, and where it is printed as "U.S.A.", "Kingdom of Saudi Arabia" or
   "Hong Kong SAR". `city` held all or part of it.
+- Journal of Cognition and other Ubiquity Press journals print only the
+  corresponding author's address on page 1 and list everyone's affiliation at
+  the end. bibr gave the address on page 1 to every author. It now reads the
+  list. An author the list does not name gets no affiliation, except the
+  corresponding author, who keeps the address on page 1.
+- The yin-yang sign (☯) that PLOS prints for equal contribution, and the
+  sentence after it, no longer stay at the end of the last affiliation, where
+  they hid its country.
 
 ## [0.10.0] - 2026-12-21
 
