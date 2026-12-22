@@ -12,7 +12,8 @@ Use non-confidential files on hosted services.
 |---|---|---|
 | Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
-| Disk space | Yes | Allow space for the Python environment and cached models. For the bundled PDF, `bibr chew --sample --dry-run` estimates about 2.5 GB of models with an empty cache. |
+| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 2.5 GB of models to download. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
+| Memory | Yes | 8 GB recommended. In tests, a run on the sample peaked at about 3 GB (4.7 GB on the first run, which writes the graph copies), and a batch of 60 papers ran in 4.7 GB under an 8 GB limit. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
 !!! note "Check the Python version before installing with pip"
@@ -221,7 +222,7 @@ leaves three things behind, each safe to delete:
 |---|---|---|
 | Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `uv run hf cache ls` lists the cache and `uv run hf cache rm model/<repo>` removes one repository (run them before removing bibr), or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
-| Optional caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
+| Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): optimised copies of the model graphs in `ort_opt/` (several GB; or the folder in `BIBR_ORT_CACHE_DIR`), and the OCR and LLM response caches if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. bibr writes the graph copies again when it needs them. |
 
 Tools you installed separately for a local LLM or OCR, such as llama.cpp, are not part
 of bibr; uninstall them the way you installed them.

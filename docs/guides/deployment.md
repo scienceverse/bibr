@@ -563,6 +563,13 @@ it below 5.20), so build it with PP-DocLayoutV3:
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
 
+The image holds the downloaded models, but not the optimised copies of the model
+graphs (several GB on a CPU). A new container writes them again, in the `bibr`
+user's `~/.cache/bibr/ort_opt`, as it first loads each model. To keep them
+between containers, mount a volume at `/app/.onnx_models` (the folder exists in
+the image and belongs to the `bibr` user) and set
+`BIBR_ORT_CACHE_DIR=/app/.onnx_models/ort_opt`.
+
 ### Environment variables
 
 Set these in `.env` (run `bibr config example --full` or see the

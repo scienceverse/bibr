@@ -128,6 +128,8 @@ The [Python guide](../guides/library.md#async) covers the async API and warm ses
 
 **Why.** bibr downloads models from Hugging Face when it first needs
 them. For the sample PDF with an empty cache, the CLI estimates about 2.5 GB.
+On a CPU, the first run also writes optimised copies of the model graphs to
+`~/.cache/bibr/ort_opt` (about 3 GB), so allow about 6 GB of free disk in all.
 The terminal shows a progress bar during downloads. When you pipe output,
 the same stage can appear to sit still until the download finishes.
 
