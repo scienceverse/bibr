@@ -2279,6 +2279,42 @@ def _block_candidates(
     return tuple(by_id[candidate_id] for candidate_id in block.candidate_ids)
 
 
+def _without_back_matter_blocks(
+    blocks: tuple[FrontMatterBlock, ...],
+    by_id: dict[str, FrontMatterCandidate],
+    contents: PaperContents,
+) -> tuple[FrontMatterBlock, ...]:
+    """The blocks of a file without pages that can be a paper's title page.
+
+    A page number tells a title page from a list of cases or sources at the end
+    of the paper; the rows of a Word file have none, and under a heading of its
+    own such a list roots a second block, its entries read as the byline. Once a
+    heading has named a section of the body ("1 Introduction"), a block that
+    starts further down is back matter, unless it prints an abstract as the next
+    paper of a proceedings volume does.
+    """
+
+    order = {section.section_id: index for index, section in enumerate(contents.sections)}
+    body_start = next(
+        (
+            order[section.section_id]
+            for section in contents.sections
+            if section.level > 0
+            and section.section_type in _BODY_SECTION_TYPES
+            and section.classification_source not in _GUESSED_TYPE_SOURCES
+        ),
+        len(order),
+    )
+
+    def is_back_matter(block: FrontMatterBlock) -> bool:
+        rows = _block_candidates(block, by_id)
+        return order.get(rows[0].section_id or 0, 0) > body_start and not any(
+            _is_abstract_content(row) for row in rows
+        )
+
+    return tuple(block for block in blocks if not is_back_matter(block)) or blocks
+
+
 def _is_trusted_context_title(
     candidate: FrontMatterCandidate,
     *,
@@ -4057,8 +4093,11 @@ def resolve_front_matter(
     )
     blocks = group_front_matter_blocks(candidates)
     toc_listing = _is_toc_listing(candidates)
-    selectable_blocks = () if toc_listing else blocks
     by_id = {candidate.candidate_id: candidate for candidate in candidates}
+    # A Word file in a standard run; an LLM run reads the record as it always has.
+    if getattr(contents, "front_tagger_asked", False) and _first_page(contents) is None:
+        blocks = _without_back_matter_blocks(blocks, by_id, contents)
+    selectable_blocks = () if toc_listing else blocks
     selected: FrontMatterBlock | None = None
     method = "no_candidates" if not blocks else "abstained"
     reason_flags: list[str] = []
