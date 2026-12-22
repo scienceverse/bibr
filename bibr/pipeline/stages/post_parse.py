@@ -875,10 +875,10 @@ def _tagged_title_page_stands(contents: PaperContents) -> bool:
     of contents prints.
     """
 
-    tagged = getattr(contents, "front_tagger_result", None)
-    resolution = contents.front_matter_resolution
+    tagged, resolution = contents.front_tagger_result, contents.front_matter_resolution
     if (
-        not getattr(tagged, "opening_text", "")
+        tagged is None
+        or not tagged.opening_text
         or resolution is None
         or resolution.selected_block_id is not None
         or len(resolution.blocks) > 1
