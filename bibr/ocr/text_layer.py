@@ -636,11 +636,12 @@ def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     rejecting the region would lose the whole paragraph for one symbol.
 
     A short line or stand-alone symbols allow a few more, see
-    :func:`_sparse_unmapped_glyphs`.
+    :func:`_sparse_unmapped_glyphs`. A U+FFFD that *text* has already counts
+    too: the char records show an unmapped glyph at code 2 that way.
     """
     from bibr.ocr.native_text import _is_disallowed_control_char
 
-    unmapped = [_is_disallowed_control_char(ch) for ch in text]
+    unmapped = [ch == _UNMAPPED_GLYPH or _is_disallowed_control_char(ch) for ch in text]
     count = sum(unmapped)
     if not count:
         return text, 0
@@ -1014,7 +1015,8 @@ def _fill_region(
             region["_native_gate"] = "usability"
             return "rejected"
         text = marked
-        region["_unmapped_glyphs"] = unmapped
+    if shown := text.count(_UNMAPPED_GLYPH):
+        region["_unmapped_glyphs"] = shown
     _accept(region)
     region.pop("_styled", None)
     if is_formula:

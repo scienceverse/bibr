@@ -390,7 +390,9 @@ def _read_objects(
     return out
 
 
-def _read_glyphs(api: _Api, textpage, n_chars: int, boxes: list) -> tuple[list, ...]:
+def _read_glyphs(
+    api: _Api, textpage, n_chars: int, boxes: list, codes: list[int]
+) -> tuple[list, ...]:
     """The second pass over the chars: object, origin, loose box and flags of each."""
     handle = textpage.raw
     get_object = api.FPDFText_GetTextObject
@@ -426,7 +428,12 @@ def _read_glyphs(api: _Api, textpage, n_chars: int, boxes: list) -> tuple[list, 
             flags |= GLYPH_HYPHEN
         if map_error is not None and map_error(handle, i) == 1:
             flags |= GLYPH_MAP_ERROR
-        if text_index is not None and text_index(handle, i) < 0:
+        # The sign of a math font is text, though pdfium leaves its bare code out.
+        if (
+            text_index is not None
+            and text_index(handle, i) < 0
+            and codes[i] == api.c.FPDFText_GetUnicode(handle, i)
+        ):
             flags |= GLYPH_EXCLUDED
         if boxes[i] is None:
             flags |= GLYPH_NO_BOX
@@ -730,7 +737,9 @@ def read_page(
         raise RuntimeError("the page's char records are unavailable")
     if len(trace.record_src) != len(records):
         raise RuntimeError("the char trace does not match the records")
-    rows, handles, origins, loose, gflags = _read_glyphs(api, textpage, n_chars, trace.boxes)
+    rows, handles, origins, loose, gflags = _read_glyphs(
+        api, textpage, n_chars, trace.boxes, trace.codes
+    )
     objects = _read_objects(api, page, handles, fonts, walk)
     for i, row in enumerate(rows):
         if row >= 0 and objects.mode[row] in nt._INVISIBLE_TEXT_RENDER_MODES:
