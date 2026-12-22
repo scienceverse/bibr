@@ -54,8 +54,8 @@ mode on unseen papers has not been published yet.
 |---|---|---|---|
 | Papers that pass: title, DOI, author names and reference list all clear their thresholds | 111 (92.5%) | 299 (99.7%) | 198 (66.0%) |
 | Title, share right (small differences allowed) | 0.983 (119) | 1.000 (300) | 0.910 |
-| DOI, share right | 0.991 (105) | 1.000 (300) | 0.983 |
-| Author full names, F1 | 0.996 (119) | 0.999 (300) | 0.905 |
+| DOI, share right | 0.990 (105) | 1.000 (300) | 0.983 |
+| Author full names, F1 | 0.995 (119) | 0.999 (300) | 0.905 |
 | Abstract, text overlap (ROUGE-L) | 0.961 (112) | 0.993 (300) | 0.874 |
 | Reference list, F1 | 0.978 (120) | 0.997 (300) | 0.976 |
 | Journal name of a reference, share right | 0.942 (117) | 0.986 (300) | 0.962 |
@@ -66,24 +66,30 @@ mode on unseen papers has not been published yet.
 | Links to tables, F1 | 0.824 (79) | No answer key | No answer key |
 | Links to figures, F1 | 0.790 (75) | No answer key | No answer key |
 
-The number in brackets is how many papers were scored; each score except the
-first row is an average over those papers. A paper passes when title similarity
-is at least 0.9, the DOI is exact, author full-name F1 is at least 0.9 and
-reference F1 is at least 0.8, each where the answer key has the field.
+Below the first row, each score is an average over the number of papers in
+brackets; GROBID was scored on the same papers as bibr. A paper passes when
+title similarity is at least 0.9, the DOI is exact, author full-name F1 is at
+least 0.9 and reference F1 is at least 0.8, each where the answer key has the
+field.
 
-- The 120 development papers have answer keys transcribed from the PDFs by a
-  language model. The 300 papers are the
+- The 120 development papers come from many fields, were published from 2015 to
+  2025 and are mostly in English. Language models transcribed their answer keys
+  from the PDFs; for affiliations, in-text citations and links, 62 of the 120
+  keys come from the publishers' own XML. For one paper bibr returned no title,
+  authors or abstract. It counts as failed and is left out of those three
+  averages.
+- The 300 papers are the
   [bibr JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), scored
-  against the publishers' own XML. They are the papers of the sealed test in the
-  next table. The scores here come from a later build and a newer scorer, after
-  fixes written from these papers, so they are not held-out results.
+  against the publishers' own XML. The sealed test in the next table used the
+  same papers, with an earlier build and an older scorer that counted references
+  left empty in the answer key as missed.
 - In the same check, XL mode with bibr extract 4B passed 108 of the 120 and 298
   of the 300.
 - GROBID's output is its stored run of 24 November 2026, without consolidation,
   converted and scored again with the same scorer and answer key as bibr. GROBID
   passed none of the 34 Frontiers in Psychology papers, because it lists the
   handling editor and reviewers as authors. Without those papers it passed 198
-  of 266, and bibr 265.
+  of 266, and bibr 265. GROBID reads papers several times faster than bibr.
 
 ### Reading the paper, in XL mode and earlier builds
 
@@ -226,10 +232,10 @@ Less is known about performance on:
   is less measured.
 
 - Word files. Standard mode reads no author names from a Word file and often
-  misses the title. On 31 manuscripts from Zenodo, the title was right in 7,
-  authors were read in none of the 27 that print them, and the abstract was
-  right in 18 of 26. Use `--xl`, where a language model reads the front matter,
-  or export a PDF from Word and read that.
+  misses the title (numbers in the
+  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Use `--xl`,
+  where a language model reads the front matter, or export a PDF from Word and
+  read that.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
 inspect representative JSON output manually, run `bibr inspect`, and keep an
@@ -260,15 +266,15 @@ Known caveats:
 
 On a CPU, bibr runs some models with 8-bit integer (INT8) weights, since 0.9.5.
 On x86 processors without VNNI instructions (AMD before Zen 4, most Intel Core
-before about 2020) results can differ slightly from those on other machines. In
-a test on 40 papers with VNNI switched off, compared with full-precision models,
-every export changed somewhere, 346 of 16,149 sentence rows were joined to a
+before about 2020) results can differ slightly from those on other machines. We
+read 40 papers on one processor, with VNNI and with VNNI switched off. Every
+export changed somewhere: 346 of 16,149 sentence rows were joined to a
 neighbouring row, and five papers from one journal lost their publication year.
-No main score was significantly worse.
-`BIBR_CPU_INT8=0` avoids most of the difference and is slower.
+Without VNNI, no main score was significantly worse than with full-precision
+models. `BIBR_CPU_INT8=0` avoids most of the difference and is slower.
 
-On Linux, this command prints a line if the processor has VNNI, and nothing if
-it does not:
+On Linux, this command prints `avx_vnni` or `avx512_vnni` if the processor has
+VNNI, and nothing if it does not:
 
 ```bash
 grep -m1 -owE 'avx_vnni|avx512_vnni' /proc/cpuinfo
