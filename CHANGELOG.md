@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows without the right to make symbolic links, the sentence splitter
+  now runs the same INT8 graph as on Linux and macOS and keeps it between
+  starts. It fell back to the original model, which is slower, was prepared
+  again at every start and split a few paragraphs differently.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

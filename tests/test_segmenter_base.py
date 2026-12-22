@@ -630,6 +630,65 @@ def test_segmenter_cpu_session_disables_the_cpu_arena(monkeypatch):
     assert sess_options.enable_cpu_mem_arena is False
 
 
+def test_cpu_splitter_reuses_the_cached_graph_where_links_are_refused(monkeypatch, tmp_path):
+    """Windows lets only some users make symlinks; the splitter's cached graph needs none."""
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    import numpy as np
+    from wtpsplit_lite import SaT
+    from wtpsplit_lite._tokenizer import XLMRobertaTokenizerFast
+
+    from bibr.segmenter_base import _open_sat_with_cache
+    from bibr.utils.onnx_providers import cpu_ort_session_options
+
+    def refuse(*args, **kwargs):
+        raise OSError("A required privilege is not held by the client")
+
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    monkeypatch.setattr(XLMRobertaTokenizerFast, "from_pretrained", lambda *args: "tokenizer")
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(cache))
+    monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
+    bundle = tmp_path / "sat-tiny-sm"
+    bundle.mkdir()
+    (bundle / "config.json").write_text('{"model_type": "xlm-token"}', encoding="utf-8")
+    helper, types = onnx.helper, onnx.TensorProto
+    graph = helper.make_graph(
+        [helper.make_node("Cast", ["input_ids"], ["logits"], to=types.FLOAT)],
+        "sat",
+        [
+            helper.make_tensor_value_info("input_ids", types.INT64, ["b", "s"]),
+            helper.make_tensor_value_info("attention_mask", types.FLOAT16, ["b", "s"]),
+        ],
+        [helper.make_tensor_value_info("logits", types.FLOAT, ["b", "s"])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+    source = bundle / "model_optimized.onnx"
+    onnx.save(model, str(source))
+    opened = []
+    open_session = ort.InferenceSession
+
+    def record(path, **kwargs):
+        opened.append(path)
+        return open_session(path, **kwargs)
+
+    monkeypatch.setattr(ort, "InferenceSession", record)
+    for _ in range(2):
+        model_kwargs = {
+            "tokenizer_name_or_path": "unused",
+            "ort_kwargs": {"sess_options": cpu_ort_session_options()},
+        }
+        sat = _open_sat_with_cache(SaT, str(bundle), model_kwargs, ["CPUExecutionProvider"])
+        # wtpsplit reads the default threshold from this name.
+        assert sat.model_name_or_model == str(bundle)
+        assert sat.model.ort_session.get_session_options().enable_cpu_mem_arena is False
+        logits = sat.model(np.array([[5, 7]]), np.ones((1, 2)))["logits"]
+        assert logits.tolist() == [[5.0, 7.0]]
+
+    (cached,) = cache.iterdir()
+    assert opened == [str(source), str(cached)]
+
+
 def test_segmenter_cuda_session_keeps_default_session_options(monkeypatch):
     """CUDA sessions keep the CPU arena default (never disabling it) and at most
     opt into the shared CUDA env allocator."""
