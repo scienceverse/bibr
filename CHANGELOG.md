@@ -6,20 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Statistics in APA's journals keep their signs. The fonts that print `=`,
-  `<`, `−`, significance stars and Greek letters in these PDFs number their
-  glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
-  without a warning. bibr now reads the PDF's own list of glyph names. In the
-  page text of 899 of these articles, p-values with their sign went from 3,232
-  to 21,324. APA's newer PDFs, where `<` was read as `,` and `χ` as `v`, are
-  repaired as well.
-- A glyph with no character mapping that sits at code 2 is shown as U+FFFD and
-  counted in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen
-  and dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at
-  codes 2 and 3 too.
-
 ## [0.10.0] - 2026-12-21
 
 ### Added
@@ -90,6 +76,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Statistics in APA's journals keep their signs. The fonts that print `=`,
+  `<`, `−`, significance stars and Greek letters in these PDFs number their
+  glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
+  without a warning. bibr now reads the PDF's own list of glyph names. In the
+  page text of 899 of these articles, p-values with their sign went from 3,232
+  to 21,324. APA's newer PDFs, where `<` was read as `,` and `χ` as `v`, are
+  repaired as well.
+- A glyph with no character mapping that sits at code 2 is shown as U+FFFD and
+  counted in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen
+  and dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at
+  codes 2 and 3 too.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
 - Reference verification skips incomplete matches and invalid IDs. Blank
