@@ -11,6 +11,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Standard mode reads small PDF tables from the ordinary page image again.
   The sharper crop that 0.10.0 introduced joined printed rows in some tables,
   and in 94 papers it found fewer table cells and numbers than the page image.
+- References get the right type more often, and with it the right entry type in
+  BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
+  reference a thesis. An article with a volume and a page or article number
+  stays a journal article when its title says "conference", "workshop" or
+  "thesis". Journals called "Proceedings", such as PNAS, are no longer
+  conference papers. A chapter printed with the editors of its book is a book
+  chapter. With `--refs llm` the LLM names the type, as before.
 
 ## [0.10.0] - 2026-12-21
 
