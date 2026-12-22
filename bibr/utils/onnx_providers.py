@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import platform
+import shutil
 import sys
 import threading
 import time
@@ -1125,7 +1126,7 @@ def _model_content_fingerprint(model_path: Path, resolved: Path, size: int) -> s
 
 
 def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
-    """Deterministic cache file for a CPU-optimized ONNX graph, or ``None`` to bypass."""
+    """Path without suffix of a CPU-optimized ONNX graph in the cache, or ``None`` to bypass."""
     # Only cache pure-CPU chains: CUDA and CoreML perform EP-specific graph
     # partitioning that must not be shared with CPUExecutionProvider cache files.
     if not providers or any(
@@ -1154,7 +1155,7 @@ def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
     if _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved)):
         return None
     fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
-    key = f"v2|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
+    key = f"v3|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
     if cpu_clips_int8_sums(ort):
         key += "|exact-int8"
     if _cpu_has_avx512():
@@ -1162,7 +1163,69 @@ def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
         # elsewhere. The other kind loads without an error and finds nothing.
         key += "|avx512"
     digest = hashlib.sha256(key.encode()).hexdigest()[:24]
-    return cache_dir / f"{digest}.onnx"
+    return cache_dir / digest
+
+
+def _open_cached_graph(ort, cached: Path, options, providers):
+    """A session on a graph that :func:`_write_cached_graph` saved, or ``None`` if none loads."""
+    level = options.graph_optimization_level
+    for graph in sorted(cached.parent.glob(f"{cached.name}.*.onnx")):
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        try:
+            return ort.InferenceSession(str(graph), sess_options=options, providers=providers)
+        except Exception:  # noqa: BLE001 — a missing or cut file only costs a rebuild
+            logger.debug("Failed to load cached ORT graph %s; rebuilding it", graph, exc_info=True)
+        options.graph_optimization_level = level
+        with contextlib.suppress(OSError):
+            graph.unlink()
+    return None
+
+
+def _write_cached_graph(ort, model_path: Path, cached: Path, options, providers) -> Path | None:
+    """Have ORT optimize ``model_path`` and save the graph with its weights in a second file.
+
+    A session maps the weights instead of copying them, so nobody may replace
+    or delete a file that another process could have open: Windows refuses it,
+    and a process that maps the file from another machine would crash. Every
+    write therefore adds a pair with a name of its own, ``<cached>.<token>``.
+    Returns the new weights file.
+    """
+    stem = f"{cached.name}.{uuid.uuid4().hex[:12]}"
+    weights = cached.with_name(f"{stem}.weights")
+    tmp_dir = cached.with_name(f".{stem}.tmp")
+    try:
+        tmp_dir.mkdir(parents=True)
+    except OSError:  # a read-only cache directory
+        return None
+    try:
+        options.optimized_model_filepath = str(tmp_dir / f"{stem}.onnx")
+        options.add_session_config_entry(
+            "session.optimized_model_external_initializers_file_name", weights.name
+        )
+        ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+        # Weights first: a graph in the cache then has them. A graph without
+        # large tensors comes without a weights file.
+        files = [f for f in (tmp_dir / weights.name, tmp_dir / f"{stem}.onnx") if f.is_file()]
+        for file in files:
+            # Without this a graph could find zeros after a power cut. Windows
+            # flushes only a file that is open for writing.
+            with open(file, "rb+") as fh:
+                os.fsync(fh.fileno())
+        if any(cached.parent.glob(f"{cached.name}.*.onnx")):
+            return None  # another process was faster
+        for file in files:
+            os.replace(file, cached.with_name(file.name))
+        return weights
+    except Exception as exc:  # noqa: BLE001 — a full disk must not fail model load
+        with contextlib.suppress(OSError):
+            weights.unlink()
+        logger.warning(
+            "ORT graph cache write failed for %s (%s); opening it uncached", model_path, exc
+        )
+        return None
+    finally:
+        options.optimized_model_filepath = ""
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def open_ort_session(
@@ -1176,79 +1239,24 @@ def open_ort_session(
     """Open an ``ort.InferenceSession``, caching ORT's pre-optimized CPU graph on disk.
 
     Graph optimization (constant folding, layout transforms, node fusion) runs
-    once per immutable ``(model, size, mtime, ort_version, arch)`` and writes an
-    atomic cache file. Subsequent starts load the cached graph with
-    ``ORT_DISABLE_ALL``, skipping redundant graph optimization (~3.7x faster cold
-    startup across bibr's ONNX models, bit-identical outputs).
+    once per immutable ``(model, size, mtime, ort_version, arch)``. Every
+    session, the first one too, is opened on the cached files with
+    ``ORT_DISABLE_ALL``: that skips redundant graph optimization (~3.7x faster
+    cold startup across bibr's ONNX models, bit-identical outputs) and maps the
+    weights (see :func:`_write_cached_graph`).
     """
     path = Path(model_path)
     cached = _graph_cache_path(path, providers, ort) if use_graph_cache else None
     if cached is not None:
-        try:
-            if cached.is_file() and cached.stat().st_size > 0:
-                saved_level = getattr(options, "graph_optimization_level", None)
-                try:
-                    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-                    return ort.InferenceSession(
-                        str(cached), sess_options=options, providers=providers
-                    )
-                except Exception:  # noqa: BLE001 — corrupt/stale cache falls back to source
-                    logger.debug(
-                        "Failed to load cached ORT graph %s; rebuilding from %s",
-                        cached,
-                        model_path,
-                        exc_info=True,
-                    )
-                    with contextlib.suppress(OSError):
-                        cached.unlink()
-                    if saved_level is not None:
-                        options.graph_optimization_level = saved_level
-                    else:
-                        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        except OSError:
-            pass
-
-        tmp_path: Path | None = None
-        try:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = cached.parent / f".{cached.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp.onnx"
-            options.optimized_model_filepath = str(tmp_path)
-        except OSError:
-            tmp_path = None
-
-        try:
-            session = ort.InferenceSession(
-                str(model_path), sess_options=options, providers=providers
-            )
-        except Exception as cache_exc:
-            if tmp_path is not None:
+        session = _open_cached_graph(ort, cached, options, providers)
+        if session is None:
+            weights = _write_cached_graph(ort, path, cached, options, providers)
+            session = _open_cached_graph(ort, cached, options, providers)
+            if session is None and weights is not None:
                 with contextlib.suppress(OSError):
-                    tmp_path.unlink()
-                # A read-only or full cache directory must not fail model load:
-                # clear optimized_model_filepath and retry cleanly uncached.
-                logger.warning(
-                    "ORT graph cache write failed for %s (%s); retrying uncached",
-                    model_path,
-                    cache_exc,
-                )
-                options.optimized_model_filepath = ""
-                return ort.InferenceSession(
-                    str(model_path), sess_options=options, providers=providers
-                )
-            raise
-
-        if tmp_path is not None:
-            try:
-                if tmp_path.is_file() and tmp_path.stat().st_size > 0:
-                    os.replace(tmp_path, cached)
-                else:
-                    with contextlib.suppress(OSError):
-                        tmp_path.unlink()
-            except OSError:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink()
-        return session
-
+                    weights.unlink()  # its graph does not load here
+        if session is not None:
+            return session
     return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
 
 

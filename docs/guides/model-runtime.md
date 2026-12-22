@@ -692,6 +692,15 @@ references. Their floating-point kernels give other last digits, and rounding
 to INT8 magnifies the difference. Compare two versions of bibr on the same
 machine.
 
+## Optimized model graphs
+
+bibr optimizes each model once for the processor it runs on and keeps the
+result in `~/.cache/bibr/ort_opt`, about 3 GB for Standard mode.
+`BIBR_ORT_CACHE_DIR` names another folder. A graph has its weights in a file
+of their own. bibr maps that file instead of copying it, which saves about
+0.8 GB of memory in each process. You can delete the folder while bibr is not
+running. The next start writes missing and damaged files again.
+
 ## CPU threads
 
 bibr sizes CPU thread pools using the available logical CPUs, accounting for

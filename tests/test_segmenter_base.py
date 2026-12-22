@@ -688,7 +688,7 @@ def test_cpu_splitter_reuses_the_cached_graph_where_links_are_refused(monkeypatc
         assert logits.tolist() == [[5.0, 7.0]]
 
     (cached,) = cache.iterdir()
-    assert opened == [str(source), str(cached)]
+    assert opened == [str(source), str(cached), str(cached)]
 
 
 def test_segmenter_cuda_session_keeps_default_session_options(monkeypatch):

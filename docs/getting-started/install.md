@@ -221,7 +221,7 @@ leaves three things behind, each safe to delete:
 |---|---|---|
 | Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `uv run hf cache ls` lists the cache and `uv run hf cache rm model/<repo>` removes one repository (run them before removing bibr), or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
-| Optional caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
+| Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the models as [optimized for your processor](../guides/model-runtime.md#optimized-model-graphs), about 3 GB, and the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
 
 Tools you installed separately for a local LLM or OCR, such as llama.cpp, are not part
 of bibr; uninstall them the way you installed them.
