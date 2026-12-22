@@ -10,11 +10,14 @@ objects do not (an 80-paper CPU batch ended holding 3.8 GiB of free heap next
 to 1.6 GiB in use). ``malloc_trim(0)`` walks every arena and returns whole
 free pages from anywhere in them, in 0.1-0.6 s for a few GiB.
 
-``Settings.pipeline.heap_trim`` (``PIPELINE_HEAP_TRIM``) says when the batch
-drivers trim:
+``Settings.pipeline.heap_trim`` (``PIPELINE_HEAP_TRIM``) says when to trim:
 
 * ``"chunk"`` (default): once after each chunk of a batch (``bibr batch``,
-  ``bibr chew`` on several files, ``chew()``/``Chewer`` on a list);
+  ``bibr chew`` on several files, ``chew()``/``Chewer`` on a list); and, so that a
+  long-lived process does not keep a paper's high-water mark, after each
+  single paper (:meth:`~bibr.pipeline.pipeline.Pipeline.process_file`: a warm
+  ``Chewer``, the demo, the MCP server), when a ``bibr serve`` worker has no
+  request left running, and once when a pipeline closes;
 * ``"window"``: also between the render/OCR windows inside a chunk, which
   keeps the footprint down inside large chunks (``--batch-size`` well above
   ``OCR_MAX_CONCURRENT_FILES``). The next window then faults the released
@@ -22,10 +25,15 @@ drivers trim:
   24-paper chunk ran 20-30% slower;
 * ``"off"``: never.
 
-Single-paper calls (a warm ``Chewer`` given one path at a time included) and
-``bibr serve`` requests never trim: neither their growth over many calls nor
-the per-call cost of a trim has been measured. It is a no-op off glibc
-(macOS, Windows, musl), where the function does not exist.
+Outside a batch, the trim comes after a ``gc.collect()``
+(:func:`release_after_work`), and both are skipped within a second of the last
+trim, so a run of small inputs does not pay for one each. Windows and musl have
+no function to call, so nothing is trimmed there.
+
+The arena cap (:func:`limit_arenas_for_batch`) holds for the whole process and
+cannot be undone, so only processes bibr owns set it: the batch commands, the
+``bibr serve`` worker, the demo and the MCP server. A single-paper call in a
+library user's own program never does.
 """
 
 from __future__ import annotations
@@ -33,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import functools
+import gc
 import logging
 import os
 import sys
@@ -176,6 +185,24 @@ async def trim_after_chunk(settings: GlobalSettings | None) -> bool:
     return await arelease_free_heap()
 
 
+async def release_after_work(
+    settings: GlobalSettings | None, *, min_interval: float = MIN_INTERVAL_SECONDS
+) -> bool:
+    """Collect cyclic garbage, then trim: after a paper, a request or a close.
+
+    Skipped as a whole (no collection either) when ``heap_trim`` is ``"off"`` or
+    the last trim was less than *min_interval* seconds ago. ``True`` when a trim
+    ran.
+    """
+    if heap_trim_mode(settings) == "off":
+        return False
+    with _lock:
+        if time.monotonic() - _last_trim < min_interval:
+            return False
+    gc.collect()
+    return await arelease_free_heap(min_interval=min_interval)
+
+
 async def trim_between_windows(settings: GlobalSettings | None) -> bool:
     """Trim between two render/OCR windows of a chunk, in ``"window"`` mode only."""
     if heap_trim_mode(settings) != "window":
@@ -230,12 +257,13 @@ def _malloc_arenas_setting(settings: GlobalSettings | None) -> int:
 
 
 def limit_arenas_for_batch(settings: GlobalSettings | None = None) -> bool:
-    """Apply ``pipeline.malloc_arenas`` (default 2) once per process, for a batch driver.
+    """Apply ``pipeline.malloc_arenas`` (default 2) once per process.
 
     The batch commands call it before they build a pipeline, so the cap is in
     place before model sessions and worker pools start their threads; the
     library's batch path calls it again (a no-op by then) for callers that
-    did not come through the command line.
+    did not come through the command line. The serve worker, the demo and the
+    MCP server call it when they start.
     """
     global _arena_limit_applied
     with _lock:
@@ -245,5 +273,5 @@ def limit_arenas_for_batch(settings: GlobalSettings | None = None) -> bool:
     count = _malloc_arenas_setting(settings)
     applied = limit_malloc_arenas(count)
     if applied:
-        logger.debug("malloc arenas capped at %s for this batch process", count)
+        logger.debug("malloc arenas capped at %s for this process", count)
     return applied

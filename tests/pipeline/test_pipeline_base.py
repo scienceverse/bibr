@@ -307,23 +307,94 @@ async def test_aclose_continues_after_a_teardown_failure():
     pl._resources.close_llm_client.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_process_chunk_itself_never_trims_the_heap(monkeypatch):
-    # Serve requests and single-paper calls run process_chunk directly; only
-    # the batch drivers trim, after the chunk (bibr.utils.heap).
+@pytest.fixture
+def releases(monkeypatch):
+    """What ran to free memory: ``"gc"``, then a trim and its ``min_interval``."""
     from bibr.utils import heap
 
-    trims: list[str] = []
+    events: list = []
 
-    async def trim():
-        trims.append("trim")
+    async def trim(*, min_interval=heap.MIN_INTERVAL_SECONDS):
+        events.append(("trim", min_interval))
         return True
 
     monkeypatch.setattr(heap, "arelease_free_heap", trim)
+    monkeypatch.setattr(heap.gc, "collect", lambda: events.append("gc"))
+    monkeypatch.setattr(heap, "_last_trim", float("-inf"))
+    return events
+
+
+@pytest.mark.asyncio
+async def test_process_chunk_itself_never_trims_the_heap(releases, monkeypatch):
+    # The batch drivers call process_chunk and trim after the chunk
+    # themselves, so a trim here would be a second one (bibr.utils.heap).
     pipeline = _make_pipeline([_NoopStage(), _ExportStage()])
     monkeypatch.setattr(pipeline.settings.pipeline, "heap_trim", "window")
 
     await pipeline.process_chunk([FileState(path=Path("a.pdf")), FileState(path=Path("b.pdf"))])
-    await pipeline.process_file("c.pdf")
 
-    assert trims == []
+    assert releases == []
+
+
+@pytest.mark.asyncio
+async def test_process_file_frees_the_papers_buffers_and_then_trims(releases, monkeypatch):
+    from bibr.utils import heap
+
+    seen: list[FileState] = []
+
+    class _Buffers:
+        name = "export"
+
+        async def run(self, ctx):
+            for fs in ctx.file_states:
+                seen.append(fs)
+                fs.page_images = [object()]
+                fs.result_json = {"ok": True}
+
+    monkeypatch.setattr(heap.gc, "collect", lambda: releases.append(seen[0].page_images))
+    pipeline = _make_pipeline([_Buffers()])
+
+    assert await pipeline.process_file("c.pdf") == {"ok": True}
+
+    assert releases == [None, ("trim", 1.0)]
+
+
+@pytest.mark.asyncio
+async def test_process_file_trims_after_a_failed_paper_too(releases):
+    from bibr.exceptions import ProcessingError
+
+    pipeline = _make_pipeline([_ErrorStage()])
+
+    with pytest.raises(ProcessingError):
+        await pipeline.process_file("c.pdf")
+
+    assert releases == ["gc", ("trim", 1.0)]
+
+
+@pytest.mark.asyncio
+async def test_heap_trim_off_releases_nothing(releases, monkeypatch):
+    pipeline = _make_pipeline([_ExportStage()])
+    monkeypatch.setattr(pipeline.settings.pipeline, "heap_trim", "off")
+
+    await pipeline.process_file("c.pdf")
+    await pipeline.aclose()
+
+    assert releases == []
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_that_leaves_release_to_its_owner_trims_only_on_close(releases):
+    pipeline = _make_pipeline([_ExportStage()])
+    pipeline.release_after_file = False
+
+    await pipeline.process_file("c.pdf")
+    assert releases == []
+    await pipeline.aclose()
+    assert releases == ["gc", ("trim", 0)]
+
+
+def test_serve_leaves_the_release_to_its_worker():
+    from bibr.serve.pipeline import ServePipeline
+
+    assert Pipeline.release_after_file is True
+    assert ServePipeline.release_after_file is False

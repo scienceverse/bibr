@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bibr.pipeline.progress import NullProgress
+from bibr.utils.heap import release_after_work
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -79,6 +80,8 @@ class Pipeline:
     _resources: ResourceManager
     _config: RunConfig
     _settings: GlobalSettings
+    #: ``process_file`` hands freed memory back after its paper (bibr.utils.heap).
+    release_after_file: bool = True
 
     def __init__(
         self,
@@ -141,46 +144,52 @@ class Pipeline:
             fs.pdf_bytes = content
             fs.caller_bytes = content
         fs.content_sha256 = content_hash
-        await self.process_chunk([fs], progress=progress, config=config)
-        if fs.error:
-            from bibr.exceptions import (
-                InputValidationError,
-                ProcessingError,
-                UpstreamServiceError,
-            )
-            from bibr.utils.transient import is_service_outage
+        try:
+            await self.process_chunk([fs], progress=progress, config=config)
+            if fs.error:
+                from bibr.exceptions import (
+                    InputValidationError,
+                    ProcessingError,
+                    UpstreamServiceError,
+                )
+                from bibr.utils.transient import is_service_outage
 
-            # What ``ChewFailure.outage`` says for the same failure, so serve
-            # can tell a remote ``bibr batch`` the paper was not at fault.
-            outage = fs.error_outage or is_service_outage(fs.original_error)
+                # What ``ChewFailure.outage`` says for the same failure, so serve
+                # can tell a remote ``bibr batch`` the paper was not at fault.
+                outage = fs.error_outage or is_service_outage(fs.original_error)
 
-            # Preserve upstream-service semantics (→ HTTP 502) instead of masking
-            # an OCR/LLM/Crossref outage as a client-side ProcessingError (422).
-            if isinstance(fs.original_error, UpstreamServiceError):
-                raise fs.original_error
-            # Likewise a rejected input is the caller's 4xx, not a 422 — and
-            # ``InputValidationError`` is a sibling of ``ProcessingError``, not
-            # a subclass, so without this it fell through to the generic wrap.
-            if isinstance(fs.original_error, InputValidationError):
-                raise fs.original_error
-            if isinstance(fs.original_error, ProcessingError):
-                # PostParseStage clears retained tracebacks for the safe
-                # invalid-output failure. Re-raise every typed processing
-                # error itself so its code and diagnostics survive, adding
-                # only the stage that recorded it (serve's client-safe
-                # message names the stage).
-                error = fs.original_error
-                error.failed_stage = error.failed_stage or fs.failed_stage
-                error.outage = error.outage or outage
-                raise error from error.__cause__
-            raise ProcessingError(
-                fs.error,
-                error_code=fs.error_code,
-                failed_stage=fs.failed_stage,
-                outage=outage,
-            ) from fs.original_error
-        assert fs.result_json is not None  # noqa: S101 — set by export stage on the success path
-        return fs.result_json
+                # Preserve upstream-service semantics (→ HTTP 502) instead of masking
+                # an OCR/LLM/Crossref outage as a client-side ProcessingError (422).
+                if isinstance(fs.original_error, UpstreamServiceError):
+                    raise fs.original_error
+                # Likewise a rejected input is the caller's 4xx, not a 422 — and
+                # ``InputValidationError`` is a sibling of ``ProcessingError``, not
+                # a subclass, so without this it fell through to the generic wrap.
+                if isinstance(fs.original_error, InputValidationError):
+                    raise fs.original_error
+                if isinstance(fs.original_error, ProcessingError):
+                    # PostParseStage clears retained tracebacks for the safe
+                    # invalid-output failure. Re-raise every typed processing
+                    # error itself so its code and diagnostics survive, adding
+                    # only the stage that recorded it (serve's client-safe
+                    # message names the stage).
+                    error = fs.original_error
+                    error.failed_stage = error.failed_stage or fs.failed_stage
+                    error.outage = error.outage or outage
+                    raise error from error.__cause__
+                raise ProcessingError(
+                    fs.error,
+                    error_code=fs.error_code,
+                    failed_stage=fs.failed_stage,
+                    outage=outage,
+                ) from fs.original_error
+            assert fs.result_json is not None  # noqa: S101 — set by export stage on the success path
+            return fs.result_json
+        finally:
+            # Drop the paper's buffers first, or the trim cannot return them.
+            fs.free_all()
+            if self.release_after_file:
+                await release_after_work(getattr(self, "_settings", None))
 
     async def process_chunk(
         self,
@@ -268,3 +277,7 @@ class Pipeline:
             await self._resources.close_models()
         except Exception:  # noqa: BLE001 — best-effort teardown
             logger.warning("Resident model shutdown failed during aclose", exc_info=True)
+        # The models just closed are garbage now; do not keep their memory for
+        # the rest of the caller's process. min_interval=0: the last paper's
+        # trim ran a moment ago, before anything was closed.
+        await release_after_work(getattr(self, "_settings", None), min_interval=0)

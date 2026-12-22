@@ -195,6 +195,33 @@ async def test_settings_without_the_field_trim_after_chunks_only(async_trims):
     assert async_trims == ["trim"]
 
 
+@pytest.mark.asyncio
+async def test_release_after_work_skips_the_collection_right_after_a_trim(monkeypatch):
+    # A collection costs more than a small input does, so it shares the
+    # trim's one-second limit.
+    events: list[str] = []
+
+    async def trim(*, min_interval=heap.MIN_INTERVAL_SECONDS):
+        events.append("trim")
+        return True
+
+    monkeypatch.setattr(heap, "arelease_free_heap", trim)
+    monkeypatch.setattr(heap.gc, "collect", lambda: events.append("gc"))
+    monkeypatch.setattr(heap.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(heap, "_last_trim", 99.5)
+
+    assert await heap.release_after_work(None) is False
+    assert events == []
+    assert await heap.release_after_work(None, min_interval=0) is True
+    assert events == ["gc", "trim"]
+    events.clear()
+    monkeypatch.setattr(heap, "_last_trim", 98.0)
+    assert await heap.release_after_work(_settings("off"), min_interval=0) is False
+    assert events == []
+    assert await heap.release_after_work(_settings("window")) is True
+    assert events == ["gc", "trim"]
+
+
 def test_the_setting_defaults_to_chunk_and_reads_the_env(monkeypatch):
     from pydantic import ValidationError
 
