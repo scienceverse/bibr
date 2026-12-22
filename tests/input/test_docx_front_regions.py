@@ -372,6 +372,16 @@ def test_a_file_that_says_where_its_pages_end_is_not_cut_by_the_estimate():
     assert all(row.y1 <= 0.92 for row in rows)  # set closer together to fit
 
 
+def test_a_page_after_a_page_break_is_not_cut_by_the_estimate():
+    long_page = "".join(_p(_BODY_TEXT) for _ in range(12))
+    rows = _regions(_p("Memory in toddlers") + _p(_PAGE_BREAK) + long_page + _p(_PAGE_BREAK))
+    assert [row.page for row in rows] == [0] + [1] * 12
+    # The page after it has only the estimate again.
+    rows = _regions(_p(_PAGE_BREAK) + long_page * 3)
+    assert 12 < sum(row.page == 0 for row in rows) < 30
+    assert 5 < sum(row.page == 1 for row in rows) < 15
+
+
 def test_a_manuscript_typed_as_one_paragraph_is_read_a_page_long():
     rows = _regions(_p("Memory in toddlers", size=16) + _p(_BODY_TEXT * 200))
     assert [row.page for row in rows] == [0, 1]

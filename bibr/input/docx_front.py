@@ -36,9 +36,9 @@ _PAGE_WIDTH, _PAGE_HEIGHT = 612.0, 792.0
 _LEFT, _TOP, _RIGHT, _BOTTOM = 0.12, 0.09, 0.88, 0.91
 # In ems: a character's mean width, a line's height, the gap under a paragraph.
 _CHAR_WIDTH, _LINE_HEIGHT, _GAP = 0.5, 1.2, 0.5
-# How many pages' worth of rows a page can hold when the file says where its
-# pages end (the estimate can be off, and the file's word can be old).
-_LAID_OUT_SLACK = 2.0
+# How many pages' worth of rows a page can hold where the file says that it starts
+# or ends one (the estimate can be off, and the file's word can be old).
+_FILE_SLACK = 2.0
 # The characters read of a page: more than a page prints in small type. A manuscript
 # typed as one paragraph would keep the tagger busy for minutes.
 _PAGE_CHARS = 12_000
@@ -145,12 +145,13 @@ class OpeningPages:
     """The first pages of a document, filled row by row.
 
     ``laid_out`` says the file marks where its pages ended when Word last laid
-    it out, so a page is not ended by the estimate of its height alone.
+    it out. Its word goes before the estimate of a page's height, and so does a
+    page break: an abstract on a page of its own is not cut by the estimate.
     """
 
     def __init__(self, count: int, *, laid_out: bool) -> None:
         self._count = count
-        self._limit = (_BOTTOM - _TOP) * (_LAID_OUT_SLACK if laid_out else 1.0)
+        self._laid_out = self._by_file = laid_out
         self._pages: list[list[tuple[OpeningRow, float]]] = [[]]
         self._filled = 0.0
 
@@ -159,18 +160,19 @@ class OpeningPages:
         """Whether the pages asked for have been filled."""
         return len(self._pages) > self._count
 
-    def end_page(self) -> None:
+    def end_page(self, *, by_file: bool = True) -> None:
         """Start a new page, unless the current one is still empty."""
         if self._pages[-1]:
             self._pages.append([])
             self._filled = 0.0
+        self._by_file = self._laid_out or by_file
 
     def add(self, row: OpeningRow) -> None:
         if _RUNNING_HEAD_RE.match(row.text):
             return  # It is printed as the title is, and shortens it.
         height = _height(row)
-        if self._filled + height > self._limit:
-            self.end_page()
+        if self._filled + height > (_BOTTOM - _TOP) * (_FILE_SLACK if self._by_file else 1.0):
+            self.end_page(by_file=False)
         self._pages[-1].append((row, height))
         self._filled += height
 
