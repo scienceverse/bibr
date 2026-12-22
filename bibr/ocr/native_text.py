@@ -29,7 +29,7 @@ import threading
 import unicodedata
 import weakref
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -650,6 +650,7 @@ def _is_inner_whitespace(
     ligature_box: tuple[float, float, float, float],
     space_box: tuple[float, float, float, float],
     next_index: int,
+    math_signs: Mapping[int, int],
 ) -> bool:
     """True for a space drawn inside the ligature before it that adds no gap.
 
@@ -659,7 +660,8 @@ def _is_inner_whitespace(
     ligature the same space is a real word space and pushes the next glyph a
     space-width further ("Sofi Oksanen"). Only the advance (loose) boxes tell
     the two apart. Plain glyphs are never passed here: an italic "f" hangs
-    over the real space after it ("of pervasive").
+    over the real space after it ("of pervasive"). A sign in *math_signs* is
+    a glyph, also where its bare code is that of a space.
     """
     import pypdfium2 as pdfium
 
@@ -670,7 +672,9 @@ def _is_inner_whitespace(
         return False
     if next_index >= n_chars:
         return False
-    next_code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, next_index)
+    next_code = math_signs.get(next_index)
+    if next_code is None:
+        next_code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, next_index)
     # Past U+10FFFF chr() raises; the page records keep U+FFFD there, a glyph.
     if next_code <= 0x10FFFF and chr(next_code).isspace():
         return False
@@ -1075,7 +1079,7 @@ def _page_char_records(
                 ch = UNMAPPED_MINUS
                 unmapped_minus = True
             elif unmapped_stx:
-                ch = "\ufffd"
+                ch = "\x01"  # in the text, code 2 stands for the hyphen
         elif 0xD800 <= code_unit <= 0xDBFF and i + 1 < n_chars:
             low = codes[i + 1] if bulk is not None else get_unicode(raw_handle, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
@@ -1199,7 +1203,8 @@ def _page_char_records(
             is_ligature = ch in ligature_chars or (line_glyph is not None and line_glyph[1] == box)
             if not flat_underscore:
                 line_glyph = (i, box, is_ligature)
-            if bulk is not None:
+            # The bulk read takes a sign at code 10, 13 or 32 for whitespace and skips its box.
+            if bulk is not None and i not in math_signs:
                 loose_box = loose_boxes[i]
             elif is_real_tp:
                 loose_box = (
@@ -1216,7 +1221,7 @@ def _page_char_records(
         elif line_glyph is not None:
             glyph_index, glyph_box, glyph_is_ligature = line_glyph
             if glyph_is_ligature and _is_inner_whitespace(
-                textpage, n_chars, glyph_index, glyph_box, box, i + consumed
+                textpage, n_chars, glyph_index, glyph_box, box, i + consumed, math_signs
             ):
                 i += consumed
                 continue
@@ -2195,7 +2200,11 @@ def _fill_page_regions_from_textpage(
     cache: PageTextCache = {} if page_cache is None else page_cache
     if records is None:
         raw_records: PageTextCache = {}
-        records = _build_page_char_records(textpage, raw_out=raw_records)
+        records = _build_page_char_records(
+            textpage,
+            raw_out=raw_records,
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
+        )
         if "codes" in raw_records:
             cache.setdefault("codes", raw_records["codes"])
             cache.setdefault("boxes", raw_records["boxes"])

@@ -6,12 +6,11 @@ the 6-letter subset tag ``ABCDEF+``), so ordinary text fonts are never altered.
 **Signs on printable codes.** Certain academic PDF typesetters (notably Elsevier /
 Wiley Advent ``AdvP4C4E74``, ``AdvPS586B``, ``AdvP4C4E46`` and Adobe
 ``MathematicalPi-One`` / ``-Four``) map standard math operators onto printable
-Latin-1, ASCII-digit, or low control-code slots without a Unicode ``ToUnicode``
-table. Because those code points are printable (e.g., ``¼`` for ``=``, ``5`` for
-``=``, ``2`` for ``−``, ``ð Þ`` for ``( )``, ``þ`` for ``+``), they pass printability
-gates and silently corrupt tables (``n 5 198``), inline statistics (``d 5 0.9``,
-``q ¼ 0.05``), and display formulas. A fixed map per font repairs them
-(:data:`LEGACY_MATH_FONT_MAPS`).
+Latin-1 or ASCII-digit slots without a Unicode ``ToUnicode`` table. Because those
+code points are printable (e.g., ``¼`` for ``=``, ``5`` for ``=``, ``2`` for ``−``,
+``ð Þ`` for ``( )``, ``þ`` for ``+``), they pass printability gates and silently
+corrupt tables (``n 5 198``), inline statistics (``d 5 0.9``, ``q ¼ 0.05``), and
+display formulas. A fixed map per font repairs them (:data:`LEGACY_MATH_FONT_MAPS`).
 
 **Numbered glyphs.** The Mathematical Pi fonts of APA's journals call their
 glyphs ``H11005`` (``=``) or ``H11021`` (``<``), and Advent's TeX fonts call theirs
@@ -57,10 +56,6 @@ _ADVP4C4E74_MAP: dict[int, int] = {
     0x00DE: 0x0029,  # 'Þ' -> ')'
     0x00FE: 0x002B,  # 'þ' -> '+'
     0x00BD: 0x005B,  # '½' -> '['
-    0x0004: 0x005D,  # '\x04' -> ']'
-    0x0005: 0x2212,  # '\x05' -> '−'
-    0x0008: 0x00B0,  # '\x08' -> '°'
-    0x0009: 0x00D7,  # '\t' -> '×'
     0x0066: 0x007B,  # 'f' -> '{'
     0x0067: 0x007D,  # 'g' -> '}'
     0x006A: 0x007C,  # 'j' -> '|'
@@ -103,13 +98,16 @@ _ADVP7DA6_MAP: dict[int, int] = {
 _ADVP6658_MAP: dict[int, int] = {
     0x006E: 0x25A0,  # 'n' -> '■', the mark that ends an article
 }
+_ADVP7DED_MAP: dict[int, int] = {
+    0x0032: 0x2212,  # '2' -> '−'
+}
 
 LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "advp4c4e74": _ADVP4C4E74_MAP,
     "advp4c4e46": _ADVP4C4E46_MAP,
     "advp6658": _ADVP6658_MAP,
     "advp7da6": _ADVP7DA6_MAP,
-    "advp7ded": _MATH_PI_MAP,
+    "advp7ded": _ADVP7DED_MAP,
     "advp80675": _MATH_PI_MAP,
     "advps586b": _MATH_PI_MAP,
     "advpsmp13": _ADVPSMP13_MAP,
@@ -150,7 +148,7 @@ _PI_SIGNS: dict[str, str] = {
         """
     ),
 }
-_PI_FONT_RE = re.compile(r"(?:math|comm)\w*pi")
+_PI_FONT_RE = re.compile(r"(?:math|comm)[\w -]*pi")
 
 # Advent names the glyphs of its TeX fonts by their place in TeX's own encodings:
 # the symbol font (OMS) and the accents of the roman font (OT1). Eight signs and
@@ -196,37 +194,127 @@ def is_math_font(font_name: str) -> bool:
     return font_repair_map(font_name) is not None or _numbered_glyph_signs(font_name) is not None
 
 
-_FONT_NAME_RE = re.compile(rb"/BaseFont\s*/([^\s/<>\[\]()]+)")
-_REFERENCE_RE = re.compile(rb"\s*(\d+)\s+\d+\s+R\b")
-_DICT_EDGE_RE = re.compile(rb"<<|>>")
-_CODE_OR_GLYPH_RE = re.compile(rb"(\d+)|/([^\s/<>\[\]()]+)")
+# The PDF that PDFium writes: each object starts on a line of its own, and strings
+# have their line breaks and parentheses escaped.
+_OBJECT_RE = re.compile(rb"(?:^|\n)(\d+) 0 obj\b")
+_REGULAR = rb"[^\x00-\x20()<>\[\]{}/%]"
+_TOKEN_RE = re.compile(
+    rb"\((?:[^\\)]|\\.)*\)|<<|>>|\[|\]|<[^>]*>"
+    rb"|(?P<reference>\d+)\s+\d+\s+R(?!" + _REGULAR + rb")"
+    rb"|(?P<integer>\d+)(?!" + _REGULAR + rb")"
+    rb"|/(?P<name>" + _REGULAR + rb"*)|" + _REGULAR + rb"+",
+    re.DOTALL,
+)
+_NAME_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
 
 # {font name: {code: sign}} for each open document. None: the sign is unknown.
 _Signs = dict[str, dict[int, str | None]]
 _DOCUMENT_SIGNS: weakref.WeakKeyDictionary[Any, _Signs] = weakref.WeakKeyDictionary()
 
 
-def _rest_of_dict(data: bytes, start: int) -> bytes:
-    """The dictionary of *data* that is open at *start*, from there to its end."""
-    depth = 0
-    for edge in _DICT_EDGE_RE.finditer(data, start):
-        depth += 1 if edge[0] == b"<<" else -1
-        if depth < 0:
-            return data[start : edge.start()]
-    return b""
+class _Reference(int):
+    """The number of the object that another one refers to."""
 
 
-def _dict_value(data: bytes, owner: bytes, key: bytes) -> bytes:
-    """What follows *key* in the dictionary *owner*, or the object of *data* it refers to."""
-    at = owner.find(key)
-    if at < 0:
-        return b""
-    value = owner[at + len(key) :]
-    reference = _REFERENCE_RE.match(value)
-    if reference is None:
-        return value
-    at = data.find(b"\n%s 0 obj" % reference[1])
-    return data[at : data.find(b"endobj", at)] if at >= 0 else b""
+def _parse_object(source: bytes) -> Any:
+    """The PDF object at the start of *source*, or None if there is none.
+
+    A dictionary is a dict, an array a list, a name a str and an integer an int.
+    Anything else in them, such as a string or a decimal, is None.
+    """
+    levels: list[list[Any]] = [[]]
+    for token in _TOKEN_RE.finditer(source):
+        text = token[0]
+        if text in (b"<<", b"["):
+            levels.append([])
+            continue
+        value: Any = None
+        if text in (b">>", b"]"):
+            if len(levels) == 1:
+                break
+            value = levels.pop()
+            if text == b">>":
+                pairs = zip(value[::2], value[1::2], strict=False)
+                value = {key: item for key, item in pairs if isinstance(key, str)}
+        elif token["reference"]:
+            value = _Reference(token["reference"])
+        elif token["integer"]:
+            value = int(token["integer"])
+        elif token["name"] is not None:
+            name = _NAME_ESCAPE_RE.sub(lambda m: bytes([int(m[1], 16)]), token["name"])
+            value = name.decode("latin-1")
+        levels[-1].append(value)
+    return levels[0][0] if levels[0] else None
+
+
+def _without_streams(data: bytes) -> bytes:
+    """The PDF *data* that PDFium wrote, without the content of its streams."""
+    kept = []
+    at = 0
+    while (start := data.find(b"stream\r\n", at)) >= 0:
+        end = data.find(b"endstream", start)
+        if end < 0:
+            break
+        kept.append(data[at:start])
+        at = end + len(b"endstream")
+    kept.append(data[at:])
+    return b"".join(kept)
+
+
+def _listed_signs(differences: Any, known: dict[str, str]) -> dict[int, str | None]:
+    """The signs in a /Differences array: a code, the glyph names from there on, and so on."""
+    listed: dict[int, str | None] = {}
+    code = 0
+    for item in differences if isinstance(differences, list) else ():
+        if isinstance(item, int):
+            code = item
+        elif isinstance(item, str):
+            listed[code] = known.get(item)
+            code += 1
+    return listed
+
+
+def _read_document_signs(pdf: Any) -> _Signs:
+    copy = io.BytesIO()
+    pdf.save(copy)
+    parts = _OBJECT_RE.split(_without_streams(copy.getvalue()))
+    objects = dict(zip(map(int, parts[1::2]), parts[2::2], strict=True))
+
+    def resolved(value: Any) -> Any:
+        return _parse_object(objects.get(value, b"")) if isinstance(value, _Reference) else value
+
+    # For each name, its fonts: the codes a font can draw and the signs it lists for them.
+    fonts: dict[str, list[tuple[range, dict[int, str | None]]]] = {}
+    pending = [_parse_object(body) for body in objects.values() if b"/BaseFont" in body]
+    while pending:
+        font = pending.pop()
+        if isinstance(font, list):
+            pending += font
+        if not isinstance(font, dict):
+            continue
+        pending += font.values()
+        base_font = resolved(font.get("BaseFont"))
+        name = normalize_pdf_font_name(base_font) if isinstance(base_font, str) else ""
+        known = _numbered_glyph_signs(name)
+        if known is None:
+            continue
+        encoding = resolved(font.get("Encoding"))
+        differences = resolved(encoding.get("Differences")) if isinstance(encoding, dict) else None
+        first, last = resolved(font.get("FirstChar")), resolved(font.get("LastChar"))
+        drawn = range(0x10000)
+        if isinstance(first, int) and isinstance(last, int):
+            drawn = range(first, last + 1)
+        fonts.setdefault(name, []).append((drawn, _listed_signs(differences, known)))
+
+    signs: _Signs = {}
+    for name, group in fonts.items():
+        signs[name] = {}
+        for code in {code for _drawn, listed in group for code in listed}:
+            meanings = {
+                listed.get(code) for drawn, listed in group if code in listed or code in drawn
+            }
+            signs[name][code] = meanings.pop() if len(meanings) == 1 else None
+    return signs
 
 
 def _document_signs(pdf: Any) -> _Signs:
@@ -235,37 +323,17 @@ def _document_signs(pdf: Any) -> _Signs:
     PDFium has no call for a font's glyph names. The copy it saves holds every
     font dictionary as plain text, though, also where the file itself keeps them
     in compressed object streams, and saving leaves the open document as it is.
-    PDFium reports a font without its subset tag, so a code that two fonts of one
-    name use for different signs stays unknown.
+    PDFium reports a font without its subset tag, so the sign of a code is known
+    only if every font of that name that can draw the code lists the same one.
     """
     signs = _DOCUMENT_SIGNS.get(pdf)
-    if signs is not None:
-        return signs
-    signs = _DOCUMENT_SIGNS[pdf] = {}
-    copy = io.BytesIO()
-    try:
-        pdf.save(copy)
-    except Exception:  # noqa: BLE001 - without the names the glyphs stay unmapped
-        logger.debug("The glyph names of the math fonts cannot be read", exc_info=True)
-        return signs
-    data = copy.getvalue()
-    for match in _FONT_NAME_RE.finditer(data):
-        name = normalize_pdf_font_name(match[1].decode("latin-1"))
-        known = _numbered_glyph_signs(name)
-        if known is None:
-            continue
-        # PDFium writes the keys in alphabetical order, so /Encoding comes after the name.
-        encoding = _dict_value(data, _rest_of_dict(data, match.end()), b"/Encoding")
-        listed = _dict_value(data, encoding, b"/Differences")
-        codes = signs.setdefault(name, {})
-        code = 0
-        for number, glyph in _CODE_OR_GLYPH_RE.findall(listed.partition(b"]")[0]):
-            if number:
-                code = int(number)
-                continue
-            sign = known.get(glyph.decode("latin-1"))
-            codes[code] = sign if codes.get(code, sign) == sign else None
-            code += 1
+    if signs is None:
+        try:
+            signs = _read_document_signs(pdf)
+        except Exception:  # noqa: BLE001 - without the names the glyphs stay unmapped
+            logger.debug("The glyph names of the math fonts cannot be read", exc_info=True)
+            signs = {}
+        _DOCUMENT_SIGNS[pdf] = signs
     return signs
 
 

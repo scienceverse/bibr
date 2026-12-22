@@ -1374,12 +1374,14 @@ class LayerBuilder:
             self.errors[f"struct:{page_index}"] = tree.failure
 
     def records(
-        self, textpage, page_index: int
+        self, textpage, page_index: int, *, has_legacy_math_font: bool | None = None
     ) -> tuple[nt.PageCharTrace | None, list[tuple[str, float, float, bool]] | None]:
         """The page's char records with their trace, or ``(None, None)`` on failure."""
         trace = nt.PageCharTrace()
         try:
-            return trace, nt._build_page_char_records(textpage, trace)
+            return trace, nt._build_page_char_records(
+                textpage, trace, has_legacy_math_font=has_legacy_math_font
+            )
         except Exception as exc:  # noqa: BLE001 - the fill rebuilds them and reports its own error
             self.errors[f"records:{page_index}"] = _error_text(exc)
             return None, None

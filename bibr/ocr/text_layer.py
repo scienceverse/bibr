@@ -499,10 +499,17 @@ def _page_text(
     if records is None:
         if chars is None:
             raw_out = {}
-        records = _build_page_char_records(textpage, raw_out=raw_out)
+        records = _build_page_char_records(
+            textpage, raw_out=raw_out, has_legacy_math_font=cache.get("has_legacy_math_font")
+        )
     raw = raw_out or cache
     if chars is None:
-        chars = _extract_page_chars(textpage, codes=raw.get("codes"), char_boxes=raw.get("boxes"))
+        chars = _extract_page_chars(
+            textpage,
+            codes=raw.get("codes"),
+            char_boxes=raw.get("boxes"),
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
+        )
 
     # Skip inline font-style extraction on hidden scanner OCR text layers
     # (their invisible overlay fonts carry arbitrary/unreliable bold/italic flags),
@@ -636,12 +643,11 @@ def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     rejecting the region would lose the whole paragraph for one symbol.
 
     A short line or stand-alone symbols allow a few more, see
-    :func:`_sparse_unmapped_glyphs`. A U+FFFD that *text* has already counts
-    too: the char records show an unmapped glyph at code 2 that way.
+    :func:`_sparse_unmapped_glyphs`.
     """
     from bibr.ocr.native_text import _is_disallowed_control_char
 
-    unmapped = [ch == _UNMAPPED_GLYPH or _is_disallowed_control_char(ch) for ch in text]
+    unmapped = [_is_disallowed_control_char(ch) for ch in text]
     count = sum(unmapped)
     if not count:
         return text, 0
@@ -1015,8 +1021,7 @@ def _fill_region(
             region["_native_gate"] = "usability"
             return "rejected"
         text = marked
-    if shown := text.count(_UNMAPPED_GLYPH):
-        region["_unmapped_glyphs"] = shown
+        region["_unmapped_glyphs"] = unmapped
     _accept(region)
     region.pop("_styled", None)
     if is_formula:

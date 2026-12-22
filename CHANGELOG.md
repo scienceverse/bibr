@@ -83,10 +83,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   page text of 899 of these articles, p-values with their sign went from 3,232
   to 21,324. APA's newer PDFs, where `<` was read as `,` and `χ` as `v`, are
   repaired as well.
-- A glyph with no character mapping that sits at code 2 is shown as U+FFFD and
-  counted in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen
-  and dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at
-  codes 2 and 3 too.
+- A glyph with no character mapping that sits at code 2 is treated like any
+  other: OCR reads its text, or the standard route shows it as U+FFFD and counts
+  it in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen and
+  dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
+  2 and 3 too.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
 - Reference verification skips incomplete matches and invalid IDs. Blank

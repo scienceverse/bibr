@@ -17,10 +17,16 @@ import pytest
 from bibr.config import GlobalSettings
 from bibr.document import views
 from bibr.document.rebuild import render_budget
-from bibr.ocr.math_font_repair import is_math_font, repair_legacy_math_code
+from bibr.extract.pdf_doi_evidence import _printed_char_records
+from bibr.ocr.math_font_repair import (
+    _document_signs,
+    is_math_font,
+    repair_legacy_math_code,
+)
 from bibr.ocr.native_text import (
     _build_page_char_records,
     _reconstruct_text_from_records,
+    fill_regions_from_native_text,
     open_text_page,
 )
 from bibr.ocr.pdf_inspection import inspect_pdf
@@ -33,8 +39,8 @@ _BAR = b"600 0 60 230 540 270 d1\n60 230 480 40 re f\n"
 _BAR_GLYPHS = {"H11002", "C0", "bar"}
 
 _PI = "ABCDEF+Universal-GreekwithMathPi"
-_Line = Sequence[str | tuple[int, str]]
-_Font = tuple[str, Sequence[str]]
+_Line = Sequence[str | tuple[int, str | bytes]] | bytes
+_Font = tuple[str, Sequence[str]] | bytes
 
 
 def _stream(body: bytes) -> bytes:
@@ -60,30 +66,60 @@ def _math_font(name: str, glyphs: Sequence[str]) -> bytes:
     )
 
 
-def _pdf(lines: Sequence[_Line], fonts: Sequence[_Font], *, inline: bool = False) -> bytes:
+_LIST = b"/Type /Encoding /Differences [2 /H11005]"
+
+
+def _equals_font(
+    rest: bytes = b"/Encoding << %s >>" % _LIST,
+    name: bytes = b"/ABCDEF+MathematicalPi-One",
+    glyphs: bytes = b"/H11005 6 0 R",
+) -> bytes:
+    """A font with one glyph, "=" at code 2, which *rest* says."""
+    return (
+        b"<< /Type /Font /Subtype /Type3 /BaseFont %s /FontBBox [0 -200 600 900] "
+        b"/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << %s >> "
+        b"/FirstChar 2 /LastChar 2 /Widths [600] %s >>" % (name, glyphs, rest)
+    )
+
+
+def _pdf(
+    lines: Sequence[_Line],
+    fonts: Sequence[_Font],
+    *,
+    inline: bool = False,
+    catalog: bytes = b"",
+    extra: Sequence[bytes] = (),
+) -> bytes:
     """One page. A str is drawn in Helvetica, (n, glyph) with that glyph of font n.
 
     A font is its base font name and its glyph names, which get the codes 2, 3, ...
     With *inline* the page holds the font dictionaries itself instead of references.
+    A font can also be its whole dictionary, whose glyphs are drawn by hex codes, and
+    a line the page content that draws it. *catalog* adds entries to the catalog, and
+    *extra* objects after the fonts.
     """
     content = b""
     for row, line in enumerate(lines):
+        if isinstance(line, bytes):
+            content += line
+            continue
         content += b"BT 1 0 0 1 72 %d Tm " % (700 - 14 * row)
         for part in line:
             if isinstance(part, str):
                 content += b"/F1 10 Tf (%s) Tj " % part.encode("latin-1")
             else:
                 font, glyph = part
-                code = list(fonts[font][1]).index(glyph) + 2
-                content += b"/M%d 10 Tf <%02x> Tj " % (font, code)
+                if isinstance(glyph, str):
+                    glyph = b"%02x" % (list(fonts[font][1]).index(glyph) + 2)
+                content += b"/M%d 10 Tf <%s> Tj " % (font, glyph)
         content += b"ET\n"
-    math_fonts = [_math_font(name, glyphs) for name, glyphs in fonts]
+    math_fonts = [font if isinstance(font, bytes) else _math_font(*font) for font in fonts]
     math = b" ".join(
         b"/M%d " % n + (body if inline else b"%d 0 R" % (8 + n))
         for n, body in enumerate(math_fonts)
     )
     objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Catalog /Pages 2 0 R %s >>" % catalog,
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
         b"/Resources << /Font << /F1 5 0 R %s >> >> >>" % math,
@@ -94,7 +130,7 @@ def _pdf(lines: Sequence[_Line], fonts: Sequence[_Font], *, inline: bool = False
     ]
     if not inline:
         objects += math_fonts
-    return serialize_pdf(objects)
+    return serialize_pdf([*objects, *extra])
 
 
 def _read(pdf_bytes: bytes) -> tuple[str, str]:
@@ -178,8 +214,7 @@ def test_a_slashed_sign_is_not_its_plain_form():
     assert _read(_pdf([line], [(_PI, ["H11005", "HS11005"])]))[0] == "a ≠ b = c"
 
 
-def test_advent_tex_fonts_are_read_by_name_before_the_fixed_codes():
-    """AdvP4C4E74 has a fixed map for codes 4 and 5, which holds for some PDFs only."""
+def test_advent_tex_fonts_are_read_by_name():
     font = ("AdvP4C4E74", ["C0", "C15", "C24", "C2"])
     line = ["Z = ", (0, "C0"), "2.10 ", (0, "C15"), " ", (0, "C24"), "5 min, 2 ", (0, "C2"), " 2"]
 
@@ -196,12 +231,80 @@ def test_a_code_with_two_meanings_in_fonts_of_one_name_is_not_guessed():
     ]
     line = ["a ", (0, "H11005"), " b ", (1, "H11021"), " c ", (0, "H11001"), " d"]
 
-    assert _read(_pdf([line], fonts))[0] == "a \ufffd b \ufffd c + d"
+    assert _read(_pdf([line], fonts))[0] == "a \x01 b \x01 c + d"
 
 
-def test_a_glyph_with_no_character_at_code_2_is_no_hyphen():
-    """It shows as U+FFFD and is counted, or is a minus if it is drawn as a bar."""
-    pdf_bytes = _pdf([["Ku", (0, "cwedge"), "era (1967)"]], [("Phonetic", ["cwedge", "other"])])
+def test_a_code_is_not_guessed_for_a_font_that_lists_no_glyph_names():
+    """PDFium gives both fonts one name, so a sign listed by one could be read into the other."""
+    composite = (
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /GHIJKL+MathematicalPi-One "
+        b"/Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 "
+        b"/BaseFont /GHIJKL+MathematicalPi-One /CIDSystemInfo "
+        b"<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>"
+    )
+    line = ["a ", (0, b"02"), " b ", (1, b"0002"), " c"]
+
+    assert "=" not in _read(_pdf([line], [_equals_font(), composite]))[0]
+
+
+@pytest.mark.parametrize(
+    "font",
+    [
+        pytest.param(_equals_font(b"/Encoding 9 0 R"), id="encoding-object"),
+        pytest.param(_equals_font(b"/Encoding << /Differences 10 0 R >>"), id="list-object"),
+        pytest.param(_equals_font(name=b"11 0 R"), id="name-object"),
+        pytest.param(_equals_font(name=b"/ABCDEF+Mathematical#20Pi#20One"), id="escaped-name"),
+        pytest.param(
+            _equals_font(b"/C (a >> b \\) ) /D <3e3e> /Encoding << %s >>" % _LIST), id="strings"
+        ),
+        pytest.param(
+            _equals_font(glyphs=b"/Encoding 6 0 R /H11005 6 0 R"), id="glyph-called-encoding"
+        ),
+    ],
+)
+def test_the_glyph_names_are_found_wherever_a_font_keeps_them(font):
+    extra = [b"<< %s >>" % _LIST, b"[2 /H11005]", b"/ABCDEF+MathematicalPi-One"]
+
+    text, chars = _read(_pdf([["n ", (0, b"02"), " 40"]], [font], extra=extra))
+
+    assert text == chars == "n = 40"
+
+
+_PLUS_FONT = b"/BaseFont /MathematicalPi-Two /Encoding << /Differences [2 /H11001] >>"
+
+
+@pytest.mark.parametrize(
+    ("font", "signs"),
+    [
+        pytest.param(_equals_font(), {2: "="}, id="listed"),
+        pytest.param(
+            _equals_font(b"/Resources << /Font << /F << %s >> >> >>" % _PLUS_FONT),
+            {},
+            id="listed-by-a-font-inside-it",
+        ),
+        pytest.param(_equals_font(b"/C (<<) /Encoding /WinAnsiEncoding"), {}, id="not-listed"),
+    ],
+)
+def test_only_a_fonts_own_list_counts(font, signs):
+    look_alike = _PLUS_FONT.replace(b"Two", b"One")
+    catalog = b"/Note (<< %s >>) /Metadata 10 0 R" % look_alike
+    stream = _stream(b"\r\n20 0 obj\r\n<< %s >>\r\nendobj" % look_alike)
+    other = _equals_font(name=b"/MathematicalPi-Six")
+    doc = pypdfium2.PdfDocument(_pdf([["n"]], [font, other], catalog=catalog, extra=[stream]))
+    try:
+        assert _document_signs(doc)["mathematicalpi-one"] == signs
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize("code", [b"02", b"03"])
+def test_a_glyph_with_no_character_is_marked_or_left_to_ocr(code):
+    """Code 2 was taken for a line-end hyphen and dropped, so the text looked complete."""
+    font = _equals_font(
+        b"/Encoding << /Differences [2 /cwedge /cwedge] >>", b"/Phonetic", b"/cwedge 6 0 R"
+    )
+    line = ["According to Ku", (0, code), "era (1967), the results hold."]
+    pdf_bytes = _pdf([line], [font])
     doc = pypdfium2.PdfDocument(pdf_bytes)
     try:
         textpage = doc[0].get_textpage()
@@ -210,21 +313,52 @@ def test_a_glyph_with_no_character_at_code_2_is_no_hyphen():
     finally:
         doc.close()
     page = _PageText(0, (0.0, 0.0, 612.0, 792.0), 0, len(records), False, records, [], [])
-    region = {"label": "text", "bbox_2d": [0.0, 0.0, 1000.0, 1000.0]}
+    whole_page = [0.0, 0.0, 1000.0, 1000.0]
 
+    region = {"label": "text", "bbox_2d": whole_page}
     assert _fill_region(page, region, min_printable_ratio=0.85) == "filled"
-    assert region["content"] == "Ku\ufffdera (1967)"
+    assert region["content"] == "According to Ku\ufffdera (1967), the results hold."
     assert region["_unmapped_glyphs"] == 1
 
+    formula = {"label": "display_formula", "bbox_2d": whole_page}
+    assert _fill_region(page, formula, min_printable_ratio=0.85) == "rejected"
+
+    regions = [[{"label": "text", "bbox_2d": whole_page}]]
+    fill_regions_from_native_text(pdf_bytes, regions, min_chars=20)
+    assert not regions[0][0].get("_native_text_used")
+
+
+def test_a_glyph_with_no_character_that_is_a_bar_is_a_minus():
     line = ["t(41) = ", (0, "bar"), "2.31"]
+
     assert _read(_pdf([line], [("Unknown", ["bar"])]))[0] == "t(41) = −2.31"
 
 
-def test_a_table_can_mark_the_glyphs_pdfium_leaves_out():
+@pytest.mark.parametrize("in_bulk", [True, False])
+def test_a_table_can_mark_the_glyphs_pdfium_leaves_out(monkeypatch, in_bulk):
     """PDFium's page text has no code 2 or 3, so the cells lost those signs without a trace."""
+    if not in_bulk:
+        get_text = pypdfium2.raw.FPDFText_GetText
+        calls = []
+
+        def first_count_is_wrong(*args):
+            calls.append(1)
+            return get_text(*args) + (len(calls) == 1)
+
+        monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetText", first_count_is_wrong)
     line = ["1.2", (0, "one"), " 3.4", (0, "two")]
 
     assert _read(_pdf([line], [("Unknown", ["one", "two"])]))[1] == "1.2\x01 3.4\x01"
+
+
+def test_the_doi_evidence_reads_the_signs():
+    doc = pypdfium2.PdfDocument(_pdf([["52", (0, b"02"), "1::AID"]], [_equals_font()]))
+    try:
+        textpage = doc[0].get_textpage()
+        assert "".join(record[0] for record in _printed_char_records(textpage)) == "52=1::AID"
+        textpage.close()
+    finally:
+        doc.close()
 
 
 def test_line_end_hyphens_are_still_marked():
@@ -273,15 +407,19 @@ def test_the_names_are_read_once_for_a_document_that_needs_them(monkeypatch):
     assert saved == [1]
 
 
-def test_a_document_that_cannot_be_copied_keeps_its_text(monkeypatch):
+@pytest.mark.parametrize("name", [_PI, "AdvP4C4E74", "MathematicalPi-One"])
+def test_a_document_that_cannot_be_copied_keeps_its_text(monkeypatch, name):
     def fail(*_args):
         raise pypdfium2.PdfiumError("Failed to save document.")
 
     monkeypatch.setattr(pypdfium2.PdfDocument, "save", fail)
+    glyphs = [f"C{n}" for n in range(1, 9)]
+    line = ["n", *((0, glyph) for glyph in glyphs), "40"]
 
-    text, _chars = _read(_pdf([["n ", (0, "H11005"), " 40"]], [(_PI, ["H11005"])]))
+    text, _chars = _read(_pdf([line], [(name, glyphs)]))
 
-    assert text == "n \ufffd 40"
+    # Codes 2 to 9. The tab at code 9 is what PDFium says it is.
+    assert text == "n\x01\x03\x04\x05\x06\x07\x08\t40"
 
 
 @pytest.mark.parametrize(("name", "expected"), [(_PI, True), ("Unknown", False)])
@@ -307,7 +445,7 @@ def test_which_fonts_are_math_fonts():
         ("AdvPSUnvGMP", ",.3", "<>×"),
         ("AdvPSMP13", "abchqrsuvD/", "αβγθρστφχΔϕ"),
         ("AdvP7DA6", "ah", "αη"),
-        ("AdvP80675", "6", "±"),
+        ("AdvP80675", "156", "+=±"),
         ("AdvP7DED", "2", "−"),
         ("AdvP6658", "n", "■"),
     ],

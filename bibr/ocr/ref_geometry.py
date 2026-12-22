@@ -226,14 +226,13 @@ def _extract_page_chars(
             ch = textpage.get_text_range(i, 1)
         else:
             ch = ""
-            tidx = get_text_idx(raw, i)
-            pos = tidx - bulk_t_start
-            if tidx < 0:
-                # Among others, codes 2 and 3. Those are glyphs if they have a map error.
-                if has_map_error(raw, i) == 1:
-                    ch = "\x01"
-            elif 0 <= pos < bulk_len and not (0xD800 <= bulk_arr[pos] <= 0xDFFF):
+            pos = get_text_idx(raw, i) - bulk_t_start
+            if 0 <= pos < bulk_len and not (0xD800 <= bulk_arr[pos] <= 0xDFFF):
                 ch = chr(bulk_arr[pos])
+        if not ch and is_real_tp and get_text_idx(raw, i) < 0 and has_map_error(raw, i) == 1:
+            # pdfium leaves some codes out of its page text, 2 and 3 among them, also
+            # where a glyph has them.
+            ch = "\x01"
         if ch:
             if ch in spacing_accents:
                 has_spacing_accent = True

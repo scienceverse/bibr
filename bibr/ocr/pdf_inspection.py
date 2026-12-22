@@ -260,7 +260,11 @@ def inspect_pdf(
                             )
                         try:
                             if layer_builder is not None:
-                                trace, records = layer_builder.records(textpage, page_index)
+                                trace, records = layer_builder.records(
+                                    textpage,
+                                    page_index,
+                                    has_legacy_math_font=page_cache.get("has_legacy_math_font"),
+                                )
                                 if trace is not None and trace.complete:
                                     page_cache["codes"] = trace.codes
                                     page_cache["boxes"] = trace.boxes
