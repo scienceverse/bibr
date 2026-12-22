@@ -433,16 +433,6 @@ def test_a_text_box_after_text_goes_below_it():
     assert _texts(rows) == [(0, "Memory in toddlers"), (0, "Ana Ruiz")]
 
 
-def test_tables_and_text_boxes_of_the_body_are_left_out():
-    rows = _regions(
-        _p("Memory in toddlers", size=16)
-        + _p("1. Einleitung", bold=True)
-        + _table(_p("Age"), _p("12.4"))
-        + _p(_r("A paragraph.") + _text_box(_p("An aside")))
-    )
-    assert _texts(rows) == [(0, "Memory in toddlers"), (0, "1. Einleitung"), (0, "A paragraph.")]
-
-
 @pytest.mark.parametrize(
     "body",
     [

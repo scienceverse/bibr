@@ -46,12 +46,7 @@ from bibr.input.docx_footnotes import (
 from bibr.input.docx_footnotes import (
     load_footnotes as _load_footnotes,
 )
-from bibr.input.docx_front import (
-    MAX_HEADING_CHARS,
-    OpeningPages,
-    OpeningRow,
-    names_a_body_section,
-)
+from bibr.input.docx_front import MAX_HEADING_CHARS, OpeningPages, OpeningRow
 from bibr.input.docx_omml import omml_to_text as _omml_to_text
 from bibr.input.docx_references import (
     ReferenceParagraph,
@@ -1526,9 +1521,8 @@ class DocxParser:
 
         The front-matter tagger of a standard run reads them
         (:mod:`bibr.input.docx_front`). A title page can be set in a table or in
-        text boxes, so those are read too, down to the first section of the
-        body: below it they hold data and asides. Running heads and the file's
-        properties are left out. A document that prints no text has no regions.
+        text boxes, so those are read too. Running heads and the file's properties
+        are left out. A document that prints no text has no regions.
         """
         from docx.text.paragraph import Paragraph
 
@@ -1541,15 +1535,12 @@ class DocxParser:
             MAX_PAGES + max(ABSTRACT_WINDOW_STARTS) + 1,
             laid_out=next(self._doc.element.body.iter(_W_RENDERED_BREAK), None) is not None,
         )
-        in_body = False
         for block in _iter_blocks(self._doc):
             if pages.full:
                 break
             if isinstance(block, _ParagraphBlock):
-                paragraph = block.paragraph
-                in_body = in_body or names_a_body_section(_paragraph_text(paragraph._p))
-                self._add_opening_paragraph(pages, paragraph, boxes=not in_body)
-            elif isinstance(block, _TableBlock) and not in_body:
+                self._add_opening_paragraph(pages, block.paragraph, boxes=True)
+            elif isinstance(block, _TableBlock):
                 for p in block.table._tbl.iter(_W_P):
                     if pages.full:
                         break

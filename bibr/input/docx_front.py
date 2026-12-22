@@ -72,7 +72,7 @@ _BODY_SECTION_NAMES = frozenset(
 )
 
 
-def names_a_body_section(text: str) -> bool:
+def _names_a_body_section(text: str) -> bool:
     """Whether a paragraph is no more than the name of a section of the body, in
     a language the section aliases know ("Introduction", "2. Metode", "Giriş")."""
     name, run_in = _section_name(text)
@@ -244,7 +244,7 @@ def _label_abstracts(pages: Sequence[Sequence[OpeningRow]]) -> None:
     for rows in pages:
         in_abstract, in_style = open_heading, False
         for row in rows:
-            if names_a_body_section(row.text):
+            if _names_a_body_section(row.text):
                 return
             name, run_in = _section_name(row.text)
             open_heading = name in _ABSTRACT_NAMES and not run_in
@@ -325,7 +325,7 @@ def checked_abstract(
         line = " ".join(region.text.split())
         name = _RUN_IN_END_RE.split(line, maxsplit=1)[0]
         below = above == ("abstract", region.page) and region.label == "text"
-        if normalize_text(name) in _KEYWORDS_NAMES or (below and not names_a_body_section(line)):
+        if normalize_text(name) in _KEYWORDS_NAMES or (below and not _names_a_body_section(line)):
             start = abstract.rfind(name)
             rest = abstract[start:].rstrip(" .;,")
             if start > 0 and (line.startswith(rest) or rest.startswith(line[:_ABSTRACT_START])):
@@ -339,5 +339,4 @@ __all__ = [
     "OpeningPages",
     "OpeningRow",
     "checked_abstract",
-    "names_a_body_section",
 ]
