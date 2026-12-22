@@ -175,6 +175,11 @@ jobs:
         run: uv run --locked --extra all --extra mcp mypy bibr
 
       - name: Run the non-slow suite once with coverage
+        # Python 3.13 otherwise measures with the C tracer, which about doubles
+        # the test time. The faster monitor core measures lines only there, so
+        # pyproject.toml leaves branch coverage off.
+        env:
+          COVERAGE_CORE: sysmon
         run: >-
           uv run --locked --extra all --extra mcp pytest -m "not slow"
           --cov=bibr --cov-report=xml --cov-fail-under=75

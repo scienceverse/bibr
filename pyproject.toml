@@ -346,7 +346,9 @@ markers = [
 ]
 
 [tool.coverage.run]
-branch = true
+# Line coverage only: below Python 3.14 the fast "sysmon" core CI uses cannot
+# measure branches. Pass --cov-branch for a local branch report.
+branch = false
 source = ["bibr"]
 
 [tool.coverage.report]
