@@ -13,6 +13,7 @@ from bibr.ocr import _pdfium_bulk
 from bibr.ocr.char_styles import page_char_styles
 from bibr.ocr.native_text import PageCharTrace, _build_page_char_records
 from bibr.ocr.utils import pdfium_lock
+from tests.ocr.test_numbered_math_fonts import _equals_font, _pdf
 
 
 def test_pdfium_native_matches_trace_and_styles(monkeypatch):
@@ -40,6 +41,31 @@ def test_pdfium_native_matches_trace_and_styles(monkeypatch):
         assert ext.read_chars(tp, count) is None
         tp.close()
         page.close()
+
+
+@pytest.mark.parametrize("code", [10, 13, 32])
+def test_pdfium_native_reads_a_sign_at_the_code_of_whitespace(monkeypatch, code):
+    """The word spaces around a sign are found by its advance box."""
+    ext = pytest.importorskip("_bibr_pdfium")
+    font = _equals_font(b"/Encoding << /Differences [%d /H11005] >>" % code)
+    font = font.replace(b"/FirstChar 2 /LastChar 2", b"/FirstChar %d /LastChar %d" % (code, code))
+    line = b"".join(
+        b"BT %s 10 Tf 1 0 0 1 %s 700 Tm %s Tj ET\n" % word
+        for word in (
+            (b"/F1", b"72", b"(pa)"),
+            (b"/M0", b"84.8", b"<%02x>" % code),
+            (b"/F1", b"92.3", b"(05)"),
+        )
+    )
+    with pdfium_lock, pdfium.PdfDocument(_pdf([line], [font])) as doc:
+        tp = doc[0].get_textpage()
+        outputs = []
+        for reader in (None, ext):
+            monkeypatch.setattr(_pdfium_bulk, "reader", reader)
+            outputs.append(_build_page_char_records(tp))
+        tp.close()
+    assert outputs[0] == outputs[1]
+    assert "".join(record[0] for record in outputs[0]) == "pa = 05"
 
 
 @pytest.mark.parametrize("shape", [(1, 1, 1), (1, 1024, 43), (8, 151, 25), (2, 4, 3)])

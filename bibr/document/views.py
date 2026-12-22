@@ -28,6 +28,7 @@ from bibr.document import destinations, ids
 from bibr.document.model import (
     GLYPH_EXCLUDED,
     GLYPH_HYPHEN,
+    GLYPH_MAP_ERROR,
     GLYPH_NO_BOX,
     Block,
     Box,
@@ -208,10 +209,11 @@ def page_chars(page: Page) -> list[tuple[str, Box]]:
     """The ``(char, tight box)`` stream ``ref_geometry._extract_page_chars`` reads.
 
     Nothing for a char pdfium leaves out of the page text and for an unpaired
-    UTF-16 surrogate or a code past U+10FFFF; a char beyond the BMP, held as
-    one code or as a surrogate pair (with the union of the pair's boxes);
-    U+FFFE for pdfium's line-end hyphen; otherwise the char itself. Raises
-    where that read raises (a missing box).
+    UTF-16 surrogate or a code past U+10FFFF; U+0001 for a glyph with no
+    character that pdfium leaves out; a char beyond the BMP, held as one code
+    or as a surrogate pair (with the union of the pair's boxes); U+FFFE for
+    pdfium's line-end hyphen; otherwise the char itself. Raises where that
+    read raises (a missing box).
 
     [] for a page without columns, including a failed page: check
     ``page.error`` and ``DocumentLayer.columns_freed``.
@@ -236,8 +238,10 @@ def page_chars(page: Page) -> list[tuple[str, Box]]:
                 rows.append(index + 1)
         index += len(rows)
         if flags & GLYPH_EXCLUDED:
-            continue
-        if code == 0x2 and flags & GLYPH_HYPHEN:
+            if not flags & GLYPH_MAP_ERROR:
+                continue
+            ch = "\x01"
+        elif code == 0x2 and flags & GLYPH_HYPHEN:
             ch = "\ufffe"
         elif 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
             continue
