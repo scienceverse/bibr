@@ -1201,10 +1201,18 @@ def _remove_unused_graphs(cache_dir: Path, *, replaced: Path | None) -> None:
                     file.unlink()
 
 
+def _cached_graphs(cached: Path) -> list[Path]:
+    """The graphs in the cache for ``cached``: none where this user may not enter the folder."""
+    try:
+        return sorted(cached.parent.glob(f"{cached.name}.*.onnx"))
+    except OSError:  # Python 3.11 and 3.12 raise it
+        return []
+
+
 def _open_cached_graph(ort, cached: Path, options, providers):
     """A session on a graph that :func:`_write_cached_graph` saved, or ``None`` if none loads."""
     level = options.graph_optimization_level
-    for graph in sorted(cached.parent.glob(f"{cached.name}.*.onnx")):
+    for graph in _cached_graphs(cached):
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
         try:
             session = ort.InferenceSession(str(graph), sess_options=options, providers=providers)
@@ -1249,7 +1257,7 @@ def _write_cached_graph(ort, model_path: Path, cached: Path, options, providers)
             # flushes only a file that is open for writing.
             with open(file, "rb+") as fh:
                 os.fsync(fh.fileno())
-        if any(cached.parent.glob(f"{cached.name}.*.onnx")):
+        if _cached_graphs(cached):
             return None  # another process was faster
         for file in files:
             os.replace(file, cached.with_name(file.name))

@@ -191,6 +191,19 @@ def test_a_cache_folder_that_cannot_be_made(source, monkeypatch, caplog):
     assert not caplog.text
 
 
+def test_a_cache_folder_this_user_may_not_enter(cache, source, monkeypatch, caplog):
+    """/root/.cache in a container that runs as another user. Python 3.11 and 3.12 raise in glob."""
+
+    def refuse(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(Path, "glob", refuse)
+    monkeypatch.setattr(Path, "mkdir", refuse)
+
+    assert _is_right(_open(source))
+    assert not caplog.text
+
+
 _OTHER = "0123456789abcdef01234567"
 
 
