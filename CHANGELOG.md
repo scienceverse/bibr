@@ -12,7 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   VNNI instructions (AMD before Zen 4, many Intel processors before 2021).
   ONNX Runtime clipped sums inside the INT8 text models at 16 bits there,
   which joined sentences, changed section labels and lost years. bibr now uses
-  exact kernels on these processors, which need more CPU time.
+  exact kernels on these processors, which need more CPU time. Processors with
+  and without AVX-512 can still differ in a few sentences and references.
+- Machines with and without AVX-512 can share a home directory. They now keep
+  separate optimized model graphs. A graph written on the one kind gave empty
+  papers on the other.
 - On Windows without the right to make symbolic links, the sentence splitter
   now runs the same INT8 graph as on Linux and macOS and keeps it between
   starts. It fell back to the original model, which is slower, was prepared

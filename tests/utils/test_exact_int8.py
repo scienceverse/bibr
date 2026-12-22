@@ -156,6 +156,7 @@ def test_cache_files_of_the_two_kinds_of_processor_are_kept_apart(monkeypatch, c
     def digest(key: str) -> str:
         return hashlib.sha256(key.encode()).hexdigest()[:24]
 
+    monkeypatch.setattr(onnx_providers, "_cpu_has_avx512", lambda: False)
     monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: False)
     exact = names()
     # Where nothing is clipped, the files of earlier versions stay in use.

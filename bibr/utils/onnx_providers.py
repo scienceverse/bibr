@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import importlib
 import io
 import logging
 import math
@@ -1002,6 +1003,14 @@ def apply_exact_int8(options, ort) -> None:
         options.add_session_config_entry("session.x64quantprecision", "1")
 
 
+def _cpu_has_avx512() -> bool:
+    """Whether this processor has AVX-512, by NumPy's table; ``False`` for a NumPy without one."""
+    for module in ("numpy._core._multiarray_umath", "numpy.core._multiarray_umath"):  # NumPy 2, 1
+        with contextlib.suppress(Exception):
+            return bool(importlib.import_module(module).__cpu_features__["AVX512F"])
+    return False
+
+
 def cpu_ort_session_options():
     """``SessionOptions`` with ORT's CPU memory arena disabled, if available.
 
@@ -1148,6 +1157,10 @@ def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
     key = f"v2|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
     if cpu_clips_int8_sums(ort):
         key += "|exact-int8"
+    if _cpu_has_avx512():
+        # ORT stores convolution weights in blocks of 16 numbers there and of 8
+        # elsewhere. The other kind loads without an error and finds nothing.
+        key += "|avx512"
     digest = hashlib.sha256(key.encode()).hexdigest()[:24]
     return cache_dir / f"{digest}.onnx"
 

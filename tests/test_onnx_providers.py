@@ -1,6 +1,7 @@
 """Tests for bibr.utils.onnx_providers — provider chain construction."""
 
 import logging
+import platform
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -914,6 +915,35 @@ def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
     assert sess == "recovered"
     assert not cached.exists()
     assert opts.graph_optimization_level == _FakeLevel.ORT_ENABLE_ALL
+
+
+def test_cached_graphs_of_avx512_processors_are_kept_apart(monkeypatch, tmp_path):
+    """A graph written with AVX-512 gives empty papers without it: one home directory, two machines."""
+    ort = pytest.importorskip("onnxruntime")
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"a model")
+
+    paths = {}
+    for table in ({"AVX2": True, "AVX512F": False}, {"AVX2": True, "AVX512F": True}, {}, None):
+        features = SimpleNamespace() if table is None else SimpleNamespace(__cpu_features__=table)
+        monkeypatch.setattr(onnx_providers.importlib, "import_module", lambda name, f=features: f)
+        paths[str(table)] = onnx_providers._graph_cache_path(model, ["CPUExecutionProvider"], ort)
+
+    avx2, avx512, no_entry, no_table = paths.values()
+    assert avx512 != avx2
+    # A NumPy without its private table, or without this entry, means no flag.
+    assert no_entry == no_table == avx2
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "AMD64"), reason="x86 only")
+def test_numpy_still_lists_avx512():
+    """If this fails, NumPy moved its table and _cpu_has_avx512 needs another source."""
+    from numpy._core._multiarray_umath import __cpu_features__
+
+    assert isinstance(__cpu_features__["AVX512F"], bool)
+    assert onnx_providers._cpu_has_avx512() is __cpu_features__["AVX512F"]
 
 
 def test_single_call_cpu_threads_and_run_cpu_dp_bounded(monkeypatch):

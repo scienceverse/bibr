@@ -684,8 +684,13 @@ statement taggers and the section and paper classifiers run with INT8
 weights. ONNX Runtime's fast INT8 kernels clip large sums on x86 processors
 without VNNI instructions (AMD before Zen 4 and many Intel processors before
 2021). bibr checks for that when it opens the first model and uses exact
-kernels there. These processors give the same results as others and need more
-CPU time.
+kernels there. Such a processor gives the same results as one with VNNI and
+needs more CPU time.
+
+Processors with AVX-512 can still differ from others in a few sentences and
+references. Their floating-point kernels give other last digits, and rounding
+to INT8 magnifies the difference. Compare two versions of bibr on the same
+machine.
 
 ## CPU threads
 
