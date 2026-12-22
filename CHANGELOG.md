@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Standard mode reads small PDF tables from the ordinary page image again.
+  The sharper crop that 0.10.0 introduced joined printed rows in some tables,
+  and in 94 papers it found fewer table cells and numbers than the page image.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

@@ -18,11 +18,9 @@ from __future__ import annotations
 import gc
 import html as html_lib
 import logging
-import math
 import re
 from collections import Counter
 from collections.abc import Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,8 +40,7 @@ logger = logging.getLogger(__name__)
 TATR_DEFAULT_MODEL_ID = "Xenova/table-transformer-structure-recognition-v1.1-all"
 TATR_DEFAULT_REVISION = "76c3afa174a0f36bafa9438934f57dcdb6e486a5"
 TATR_MODEL_FILE = "onnx/model.onnx"
-TATR_NORMALIZER_VERSION = "tatr-v11-v3"
-TATR_CROP_DPI = 200
+TATR_NORMALIZER_VERSION = "tatr-v11-v4"
 
 _MAX_SIDE = 800.0
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -186,85 +183,12 @@ def _nms_1d(
     return kept
 
 
-def _crop_bounds(
-    width: int, height: int, bbox: Sequence[float], pad_px: int
-) -> tuple[tuple[int, int, int, int], tuple[float, float, float, float]]:
-    px0 = max(0, int(round(float(bbox[0]) * width / 1000.0)) - pad_px)
-    py0 = max(0, int(round(float(bbox[1]) * height / 1000.0)) - pad_px)
-    px1 = min(width, int(round(float(bbox[2]) * width / 1000.0)) + pad_px)
-    py1 = min(height, int(round(float(bbox[3]) * height / 1000.0)) + pad_px)
-    px1 = max(px0 + 2, px1)
-    py1 = max(py0 + 2, py1)
-    exact_norm = (
-        px0 * 1000.0 / max(1, width),
-        py0 * 1000.0 / max(1, height),
-        px1 * 1000.0 / max(1, width),
-        py1 * 1000.0 / max(1, height),
-    )
-    return (px0, py0, px1, py1), exact_norm
-
-
-def _render_table_crop(
-    pdf_bytes: bytes | None,
-    page_index: int,
-    size: tuple[int, int],
-    bbox: Sequence[float],
-    pad_px: int,
-    dpi: int,
-    max_pixels: int,
-    max_dimension: int,
-    *,
-    doc: Any = None,
-) -> tuple[Image.Image, tuple[float, float, float, float]] | None:
-    """Render only the crop. PDFium rounds both the page and each crop margin up.
-
-    When *doc* is provided, the caller owns the open ``PdfDocument`` and already
-    holds ``pdfium_lock`` (so a multi-table batch parses each PDF only once).
-    """
-    scale = dpi / 72
-
-    def _render_page(open_doc: Any) -> tuple[Image.Image, tuple[float, float, float, float]] | None:
-        with closing(open_doc[page_index]) as page:
-            w, h = page.get_size()
-            width, height = math.ceil(w * scale), math.ceil(h * scale)
-            ratio = min(width / size[0], height / size[1])
-            if ratio < 1.2 or max(width, height) > max_dimension:
-                return None
-            # Preserve roughly the same physical padding as on the layout image.
-            (x0, y0, x1, y1), norm = _crop_bounds(width, height, bbox, round(pad_px * ratio))
-            if x1 > width or y1 > height or (x1 - x0) * (y1 - y0) > min(max_pixels, 2_560_000):
-                return None
-            # The crop API takes margins in PDF points (left, bottom, right,
-            # top). Aim inside each ceil interval to avoid a one-pixel drift.
-            margins = tuple(max(0, px - 0.5) / scale for px in (x0, height - y1, width - x1, y0))
-            with closing(page.render(scale=scale, crop=margins, rev_byteorder=True)) as bitmap:
-                return bitmap.to_pil().copy(), norm
-
-    if doc is not None:
-        return _render_page(doc)
-    if not pdf_bytes:
-        return None
-
-    import pypdfium2
-
-    from bibr.ocr.utils import pdfium_lock
-
-    with pdfium_lock, closing(pypdfium2.PdfDocument(pdf_bytes)) as opened:
-        return _render_page(opened)
-
-
 def crop_table_image_with_norm_box(
     page_img: Image.Image,
     bbox: Sequence[float],
     turn: int = 0,
     *,
     pad_px: int = 4,
-    pdf_bytes: bytes | None = None,
-    pdf_doc: Any = None,
-    page_index: int = 0,
-    dpi: int = TATR_CROP_DPI,
-    max_pixels: int = 2_560_000,
-    max_dimension: int = 10_000,
 ) -> tuple[Image.Image, tuple[float, float, float, float]]:
     """Crop *bbox* (0..1000 layout space) from *page_img*, rotating upright if *turn* != 0.
 
@@ -273,31 +197,24 @@ def crop_table_image_with_norm_box(
     unrotated page coordinates) so PDF words normalize to the exact cropped image
     without sub-pixel padding drift.
     """
-    rect, exact_norm = _crop_bounds(*page_img.size, bbox, pad_px)
-    rendered = None
-    if (pdf_doc is not None or pdf_bytes) and max(rect[2] - rect[0], rect[3] - rect[1]) < _MAX_SIDE:
-        try:
-            rendered = _render_table_crop(
-                pdf_bytes,
-                page_index,
-                page_img.size,
-                bbox,
-                pad_px,
-                min(dpi, TATR_CROP_DPI),
-                max_pixels,
-                max_dimension,
-                doc=pdf_doc,
-            )
-        except Exception:  # noqa: BLE001 — the layout image is already available
-            logger.debug("Could not rerender table on page %d", page_index + 1, exc_info=True)
-    if rendered is None:
-        crop = page_img.crop(rect)
-    else:
-        crop, exact_norm = rendered
+    width, height = page_img.size
+    px0 = max(0, int(round(float(bbox[0]) * width / 1000.0)) - pad_px)
+    py0 = max(0, int(round(float(bbox[1]) * height / 1000.0)) - pad_px)
+    px1 = min(width, int(round(float(bbox[2]) * width / 1000.0)) + pad_px)
+    py1 = min(height, int(round(float(bbox[3]) * height / 1000.0)) + pad_px)
+    px1 = max(px0 + 2, px1)
+    py1 = max(py0 + 2, py1)
+    crop = page_img.crop((px0, py0, px1, py1))
     if turn > 0:
         crop = crop.rotate(-90, expand=True)
     elif turn < 0:
         crop = crop.rotate(90, expand=True)
+    exact_norm = (
+        px0 * 1000.0 / max(1, width),
+        py0 * 1000.0 / max(1, height),
+        px1 * 1000.0 / max(1, width),
+        py1 * 1000.0 / max(1, height),
+    )
     return crop, exact_norm
 
 

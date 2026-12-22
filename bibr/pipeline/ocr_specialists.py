@@ -12,7 +12,6 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +21,6 @@ from bibr.processing_warnings import ProcessingWarning, WarningCode
 if TYPE_CHECKING:
     from PIL.Image import Image
 
-    from bibr.config import LayoutOptions
     from bibr.pipeline.context import PipelineContext
     from bibr.pipeline.state import FileState
 
@@ -323,9 +321,9 @@ class _Table:
 
 
 def _prepare_tables(
-    batch: list[_Table], layout: LayoutOptions, result: _SpecialistRun
+    batch: list[_Table], result: _SpecialistRun
 ) -> list[tuple[_Table, Image, list[tuple[str, float, float, float, float]]]]:
-    """Crop tables and release every PDFium handle and lock before inference."""
+    """Cut the tables out of the page images and place their words and rules on the crops."""
     from bibr.ocr.table_tsr import (
         crop_table_image_with_norm_box,
         normalize_rules_to_crop,
@@ -333,54 +331,24 @@ def _prepare_tables(
     )
 
     prepared: list[tuple[_Table, Image, list[tuple[str, float, float, float, float]]]] = []
-    has_pdf_bytes = any(getattr(cand.file, "pdf_bytes", None) for cand in batch)
-    with ExitStack() as stack:
-        open_docs: dict[int, Any] = {}
-        failed_docs: set[int] = set()
-        if has_pdf_bytes:
-            import pypdfium2
-
-            from bibr.ocr.utils import pdfium_lock
-
-            stack.enter_context(pdfium_lock)
-        for cand in batch:
-            fs, page_num, region, tsr_meta = cand.file, cand.page_num, cand.region, cand.meta
-            try:
-                cand.image.load()
-                turn = int(tsr_meta.get("turn") or 0)
-                pdf_bytes = getattr(fs, "pdf_bytes", None)
-                pdf_doc = None
-                if pdf_bytes and id(fs) not in failed_docs:
-                    pdf_doc = open_docs.get(id(fs))
-                    if pdf_doc is None:
-                        try:
-                            pdf_doc = stack.enter_context(closing(pypdfium2.PdfDocument(pdf_bytes)))
-                            open_docs[id(fs)] = pdf_doc
-                        except Exception:  # noqa: BLE001 — fall back to layout image
-                            failed_docs.add(id(fs))
-                            pdf_doc = None
-                crop, exact_norm = crop_table_image_with_norm_box(
-                    cand.image,
-                    tsr_meta["crop_bbox"],
-                    turn,
-                    pad_px=4,
-                    pdf_bytes=None,
-                    pdf_doc=pdf_doc,
-                    page_index=page_num - 1,
-                    dpi=layout.dpi,
-                    max_pixels=layout.max_render_pixels,
-                    max_dimension=layout.max_render_dimension,
+    for cand in batch:
+        tsr_meta = cand.meta
+        try:
+            cand.image.load()
+            turn = int(tsr_meta.get("turn") or 0)
+            crop, exact_norm = crop_table_image_with_norm_box(
+                cand.image, tsr_meta["crop_bbox"], turn, pad_px=4
+            )
+            for axis in ("h_rules", "v_rules"):
+                tsr_meta[axis + "_rel"] = normalize_rules_to_crop(
+                    tsr_meta.get(axis, ()), exact_norm, turn
                 )
-                for axis in ("h_rules", "v_rules"):
-                    tsr_meta[axis + "_rel"] = normalize_rules_to_crop(
-                        tsr_meta.get(axis, ()), exact_norm, turn
-                    )
-                words_rel = normalize_words_to_crop(tsr_meta["words_turned"], exact_norm, turn)
-                prepared.append((cand, crop, words_rel))
-            except Exception as exc:  # noqa: BLE001 — retain the rebuilt table for this run
-                region["_tsr_gate"] = "error"
-                region.pop("_text_layer_table_tsr_meta", None)
-                result.error(fs, page_num, "crop", exc)
+            words_rel = normalize_words_to_crop(tsr_meta["words_turned"], exact_norm, turn)
+            prepared.append((cand, crop, words_rel))
+        except Exception as exc:  # noqa: BLE001 — retain the rebuilt table for this run
+            cand.region["_tsr_gate"] = "error"
+            cand.region.pop("_text_layer_table_tsr_meta", None)
+            result.error(cand.file, cand.page_num, "crop", exc)
     return prepared
 
 
@@ -413,7 +381,7 @@ async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -
     result = _SpecialistRun("Table structure")
 
     def _run_batch(batch: list[_Table]) -> None:
-        prepared = _prepare_tables(batch, ctx.settings.layout, result)
+        prepared = _prepare_tables(batch, result)
         batch_items = []
         for cand, crop, words_rel in prepared:
             item: tuple[Any, ...] = (crop, words_rel, cand.meta.get("words_html"))
@@ -462,8 +430,8 @@ async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -
                 region["_text_layer_table_header_rows"] = chosen.header_rows
                 region["_text_layer_kind"] = "table_tsr"
 
-    # Up to two waves of four CPU workers. Release each batch's high-DPI
-    # crops before preparing the next, even on a table-heavy document.
+    # Up to two waves of four CPU workers. Release each batch's crops before
+    # preparing the next, even on a table-heavy document.
     for start in range(0, len(candidates), 8):
         await asyncio.to_thread(_run_batch, candidates[start : start + 8])
     result.report()

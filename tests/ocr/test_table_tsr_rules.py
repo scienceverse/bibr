@@ -1,6 +1,5 @@
 """PDF geometry and conservative ruling-line evidence for TATR."""
 
-from importlib.resources import files
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -8,8 +7,6 @@ import pytest
 from PIL import Image
 
 from bibr.config import GlobalSettings
-from bibr.ocr.image_utils import render_pdf_pages_with_index
-from bibr.ocr.profiles import text_layer_identity
 from bibr.ocr.table_tsr import (
     TatrPrediction,
     TatrTableRecognizer,
@@ -26,71 +23,9 @@ from bibr.ocr.text_layer_tables import (
     _turn_rule,
     build_table_structure,
 )
-from bibr.pipeline.context import RunConfig
-from bibr.pipeline.ocr_cache import _key as ocr_cache_key
 from bibr.pipeline.ocr_specialists import run_table_specialist
 from tests.ocr.test_phase1_tables_and_math_fonts import _placed
 from tests.ocr.test_table_tsr import _make_tatr_outputs
-
-
-@pytest.fixture(scope="module")
-def renders():
-    pdf = files("bibr.data").joinpath("sample_paper.pdf").read_bytes()
-    low, high = (render_pdf_pages_with_index(pdf, dpi, 1, 1)[0][1] for dpi in (100, 200))
-    return pdf, low, high
-
-
-@pytest.mark.parametrize("turn", [-1, 0, 1])
-@pytest.mark.parametrize(
-    "bbox", [(0, 0, 420, 230), (104.5, 325, 675, 575.5), (600, 680, 1000, 1000)]
-)
-def test_pdfium_crop_matches_full_resolution_reference(renders, bbox, turn):
-    pdf, low, high = renders
-    crop, norm = crop_table_image_with_norm_box(low, bbox, turn, pdf_bytes=pdf, page_index=1)
-    reference, expected = crop_table_image_with_norm_box(high, bbox, turn, pad_px=8)
-    assert norm == expected
-    assert crop.size == reference.size
-    # Compare away from the clipping edge, where PDFium can antialias differently.
-    inner = (4, 4, crop.width - 4, crop.height - 4)
-    assert crop.crop(inner) == reference.crop(inner)
-
-
-def test_crop_fallback_and_budgets(renders, monkeypatch):
-    pdf, low, high = renders
-    box = (110, 150, 490, 400)
-    fallback = crop_table_image_with_norm_box(low, box)
-    for kwargs in (
-        {"pdf_bytes": b"invalid"},
-        {"pdf_bytes": pdf, "max_pixels": 100},
-        {"pdf_bytes": pdf, "max_dimension": 200},
-        {"pdf_bytes": pdf, "dpi": 100},
-    ):
-        assert crop_table_image_with_norm_box(low, box, **kwargs) == fallback
-    assert crop_table_image_with_norm_box(
-        high, box, pdf_bytes=pdf
-    ) == crop_table_image_with_norm_box(high, box)
-    render = Mock()
-    monkeypatch.setattr("bibr.ocr.table_tsr._render_table_crop", render)
-    crop_table_image_with_norm_box(low, (0, 0, 1000, 1000), pdf_bytes=pdf)
-    crop_table_image_with_norm_box(low, box)
-    render.assert_not_called()
-
-
-def test_crop_dpi_is_part_of_only_the_active_specialists_cache_key():
-    settings = GlobalSettings()
-    settings.layout.text_layer_dpi = 100
-    fs = SimpleNamespace(content_sha256="a" * 64)
-
-    def key(dpi):
-        settings.layout.dpi = dpi
-        return ocr_cache_key(
-            fs, RunConfig(ocr_backend="text-layer"), text_layer_identity(), settings
-        )
-
-    settings.ocr.table_specialist = "auto"
-    assert key(100) != key(200) == key(300)
-    settings.ocr.table_specialist = "off"
-    assert key(100) == key(200)
 
 
 @pytest.mark.parametrize("turn", [-1, 0, 1])
@@ -335,8 +270,8 @@ def test_recognizer_carries_rules_through_single_and_batch():
     assert seq_batch == batch
 
 
-async def test_stage_renders_only_candidates_and_falls_back_from_batch_with_rules(renders):
-    pdf, low, _ = renders
+async def test_stage_crops_the_page_image_and_falls_back_from_batch_with_rules():
+    page = Image.linear_gradient("L").resize((827, 1169)).convert("RGB")
     box = [100, 100, 500, 300]
     region = {
         "_text_layer_table": True,
@@ -350,9 +285,8 @@ async def test_stage_renders_only_candidates_and_falls_back_from_batch_with_rule
         },
     }
     fs = SimpleNamespace(
-        pdf_bytes=pdf,
         page_indices=[1],
-        page_images=[low],
+        page_images=[page],
         layout_results=[
             [
                 dict(region, _text_layer_table_tsr_meta=region["_text_layer_table_tsr_meta"].copy())
@@ -369,41 +303,10 @@ async def test_stage_renders_only_candidates_and_falls_back_from_batch_with_rule
     await run_table_specialist(ctx, [fs])
     assert len(rec.recognize_batch.call_args.args[0]) == 8
     assert rec.recognize.call_count == 9
-    crop, norm = crop_table_image_with_norm_box(low, box, pdf_bytes=pdf, page_index=1)
-    assert crop.width > low.width * 0.7
-    assert rec.recognize.call_args.args[0] == crop
+    crop, norm = crop_table_image_with_norm_box(page, box)
+    assert rec.recognize.call_args.args[0] == crop == page.crop((79, 113, 418, 355))
     for axis in ("h_rules", "v_rules"):
         assert rec.recognize.call_args.kwargs[axis + "_rel"] == normalize_rules_to_crop(
             region["_text_layer_table_tsr_meta"][axis], norm
         )
     assert all(r["_tsr_gate"] == "reject:failed" for r in fs.layout_results[0])
-
-
-async def test_stage_invalid_pdf_bytes_falls_back_without_deadlock(renders):
-    _, low, _ = renders
-    box = [100, 100, 500, 300]
-    region = {
-        "_text_layer_table": True,
-        "_native_text_used": True,
-        "_text_layer_table_rows": [["A"], ["1"]],
-        "_text_layer_table_tsr_meta": {
-            "crop_bbox": box,
-            "words_turned": [("A", 140, 110, 180, 130)],
-        },
-    }
-    fs = SimpleNamespace(
-        pdf_bytes=b"not-a-valid-pdf",
-        page_indices=[1],
-        page_images=[low],
-        layout_results=[[region]],
-    )
-    rec = Mock()
-    rec.recognize.return_value = TatrPrediction(None, failed=True)
-    ctx = SimpleNamespace(
-        resources=SimpleNamespace(ensure_table_tsr=lambda: rec), settings=GlobalSettings()
-    )
-    await run_table_specialist(ctx, [fs])
-    assert rec.recognize.call_count == 1
-    expected_crop, _ = crop_table_image_with_norm_box(low, box)
-    assert rec.recognize.call_args.args[0] == expected_crop
-    assert region["_tsr_gate"] == "reject:failed"
