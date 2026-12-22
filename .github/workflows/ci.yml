@@ -178,10 +178,16 @@ jobs:
         # Python 3.13 otherwise measures with the C tracer, which about doubles
         # the test time. The faster monitor core measures lines only there, so
         # pyproject.toml leaves branch coverage off.
+        #
+        # The suite runs in four processes, one for each core of a hosted
+        # runner. OMP_NUM_THREADS keeps scikit-learn from starting four threads
+        # in each of them.
         env:
           COVERAGE_CORE: sysmon
+          OMP_NUM_THREADS: "1"
         run: >-
           uv run --locked --extra all --extra mcp pytest -m "not slow"
+          -n 4 --dist worksteal
           --cov=bibr --cov-report=xml --cov-fail-under=75
 
       - name: Upload coverage
@@ -244,7 +250,9 @@ jobs:
         run: uv sync --locked
 
       - name: Run core-compatible tests
-        run: uv run --locked pytest -m "not slow" -q
+        env:
+          OMP_NUM_THREADS: "1"
+        run: uv run --locked pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Compare optional native extensions with the Python paths
         run: uv run --locked --with ./native python -m pytest -q tests/test_native_accelerators.py
@@ -302,7 +310,9 @@ jobs:
         run: uv run --locked pytest -q tests/test_onnx_runtime_core.py tests/test_no_torch_on_http_path.py
 
       - name: Run the core-compatible suite
-        run: uv run --locked pytest -m "not slow" -q
+        env:
+          OMP_NUM_THREADS: "1"
+        run: uv run --locked pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Prune uv cache
         if: always()
