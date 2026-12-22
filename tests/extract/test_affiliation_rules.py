@@ -87,6 +87,192 @@ def test_reads_the_printed_parts(text, institution, department, city, country):
     }
 
 
+@pytest.mark.parametrize(
+    ("text", "institution", "department"),
+    [
+        # The last name of an address without a university may be a place, a street or a unit.
+        ("Example Medical Center, Chengdu, Sichuan, China", "Example Medical Center", None),
+        (
+            "Institute of Testing, KU Example, Tiensestraat, Leuven, BE",
+            "KU Example",
+            "Institute of Testing",
+        ),
+        (
+            "Internal Medicine A, Example Medical Center, Afula, Israel",
+            "Example Medical Center",
+            "Internal Medicine A",
+        ),
+        (
+            "German Centre for Examples (DZX), Partner Site North, Kiel, Germany",
+            "German Centre for Examples (DZX)",
+            None,
+        ),
+        (
+            "Example Clinic, Department of Pathology and Medicine Jacksonville, FL, USA",
+            "Example Clinic",
+            "Department of Pathology and Medicine Jacksonville",
+        ),
+        (
+            "LMU München, Lehrstuhl für Psychologie, München, Germany",
+            "LMU München",
+            "Lehrstuhl für Psychologie",
+        ),
+        # A unit that carries the name of its university.
+        (
+            "University of Example, Faculty of Medicine and University Hospital Example, Germany",
+            "University of Example",
+            "Faculty of Medicine and University Hospital Example",
+        ),
+        (
+            "Example Hospital, Sleep Program of University of Example, Hangzhou, China",
+            "Example Hospital",
+            "Sleep Program of University of Example",
+        ),
+        (
+            "Example Hospital, Corporate Member of University of Example, Berlin, Germany",
+            "Example Hospital",
+            None,
+        ),
+        # The number of a French laboratory is not a postcode.
+        (
+            "Example Lab, UMR 5022, University of Example, Lyon, France",
+            "University of Example",
+            "Example Lab, UMR 5022",
+        ),
+        # Two names printed without a space between them, and a name written that way.
+        (
+            "School of Medicine, Example HealthLakeside University, Geelong, Australia",
+            "Lakeside University",
+            "School of Medicine, Example Health",
+        ),
+        ("Example JiaoTong University, Shanghai, China", "Example JiaoTong University", None),
+        # An institute or a school is the institution where no other organisation is printed.
+        ("Institute of Testing, Rome, Italy", "Institute of Testing", None),
+        ("Institute of Testing, Example Bank, Rome", "Example Bank", "Institute of Testing"),
+        ("Yale School of Medicine, New Haven, CT, USA", "Yale School of Medicine", None),
+        (
+            "College of Nursing, College of Charleston, Charleston, SC, USA",
+            "College of Charleston",
+            "College of Nursing",
+        ),
+        # The university before its hospital, and a hospital that prints no name of its own.
+        (
+            "University of Example, Example University Hospital, Oslo, Norway",
+            "University of Example",
+            "Example University Hospital",
+        ),
+        (
+            "Department of Neurology, University Hospital, LMU Munich, Munich, Germany",
+            "LMU Munich",
+            "Department of Neurology, University Hospital",
+        ),
+        # The words between a department and its university belong to neither.
+        (
+            "Faculty of Medicine of the University of Example, Porto, Portugal",
+            "University of Example",
+            "Faculty of Medicine",
+        ),
+        # A building is part of the address, "Building" also a subject.
+        (
+            "Department of Building, Energy and Tests, Example University, 15 Example Office Tower",
+            "Example University",
+            "Department of Building, Energy and Tests",
+        ),
+        # A name that ends in a country keeps it.
+        ("Research Department, Bank of Canada", "Bank of Canada", "Research Department"),
+        # A name with a comma in it, and the running head of the page after a name.
+        (
+            "Example Center on Cognition, Brain and Language, San Sebastián, Spain",
+            "Example Center on Cognition, Brain and Language",
+            None,
+        ),
+        (
+            "School of Management, University of Bath Psychological Science 2022, Vol. 33(3) 364-370",
+            "University of Bath",
+            "School of Management",
+        ),
+    ],
+)
+def test_the_institution_is_the_top_organisation(text, institution, department):
+    parts = parse_affiliation(text)
+    assert (parts["institution"], parts["department"]) == (institution, department)
+
+
+@pytest.mark.parametrize(
+    ("text", "department"),
+    [
+        ("Department of Example Methods, 46010 Valencia, Spain", "Department of Example Methods"),
+        ("Independent Researcher, Berlin, Germany", None),
+        ("Zürich, Schweiz", None),
+        ("Boston, MA", None),
+        ("Portugal, Braga", None),
+        ("Queen Square, London WC1N 3AR, UK", None),
+        ("Department of Tests, Uppsala, Region Uppsala, Sweden", "Department of Tests"),
+        # The country is known, so the place before it is the city.
+        ("Department of Tests, Blantyre, Malawi", "Department of Tests"),
+        ("Department of Tests, Boston, MA, U.S.A.", "Department of Tests"),
+        ("Department of Tests, Leeds, England, UK", "Department of Tests"),
+        ("Department of Tests, Jeddah, Kingdom of Saudi Arabia", "Department of Tests"),
+        ("(J.A.F.)", None),
+        ("and", None),
+        # Several names are left, and none says which one is the organisation.
+        ("Department of Tests, EXMPL, Bengaluru, Karnataka, India", "Department of Tests"),
+        ("National Heart, Lung, and Blood Institute, Bethesda, MD, USA", None),
+        # Nothing shows where the department ends and the name begins, or where the name ends.
+        ("Department of Physics Example University", None),
+        ("University of ExampleRomeItaly", None),
+    ],
+)
+def test_the_institution_stays_empty_when_it_is_not_printed_or_not_clear(text, department):
+    parts = parse_affiliation(text)
+    assert (parts["institution"], parts["department"]) == (None, department)
+
+
+@pytest.mark.parametrize(
+    ("text", "institution", "city"),
+    [
+        # "Tel." and "fax" are contact details, "Tel Aviv" and "Fairfax" are not.
+        ("Tel Aviv University, Tel Aviv, Israel", "Tel Aviv University", "Tel Aviv"),
+        ("Example University, Fairfax, VA, USA", "Example University", "Fairfax"),
+        ("Example University, Leeds, UK. Tel: 0113 000", "Example University", "Leeds"),
+        # A street or a town with the word in its name, and the university named again.
+        ("Example University, 12 University Road, Leeds, UK", "Example University", "Leeds"),
+        ("Example University, University Park, PA, USA", "Example University", "University Park"),
+        (
+            "Example University, Universiteitsplein 1, Antwerp, Belgium",
+            "Example University",
+            "Antwerp",
+        ),
+        ("Universidad Example, Av. Universidad 3004, Lima, Peru", "Universidad Example", "Lima"),
+        (
+            "Universidade Example, Cidade Universitária, Recife, Brazil",
+            "Universidade Example",
+            "Recife",
+        ),
+        ("Example Hospital, Jalan Hospital, Kuching, Malaysia", "Example Hospital", "Kuching"),
+        (
+            "Example Institute, L'Hospitalet de Llobregat, Barcelona",
+            "Example Institute",
+            "Barcelona",
+        ),
+        ("VIA University College, Aarhus, Denmark", "VIA University College", "Aarhus"),
+        ("Hospital 12 de Octubre, Madrid, Spain", "Hospital 12 de Octubre", "Madrid"),
+        ("LMU University Hospital, LMU Munich, Munich", "LMU University Hospital", "Munich"),
+        # An Australian state code is not the city, nor is the end of a department's name.
+        ("Example Centre, Sydney, NSW, Australia", "Example Centre", "Sydney"),
+        (
+            "Example University, School of Speech, Voice and Hearing, Leeds",
+            "Example University",
+            "Leeds",
+        ),
+        ("Novo Example, Lanzhou, 730000 People’s Republic of China", "Novo Example", "Lanzhou"),
+    ],
+)
+def test_words_of_an_organisation_in_a_place_name(text, institution, city):
+    parts = parse_affiliation(text)
+    assert (parts["institution"], parts["city"]) == (institution, city)
+
+
 @pytest.mark.parametrize("text", ["", "Corresponding author: Jane Doe"])
 def test_a_string_that_is_not_an_affiliation_gives_no_parts(text):
     assert set(parse_affiliation(text).values()) == {None}

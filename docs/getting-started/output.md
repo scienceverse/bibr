@@ -122,13 +122,14 @@ Each **`affiliation`** row lists the authors at that affiliation in `author_ids`
 ```json
 {"affiliation_id": 1,
  "text": "Department of Synthetic Studies, Institute for Fictional Research",
- "institution": null, "department": null, "city": null, "country": null,
+ "institution": "Institute for Fictional Research",
+ "department": "Department of Synthetic Studies", "city": null, "country": null,
  "author_ids": [1, 2], "ror": null}
 ```
 
-For a PDF, standard mode keeps the printed affiliation and uses local rules
-to identify the city and country. XL mode can also identify the institution
-and department.
+`text` is the affiliation as printed. Standard mode splits it into institution,
+department, city and country with local rules; XL mode asks the LLM. A part that is
+not printed, or that the rules cannot tell from the rest, is `null`.
 
 **`section`** gives each heading a `section_type` such as `intro`, `method`,
 `results` or `references`. A subsection points to its parent via `parent_section_id`.

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Standard mode fills the `institution` and `department` of each `affiliation`
+  row, which it left empty. Local rules split the printed string. The
+  institution is the top-level organisation: a university, hospital, company or
+  agency. It stays empty where the string prints only a department or a place,
+  or runs two names together. XL mode still asks the LLM.
+
 ### Fixed
 
 - Standard mode reads small PDF tables from the ordinary page image again.
@@ -18,6 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "thesis". Journals called "Proceedings", such as PNAS, are no longer
   conference papers. A chapter printed with the editors of its book is a book
   chapter. With `--refs llm` the LLM names the type, as before.
+- The parts of an affiliation are read for Tel Aviv University and for addresses
+  in Fairfax, Halifax and Sfax. Their names were taken for a telephone or fax
+  number.
+- The country of an address is read for 75 more countries, such as Guinea
+  and Malawi, and where it is printed as "U.S.A.", "Kingdom of Saudi Arabia" or
+  "Hong Kong SAR". `city` held all or part of it.
 
 ## [0.10.0] - 2026-12-21
 

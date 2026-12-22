@@ -769,8 +769,9 @@ class AuthorExport(_ExportModel):
 class AffiliationExport(_ExportModel):
     """One distinct affiliation from the author byline.
 
-    Built on every run from the byline strings. The parsed components come
-    from an LLM and stay null when no LLM ran or it returned no parse.
+    Built on every run from the byline strings. An LLM parses the components,
+    or local rules in standard mode; one that is not printed, or that could not
+    be told from the rest, is null.
     """
 
     affiliation_id: Id = Field(description="Primary key; 1-based position in first-seen order.")

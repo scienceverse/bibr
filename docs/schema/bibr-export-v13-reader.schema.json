@@ -3,7 +3,7 @@
   "$defs": {
     "AffiliationExportReader": {
       "additionalProperties": true,
-      "description": "One distinct affiliation from the author byline.\n\nBuilt on every run from the byline strings. The parsed components come\nfrom an LLM and stay null when no LLM ran or it returned no parse.",
+      "description": "One distinct affiliation from the author byline.\n\nBuilt on every run from the byline strings. An LLM parses the components,\nor local rules in standard mode; one that is not printed, or that could not\nbe told from the rest, is null.",
       "properties": {
         "affiliation_id": {
           "description": "Primary key; 1-based position in first-seen order.",
