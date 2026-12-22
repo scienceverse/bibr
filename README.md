@@ -70,7 +70,7 @@ no LLM and no API key.
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
   HTML and ePub files need no OCR.
 - **Word file?** Standard mode reads no authors from Word files and often misses the
-  title. Use bibr XL (`--xl`), or export a PDF from Word.
+  title. Use a language model (`--llm`), or export a PDF from Word.
 
 ## What you get
 

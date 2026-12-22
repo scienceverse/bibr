@@ -60,17 +60,18 @@ mode on unseen papers has not been published yet.
 | Reference list, F1 | 0.978 (120) | 0.997 (300) | 0.976 |
 | Journal name of a reference, share right | 0.942 (117) | 0.986 (300) | 0.962 |
 | Pages of a reference, share right | 0.974 (115) | 0.995 (300) | 0.918 |
-| Author–affiliation pairs, F1 | 0.919 (118) | Not scored | Not scored |
+| Author–affiliation pairs, F1 (a partly matching affiliation counts) | 0.919 (118) | Not scored | Not scored |
 | Corresponding author, share right | No answer key | 0.938 (289) | 0.616 |
 | In-text citations of references, F1 | 0.852 (118) | No answer key | No answer key |
 | Links to tables, F1 | 0.824 (79) | No answer key | No answer key |
 | Links to figures, F1 | 0.790 (75) | No answer key | No answer key |
 
 Below the first row, each score is an average over the number of papers in
-brackets; GROBID was scored on the same papers as bibr. A paper passes when
-title similarity is at least 0.9, the DOI is exact, author full-name F1 is at
-least 0.9 and reference F1 is at least 0.8, each where the answer key has the
-field.
+brackets; GROBID was scored on the same papers as bibr. A paper passes when the
+title matches (ignoring case and punctuation; a title cut short still counts if
+at least 70% of it is there), the DOI is exact, author full-name F1 is at least
+0.9 and reference F1 is at least 0.8, each where the answer key has the field.
+If the whole affiliation has to be the same, the affiliation score is 0.758.
 
 - The 120 development papers come from many fields, were published from 2015 to
   2025 and are mostly in English. Language models transcribed their answer keys
@@ -118,7 +119,7 @@ development papers the smaller models score lower than the 27B; see
 | Scanned papers | Scans and image-only PDFs, read with bibr's own OCR | 🟡 Good | Answer key; sealed test for simulated scans, now public | 80.0% of 80 real scans from before 2000 pass with the 15 October build and the 4B (GROBID: 23.8%). On 6 October, an earlier build with the 27B passed 82.5%, including all 8 scans with no text layer at all, where GROBID passed none. When 90 of the sealed-test papers were turned into image-only scans, bibr passed 94.4%, about the same as on the originals; GROBID can't read image-only PDFs. Slower than born-digital PDFs. Oct 2026 |
 | Body text and headings | The running text, its headings and how they nest | 🟡 Good | Answer key | Sections recovered 0.81, headings found 0.85, nesting right 0.89. Oct 2026 |
 | Section types | Labels sections as introduction, methods, results and so on | 🟡 Good in English · 🔴 Weak in other languages | Answer key | 88% of sections typed right on 119 papers (Oct 2026). The classifier retrained for 0.7.1 mostly helps unusual English headings; other languages still lag |
-| Tables | Finds each table and its caption | 🟡 Good · 🟠 Fair for captions | Answer key, not yet checked by people | Tables found: 0.92 F1. Captions 0.56 similarity. Cell structure not measured. Oct 2026 |
+| Tables | Finds each table and its caption | 🟡 Good · 🟠 Fair for captions | Answer key, not yet checked by people | Tables found: 0.92 F1. Captions 0.56 similarity. Oct 2026. Cell structure in standard mode: 0.875 (TEDS) on 281 tables in 76 papers. Dec 2026 |
 | Figures | Finds each figure and its caption | 🟡 Good | Answer key, not yet checked by people | Figures found: 0.88 F1. Captions 0.73 similarity. Oct 2026 |
 | Equations | Equation regions and their text | ⚪ Not measured | None yet | Exported, no answer key |
 | In-text citations | Links "(Smith, 2020)" to the right reference | 🟡 Good | Answer key | See the standard mode table above, which also has links to tables and figures. Dec 2026 |
@@ -126,7 +127,7 @@ development papers the smaller models score lower than the 27B; see
 | Statements | Funding, conflicts of interest, ethics approval, data availability | ⚪ Not measured | None yet | Exported, no answer key |
 | Paper type | Research article, review and so on | 🟡 Good | Answer key (MEDLINE / multi-domain labels) | v2 mmBERT-small hierarchical classifier predicts all 8 paper types from document context (replaced the Jul 2026 v1 MiniLM model, which scored 0.94 macro F1 on MEDLINE). Dec 2026 |
 | Research field | OECD field of science (6 L1, 36 L2) | 🟠 Fair | Rough labels only | v2 mmBERT-small hierarchical classifier predicts L1 and L1-conditioned L2 domains (replaced the Jul 2026 v1 model, ~0.68 L1 macro F1 against OpenAlex labels). Dec 2026 |
-| Word files (DOCX) in standard mode | Read natively, without OCR | 🔴 Weak for title and authors | Spot checks | On 31 manuscripts from Zenodo, the title was right in 7, authors were read in none of the 27 that print them, and the abstract was right in 18 of 26. Use `--xl`, or export a PDF from Word. Dec 2026 |
+| Word files (DOCX) in standard mode | Read natively, without OCR | 🔴 Weak for title and authors | Small sample, compared by a script with the Zenodo records | On 31 manuscripts from Zenodo, most with one author, the title was right in 7, authors were read in none of the 27 that print them, and the abstract was right in 18 of 26. Use `--llm`, or export a PDF from Word. Dec 2026 |
 | JATS, HTML and ePub files | Read natively, without OCR | ⚪ Not measured | None yet | All our benchmarks are PDFs |
 
 Most of these papers are in English, and most are from the social sciences.
@@ -233,8 +234,8 @@ Less is known about performance on:
 
 - Word files. Standard mode reads no author names from a Word file and often
   misses the title (numbers in the
-  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Use `--xl`,
-  where a language model reads the front matter, or export a PDF from Word and
+  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Use `--llm`,
+  so that a language model reads the front matter, or export a PDF from Word and
   read that.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
@@ -323,8 +324,9 @@ how bibr read each region.
   read 64 instead of 5. Of the 59 it added, 38 met the pass floors (title,
   authors, reference matching), against 41 when the same build read them with an
   OCR model and 47 for bibr 0.8.0 with an OCR model and the LLM.
-- This route has not been validated as the other rows of the table above have, and
-  its accuracy on tables and formulas is not measured on its own.
+- Standard mode uses this route, so the
+  [standard mode scores](#standard-mode-the-default) above are for it. Its accuracy
+  on formulas is not measured.
 - Memory. Under an 8 GB limit bibr runs batches of 3, and a standard batch of 60
   papers now finishes with swap off: it peaked at 4.7 GB, and the memory it keeps
   between papers stayed at 1.6 to 2.0 GB. Before 0.9.1 the same runs stopped after 33

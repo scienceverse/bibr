@@ -390,10 +390,10 @@ class Result:
         Values are as printed; a field a reference does not print stays
         empty. ``prefer="record"`` (opt-in) takes a matched record's values
         over the printed ones and fills the gaps from it, noting which values
-        came from the record. ``check_note`` adds a note naming the fields in which
-        a reference and its matched record disagree. bibr does not check for
-        retractions. See :mod:`bibr.export.citations`;
-        ``bibr.write_references()`` writes a file.
+        came from the record. ``check_note`` adds a note naming the fields that
+        differ when a reference clearly disagrees with its matched record; one small
+        difference gets no note. bibr does not check for retractions. See
+        :mod:`bibr.export.citations`; ``bibr.write_references()`` writes a file.
         """
         from bibr.export.citations import to_csl_json
 

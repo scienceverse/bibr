@@ -368,8 +368,8 @@ bibr serve --ocr text-layer   # the text layer, whatever else is configured
 
 On this route `/ready` reports `ocr: not_used (text layer)` and probes no OCR
 server, and `OCR_BASE_URL` is neither validated nor contacted. Born-digital
-PDFs only: tables are rebuilt from glyph positions and display formulas are
-read as plain text (see `LIMITATIONS.md`), and a scanned PDF is answered with
+PDFs only: a local table model and a local formula model read tables and display
+formulas (see `LIMITATIONS.md`), and a scanned PDF is answered with
 `422` and `error_code: scan_needs_ocr`. A request's `mode` field does not
 change the route.
 
@@ -563,12 +563,15 @@ it below 5.20), so build it with PP-DocLayoutV3:
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
 
-The image holds the downloaded models, but not the optimised copies of the model
-graphs (several GB on a CPU). A new container writes them again, in the `bibr`
-user's `~/.cache/bibr/ort_opt`, as it first loads each model. To keep them
-between containers, mount a named volume at `/app/.onnx_models` (the folder exists
-in the image and belongs to the `bibr` user) and set
-`BIBR_ORT_CACHE_DIR=/app/.onnx_models/ort_opt`.
+The image holds most of the models. It does not hold the table and formula models,
+which a new container downloads when it first needs them, or the optimised copies
+of the model graphs (several GB on a CPU). A new container writes those copies
+again, in the `bibr` user's `~/.cache/bibr/ort_opt`, as it first loads each model.
+To keep them between containers, mount a named volume at `/app/.onnx_models` (the
+folder exists in the image and belongs to the `bibr` user) and set
+`BIBR_ORT_CACHE_DIR=/app/.onnx_models/ort_opt`. Use a separate volume for each type
+of processor. The copies are made for the processor that wrote them, and on
+another one they can fail or give wrong results.
 
 ### Environment variables
 

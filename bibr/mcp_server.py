@@ -575,9 +575,9 @@ def _register_query_tools(server: MCPServer, get_store: Callable[[Context], _Pap
         CSL-JSON (Zotero, Mendeley, Pandoc), BibTeX or RIS. Values are as printed,
         and a field a reference does not print stays empty (prefer="record" takes a
         matched registry record's values first and fills the gaps from it, noting
-        which values came from the record). When a reference and its matched record
-        disagree, a note names the fields that differ. bibr does not check for
-        retractions."""
+        which values came from the record). A note names the fields that differ
+        when the title, first author, year or DOI clearly differs from the matched
+        record, or when two smaller details do. bibr does not check for retractions."""
         entry = get_store(ctx).get(paper_id)
         return await asyncio.to_thread(_render_reference_list, paper_id, entry.data, format, prefer)
 
