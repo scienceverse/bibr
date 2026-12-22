@@ -1634,6 +1634,7 @@ def test_chew_ref_seg_invalid_raises():
 
 @pytest.fixture
 def heap_trims(monkeypatch):
+    import bibr.pipeline.pipeline  # noqa: F401 - binds the real trim functions first
     from bibr.utils import heap
 
     calls: list[int] = []

@@ -30,12 +30,14 @@ class _Api(BibrPipelineAPI):
             setattr(settings.pipeline, name, value)
         super().__init__(upload_root=tmp_path, settings=settings)
         self.may_finish = {name: asyncio.Event() for name in names}
+        self.started: list[str] = []
         self.finished: list[str] = []
 
     async def decode_request(self, request):
         return request
 
     async def predict(self, request):
+        self.started.append(request["name"])
         await self.may_finish[request["name"]].wait()
         self.finished.append(request["name"])
         return request
@@ -105,6 +107,7 @@ async def test_the_worker_trims_only_when_no_request_is_left_running(monkeypatch
     async with _serving(api, monkeypatch) as (trims, send, answered):
         send("first")
         send("second")
+        await _until(lambda: api.started == ["first", "second"])
         api.may_finish["first"].set()
         assert await answered() == "first"
         await asyncio.sleep(0.1)
