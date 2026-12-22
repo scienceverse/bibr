@@ -40,6 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The yin-yang sign (☯) that PLOS prints for equal contribution, and the
   sentence after it, no longer stay at the end of the last affiliation, where
   they hid its country.
+- The text of an affiliation read from publisher XML no longer starts with
+  registry IDs (ROR, GRID, ISNI). Where the XML tags the institution, city and
+  country and prints nothing between them, bibr puts commas there.
 
 ## [0.10.0] - 2026-12-21
 

@@ -2239,8 +2239,20 @@ class JatsParser:
                         )
 
     def _aff_text(self, aff) -> str:
-        """Flattened ``<aff>`` text (label excluded), including id-less ones."""
-        return collapse_ws(_flatten_excluding(aff, {"label"})).strip()
+        """Flattened ``<aff>`` text, including id-less ones, without its label and registry IDs.
+
+        Fields with nothing printed between them ("<institution>…</institution> <city>…</city>")
+        are separated by commas; a web address among them is left out.
+        """
+        skip = {"label", "institution-id"}
+        if (aff.text or "").strip() or any((child.tail or "").strip() for child in aff):
+            return collapse_ws(_flatten_excluding(aff, skip)).strip()
+        fields = [
+            (_ln(child), collapse_ws(_flatten_excluding(child, skip)).strip())
+            for child in aff
+            if _ln(child) and _ln(child) not in skip
+        ]
+        return ", ".join(x for name, x in fields if x and (name != "ext-link" or " " in x))
 
     def _parse_authors(self, article_meta) -> list[PaperAuthor]:
         authors: list[PaperAuthor] = []
