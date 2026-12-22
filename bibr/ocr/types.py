@@ -47,7 +47,6 @@ class PageTextCache(TypedDict, total=False):
 
     codes: list[int]
     boxes: list[tuple[float, float, float, float] | None]
-    codes_repaired: bool
     has_legacy_math_font: bool
     has_invisible_text: bool
     invisible_share: float | None
