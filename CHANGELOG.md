@@ -91,6 +91,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   glyph with no character mapping is still left out.
 - Counting the header rows of an HTML table takes a moment instead of up to
   hours when its markup has very many `<thead>` tags that never close.
+- A table that lists many numbers in a bracket that stays open on the line, such
+  as "31 (1, 4, 7, …", no longer holds up a run.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
 - Reference verification skips incomplete matches and invalid IDs. Blank

@@ -17,14 +17,16 @@ from typing import Any
 
 _WS_RE = re.compile(r"\s+")
 _NUM_PAT = (
-    r"[<>≤≥≈~±+\-]?\s*\d+(?:,\d{3})*(?:[.,]\d+)?"
+    r"[<>≤≥≈~±+\-]?\s*\d+(?:,\d{3}(?!\d))*(?:\.\d+|,\d++(?!\.\d))?"
     r"(?:\s*(?:%|×\s*10\^?[+\-]?\d+|e[+\-]?\d+))?"
 )
-_PAREN_NUM_INNER = rf"{_NUM_PAT}(?:\s*(?:,|;|–|-|to|±|/)\s*{_NUM_PAT})*"
+# "1, 2" can be split in several ways. Possessive loops keep the first one, so a
+# long list whose bracket does not close on the line is not tried in all of them.
+_PAREN_NUM_INNER = rf"{_NUM_PAT}(?:\s*(?:,|;|–|-|to|±|/)\s*{_NUM_PAT})*+"
 _NUMERIC_CELL_RE = re.compile(
     rf"^(?:[pP]\s*[<>≤≥=]\s*)?{_NUM_PAT}"
     rf"(?:\s*(?:±\s*{_NUM_PAT}|[-/]\s*{_NUM_PAT}|:\s*{_NUM_PAT}"
-    rf"|\(\s*{_PAREN_NUM_INNER}\s*\)|\[\s*{_PAREN_NUM_INNER}\s*\]))*"
+    rf"|\(\s*{_PAREN_NUM_INNER}\s*\)|\[\s*{_PAREN_NUM_INNER}\s*\]))*+"
     rf"(?:\s*(?:[*†‡§]+|[a-d]))?$"
 )
 _DASH_TRANS = str.maketrans(
