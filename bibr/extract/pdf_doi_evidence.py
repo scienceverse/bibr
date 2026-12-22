@@ -151,6 +151,7 @@ def _printed_char_records(
     if not count:
         return records
     from bibr.ocr.char_styles import text_obj_addr_fn
+    from bibr.ocr.math_font_repair import math_font_repairs
 
     raw = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
@@ -166,6 +167,7 @@ def _printed_char_records(
     obj_unpainted: dict[int, bool] = {}
     if codes is not None and len(codes) != count:
         codes = None
+    math_signs = math_font_repairs(textpage) if codes is None else {}
 
     if char_boxes is not None and len(char_boxes) == count:
 
@@ -199,6 +201,7 @@ def _printed_char_records(
     index = 0
     while index < count:
         code = codes[index] if codes is not None else get_unicode(raw, index)
+        code = math_signs.get(index, code)
         width = 1
         # Non-BMP text arrives as a UTF-16 surrogate pair.
         if 0xD800 <= code <= 0xDBFF and index + 1 < count:

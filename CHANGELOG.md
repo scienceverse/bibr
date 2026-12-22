@@ -82,6 +82,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Statistics in APA's journals keep their signs. The fonts that print `=`,
+  `<`, `−`, significance stars and Greek letters in these PDFs number their
+  glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
+  without a warning. bibr now reads the PDF's own list of glyph names. In the
+  page text of 899 of these articles, p-values with their sign went from 3,232
+  to 21,324. APA's newer PDFs, where `<` was read as `,` and `χ` as `v`, are
+  repaired as well.
+- A glyph with no character mapping that sits at code 2 is treated like any
+  other: OCR reads its text, or the standard route shows it as U+FFFD and counts
+  it in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen and
+  dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
+  2 and 3 too. In a text block that also has a word divided at a line end, any
+  glyph with no character mapping is still left out.
 - A power cut just after a Parquet part was published could leave an empty
   file. An empty `paper` file kept `bibr batch` from resuming; an empty file of
   another table went unnoticed until the results were read. Parts now reach the

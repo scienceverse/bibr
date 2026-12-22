@@ -70,7 +70,9 @@ logger = logging.getLogger(__name__)
 # remaining regions on pages where those styles previously raised.
 # Version 25 stores visible labels and nearby text on PDF URI annotations.
 # Version 26 preserves both regions' styles and geometry across dehyphenation.
-_CACHE_FORMAT_VERSION = 26
+# Version 27 reads the signs of math fonts that number their glyphs, and no longer
+# drops a glyph with no character at code 2 as a hyphen.
+_CACHE_FORMAT_VERSION = 27
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

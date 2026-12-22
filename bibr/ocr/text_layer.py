@@ -499,10 +499,17 @@ def _page_text(
     if records is None:
         if chars is None:
             raw_out = {}
-        records = _build_page_char_records(textpage, raw_out=raw_out)
+        records = _build_page_char_records(
+            textpage, raw_out=raw_out, has_legacy_math_font=cache.get("has_legacy_math_font")
+        )
     raw = raw_out or cache
     if chars is None:
-        chars = _extract_page_chars(textpage, codes=raw.get("codes"), char_boxes=raw.get("boxes"))
+        chars = _extract_page_chars(
+            textpage,
+            codes=raw.get("codes"),
+            char_boxes=raw.get("boxes"),
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
+        )
 
     # Skip inline font-style extraction on hidden scanner OCR text layers
     # (their invisible overlay fonts carry arbitrary/unreliable bold/italic flags),
