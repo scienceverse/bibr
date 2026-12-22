@@ -37,7 +37,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+# The tag of a subset ("ABCDEF+"). A font that was subset twice has two, and PDFium takes off one.
+_SUBSET_PREFIX_RE = re.compile(r"^(?:[A-Z]{6}\+\s*)+")
 
 # MathematicalPi-One / -Four & Elsevier Advent AdvPS586B operator encoding.
 _MATH_PI_MAP: dict[int, int] = {
@@ -166,7 +167,7 @@ _TEX_SIGNS: dict[str, dict[str, str]] = {
 
 
 def normalize_pdf_font_name(name: str) -> str:
-    """Strip a 6-letter PDF subset prefix (``ABCDEF+``) and lowercase."""
+    """Strip the 6-letter PDF subset prefix (``ABCDEF+``), also if there are two, and lowercase."""
     return _SUBSET_PREFIX_RE.sub("", name.strip()).lower()
 
 
