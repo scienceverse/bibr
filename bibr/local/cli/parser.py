@@ -701,7 +701,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_SHARD_SIZE,
         help=(
-            f"Most papers in one Parquet or JSONL+Zstd shard (default: {DEFAULT_SHARD_SIZE}). "
+            f"Maximum number of papers in one Parquet or JSONL+Zstd shard "
+            f"(default: {DEFAULT_SHARD_SIZE}). "
             f"A shard is also published once {PUBLISH_INTERVAL_S // 60} minutes have passed "
             "since the last one, so a crash loses little work"
         ),

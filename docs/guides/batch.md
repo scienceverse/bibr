@@ -29,10 +29,11 @@ The `--json` flag controls the report. Use `--format json` to choose JSON
 for the papers themselves. See [Output layout](#output-layout).
 
 While it runs, `bibr batch` prints the progress of each chunk, one line per
-paper and any warnings. A failed paper gets its line at once. Successful papers
-get theirs when their results are [published](#when-results-are-published), so
-these lines arrive in groups. `-v` adds bibr's log (stage decisions, model
-loads, fallbacks), and `-vv` debug detail.
+paper and any warnings. The line of a failed paper comes when its chunk ends,
+or with `--serve-url` as soon as its result arrives. Successful papers get theirs
+when their results are [published](#when-results-are-published), so these lines
+arrive in groups. `-v` adds bibr's log (stage decisions, model loads,
+fallbacks), and `-vv` debug detail.
 
 ## Inputs
 

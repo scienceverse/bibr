@@ -1129,7 +1129,8 @@ class StreamingTablesWriter:
             for table in all_tables:
                 _flush_tables([table], self._pending_by_table[table.name], close=True)
                 # A power cut soon after the rename could otherwise leave an empty
-                # part, and a resumed batch stops at a part it cannot open.
+                # file. A resumed batch stops at an empty `paper` file, and only
+                # reading the results shows one of another table.
                 with table.path.open("rb+") as handle:
                     os.fsync(handle.fileno())
             for table in all_tables:

@@ -35,7 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   10 minutes while papers finish, not only after 1,000 papers or at the end.
   A run that is killed outright (out of memory, a power cut, a removed container
   or Colab machine) then repeats the papers since the last publication, not all
-  of them. Slow runs leave more, smaller parts.
+  of them, as long as the output folder survives. Slow runs leave more, smaller
+  parts.
 - The website now shows how sample sentences, references and table cells
   appear in JSON. Start with the sample in the Hugging Face Space, open
   the Colab notebook for a batch or follow the local installation guide.
@@ -82,8 +83,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A power cut just after a Parquet part was published could leave an empty
-  file, and `bibr batch` then refused to resume. Parts now reach the disk
-  before they get their names.
+  file. An empty `paper` file kept `bibr batch` from resuming; an empty file of
+  another table went unnoticed until the results were read. Parts now reach the
+  disk before they get their names.
 - `bibr batch` removes the temporary `tables/.bibr-shard-*` folder that a
   killed run left behind.
 - Setup reports the local server URL for both MLX backends and shuts down
