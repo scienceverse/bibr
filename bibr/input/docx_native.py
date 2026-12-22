@@ -536,12 +536,14 @@ def _italic_value(el) -> bool | None:
 
 
 def _size_value(el) -> float | None:
-    """The type size a style or run sets, in points (``w:sz`` counts halves)."""
+    """The type size a style or run sets, in points (``w:sz`` counts halves).
+    Word sets type in 1 to 1638 points; another value sets nothing."""
     sz = el.find(_W_RPR_SZ)
     try:
-        return None if sz is None else float(sz.get(_W_VAL)) / 2
+        size = 0.0 if sz is None else float(sz.get(_W_VAL)) / 2
     except (TypeError, ValueError):
         return None
+    return size if 1 <= size <= 1638 else None
 
 
 def _alignment(el) -> str | None:
@@ -1542,6 +1544,8 @@ class DocxParser:
                 self._add_opening_paragraph(pages, paragraph, boxes=not in_body)
             elif isinstance(block, _TableBlock) and not in_body:
                 for p in block.table._tbl.iter(_W_P):
+                    if pages.full:
+                        break
                     # A text box in a cell is read with the paragraph it is anchored to.
                     if next(p.iterancestors(_W_TXBX_CONTENT), None) is None:
                         self._add_opening_paragraph(pages, Paragraph(p, self._doc), boxes=True)
@@ -1558,12 +1562,13 @@ class DocxParser:
         follows text of its own.
         """
         p = paragraph._p
+        style_id = p.style
         styles = self._styles
         traits = styles.traits(paragraph)
-        align = _alignment(p) or styles.value(p.style, _alignment)
+        align = _alignment(p) or styles.value(style_id, _alignment)
         starts_a_page = _starts_a_page(p)
         if starts_a_page is None:
-            starts_a_page = styles.value(p.style, _starts_a_page)
+            starts_a_page = styles.value(style_id, _starts_a_page)
         if starts_a_page:
             pages.end_page()
 
@@ -1581,15 +1586,20 @@ class DocxParser:
 
         def add_boxed(boxed: Iterable[CT_P]) -> None:
             for inner in boxed:
+                if pages.full:
+                    break
                 self._add_opening_paragraph(
                     pages, type(paragraph)(inner, paragraph._parent), boxes=False
                 )
 
         for run in _runs_and_math(p):
+            if pages.full:
+                break
             if run.tag == _M_OMATH:
-                row.add(_omml_to_text(run), size=last_size or self._run_size(run, p), bold=False)
+                size = last_size or self._run_size(run, style_id)
+                row.add(_omml_to_text(run), size=size, bold=False)
                 continue
-            size = self._run_size(run, p)
+            size = self._run_size(run, style_id)
             bold = _bold_value(run)
             if bold is None and (r_style := run.find(_W_R_STYLE)) is not None:
                 bold = styles.bold(r_style.get(_W_VAL))
@@ -1635,14 +1645,15 @@ class DocxParser:
         if page_ended or _section_ends_a_page(p):
             pages.end_page()
 
-    def _run_size(self, run, p) -> float:
-        """The type size of a run in paragraph *p*: its own, else its character
-        style's, else the paragraph style's, else the document's default."""
+    def _run_size(self, run, style_id: str | None) -> float:
+        """The type size of a run in a paragraph with the style *style_id*: its own,
+        else its character style's, else the paragraph style's, else the document's
+        default."""
         size = _size_value(run)
         if size is None and (r_style := run.find(_W_R_STYLE)) is not None:
             size = self._styles.value(r_style.get(_W_VAL), _size_value)
         if size is None:
-            size = self._styles.value(p.style, _size_value)
+            size = self._styles.value(style_id, _size_value)
         return size or self._styles.default_size
 
     # ------------------------------------------------------------------

@@ -39,6 +39,9 @@ _CHAR_WIDTH, _LINE_HEIGHT, _GAP = 0.5, 1.2, 0.5
 # How many pages' worth of rows a page can hold when the file says where its
 # pages end (the estimate can be off, and the file's word can be old).
 _LAID_OUT_SLACK = 2.0
+# The characters read of a page: more than a page prints in small type. A manuscript
+# typed as one paragraph would keep the tagger busy for minutes.
+_PAGE_CHARS = 12_000
 
 # A longer row is text, whatever its style and type.
 MAX_HEADING_CHARS = 300
@@ -155,8 +158,12 @@ class OpeningPages:
         for page, rows in enumerate(self._pages[: self._count]):
             # Rows that need more than a page are set closer together.
             scale = min(1.0, (_BOTTOM - _TOP) / max(sum(height for _, height in rows), 1e-9))
-            y = _TOP
+            y, room = _TOP, _PAGE_CHARS
             for index, (row, height) in enumerate(rows):
+                text = row.text[:room]
+                room -= len(text)
+                if not text:
+                    break
                 x0, x1 = _span(row)
                 gap = row.size * _GAP / _PAGE_HEIGHT
                 out.append(
@@ -164,7 +171,7 @@ class OpeningPages:
                         page=page,
                         index=index,
                         label=row.label,
-                        text=row.text,
+                        text=text,
                         x0=x0,
                         y0=y,
                         x1=x1,

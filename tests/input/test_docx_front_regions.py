@@ -17,7 +17,7 @@ from docx.oxml import parse_xml
 
 from bibr.front_tagger.assemble import TaggedFrontMatter, assemble
 from bibr.front_tagger.contract import build_tagger_input
-from bibr.input.docx_front import checked_abstract
+from bibr.input.docx_front import OpeningPages, checked_abstract
 from bibr.input.docx_native import DocxParser
 from bibr.schemas import TitleKeywordsLLM
 from tests.front_tagger.helpers import label
@@ -119,6 +119,16 @@ def test_a_title_without_the_title_style_is_told_by_its_type():
 )
 def test_no_row_is_called_the_title_when_its_type_does_not_tell(body):
     assert "doc_title" not in _labels(_regions(body)).values()
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "1e400", "-24", "0", "99999", "large", ""])
+def test_a_type_size_word_cannot_set_is_ignored(value):
+    title = '<w:r><w:rPr><w:sz w:val="{}"/></w:rPr><w:t>Memory in toddlers</w:t></w:r>'
+    rows = _regions(_p(title.format(value)) + _p("Ana Ruiz", size=9))
+    assert [(row.text, row.font_size) for row in rows] == [
+        ("Memory in toddlers", 11.0),
+        ("Ana Ruiz", 9.0),
+    ]
 
 
 def test_a_title_style_wins_over_larger_type():
@@ -318,6 +328,12 @@ def test_a_file_that_says_where_its_pages_end_is_not_cut_by_the_estimate():
     assert all(row.y1 <= 0.92 for row in rows)  # set closer together to fit
 
 
+def test_a_manuscript_typed_as_one_paragraph_is_read_a_page_long():
+    rows = _regions(_p("Memory in toddlers", size=16) + _p(_BODY_TEXT * 200))
+    assert [row.page for row in rows] == [0, 1]
+    assert 5_000 < len(rows[1].text) < 20_000
+
+
 _CELL = "<w:tc><w:tcPr/>{}</w:tc>"
 
 
@@ -383,6 +399,24 @@ def test_tables_and_text_boxes_of_the_body_are_left_out():
         + _p(_r("A paragraph.") + _text_box(_p("An aside")))
     )
     assert _texts(rows) == [(0, "Memory in toddlers"), (0, "1. Einleitung"), (0, "A paragraph.")]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _table(*[_p("Cell")] * 1000),
+        _p(_text_box(_p("Line") * 1000)),
+        _p("".join(f"<w:r><w:br/></w:r>{_r('Line', size=9 + i % 2)}" for i in range(1000))),
+    ],
+    ids=["table", "text box", "lines of one paragraph"],
+)
+def test_the_reading_stops_when_the_pages_are_full(body, monkeypatch):
+    added = []
+    add = OpeningPages.add
+    monkeypatch.setattr(OpeningPages, "add", lambda self, row: (added.append(row), add(self, row)))
+    rows = _regions(body)
+    assert {row.page for row in rows} == {0, 1, 2, 3, 4}
+    assert len(added) <= len(rows) + 2
 
 
 def test_only_what_the_page_prints_is_read():
