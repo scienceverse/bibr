@@ -2708,7 +2708,7 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
                             seen_fonts.add(faddr)
                             nlen = get_base_font_name(font, font_name_buf, 256)
                             if 0 < nlen <= 256 and is_math_font(
-                                font_name_buf.value.decode("latin-1", "replace")
+                                font_name_buf.raw[: nlen - 1].decode("latin-1")
                             ):
                                 scan.has_legacy_math_font = True
                 if get_clip_path is not None:

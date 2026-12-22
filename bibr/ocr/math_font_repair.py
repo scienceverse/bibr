@@ -197,8 +197,8 @@ def is_math_font(font_name: str) -> bool:
 
 
 # The parts of an object in the copy that PDFium writes, which has the parentheses
-# in its strings escaped.
-_REGULAR = rb"[^\x00-\x20()<>\[\]{}/%]"
+# in its strings escaped. It writes other control characters in a name as they are.
+_REGULAR = rb"[^\x00\t\n\f\r ()<>\[\]{}/%]"
 _TOKEN_RE = re.compile(
     rb"\((?:[^\\)]|\\.)*\)?|<<|>>|\[|\]|<[^>]*>?"
     rb"|(?P<reference>\d{1,10}) \d{1,10} R(?!" + _REGULAR + rb")"
@@ -208,6 +208,7 @@ _TOKEN_RE = re.compile(
 )
 _NAME_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _CODES = range(256)
+_FONTS_WITH_LISTS = ("Type1", "MMType1", "Type3")
 
 # {font name: {code: sign}} for each open document. None: the sign is unknown.
 _Signs = dict[str, dict[int, str | None]]
@@ -344,13 +345,22 @@ def _read_document_signs(pdf: Any) -> _Signs:
         if not isinstance(font, dict):
             continue
         pending += font.values()
-        base_font = resolved(font.get("BaseFont"))
-        name = normalize_pdf_font_name(base_font) if isinstance(base_font, str) else ""
+        if "BaseFont" not in font:
+            continue
+        base_font = resolved(font["BaseFont"])
+        if not isinstance(base_font, str):
+            return {}  # PDFium also takes a string for the name, so this can be any font
+        name = normalize_pdf_font_name(base_font)
         known = _numbered_glyph_signs(name)
         if known is None:
             continue
-        encoding = resolved(font.get("Encoding"))
-        differences = resolved(encoding.get("Differences")) if isinstance(encoding, dict) else None
+        # PDFium takes no list for a composite font, can go by the codes in a TrueType
+        # font, and takes none from a stream, which has a length.
+        differences = None
+        if resolved(font.get("Subtype")) in _FONTS_WITH_LISTS:
+            encoding = resolved(font.get("Encoding"))
+            if isinstance(encoding, dict) and "Length" not in encoding:
+                differences = resolved(encoding.get("Differences"))
         listed = listed_signs(differences, known)
         fonts.setdefault(name, {})[id(listed)] = listed
 
@@ -429,7 +439,7 @@ def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int
             length = get_font_name(font, name_buffer, len(name_buffer))
             name = ""
             if 0 < length <= len(name_buffer):
-                name = name_buffer.value.decode("latin-1", "replace")
+                name = name_buffer.raw[: length - 1].decode("latin-1")
             numbered: dict[int, str | None] = {}
             if _numbered_glyph_signs(name) is not None:
                 signs = _document_signs(textpage.page.pdf)

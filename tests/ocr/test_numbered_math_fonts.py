@@ -242,6 +242,11 @@ _COMPOSITE = (
 )
 
 
+def _less_font(name: bytes, rest: bytes = b"") -> bytes:
+    """A font with one glyph, "<" at code 2."""
+    return _equals_font(rest + b"/Encoding << /Differences [2 /H11021] >>", name, b"/H11021 6 0 R")
+
+
 @pytest.mark.parametrize(
     ("font", "code"),
     [
@@ -255,6 +260,10 @@ _COMPOSITE = (
             b"02",
             id="other-codes",
         ),
+        pytest.param(_less_font(b"(GHIJKL+MathematicalPi-One)"), b"02", id="name-is-a-string"),
+        pytest.param(
+            _less_font(b"/GHIJKL+MathematicalPi-One", b"/A /x#01y "), b"02", id="control-character"
+        ),
     ],
 )
 def test_a_code_is_not_guessed_if_a_font_of_that_name_does_not_list_it(font, code):
@@ -262,6 +271,13 @@ def test_a_code_is_not_guessed_if_a_font_of_that_name_does_not_list_it(font, cod
     line = ["a ", (0, b"02"), " b ", (1, code), " c"]
 
     assert "=" not in _read(_pdf([line], [_equals_font(), font]))[0]
+
+
+def test_a_name_with_a_zero_byte_is_a_name_of_its_own():
+    other = _less_font(b"/GHIJKL+MathematicalPi-One#00B")
+    line = ["a ", (0, b"02"), " b ", (1, b"02"), " c"]
+
+    assert _read(_pdf([line], [_equals_font(), other]))[0] == "a = b < c"
 
 
 @pytest.mark.parametrize(
@@ -296,6 +312,7 @@ def test_the_glyph_names_are_found_wherever_a_font_keeps_them(font):
         pytest.param(b"3 /cwedge 2.9 /H11005", "a = b \x03 c d", id="decimal-code"),
         pytest.param(b"1 /H11001 /H11005 true /H11021 /H11022", "a \x01 b c d", id="true-is-1"),
         pytest.param(b"2 /H11005 99999999999 /H11001", "a = b c d", id="huge-code"),
+        pytest.param(b"2 /H11005 7 /x#012 /cwedge", "a = b c \x08 d", id="control-character"),
     ],
 )
 def test_a_list_of_glyph_names_is_read_as_pdfium_reads_it_or_not_at_all(differences, expected):
@@ -322,6 +339,16 @@ _PLUS_FONT = b"/BaseFont /MathematicalPi-Two /Encoding << /Differences [2 /H1100
             id="listed-by-a-font-inside-it",
         ),
         pytest.param(_equals_font(b"/C (<<) /Encoding /WinAnsiEncoding"), {}, id="not-listed"),
+        # Lists that PDFium does not use, or not always.
+        pytest.param(_equals_font(b"/Encoding 11 0 R"), {}, id="stream"),
+        pytest.param(_equals_font().replace(b"/Type3", b"/TrueType"), {}, id="truetype"),
+        pytest.param(
+            _COMPOSITE.replace(b"/GHIJKL+MathematicalPi-One", b"/Other", 1).replace(
+                b"/CIDSystemInfo", b"/Encoding << %s >> /CIDSystemInfo" % _LIST
+            ),
+            {},
+            id="composite-font",
+        ),
     ],
 )
 def test_only_a_fonts_own_list_counts(font, signs):
@@ -333,7 +360,8 @@ def test_only_a_fonts_own_list_counts(font, signs):
         b"\r\nendstream\r\nendobj\r\n8 0 obj\r\n<< %s >>\r\nendobj\r\n" % look_alike
     ).replace(b"<< ", b"<< /Type /Metadata /Subtype /XML ", 1)
     other = _equals_font(name=b"/MathematicalPi-Six")
-    doc = pypdfium2.PdfDocument(_pdf([["n"]], [font, other], catalog=catalog, extra=[stream]))
+    extra = [stream, _stream(b"").replace(b"<< ", b"<< %s " % _LIST, 1)]
+    doc = pypdfium2.PdfDocument(_pdf([["n"]], [font, other], catalog=catalog, extra=extra))
     try:
         assert _document_signs(doc)["mathematicalpi-one"] == signs
     finally:
