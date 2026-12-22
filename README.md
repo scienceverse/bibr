@@ -22,7 +22,10 @@ on its own.
 > the paper. Evaluation is strongest for English-language social-science papers. See
 > [where bibr is strong and where it isn't](https://bibr.org/limitations/). The
 > [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), bibr against GROBID on
-> 300 open-access papers, is public with its papers, answer key and scores.
+> 300 open-access papers, is public with its papers, answer key and scores. Its bibr
+> scores are with a local language model (XL mode), not the default standard mode; the
+> [standard-mode scores](https://bibr.org/limitations/#standard-mode-the-default) are on
+> the same page as the limits.
 
 ## Try it
 
@@ -56,14 +59,19 @@ To use bibr as a Python library in a project, run `uv add bibr` in a uv project 
 There is nothing to configure. By default, bibr runs locally with its own models,
 no LLM and no API key.
 
-- **First run.** With an empty cache, the sample needs about 2.5 GB of models
+- **First run.** With an empty cache, the sample downloads about 2.5 GB of models
   from Hugging Face. `bibr chew paper.pdf --dry-run` lists what would download.
+- **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. On a CPU,
+  bibr also writes about 3 GB of optimised model graphs to `~/.cache/bibr/ort_opt`,
+  and the Python packages take about 0.55 GB.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
   scan has none and needs an OCR backend or bibr XL (`--xl`): see
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
   HTML and ePub files need no OCR.
+- **Word file?** Standard mode reads no authors from Word files and often misses the
+  title. Use bibr XL (`--xl`), or export a PDF from Word.
 
 ## What you get
 
