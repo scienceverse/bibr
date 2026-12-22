@@ -1418,8 +1418,10 @@ def _page_pdf_and_regions(page=_PAGE) -> tuple[bytes, list[dict]]:
     return smoke._build_pdf(lines), regions
 
 
-def _page_docx(page=_PAGE) -> bytes:
-    """The page above as a Word file: the same rows, their styles left at Normal."""
+def _page_docx(page=_PAGE, *, title_page_in_table=False) -> bytes:
+    """The page above as a Word file: the same rows, their styles left at Normal
+    (a "heading" has a heading's). With *title_page_in_table* the rows down to
+    the abstract are a table's."""
     import io
 
     docx = pytest.importorskip("docx")
@@ -1429,10 +1431,14 @@ def _page_docx(page=_PAGE) -> bytes:
     # Whoever set the file up: printed nowhere, so never the paper's author or title.
     doc.core_properties.author = "Office Person"
     doc.core_properties.title = "Office Template"
+    part = doc.add_table(rows=1, cols=1).cell(0, 0) if title_page_in_table else doc
     for label, size, text in page:
-        run = doc.add_paragraph().add_run(text)
+        style = "Heading 1" if label == "heading" else "Normal"
+        run = part.add_paragraph(style=style).add_run(text)
         run.font.size = Pt(size)
         run.bold = label in {"doc_title", "paragraph_title"}
+        if text == _ABSTRACT:
+            part = doc
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
@@ -1460,15 +1466,17 @@ class _SentenceSegmenter:
 
 
 class PageTagger:
-    """Tags the title, the byline (unless *blinded*) and the abstract of the page above."""
+    """Tags the title, the byline, the *institution* and the abstract the page prints."""
 
-    def __init__(self, blinded=False):
-        self._byline = [] if blinded else [("GIVEN", "Ana"), ("FAMILY", "Ruiz")]
+    def __init__(self, institution=None):
+        self._spans = [("TITLE", _TITLE), ("GIVEN", "Ana"), ("FAMILY", "Ruiz")]
+        self._spans += [("AFFILIATION", institution)] if institution else []
+        self._spans += [("ABSTRACT", _ABSTRACT)]
 
     def tag(self, inp):
         from tests.front_tagger.helpers import label
 
-        tags = label(inp, ("TITLE", _TITLE), *self._byline, ("ABSTRACT", _ABSTRACT))
+        tags = label(inp, *(span for span in self._spans if span[1] in inp.text))
         return tags, [1.0] * len(tags)
 
 
@@ -1498,7 +1506,7 @@ async def standard_page_run(
     config=None,
 ):
     """The pipeline's stages over a one-page PDF in standard mode, with the models faked.
-    With *word* the page is a Word file's.
+    With *word* the page is a Word file's; "table" sets its title page in a table.
 
     The layout detector, the sentence splitter, the reference segmenter and parser
     and the front-matter tagger's session (*tagger*; ``None`` is a bundle that
@@ -1528,7 +1536,7 @@ async def standard_page_run(
 
     pdf, regions = _page_pdf_and_regions(page)
     path = tmp_path / ("page.docx" if word else "page.pdf")
-    path.write_bytes(_page_docx(page) if word else pdf)
+    path.write_bytes(_page_docx(page, title_page_in_table=word == "table") if word else pdf)
     pipeline = LocalPipeline(crossref=False)
     classifiers = None
     if configure is not None:
@@ -1680,12 +1688,105 @@ async def test_a_standard_run_reads_the_front_matter_of_a_word_file(tmp_path, mo
     assert [b["title"] for b in result["bib"]] == ["Attention in toddlers", "Memory span"]
 
 
+_INSTITUTION = "Department of Invented Studies, Example University"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # No row of the text reads as front matter, so there is no record to pick.
+        (("paragraph_title", 14, "Introduction"), ("text", 10, "Smith (2018) showed it.")),
+        # The first rows do, and the title page is not among them.
+        (("paragraph_title", 14, "What We Know of Recall in Toddlers"), *_PAGE[5:]),
+    ],
+)
+async def test_a_standard_run_reads_a_word_files_title_page_in_a_table(tmp_path, monkeypatch, body):
+    page = (*_PAGE[:2], ("text", 10, _INSTITUTION), *_PAGE[2:4], *body)
+    result = await standard_page_run(
+        tmp_path, monkeypatch, tagger=PageTagger(institution=_INSTITUTION), page=page, word="table"
+    )
+
+    assert result["metadata"]["title"] == _TITLE
+    assert result["metadata"]["abstract"] == _ABSTRACT
+    assert [(a["given"], a["family"]) for a in result["author"]] == [("Ana", "Ruiz")]
+    assert [a["text"] for a in result["affiliation"]] == [_INSTITUTION]
+
+
+async def test_a_list_of_contents_below_a_word_files_title_page_hides_nothing(
+    tmp_path, monkeypatch
+):
+    # A supplement: "Contents" and the first heading below it read as a journal
+    # issue's, and that heading is the title as far as the file's styles say.
+    page = (
+        ("text", 18, _TITLE),
+        ("text", 12, "Ana Ruiz"),
+        ("text", 10, _INSTITUTION),
+        ("text", 12, "Contents"),
+        ("text", 10, "1 Cue words 2"),
+        ("text", 10, "2 Rating scales 3"),
+        ("heading", 14, "Cue words"),
+        ("text", 10, "The spoken cues were recorded in a quiet room by one speaker."),
+    )
+    result = await standard_page_run(
+        tmp_path, monkeypatch, tagger=PageTagger(institution=_INSTITUTION), page=page, word=True
+    )
+
+    assert result["metadata"]["title"] == _TITLE
+    assert [(a["given"], a["family"]) for a in result["author"]] == [("Ana", "Ruiz")]
+    assert [a["text"] for a in result["affiliation"]] == [_INSTITUTION]
+
+
+@pytest.mark.parametrize(
+    ("change", "stands"),
+    [
+        ({}, True),
+        ({"abstract": None}, True),
+        ({"institution": None}, True),
+        ({"records": 1}, True),
+        # A journal's list of contents: titles and names alone.
+        ({"abstract": None, "institution": None}, False),
+        ({"title": None}, False),
+        # Two papers in one file: which one is the paper is not known.
+        ({"records": 2}, False),
+        ({"records": 1, "selected": "front-matter-block-1"}, False),
+        # A PDF: its title page is in its rows, or was not read.
+        ({"opening_text": ""}, False),
+    ],
+)
+def test_what_the_tagger_read_in_a_word_file_stands_where_no_record_competes(change, stands):
+    from bibr.front_tagger.assemble import TaggedFrontMatter
+    from bibr.pipeline.stages.post_parse import _tagged_title_page_stands
+    from bibr.schemas import AuthorLLM, AuthorsLLM, TitleKeywordsLLM
+
+    case = {
+        "title": _TITLE,
+        "abstract": _ABSTRACT,
+        "institution": _INSTITUTION,
+        "records": 0,
+        "selected": None,
+        "opening_text": _TITLE,
+    } | change
+    contents = SimpleNamespace(
+        front_tagger_result=TaggedFrontMatter(
+            TitleKeywordsLLM(title=case["title"], abstract=case["abstract"]),
+            AuthorsLLM(
+                authors=[AuthorLLM(given="Ana", family="Ruiz", affiliation=case["institution"])]
+            ),
+            opening_text=case["opening_text"],
+        ),
+        front_matter_resolution=SimpleNamespace(
+            selected_block_id=case["selected"], blocks=(None,) * case["records"]
+        ),
+    )
+    assert _tagged_title_page_stands(contents) is stands
+
+
 async def test_a_standard_run_names_no_author_a_blinded_word_file_does_not_print(
     tmp_path, monkeypatch
 ):
     page = tuple(row for row in _PAGE if row[2] != "Ana Ruiz")
     result = await standard_page_run(
-        tmp_path, monkeypatch, tagger=PageTagger(blinded=True), page=page, word=True
+        tmp_path, monkeypatch, tagger=PageTagger(), page=page, word=True
     )
 
     assert result["metadata"]["title"] == _TITLE

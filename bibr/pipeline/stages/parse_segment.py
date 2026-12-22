@@ -191,6 +191,7 @@ async def _tag_front_matter(
         rules = bool(getattr(settings, "FRONT_TAGGER_RULES", False))
         min_confidence = getattr(getattr(settings, "ml", None), "front_tagger_min_confidence", None)
         from bibr.extract.front_role import build_front_regions
+        from bibr.front_tagger.contract import MAX_PAGES
         from bibr.front_tagger.runtime import tag_front_matter
         from bibr.input.docx_front import checked_abstract
 
@@ -207,7 +208,12 @@ async def _tag_front_matter(
                 rules=rules,
                 min_confidence=min_confidence,
             )
-            return checked_abstract(answer, regions, min_confidence) if word_file else answer
+            if not word_file:
+                return answer
+            return replace(
+                checked_abstract(answer, regions, min_confidence),
+                opening_text="\n".join(row.text for row in regions if row.page < MAX_PAGES),
+            )
 
         tagged = await asyncio.to_thread(run)
     except ModelOverrideError:

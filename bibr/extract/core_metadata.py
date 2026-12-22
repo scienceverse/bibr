@@ -2830,6 +2830,11 @@ class CoreMetadataExtractor:
                 full_text = render_block_context(resolution)
             else:
                 full_text = self._format_meta_text(meta_df) if not meta_df.empty else ""
+            # What the tagger read in a Word file is checked against the pages it
+            # read: a title page in a table or a text box is in none of the rows.
+            tagged = getattr(self.contents, "front_tagger_result", None)
+            if opening_text := getattr(tagged, "opening_text", ""):
+                full_text = f"{full_text}\n{opening_text}".strip()
 
             if not full_text:
                 logger.warning("No metadata text available to extract.")

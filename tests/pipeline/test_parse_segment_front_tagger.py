@@ -265,6 +265,12 @@ def test_a_standard_run_reads_the_title_page_of_a_word_file():
     assert result.title_keywords.title == "Handedness in families"
     assert result.title_keywords.abstract == ABSTRACT
     assert [(a.given, a.family) for a in result.byline.authors] == [("Ana", "Ruiz")]
+    assert result.opening_text.split("\n") == [
+        "Handedness in families",
+        "Ana Ruiz",
+        "Abstract",
+        ABSTRACT,
+    ]
     assert fs.contents.front_tagger_asked
     assert [s.text for s in fs.contents.sentences][-1] == ABSTRACT  # the text is read as before
     assert fs.error is None
@@ -292,6 +298,7 @@ def test_a_pdf_keeps_an_abstract_the_tagger_is_unsure_of():
     page = _page(("doc_title", "Handedness in families"), ("text", "Ana Ruiz"), ("text", ABSTRACT))
     _, contents, _ = _run(_standard(), _rm(_Tagger(0.7)), pages=[page])
     assert contents.front_tagger_result.title_keywords.abstract == ABSTRACT
+    assert contents.front_tagger_result.opening_text == ""
 
 
 @pytest.mark.parametrize("settings", [GlobalSettings, _primary], ids=["off", "primary"])
