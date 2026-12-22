@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 import pypdfium2
+import pytest
 
 from bibr.export.json_export import export_paper_to_json
 from bibr.export.models import PaperExport, PaperExportReader
@@ -246,6 +247,26 @@ class TestSharedTableHeadersAndFlattening:
         assert chk["consistent"] == 1.0
         assert chk["has_multiindex_tuple_header"] == 0.0
         assert count_html_header_rows(tbl.tbl_html, df) == 2
+
+    @pytest.mark.parametrize(
+        ("html", "rows"),
+        [
+            ("<table><THEAD class='a'><tr><th>p</th></tr><TR></TR></THEAD><tr></tr></table>", 2),
+            ("<table><thead><tr></tr></thead><thead><tr></tr><tr></tr></thead></table>", 1),
+            ("<table><thead></thead><tr></tr></table>", None),
+            ("<table><thead><tr></tr></table>", None),
+            ("<table><thead", None),
+            ("<table><theader><tr></tr></theader></table>", None),
+            ("</thead><table><tr></tr></table>", None),
+        ],
+    )
+    def test_header_rows_are_the_rows_of_the_first_closed_thead(self, html, rows):
+        assert count_html_header_rows(html) == rows
+
+    @pytest.mark.parametrize("tag", ["<thead>", "<thead", "<thead><tr>"])
+    def test_unclosed_thead_tags_are_read_once(self, tag):
+        # Looking for the closing tag again from each of them would take hours.
+        assert count_html_header_rows("<table>" + tag * 200_000 + "</table>") is None
 
 
 class TestTableBuilderBugfixes:
