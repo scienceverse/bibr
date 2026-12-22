@@ -87,7 +87,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   other: OCR reads its text, or the standard route shows it as U+FFFD and counts
   it in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen and
   dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
-  2 and 3 too.
+  2 and 3 too. In a text block that also has a word divided at a line end, any
+  glyph with no character mapping is still left out.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
 - Reference verification skips incomplete matches and invalid IDs. Blank

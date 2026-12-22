@@ -31,6 +31,8 @@ import io
 import logging
 import re
 import weakref
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -194,36 +196,39 @@ def is_math_font(font_name: str) -> bool:
     return font_repair_map(font_name) is not None or _numbered_glyph_signs(font_name) is not None
 
 
-# The PDF that PDFium writes: each object starts on a line of its own, and strings
-# have their line breaks and parentheses escaped.
-_OBJECT_RE = re.compile(rb"(?:^|\n)(\d+) 0 obj\b")
+# The parts of an object in the copy that PDFium writes, which has the parentheses
+# in its strings escaped.
 _REGULAR = rb"[^\x00-\x20()<>\[\]{}/%]"
 _TOKEN_RE = re.compile(
-    rb"\((?:[^\\)]|\\.)*\)|<<|>>|\[|\]|<[^>]*>"
-    rb"|(?P<reference>\d+)\s+\d+\s+R(?!" + _REGULAR + rb")"
-    rb"|(?P<integer>\d+)(?!" + _REGULAR + rb")"
+    rb"\((?:[^\\)]|\\.)*\)?|<<|>>|\[|\]|<[^>]*>?"
+    rb"|(?P<reference>\d{1,10}) \d{1,10} R(?!" + _REGULAR + rb")"
+    rb"|(?P<number>[-+]?\d{1,10})(?:\.\d*)?(?!" + _REGULAR + rb")"
     rb"|/(?P<name>" + _REGULAR + rb"*)|" + _REGULAR + rb"+",
     re.DOTALL,
 )
 _NAME_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
+_CODES = range(256)
 
 # {font name: {code: sign}} for each open document. None: the sign is unknown.
 _Signs = dict[str, dict[int, str | None]]
 _DOCUMENT_SIGNS: weakref.WeakKeyDictionary[Any, _Signs] = weakref.WeakKeyDictionary()
 
 
-class _Reference(int):
+@dataclass(frozen=True)
+class _Reference:
     """The number of the object that another one refers to."""
 
+    number: int
 
-def _parse_object(source: bytes) -> Any:
-    """The PDF object at the start of *source*, or None if there is none.
 
-    A dictionary is a dict, an array a list, a name a str and an integer an int.
-    Anything else in them, such as a string or a decimal, is None.
+def _parse_object(data: bytes, start: int) -> Any:
+    """The PDF object at *start* in *data*, or None if there is none.
+
+    A dictionary is a dict, an array a list, a name a str and a number an int,
+    without its decimals. Anything else in them, such as a string, is None.
     """
     levels: list[list[Any]] = [[]]
-    for token in _TOKEN_RE.finditer(source):
+    for token in _TOKEN_RE.finditer(data, start):
         text = token[0]
         if text in (b"<<", b"["):
             levels.append([])
@@ -237,55 +242,101 @@ def _parse_object(source: bytes) -> Any:
                 pairs = zip(value[::2], value[1::2], strict=False)
                 value = {key: item for key, item in pairs if isinstance(key, str)}
         elif token["reference"]:
-            value = _Reference(token["reference"])
-        elif token["integer"]:
-            value = int(token["integer"])
+            value = _Reference(int(token["reference"]))
+        elif token["number"]:
+            value = int(token["number"])
         elif token["name"] is not None:
             name = _NAME_ESCAPE_RE.sub(lambda m: bytes([int(m[1], 16)]), token["name"])
             value = name.decode("latin-1")
+        if len(levels) == 1:
+            return value
         levels[-1].append(value)
-    return levels[0][0] if levels[0] else None
+    return None
 
 
-def _without_streams(data: bytes) -> bytes:
-    """The PDF *data* that PDFium wrote, without the content of its streams."""
-    kept = []
-    at = 0
-    while (start := data.find(b"stream\r\n", at)) >= 0:
-        end = data.find(b"endstream", start)
-        if end < 0:
+def _object_starts(data: bytes) -> dict[int, int]:
+    """{number: position} of the objects in the copy *data*, from the table at its end."""
+    starts: dict[int, int] = {}
+    table = int(data[data.rindex(b"startxref") + len(b"startxref") :].split()[0])
+    number = 0
+    for line in data[table:].splitlines()[1:]:
+        fields = line.split()
+        if len(fields) == 2:  # a section: its first number and its length
+            number = int(fields[0])
+        elif len(fields) == 3:
+            if fields[2] == b"n":
+                starts[number] = int(fields[0])
+            number += 1
+        else:
             break
-        kept.append(data[at:start])
-        at = end + len(b"endstream")
-    kept.append(data[at:])
-    return b"".join(kept)
+    return starts
 
 
-def _listed_signs(differences: Any, known: dict[str, str]) -> dict[int, str | None]:
-    """The signs in a /Differences array: a code, the glyph names from there on, and so on."""
-    listed: dict[int, str | None] = {}
-    code = 0
-    for item in differences if isinstance(differences, list) else ():
-        if isinstance(item, int):
-            code = item
-        elif isinstance(item, str):
-            listed[code] = known.get(item)
-            code += 1
-    return listed
+class _SavedObjects:
+    """The objects in the copy of a PDF that PDFium writes.
+
+    Each is found by its place in the copy's table and read only as far as its
+    dictionary goes, so nothing in a stream can pass for an object.
+    """
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._starts = _object_starts(data)
+        self._read: dict[int, Any] = {}
+
+    def resolved(self, value: Any) -> Any:
+        """*value*, or the object that it refers to."""
+        if not isinstance(value, _Reference):
+            return value
+        if value.number not in self._read:
+            start = self._starts.get(value.number, len(self._data))
+            header = f"{value.number} 0 obj".encode()
+            found = self._data.startswith(header, start)
+            self._read[value.number] = (
+                _parse_object(self._data, start + len(header)) if found else None
+            )
+        return self._read[value.number]
+
+    def with_key(self, key: bytes) -> Iterator[Any]:
+        """The objects that have *key* somewhere in their part of the copy."""
+        places = sorted((start, number) for number, start in self._starts.items())
+        ends = [start for start, _number in places[1:]] + [len(self._data)]
+        for (start, number), end in zip(places, ends, strict=True):
+            if self._data.find(key, start, end) >= 0:
+                yield self.resolved(_Reference(number))
 
 
 def _read_document_signs(pdf: Any) -> _Signs:
     copy = io.BytesIO()
     pdf.save(copy)
-    parts = _OBJECT_RE.split(_without_streams(copy.getvalue()))
-    objects = dict(zip(map(int, parts[1::2]), parts[2::2], strict=True))
+    objects = _SavedObjects(copy.getvalue())
+    resolved = objects.resolved
+    lists: dict[tuple[int, int], dict[int, str | None]] = {}
 
-    def resolved(value: Any) -> Any:
-        return _parse_object(objects.get(value, b"")) if isinstance(value, _Reference) else value
+    def listed_signs(differences: Any, known: dict[str, str]) -> dict[int, str | None]:
+        """The signs in a /Differences array: a code, the glyph names from there on, and
+        so on. None if it holds anything else, which PDFium reads by rules of its own."""
+        # Many fonts can share one array, and objects keeps every one that it has read.
+        key = (id(differences), id(known))
+        if key not in lists:
+            listed: dict[int, str | None] = {}
+            code = 0
+            for item in map(resolved, differences if isinstance(differences, list) else ()):
+                if isinstance(item, str):
+                    if code in _CODES:
+                        listed[code] = known.get(item)
+                    code += 1
+                elif isinstance(item, int):
+                    code = item
+                else:
+                    listed = {}
+                    break
+            lists[key] = listed
+        return lists[key]
 
-    # For each name, its fonts: the codes a font can draw and the signs it lists for them.
-    fonts: dict[str, list[tuple[range, dict[int, str | None]]]] = {}
-    pending = [_parse_object(body) for body in objects.values() if b"/BaseFont" in body]
+    # For each name, the lists of its fonts.
+    fonts: dict[str, dict[int, dict[int, str | None]]] = {}
+    pending = list(objects.with_key(b"/BaseFont"))
     while pending:
         font = pending.pop()
         if isinstance(font, list):
@@ -300,19 +351,14 @@ def _read_document_signs(pdf: Any) -> _Signs:
             continue
         encoding = resolved(font.get("Encoding"))
         differences = resolved(encoding.get("Differences")) if isinstance(encoding, dict) else None
-        first, last = resolved(font.get("FirstChar")), resolved(font.get("LastChar"))
-        drawn = range(0x10000)
-        if isinstance(first, int) and isinstance(last, int):
-            drawn = range(first, last + 1)
-        fonts.setdefault(name, []).append((drawn, _listed_signs(differences, known)))
+        listed = listed_signs(differences, known)
+        fonts.setdefault(name, {})[id(listed)] = listed
 
     signs: _Signs = {}
     for name, group in fonts.items():
         signs[name] = {}
-        for code in {code for _drawn, listed in group for code in listed}:
-            meanings = {
-                listed.get(code) for drawn, listed in group if code in listed or code in drawn
-            }
+        for code in {code for listed in group.values() for code in listed}:
+            meanings = {listed.get(code) for listed in group.values()}
             signs[name][code] = meanings.pop() if len(meanings) == 1 else None
     return signs
 
@@ -324,7 +370,7 @@ def _document_signs(pdf: Any) -> _Signs:
     font dictionary as plain text, though, also where the file itself keeps them
     in compressed object streams, and saving leaves the open document as it is.
     PDFium reports a font without its subset tag, so the sign of a code is known
-    only if every font of that name that can draw the code lists the same one.
+    only if every font of that name lists the same one.
     """
     signs = _DOCUMENT_SIGNS.get(pdf)
     if signs is None:

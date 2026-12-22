@@ -234,17 +234,34 @@ def test_a_code_with_two_meanings_in_fonts_of_one_name_is_not_guessed():
     assert _read(_pdf([line], fonts))[0] == "a \x01 b \x01 c + d"
 
 
-def test_a_code_is_not_guessed_for_a_font_that_lists_no_glyph_names():
-    """PDFium gives both fonts one name, so a sign listed by one could be read into the other."""
-    composite = (
-        b"<< /Type /Font /Subtype /Type0 /BaseFont /GHIJKL+MathematicalPi-One "
-        b"/Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 "
-        b"/BaseFont /GHIJKL+MathematicalPi-One /CIDSystemInfo "
-        b"<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>"
-    )
-    line = ["a ", (0, b"02"), " b ", (1, b"0002"), " c"]
+_COMPOSITE = (
+    b"<< /Type /Font /Subtype /Type0 /BaseFont /GHIJKL+MathematicalPi-One "
+    b"/Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 "
+    b"/BaseFont /GHIJKL+MathematicalPi-One /CIDSystemInfo "
+    b"<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>"
+)
 
-    assert "=" not in _read(_pdf([line], [_equals_font(), composite]))[0]
+
+@pytest.mark.parametrize(
+    ("font", "code"),
+    [
+        pytest.param(_COMPOSITE, b"0002", id="no-list"),
+        pytest.param(
+            _equals_font(
+                b"/Encoding << /Differences [3 /H11001] >>",
+                b"/GHIJKL+MathematicalPi-One",
+                b"/H11001 6 0 R",
+            ).replace(b"/FirstChar 2 /LastChar 2", b"/FirstChar 3 /LastChar 3"),
+            b"02",
+            id="other-codes",
+        ),
+    ],
+)
+def test_a_code_is_not_guessed_if_a_font_of_that_name_does_not_list_it(font, code):
+    """PDFium gives both fonts one name, so a sign listed by one could be read into the other."""
+    line = ["a ", (0, b"02"), " b ", (1, code), " c"]
+
+    assert "=" not in _read(_pdf([line], [_equals_font(), font]))[0]
 
 
 @pytest.mark.parametrize(
@@ -270,6 +287,28 @@ def test_the_glyph_names_are_found_wherever_a_font_keeps_them(font):
     assert text == chars == "n = 40"
 
 
+@pytest.mark.parametrize(
+    ("differences", "expected"),
+    [
+        pytest.param(b"9 0 R /H11005 11 0 R /cwedge", "a = b c \x08 d", id="code-objects"),
+        pytest.param(b"8 /cwedge 2 10 0 R /H11001", "a = b + c \x08 d", id="name-object"),
+        pytest.param(b"3 /cwedge 2 /H11005 -1 /H11001", "a = b \x03 c d", id="negative-code"),
+        pytest.param(b"3 /cwedge 2.9 /H11005", "a = b \x03 c d", id="decimal-code"),
+        pytest.param(b"1 /H11001 /H11005 true /H11021 /H11022", "a \x01 b c d", id="true-is-1"),
+        pytest.param(b"2 /H11005 99999999999 /H11001", "a = b c d", id="huge-code"),
+    ],
+)
+def test_a_list_of_glyph_names_is_read_as_pdfium_reads_it_or_not_at_all(differences, expected):
+    """PDFium draws no glyph for a code without a name, so its text shows which codes have one."""
+    font = _equals_font(
+        b"/Encoding << /Differences [%s] >>" % differences,
+        glyphs=b"/H11005 6 0 R /H11001 6 0 R /H11022 6 0 R /cwedge 6 0 R",
+    )
+    line = ["a ", (0, b"02"), " b ", (0, b"03"), " c ", (0, b"08"), " d"]
+
+    assert _read(_pdf([line], [font], extra=[b"2", b"/H11005", b"8"]))[0] == expected
+
+
 _PLUS_FONT = b"/BaseFont /MathematicalPi-Two /Encoding << /Differences [2 /H11001] >>"
 
 
@@ -288,7 +327,11 @@ _PLUS_FONT = b"/BaseFont /MathematicalPi-Two /Encoding << /Differences [2 /H1100
 def test_only_a_fonts_own_list_counts(font, signs):
     look_alike = _PLUS_FONT.replace(b"Two", b"One")
     catalog = b"/Note (<< %s >>) /Metadata 10 0 R" % look_alike
-    stream = _stream(b"\r\n20 0 obj\r\n<< %s >>\r\nendobj" % look_alike)
+    # PDFium writes metadata as it is. This one looks like the end of a stream, and
+    # then like another version of object 8, which is the font.
+    stream = _stream(
+        b"\r\nendstream\r\nendobj\r\n8 0 obj\r\n<< %s >>\r\nendobj\r\n" % look_alike
+    ).replace(b"<< ", b"<< /Type /Metadata /Subtype /XML ", 1)
     other = _equals_font(name=b"/MathematicalPi-Six")
     doc = pypdfium2.PdfDocument(_pdf([["n"]], [font, other], catalog=catalog, extra=[stream]))
     try:
@@ -349,6 +392,11 @@ def test_a_table_can_mark_the_glyphs_pdfium_leaves_out(monkeypatch, in_bulk):
     line = ["1.2", (0, "one"), " 3.4", (0, "two")]
 
     assert _read(_pdf([line], [("Unknown", ["one", "two"])]))[1] == "1.2\x01 3.4\x01"
+
+
+def test_a_page_can_hold_nothing_but_a_sign():
+    """PDFium finds no text on it at all."""
+    assert _read(_pdf([[(0, b"02")]], [_equals_font()])) == ("=", "=")
 
 
 def test_the_doi_evidence_reads_the_signs():

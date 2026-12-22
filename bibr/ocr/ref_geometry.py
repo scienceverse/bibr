@@ -137,7 +137,7 @@ def _extract_page_chars(
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     if is_real_tp:
         active = textpage._get_active_text_range(0, n_chars - 1)
-        if active is None:
+        if not active:
             # No active BMP text chars; still check non-BMP if any exist.
             bulk_arr = ()
             bulk_len = 0
