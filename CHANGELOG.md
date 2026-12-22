@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- A bibr process on a CPU needs about 0.8 GB less memory. The optimized model
+- A bibr process on a CPU needs 0.6 to 0.8 GB less memory. The optimized model
   graphs in `~/.cache/bibr/ort_opt` now keep their weights in a second file,
   which bibr maps instead of copying it. The first start after the update
   writes these files once and removes the ones they replace.
