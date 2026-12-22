@@ -495,6 +495,27 @@ def test_failed_timed_publication_retries_only_its_papers(slow_batch, monkeypatc
     assert sorted(_ids(options)) == ["alpha", "beta", "delta", "gamma"]
 
 
+def test_interrupted_timed_publication_records_no_paper_as_done(slow_batch, monkeypatch):
+    options, ledger, stub = slow_batch
+    replace, interrupted = os.replace, []
+
+    def interrupt_once(src, dest):
+        if Path(dest) == _part(options) and not interrupted:
+            interrupted.append(dest)
+            raise KeyboardInterrupt
+        return replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupt_once)
+        with pytest.raises(KeyboardInterrupt):
+            run_batch(options)
+    assert ledger.read() == []
+
+    stub.calls.clear()
+    assert run_batch(options) == EXIT_OK
+    assert stub.calls == [["alpha"], ["beta"], ["delta"], ["gamma"]]
+
+
 @pytest.mark.parametrize("batch", ["jsonl-zst"], indirect=True)
 def test_sync_error_of_a_timed_publication_stops_the_run(slow_batch, monkeypatch):
     from bibr.local import artifacts

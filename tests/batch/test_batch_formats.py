@@ -8,7 +8,6 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from bibr.batch import DEFAULT_SHARD_SIZE
 from bibr.export.corpus import iter_jsonl_zst
 from bibr.export.json_export import _export_paper_payload
 from bibr.export.tables import iter_papers_from_tables, read_paper_from_tables
@@ -112,10 +111,13 @@ def test_shard_size_defaults_to_the_shared_constant(pdf_corpus: Path, tmp_path: 
         return 0
 
     monkeypatch.setattr("bibr.batch.runner.run_batch", record)
+    # Another value than today's, so that a second copy of the default shows.
+    monkeypatch.setattr("bibr.batch.DEFAULT_SHARD_SIZE", 123)
+    monkeypatch.setattr("bibr.local.cli.parser.DEFAULT_SHARD_SIZE", 123)
     command = ["batch", str(pdf_corpus), "--out", str(tmp_path / "out"), "--no-llm"]
     for extra in ([], ["--shard-size", "0"], ["--shard-size", "7"]):
         assert _run_batch(_build_parser().parse_args([*command, *extra])) == 0
-    assert sizes == [DEFAULT_SHARD_SIZE, DEFAULT_SHARD_SIZE, 7]
+    assert sizes == [123, 123, 7]
 
 
 def test_batch_jsonl_zst_format_sharding_and_resume(pdf_corpus: Path, tmp_path: Path, monkeypatch):
