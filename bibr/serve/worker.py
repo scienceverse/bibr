@@ -45,6 +45,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from bibr.utils.heap import limit_arenas_for_batch, release_after_work
+
 logger = logging.getLogger(__name__)
 
 #: The detail a request gets when the worker exits while running it.
@@ -408,6 +410,8 @@ def _worker_main(api, device, requests, replies, timeout) -> None:
     # requests on SIGINT and then stops this worker, so the worker must not die
     # first and fail the requests being drained.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # PIPELINE_MALLOC_ARENAS, before setup starts model and page threads.
+    limit_arenas_for_batch(getattr(api, "_settings", None))
     try:
         api.setup(device)
     except BaseException as exc:  # noqa: BLE001 - reported to the API process
@@ -438,6 +442,8 @@ async def _serve(api, requests, replies, timeout) -> None:
     send_lock = threading.Lock()
     ipc_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bibr-worker-ipc")
     tasks: set[asyncio.Task] = set()
+    settings = getattr(api, "_settings", None)
+    running = 0
 
     def receive() -> None:
         while True:
@@ -525,6 +531,17 @@ async def _serve(api, requests, replies, timeout) -> None:
             answer = ("error",)
         await reply(uid, answer)
 
+    async def run(uid: str, descriptor: dict) -> None:
+        nonlocal running
+        try:
+            await handle(uid, descriptor)
+        finally:
+            running -= 1
+        # The reply is sent and handle's locals are gone. With nothing else
+        # running or waiting, hand the freed memory back (bibr.utils.heap).
+        if not running and inbox.empty():
+            await release_after_work(settings)
+
     threading.Thread(target=receive, name="bibr-inference-requests", daemon=True).start()
     try:
         while True:
@@ -541,7 +558,8 @@ async def _serve(api, requests, replies, timeout) -> None:
                 )
                 await reply(uid, ("http_error", 504, "Request timed out"))
                 continue
-            task = asyncio.create_task(handle(uid, descriptor), name=f"bibr-inference-{uid}")
+            running += 1
+            task = asyncio.create_task(run(uid, descriptor), name=f"bibr-inference-{uid}")
             tasks.add(task)
             task.add_done_callback(tasks.discard)
         for task in tuple(tasks):
