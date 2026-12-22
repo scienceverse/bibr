@@ -230,8 +230,16 @@ def test_graphs_unused_for_30_days_go_when_one_is_written(cache, source):
     used = _put(cache / "fedcba987654321001234567.onnx", read=29, written=60)
     foreign = [
         _put(cache / name, read=99, written=99)
-        for name in (f"gbm_te5_{_OTHER}.onnx", f"{_OTHER}_noop", "model.onnx", "notes.txt")
+        for name in (
+            f"gbm_te5_{_OTHER}.onnx",
+            f"{_OTHER}_noop",
+            "model.onnx",
+            "notes.txt",
+            "507f1f77bcf86cd799439011.pdf",  # a database id looks like bibr's names
+            "507f191e810c19729de860ea.d/paper.json",
+        )
     ]
+    os.utime(foreign[-1].parent, (0, 0))
 
     _open(source)
 

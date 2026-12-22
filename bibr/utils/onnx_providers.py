@@ -1179,7 +1179,7 @@ def mark_graph_used(graph: Path) -> None:
 
 
 # Graphs, their weights, and what a crash or bibr 0.10.0 left beside them.
-_GRAPH_FILES = re.compile(r"\.?[0-9a-f]{24}(_opt)?(\..+|_sat|_sat_src)")
+_GRAPH_FILES = re.compile(r"\.?[0-9a-f]{24}(_opt)?((\..+)?\.(onnx|weights|tmp)|_sat|_sat_src)")
 
 
 def _remove_unused_graphs(cache_dir: Path, *, replaced: Path | None) -> None:

@@ -11,7 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A bibr process on a CPU needs 0.6 to 0.8 GB less memory. The optimized model
   graphs in `~/.cache/bibr/ort_opt` now keep their weights in a second file,
   which bibr maps instead of copying it. The first start after the update
-  writes these files once and removes the ones they replace.
+  writes these files once, which can take up to a minute longer on a slow disk,
+  and removes the ones they replace. On processors without VNNI, 2.3 GB of old
+  files stay until a later update writes new ones. You can delete the folder
+  while bibr is not running.
 - When bibr writes a new optimized model graph, it removes those that nobody
   has used for 30 days. Graphs of former models and versions stayed for good.
 

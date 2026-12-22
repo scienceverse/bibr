@@ -47,6 +47,7 @@ type in the run.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -55,6 +56,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 MODEL = "statement_tagger"
 MANIFEST = "bibr_onnx.json"
@@ -139,6 +142,26 @@ def clips_int8_sums(ort: Any) -> bool:
         return int(total.item()) == 32_767
     except Exception:  # noqa: BLE001 — a failed probe must not stop a model from opening
         return False
+
+
+def _open_session(
+    ort: Any, model_path: Path, options: Any, providers: list[Any], exact: bool
+) -> Any:
+    """A session on the graph; with ``exact``, its INT8 sums come from slower exact kernels.
+
+    ONNX Runtime refuses those for a weight or zero point that several INT8
+    products share. Such a graph opens without them.
+    """
+    if exact:
+        options.add_session_config_entry("session.x64quantprecision", "1")
+        try:
+            return ort.InferenceSession(str(model_path), options, providers=providers)
+        except Exception as exc:  # noqa: BLE001 — a broken graph fails again below
+            logger.warning(
+                "%s does not open with exact INT8 sums (%s); opening it without", model_path, exc
+            )
+            options.add_session_config_entry("session.x64quantprecision", "0")
+    return ort.InferenceSession(str(model_path), options, providers=providers)
 
 
 def _member(directory: Path, name: Any) -> Path:
@@ -316,19 +339,16 @@ class StatementTagger:
         else:
             import onnxruntime as ort
 
+            exact = False
             if session_options is None:
                 session_options = ort.SessionOptions()
                 if threads is not None:
                     session_options.intra_op_num_threads = max(1, int(threads))
                     session_options.inter_op_num_threads = 1
-                if clips_int8_sums(ort):
-                    # Exact sums, by slower kernels.
-                    session_options.add_session_config_entry("session.x64quantprecision", "1")
+                exact = clips_int8_sums(ort)
             ep_list = list(providers) if providers is not None else ["CPUExecutionProvider"]
             try:
-                self._session = ort.InferenceSession(
-                    str(model_path), session_options, providers=ep_list
-                )
+                self._session = _open_session(ort, model_path, session_options, ep_list, exact)
             except Exception as exc:
                 raise StatementTaggerError(
                     f"{model_path} does not open as an ONNX graph: {exc}"
