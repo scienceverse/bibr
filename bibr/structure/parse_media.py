@@ -50,6 +50,7 @@ from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
 from bibr.structure.pdf_state import PDFParserState
 from bibr.structure.text_repair import bbox_to_tuple
+from bibr.utils.frame_html import frame_html
 from bibr.validation import IssueSeverity, ValidationIssue
 
 logger = logging.getLogger(__name__)
@@ -654,7 +655,7 @@ class MediaHandlersMixin(PDFParserState):
             return
 
         # Markdown input has no source HTML; render it from the DataFrame.
-        html = source_html if source_html is not None else df.to_html(index=False)
+        html = source_html if source_html is not None else frame_html(df)
         if header_rows is None:
             header_rows = count_html_header_rows(html, df)
 
@@ -2063,7 +2064,7 @@ class MediaHandlersMixin(PDFParserState):
                 table.tbl_html = (
                     self._merge_continuation_table_html(pending_html_parts.get(id(table), []))
                     or "\n".join(part.tbl_html for part in table.parts if part.tbl_html)
-                    or table.df.to_html(index=False)
+                    or frame_html(table.df)
                 )
         self.tables = grouped
         fragment_owners = {

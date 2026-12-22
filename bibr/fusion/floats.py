@@ -40,6 +40,7 @@ from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_bo
 from bibr.ocr.utils import pdfium_lock
 from bibr.paper_contents import PaperFigurePart, PaperTablePart
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.utils.frame_html import frame_html
 
 if TYPE_CHECKING:
     from bibr.paper_contents import PaperContents, PaperFigure, PaperTable
@@ -534,7 +535,7 @@ def _recover_empty_table(
         tbl_html = _raw_html
     else:
         try:
-            tbl_html = df.to_html(index=False)
+            tbl_html = frame_html(df)
         except Exception:  # noqa: BLE001
             tbl_html = _raw_html
 
