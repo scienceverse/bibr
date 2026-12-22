@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Long-lived processes give freed memory back to the system. A warm `Chewer`,
+  the demo and the MCP server do so after each paper, a `bibr serve` worker
+  when no request is left running, and every pipeline once when it closes
+  (a one-shot `bibr.chew()` included). The `bibr serve` worker, the demo and
+  the MCP server also limit glibc to two malloc arenas, as `bibr batch` does.
+  `PIPELINE_HEAP_TRIM=off` turns the trimming off and
+  `PIPELINE_MALLOC_ARENAS=0` keeps glibc's arena default.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

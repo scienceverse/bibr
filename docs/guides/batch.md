@@ -208,7 +208,14 @@ stay in the allocator and a long run keeps every chunk's high-water mark.
 (`PIPELINE_MALLOC_ARENAS`, default `2`; `0` keeps glibc's default of eight per
 CPU core). Each arena keeps the memory freed into it, and a batch's threads
 otherwise spread over dozens of them. A `MALLOC_ARENA_MAX` already set in the
-environment wins. Both run only on Linux with glibc.
+environment wins. Both are for Linux with glibc (the trim also runs on macOS).
+
+Long-lived processes outside a batch do the same. A warm `Chewer` trims after
+each paper, a closed pipeline once more, and a `bibr serve` worker when no
+request is left running. The `bibr serve` worker, the demo and the MCP server
+also set the arena limit when they start. A single-paper call never sets it in
+your own program, because it holds for the whole process and cannot be undone;
+set `MALLOC_ARENA_MAX=2` before starting Python if you want it there.
 
 **Remote** (`--serve-url URL`) submits papers to a
 [`bibr serve`](deployment.md) async job API (`POST /papers/jobs`, poll
