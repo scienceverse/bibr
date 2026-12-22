@@ -1066,11 +1066,12 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Write the references of bibr exports as one file for a reference "
             "manager: CSL-JSON (Zotero, Mendeley, Pandoc), BibTeX or RIS. Values are "
-            "as printed; what a reference does not print is filled from the record "
-            "Crossref enrichment matched to it, but only when the reference check "
-            "found the two agree (bib_check status matched). A note on each reference "
-            "says what the check found when it is not matched, and names a retraction "
-            "or withdrawal of its record. Cite keys are unique across the file. "
+            "as printed, and a field a reference does not print stays empty "
+            "(--prefer record fills it from a matched Crossref record). Where the "
+            "export has a reference check and it did not match, a note on the "
+            "reference says what it found, such as the fields that disagree with the "
+            "matched record. bibr does not check for retractions. "
+            "Cite keys are unique across the file. "
             "Pass per-paper JSON files, a directory of exports or Parquet tables, "
             "or a default Parquet batch directory."
         ),

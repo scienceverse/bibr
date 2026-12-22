@@ -391,7 +391,8 @@ class Result:
         empty. ``prefer="record"`` (opt-in) takes a matched record's values
         over the printed ones and fills the gaps from it, noting which values
         came from the record. ``check_note`` adds a note saying when the check found a
-        difference, an unregistered DOI, no record, or a retraction. See
+        difference (naming the fields that disagree with the matched record), an
+        unregistered DOI or no record. bibr does not check for retractions. See
         :mod:`bibr.export.citations`; ``bibr.write_references()`` writes a file.
         """
         from bibr.export.citations import to_csl_json
