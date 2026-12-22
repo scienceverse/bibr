@@ -45,7 +45,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from bibr.utils.heap import limit_arenas_for_batch, release_after_work
+from bibr.utils.heap import limit_arenas_for_batch, trim_after_chunk
 
 logger = logging.getLogger(__name__)
 
@@ -540,7 +540,7 @@ async def _serve(api, requests, replies, timeout) -> None:
         # The reply is sent and handle's locals are gone. With nothing else
         # running or waiting, hand the freed memory back (bibr.utils.heap).
         if not running and inbox.empty():
-            await release_after_work(settings)
+            await trim_after_chunk(settings)
 
     threading.Thread(target=receive, name="bibr-inference-requests", daemon=True).start()
     try:

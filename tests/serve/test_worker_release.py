@@ -1,92 +1,131 @@
-"""The serve worker caps malloc arenas when it starts and trims once idle."""
+"""The serve worker caps the malloc arenas when it starts and trims once it is idle."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import multiprocessing
 import time
-from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
-from bibr.serve import worker
+pytest.importorskip("fastapi")
+
+from bibr.config import GlobalSettings  # noqa: E402
+from bibr.serve import worker  # noqa: E402
+from bibr.serve.deployments.pipeline import BibrPipelineAPI  # noqa: E402
+from bibr.utils import heap  # noqa: E402
 
 
-def test_the_worker_caps_the_malloc_arenas_before_it_sets_up(monkeypatch):
-    events: list = []
-    settings = SimpleNamespace()
+class _Api(BibrPipelineAPI):
+    """The API the worker really gets, so its settings are found where the worker looks.
 
-    class _Api:
-        _settings = settings
+    Each request waits for its own event and is answered with its name.
+    """
 
-        def setup(self, device):
-            events.append("setup")
-            raise RuntimeError("stop here")
+    def __init__(self, tmp_path, *names, **pipeline_settings):
+        settings = GlobalSettings()
+        for name, value in pipeline_settings.items():
+            setattr(settings.pipeline, name, value)
+        super().__init__(upload_root=tmp_path, settings=settings)
+        self.may_finish = {name: asyncio.Event() for name in names}
+        self.finished: list[str] = []
 
-    class _Replies:
-        def send(self, message):
-            pass
+    async def decode_request(self, request):
+        return request
 
-        def close(self):
-            pass
+    async def predict(self, request):
+        await self.may_finish[request["name"]].wait()
+        self.finished.append(request["name"])
+        return request
 
+    async def encode_response(self, output):
+        return output
+
+
+def test_the_worker_caps_the_malloc_arenas_before_it_loads_models(monkeypatch, tmp_path):
+    steps: list[object] = []
+
+    def setup(device):
+        steps.append("setup")
+        raise RuntimeError("stop here")
+
+    api = _Api(tmp_path, malloc_arenas=3)
+    api.setup = setup
     monkeypatch.setattr(worker.signal, "signal", lambda *args: None)
-    monkeypatch.setattr(worker, "limit_arenas_for_batch", events.append)
+    monkeypatch.setattr(heap, "_arena_limit_applied", False)
+    monkeypatch.setattr(heap, "limit_malloc_arenas", steps.append)
 
     with pytest.raises(SystemExit):
-        worker._worker_main(_Api(), "cpu", None, _Replies(), 60.0)
+        worker._worker_main(api, "cpu", None, MagicMock(), 60.0)
 
-    assert events == [settings, "setup"]
+    assert steps == [3, "setup"]
+
+
+@contextlib.asynccontextmanager
+async def _serving(api, monkeypatch):
+    """Run the worker's loop on *api*; yields what was finished at each trim, and a sender."""
+    trims: list[list[str]] = []
+
+    def trim(pad):
+        trims.append(list(api.finished))
+        heap._last_trim = float("-inf")  # as if the next one came much later
+
+    monkeypatch.setattr(heap, "_malloc_trim", trim)
+    monkeypatch.setattr(heap, "_last_trim", float("-inf"))
+    req_r, req_w = multiprocessing.Pipe(duplex=False)
+    rep_r, rep_w = multiprocessing.Pipe(duplex=False)
+    task = asyncio.create_task(worker._serve(api, req_r, rep_w, 60.0))
+
+    def send(name):
+        req_w.send(("request", name, time.monotonic(), {"name": name}))
+
+    async def answered():
+        return (await asyncio.wait_for(asyncio.to_thread(rep_r.recv), timeout=5))[0]
+
+    try:
+        yield trims, send, answered
+    finally:
+        req_w.send(("stop",))
+        await asyncio.wait_for(task, timeout=5)
+        for connection in (req_r, req_w, rep_r, rep_w):
+            connection.close()
+
+
+async def _until(condition):
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
-async def test_the_worker_trims_only_when_no_request_is_left(monkeypatch):
-    finished: list[str] = []
-    releases: list[list[str]] = []
-    second_may_finish = asyncio.Event()
-
-    async def release(settings):
-        releases.append(list(finished))
-
-    class _Api:
-        def decode_request(self, request):
-            return request
-
-        async def predict(self, request):
-            if request["name"] == "second":
-                await second_may_finish.wait()
-            finished.append(request["name"])
-            return request
-
-        def encode_response(self, result):
-            return result
-
-    monkeypatch.setattr(worker, "release_after_work", release)
-    req_r, req_w = multiprocessing.Pipe(duplex=False)
-    rep_r, rep_w = multiprocessing.Pipe(duplex=False)
-    task = asyncio.create_task(worker._serve(_Api(), req_r, rep_w, 60.0))
-
-    async def answered():
-        return (await asyncio.to_thread(rep_r.recv))[0]
-
-    try:
-        for uid in ("first", "second"):
-            req_w.send(("request", uid, time.monotonic(), {"name": uid}))
+async def test_the_worker_trims_only_when_no_request_is_left_running(monkeypatch, tmp_path):
+    api = _Api(tmp_path, "first", "second", "third")
+    async with _serving(api, monkeypatch) as (trims, send, answered):
+        send("first")
+        send("second")
+        api.may_finish["first"].set()
         assert await answered() == "first"
-        await asyncio.sleep(0.05)
-        assert releases == []  # the second paper is still running
+        await asyncio.sleep(0.1)
+        assert trims == []  # the second one is still running
 
-        second_may_finish.set()
+        api.may_finish["second"].set()
         assert await answered() == "second"
-        await asyncio.sleep(0.05)
-        req_w.send(("request", "third", time.monotonic(), {"name": "third"}))
+        await _until(lambda: trims == [["first", "second"]])
+
+        send("third")
+        api.may_finish["third"].set()
         assert await answered() == "third"
-        await asyncio.sleep(0.05)
-        assert releases == [["first", "second"], ["first", "second", "third"]]
-    finally:
-        req_w.send(("stop",))
-        await asyncio.wait_for(task, timeout=5.0)
-        req_r.close()
-        req_w.close()
-        rep_r.close()
-        rep_w.close()
+        await _until(lambda: trims == [["first", "second"], ["first", "second", "third"]])
+
+
+@pytest.mark.asyncio
+async def test_heap_trim_off_reaches_the_worker(monkeypatch, tmp_path):
+    api = _Api(tmp_path, "only", heap_trim="off")
+    async with _serving(api, monkeypatch) as (trims, send, answered):
+        send("only")
+        api.may_finish["only"].set()
+        assert await answered() == "only"
+        await asyncio.sleep(0.1)
+        assert trims == []

@@ -1692,9 +1692,9 @@ def test_heap_trim_off_never_trims(heap_trims):
 
 
 @pytest.fixture
-def releasing_pipeline(monkeypatch):
-    """A real ``Pipeline`` (stages that only export) in place of ``LocalPipeline``."""
-    from unittest.mock import AsyncMock, MagicMock
+def heap_calls(monkeypatch):
+    """A real ``Pipeline`` that only exports, in place of ``LocalPipeline``; what it does to the heap."""
+    from unittest.mock import MagicMock
 
     from bibr.config import GlobalSettings
     from bibr.pipeline.context import RunConfig
@@ -1708,51 +1708,45 @@ def releasing_pipeline(monkeypatch):
             for fs in ctx.file_states:
                 fs.result_json = _export_fixture()
 
-    class _Exporting(Pipeline):
-        memory_mode = "balanced"
-
+    class _ExportOnly(Pipeline):
         def __init__(self, **_kwargs):
-            resources = MagicMock()
-            resources.close_llm_server = AsyncMock()
-            resources.close_llm_client = AsyncMock()
             super().__init__(
                 stages=[_Export()],
-                resources=resources,
+                resources=MagicMock(),
                 config=RunConfig(),
                 settings=GlobalSettings(),
             )
 
-    trims: list[float] = []
+    calls: list[str] = []
 
-    async def trim(*, min_interval=1.0):
-        trims.append(min_interval)
-        return True
+    def trim(pad):
+        calls.append("trim")
+        heap._last_trim = float("-inf")  # as if the next one came much later
 
-    monkeypatch.setattr(heap, "arelease_free_heap", trim)
-    monkeypatch.setattr(heap, "limit_arenas_for_batch", lambda settings=None: False)
-    with patch("bibr.local.pipeline.LocalPipeline", _Exporting):
-        yield trims
+    monkeypatch.setattr(heap, "_malloc_trim", trim)
+    monkeypatch.setattr(heap, "_last_trim", float("-inf"))
+    monkeypatch.setattr(heap, "limit_arenas_for_batch", lambda settings=None: calls.append("cap"))
+    with patch("bibr.local.pipeline.LocalPipeline", _ExportOnly):
+        yield calls
 
 
-def test_a_one_shot_chew_trims_after_the_paper_and_after_the_close(releasing_pipeline):
+def test_a_one_shot_chew_trims_after_the_paper_and_after_the_close(heap_calls):
     bibr.chew("paper.pdf")
 
-    # min_interval=0 marks the close: its trim must not be skipped for coming
-    # right after the paper's.
-    assert releasing_pipeline == [1.0, 0]
+    # No arena cap: it would hold for the caller's whole program.
+    assert heap_calls == ["trim", "trim"]
 
 
-def test_a_warm_chewer_trims_after_each_paper_and_a_list_only_per_chunk(releasing_pipeline):
+def test_a_warm_chewer_trims_after_each_paper_and_once_for_a_chunk(heap_calls):
     with bibr.Chewer() as chewer:
         chewer.chew("a.pdf")
         chewer.chew("b.pdf")
-        assert releasing_pipeline == [1.0, 1.0]
-        releasing_pipeline.clear()
-        chewer.chew(["a.pdf", "b.pdf"])
-        # One trim for the chunk, none per paper.
-        assert releasing_pipeline == [1.0]
+        assert heap_calls == ["trim", "trim"]
 
-    assert releasing_pipeline == [1.0, 0]
+        chewer.chew(["a.pdf", "b.pdf"])
+        assert heap_calls[2:] == ["cap", "trim"]
+
+    assert heap_calls[4:] == ["trim"]
 
 
 def test_a_trim_that_cannot_be_scheduled_keeps_the_batch_results(monkeypatch):

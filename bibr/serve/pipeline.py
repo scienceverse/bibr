@@ -99,9 +99,9 @@ class ServePipeline(Pipeline):
     text and leaves the HTTP client, semaphore and breaker unused.
     """
 
-    # Many requests run at once, so the worker hands freed memory back when
-    # none is left running (bibr.serve.worker), not after each paper.
-    release_after_file = False
+    # Requests overlap, so the worker trims once none is left running
+    # (bibr.serve.worker), not after each paper.
+    trims_after_file = False
 
     def __init__(
         self,

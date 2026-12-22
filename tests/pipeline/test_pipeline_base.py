@@ -308,93 +308,79 @@ async def test_aclose_continues_after_a_teardown_failure():
 
 
 @pytest.fixture
-def releases(monkeypatch):
-    """What ran to free memory: ``"gc"``, then a trim and its ``min_interval``."""
+def heap_events(monkeypatch):
+    """What happened in order: ``"trim"`` stands for a call of the C library's ``malloc_trim``."""
     from bibr.utils import heap
 
-    events: list = []
-
-    async def trim(*, min_interval=heap.MIN_INTERVAL_SECONDS):
-        events.append(("trim", min_interval))
-        return True
-
-    monkeypatch.setattr(heap, "arelease_free_heap", trim)
-    monkeypatch.setattr(heap.gc, "collect", lambda: events.append("gc"))
+    events: list[str] = []
+    monkeypatch.setattr(heap, "_malloc_trim", lambda pad: events.append("trim"))
     monkeypatch.setattr(heap, "_last_trim", float("-inf"))
     return events
 
 
+def _recording_stage(events, base):
+    class _Recording(base):
+        async def run(self, ctx):
+            events.append("paper")
+            await super().run(ctx)
+
+    return _Recording()
+
+
 @pytest.mark.asyncio
-async def test_process_chunk_itself_never_trims_the_heap(releases, monkeypatch):
-    # The batch drivers call process_chunk and trim after the chunk
-    # themselves, so a trim here would be a second one (bibr.utils.heap).
+async def test_process_chunk_itself_never_trims_the_heap(heap_events, monkeypatch):
+    # The batch drivers call process_chunk and trim after it themselves
+    # (bibr.utils.heap): a trim here would be their second.
     pipeline = _make_pipeline([_NoopStage(), _ExportStage()])
     monkeypatch.setattr(pipeline.settings.pipeline, "heap_trim", "window")
 
     await pipeline.process_chunk([FileState(path=Path("a.pdf")), FileState(path=Path("b.pdf"))])
 
-    assert releases == []
+    assert heap_events == []
 
 
 @pytest.mark.asyncio
-async def test_process_file_frees_the_papers_buffers_and_then_trims(releases, monkeypatch):
-    from bibr.utils import heap
+async def test_process_file_trims_after_its_paper_and_close_trims_once_more(heap_events):
+    pipeline = _make_pipeline([_recording_stage(heap_events, _ExportStage)])
+    pipeline._resources.close_models = AsyncMock(side_effect=lambda: heap_events.append("closed"))
 
-    seen: list[FileState] = []
+    await pipeline.process_file("a.pdf")
+    await pipeline.process_file("b.pdf")  # within a second of the last trim: none
+    await pipeline.aclose()  # the closed models' memory goes back all the same
 
-    class _Buffers:
-        name = "export"
-
-        async def run(self, ctx):
-            for fs in ctx.file_states:
-                seen.append(fs)
-                fs.page_images = [object()]
-                fs.result_json = {"ok": True}
-
-    monkeypatch.setattr(heap.gc, "collect", lambda: releases.append(seen[0].page_images))
-    pipeline = _make_pipeline([_Buffers()])
-
-    assert await pipeline.process_file("c.pdf") == {"ok": True}
-
-    assert releases == [None, ("trim", 1.0)]
+    assert heap_events == ["paper", "trim", "paper", "closed", "trim"]
 
 
 @pytest.mark.asyncio
-async def test_process_file_trims_after_a_failed_paper_too(releases):
+async def test_process_file_trims_after_a_paper_that_failed(heap_events):
     from bibr.exceptions import ProcessingError
 
-    pipeline = _make_pipeline([_ErrorStage()])
+    pipeline = _make_pipeline([_recording_stage(heap_events, _ErrorStage)])
 
     with pytest.raises(ProcessingError):
-        await pipeline.process_file("c.pdf")
+        await pipeline.process_file("a.pdf")
 
-    assert releases == ["gc", ("trim", 1.0)]
+    assert heap_events == ["paper", "trim"]
 
 
 @pytest.mark.asyncio
-async def test_heap_trim_off_releases_nothing(releases, monkeypatch):
+async def test_heap_trim_off_covers_single_papers_and_the_close(heap_events, monkeypatch):
     pipeline = _make_pipeline([_ExportStage()])
     monkeypatch.setattr(pipeline.settings.pipeline, "heap_trim", "off")
 
-    await pipeline.process_file("c.pdf")
+    await pipeline.process_file("a.pdf")
     await pipeline.aclose()
 
-    assert releases == []
+    assert heap_events == []
 
 
 @pytest.mark.asyncio
-async def test_a_pipeline_that_leaves_release_to_its_owner_trims_only_on_close(releases):
-    pipeline = _make_pipeline([_ExportStage()])
-    pipeline.release_after_file = False
-
-    await pipeline.process_file("c.pdf")
-    assert releases == []
-    await pipeline.aclose()
-    assert releases == ["gc", ("trim", 0)]
-
-
-def test_serve_leaves_the_release_to_its_worker():
+async def test_a_serve_pipeline_leaves_the_trim_after_a_paper_to_the_worker(heap_events):
     from bibr.serve.pipeline import ServePipeline
 
-    assert Pipeline.release_after_file is True
-    assert ServePipeline.release_after_file is False
+    pipeline = _make_pipeline([_ExportStage()])
+    pipeline.trims_after_file = ServePipeline.trims_after_file
+
+    await pipeline.process_file("a.pdf")
+
+    assert heap_events == []

@@ -13,11 +13,10 @@ free pages from anywhere in them, in 0.1-0.6 s for a few GiB.
 ``Settings.pipeline.heap_trim`` (``PIPELINE_HEAP_TRIM``) says when to trim:
 
 * ``"chunk"`` (default): once after each chunk of a batch (``bibr batch``,
-  ``bibr chew`` on several files, ``chew()``/``Chewer`` on a list); and, so that a
-  long-lived process does not keep a paper's high-water mark, after each
-  single paper (:meth:`~bibr.pipeline.pipeline.Pipeline.process_file`: a warm
-  ``Chewer``, the demo, the MCP server), when a ``bibr serve`` worker has no
-  request left running, and once when a pipeline closes;
+  ``bibr chew`` on several files, ``chew()``/``Chewer`` on a list), after each
+  single paper (a warm ``Chewer`` given one path at a time, the demo, the MCP
+  server), when a ``bibr serve`` worker has no request left running, and once
+  when a pipeline closes;
 * ``"window"``: also between the render/OCR windows inside a chunk, which
   keeps the footprint down inside large chunks (``--batch-size`` well above
   ``OCR_MAX_CONCURRENT_FILES``). The next window then faults the released
@@ -25,15 +24,10 @@ free pages from anywhere in them, in 0.1-0.6 s for a few GiB.
   24-paper chunk ran 20-30% slower;
 * ``"off"``: never.
 
-Outside a batch, the trim comes after a ``gc.collect()``
-(:func:`release_after_work`), and both are skipped within a second of the last
-trim, so a run of small inputs does not pay for one each. Windows and musl have
-no function to call, so nothing is trimmed there.
-
-The arena cap (:func:`limit_arenas_for_batch`) holds for the whole process and
-cannot be undone, so only processes bibr owns set it: the batch commands, the
-``bibr serve`` worker, the demo and the MCP server. A single-paper call in a
-library user's own program never does.
+Only the batch paths run ``gc.collect()`` before the trim. A single paper leaves
+no cyclic garbage worth collecting, and a full collection takes longer the more
+objects the caller's own program holds. macOS trims with a function of its own;
+on Windows and musl there is none, and nothing happens.
 """
 
 from __future__ import annotations
@@ -41,7 +35,6 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import functools
-import gc
 import logging
 import os
 import sys
@@ -152,10 +145,10 @@ if hasattr(os, "register_at_fork"):
 async def arelease_free_heap(*, min_interval: float = MIN_INTERVAL_SECONDS) -> bool:
     """:func:`release_free_heap` off the event loop, on a thread of its own.
 
-    Without ``malloc_trim`` (macOS, Windows, musl) it returns ``False`` and
-    starts no thread. A trim that cannot be handed to its thread (no new
-    thread can start, or the interpreter is shutting down) is logged and
-    skipped (``False``). Never raises, cancellation aside.
+    Without a trim function (Windows, musl) it returns ``False`` and starts no
+    thread. A trim that cannot be handed to its thread (no new thread can start,
+    or the interpreter is shutting down) is logged and skipped (``False``).
+    Never raises, cancellation aside.
     """
     with _lock:
         available = _resolved_trim() is not None
@@ -179,28 +172,11 @@ def heap_trim_mode(settings: GlobalSettings | None) -> HeapTrimMode:
 
 
 async def trim_after_chunk(settings: GlobalSettings | None) -> bool:
-    """Trim after a batch chunk, unless ``heap_trim`` is ``"off"``."""
+    """Trim after a batch chunk, a single paper or the last running serve request,
+    unless ``heap_trim`` is ``"off"``."""
     if heap_trim_mode(settings) == "off":
         return False
     return await arelease_free_heap()
-
-
-async def release_after_work(
-    settings: GlobalSettings | None, *, min_interval: float = MIN_INTERVAL_SECONDS
-) -> bool:
-    """Collect cyclic garbage, then trim: after a paper, a request or a close.
-
-    Skipped as a whole (no collection either) when ``heap_trim`` is ``"off"`` or
-    the last trim was less than *min_interval* seconds ago. ``True`` when a trim
-    ran.
-    """
-    if heap_trim_mode(settings) == "off":
-        return False
-    with _lock:
-        if time.monotonic() - _last_trim < min_interval:
-            return False
-    gc.collect()
-    return await arelease_free_heap(min_interval=min_interval)
 
 
 async def trim_between_windows(settings: GlobalSettings | None) -> bool:
@@ -259,11 +235,12 @@ def _malloc_arenas_setting(settings: GlobalSettings | None) -> int:
 def limit_arenas_for_batch(settings: GlobalSettings | None = None) -> bool:
     """Apply ``pipeline.malloc_arenas`` (default 2) once per process.
 
-    The batch commands call it before they build a pipeline, so the cap is in
-    place before model sessions and worker pools start their threads; the
-    library's batch path calls it again (a no-op by then) for callers that
-    did not come through the command line. The serve worker, the demo and the
-    MCP server call it when they start.
+    The batch commands, the ``bibr serve`` worker, the demo and the MCP server
+    call it before they build a pipeline, so the cap is in place before model
+    sessions and worker pools start their threads; the library's batch path
+    calls it again (a no-op by then) for callers that did not come through the
+    command line. A single-paper library call never does: the cap holds for the
+    caller's whole process and cannot be undone.
     """
     global _arena_limit_applied
     with _lock:
