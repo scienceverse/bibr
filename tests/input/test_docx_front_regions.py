@@ -429,8 +429,18 @@ def test_only_what_the_page_prints_is_read():
     deleted = "<w:del><w:r><w:delText>Old Name</w:delText></w:r></w:del>"
     inserted = f"<w:ins>{_r('Ana Ruiz')}</w:ins>"
     comment = '<w:r><w:commentReference w:id="0"/></w:r>'
-    rows = _regions(_p("Memory in toddlers") + _p(deleted + inserted + comment), furnish)
-    assert _texts(rows) == [(0, "Memory in toddlers"), (0, "Ana Ruiz")]
+    hidden = "<w:r><w:rPr><w:vanish{}/></w:rPr><w:t>{}</w:t></w:r>"
+    rows = _regions(
+        _p("Memory in toddlers")
+        + _p(deleted + inserted + comment + hidden.format("", " and Hidden Name"))
+        + _p(hidden.format(' w:val="0"', "University of Bern")),
+        furnish,
+    )
+    assert _texts(rows) == [
+        (0, "Memory in toddlers"),
+        (0, "Ana Ruiz"),
+        (0, "University of Bern"),
+    ]
 
 
 def test_a_file_without_text_has_no_rows():

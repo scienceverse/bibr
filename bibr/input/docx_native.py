@@ -272,6 +272,7 @@ _W_PPR_SECT_PR = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}sectPr"
 _W_RENDERED_BREAK = f"{{{_NS['w']}}}lastRenderedPageBreak"
 _W_NO_BREAK_HYPHEN = f"{{{_NS['w']}}}noBreakHyphen"
 _W_RPR_SZ = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}sz"
+_W_RPR_VANISH = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}vanish"
 _W_DEFAULT_RPR = "/".join(f"{{{_NS['w']}}}{tag}" for tag in ("docDefaults", "rPrDefault"))
 _W_RPR_B = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}b"
 _W_R_STYLE = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}rStyle"
@@ -544,6 +545,12 @@ def _size_value(el) -> float | None:
     except (TypeError, ValueError):
         return None
     return size if 1 <= size <= 1638 else None
+
+
+def _is_hidden(run) -> bool:
+    """Whether a run is hidden text, which Word does not print."""
+    vanish = run.find(_W_RPR_VANISH)
+    return vanish is not None and _on(vanish)
 
 
 def _alignment(el) -> str | None:
@@ -1598,6 +1605,8 @@ class DocxParser:
             if run.tag == _M_OMATH:
                 size = last_size or self._run_size(run, style_id)
                 row.add(_omml_to_text(run), size=size, bold=False)
+                continue
+            if _is_hidden(run):
                 continue
             size = self._run_size(run, style_id)
             bold = _bold_value(run)

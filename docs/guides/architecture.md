@@ -124,13 +124,13 @@ document opens with (`bibr/input/docx_front.py`): their text, style, type size,
 bold, alignment and page breaks. Where the file does not record its page ends,
 bibr estimates them from the amount of text. Tables and text boxes above the
 first section of the body count, since a title page is often set in one.
-Headers, footers, comments, deleted text and the file's properties do not: a
-title or an author that the document does not print is not exported. Where no
-heading names an abstract, a passage is taken for it only when the tagger is
-sure, since a Word file can also be a letter or a questionnaire. What the
-tagger found is checked against the text of those pages. A file with the title
-pages of several papers gives no front matter, as for a PDF. In a run with an
-LLM, the LLM reads the document's text instead.
+Headers, footers, comments, deleted or hidden text and the file's properties do
+not: a title or an author that the document does not print is not exported.
+Where no heading names an abstract, a passage is taken for it only when the
+tagger is sure, since a Word file can also be a letter or a questionnaire. What
+the tagger found is checked against the text of those pages. A file with the
+title pages of several papers gives no front matter, as for a PDF. In a run
+with an LLM, the LLM reads the document's text instead.
 
 **Table structure.** HTML and ePub readers extract tables inside a
 `<figure>`. For a table wrapper, the first visible table can use the

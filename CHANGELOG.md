@@ -13,10 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Before, it took the title from Word's heading styles, read no authors, and
   marked the export with `FRONT_MATTER_NOT_READ`. The title page can be
   ordinary paragraphs, a table, text boxes or content controls. A name or title
-  that stands only in a header, a comment, deleted text or the file's
+  that stands only in a header, a comment, deleted or hidden text or the file's
   properties is not used, so a blinded manuscript keeps an empty author list.
-  `bibr chew` and `bibr batch` now also check for the tagger's model before
-  the first Word file. Runs with an LLM, and PDFs, read as before.
+  `bibr chew` and `bibr batch` now also check for the tagger's model before the
+  first Word file. Runs with an LLM, and PDFs, read as before.
 
 ## [0.10.0] - 2026-12-21
 
