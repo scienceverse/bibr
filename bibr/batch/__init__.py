@@ -14,6 +14,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# Here because the CLI parser needs it, and this package is cheap to import.
+DEFAULT_SHARD_SIZE = 1000  # papers
+
 __all__ = [
     "BatchItem",
     "BatchOptions",

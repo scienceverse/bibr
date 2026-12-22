@@ -8,6 +8,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
+from bibr.batch import DEFAULT_SHARD_SIZE
 from bibr.export.corpus import iter_jsonl_zst
 from bibr.export.json_export import _export_paper_payload
 from bibr.export.tables import iter_papers_from_tables, read_paper_from_tables
@@ -101,6 +102,20 @@ def test_batch_default_format_is_streaming_parquet_with_resume_and_force(
     )
     assert _run_batch(args3) == 0
     assert read_paper_from_tables(out / "tables", "p1")["metadata"]["title"] == "V3 p1"
+
+
+def test_shard_size_defaults_to_the_shared_constant(pdf_corpus: Path, tmp_path: Path, monkeypatch):
+    sizes = []
+
+    def record(options, *, console):
+        sizes.append(options.shard_size)
+        return 0
+
+    monkeypatch.setattr("bibr.batch.runner.run_batch", record)
+    command = ["batch", str(pdf_corpus), "--out", str(tmp_path / "out"), "--no-llm"]
+    for extra in ([], ["--shard-size", "0"], ["--shard-size", "7"]):
+        assert _run_batch(_build_parser().parse_args([*command, *extra])) == 0
+    assert sizes == [DEFAULT_SHARD_SIZE, DEFAULT_SHARD_SIZE, 7]
 
 
 def test_batch_jsonl_zst_format_sharding_and_resume(pdf_corpus: Path, tmp_path: Path, monkeypatch):

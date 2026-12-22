@@ -34,6 +34,7 @@ from pathlib import Path
 from stat import S_ISREG
 from typing import IO, Any, Literal
 
+from bibr.batch import DEFAULT_SHARD_SIZE
 from bibr.batch.ledger import (
     CHUNK_ERROR,
     INTERRUPTED,
@@ -96,7 +97,6 @@ class LocalOptions:
 
 
 OutputFormat = Literal["parquet", "jsonl-zst", "json"]
-DEFAULT_SHARD_SIZE = 1000
 
 
 @dataclass
