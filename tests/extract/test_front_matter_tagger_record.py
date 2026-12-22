@@ -11,7 +11,7 @@ from bibr.paper_contents import PaperContents
 from bibr.pipeline.identity import ExpectedIdentity
 from bibr.run_mode import standard_settings
 
-from .test_front_matter_record_agreement import _contents, _row, _two_abstracts
+from .test_front_matter_record_agreement import _contents, _row, _section, _two_abstracts
 
 FIRST_TITLE = "Loneliness Among Older Immigrants in Urban Neighbourhoods"
 SECOND_TITLE = "Social Technology Use and Loneliness During the Pandemic"
@@ -181,6 +181,36 @@ def test_a_translated_title_beside_the_byline_reads_the_bylined_record():
     assert resolution.selected_block_id == "front-matter-block-1"
     assert "tagger_title_translated:front-matter-block-2" in resolution.reason_flags
     assert issues == ()
+
+
+def _translation_with_a_heading(heading: str) -> PaperContents:
+    # The translated title and abstract, then the paper's dates under a heading.
+    contents = _translated_presentation("We interviewed older immigrants about loneliness.")
+    contents.sections.append(_section(1, heading, bbox=(60.0, 200.0, 460.0, 215.0), page=2))
+    contents.sentences.append(
+        _row(6, "Received 4 May 2020 Accepted 9 June 2020", y=220.0, section_id=1, page=2)
+    )
+    return _tagged(contents, authors=("Lin", "Smith"))
+
+
+def test_an_article_history_label_is_no_second_byline():
+    contents = _translation_with_a_heading("ARTICLE HISTORY")
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "several_bylines" not in resolution.reason_flags
+    assert issues == ()
+
+
+def test_a_name_where_the_label_stands_is_a_second_byline():
+    contents = _translation_with_a_heading("ARTHUR HOLLOWAY")
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "several_bylines" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
 
 
 def test_a_translated_title_printed_before_the_record_keeps_abstaining():

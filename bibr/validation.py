@@ -38,7 +38,8 @@ class ValidationIssue:
 
 
 def _normalize_validation_text(value: str) -> str:
-    return " ".join(value.casefold().split())
+    # The front-matter tagger reads a non-breaking hyphen as the plain one.
+    return " ".join(value.casefold().replace("\u2011", "-").split())
 
 
 def abstract_suspicion_reasons(

@@ -537,6 +537,22 @@ class TestSelectedAbstractFinalize:
         assert issue.blocking is False
         assert "ungrounded" in issue.message
 
+    def test_an_abstract_that_differs_by_a_non_breaking_hyphen_is_grounded(self):
+        printed = "Tides were read at low\u2011lying sites."
+        contents = _abstract_contents([printed])
+        explicit = _candidate("abstract-1", 1, (1,), printed, roles={"abstract"}, section_id=2)
+        resolution = _selected_resolution(explicit, allowed_text_ids={1})
+        abstract = "Tides were read at low-lying sites."
+        meta = PaperMetadata(doi="10.1/x", title="T", abstract=abstract)
+        issues = []
+
+        _finalize_abstract_and_keywords(
+            contents, meta, resolution=resolution, validation_issue_sink=issues
+        )
+
+        assert meta.abstract == abstract
+        assert not any("ungrounded" in issue.message for issue in issues)
+
     def test_cross_boundary_llm_abstract_is_preserved_and_warned(self):
         contents = self._bounded_contents()
         explicit = _candidate(

@@ -568,6 +568,7 @@ del _section, _aliases
 # the extract layer need it, and structure must not import extract.
 FRONT_MATTER_FURNITURE_LABELS = frozenset(
     {
+        "article history",
         "article info",
         "article information",
         "check for updates",

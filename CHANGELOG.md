@@ -54,6 +54,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   no label gets the links to a number when its labelled neighbours leave no
   other choice. Its `label` then stays empty and
   `extraction.diagnostics.xref_tier` says `inferred`, a new value.
+- Standard mode no longer takes the label "ARTICLE HISTORY" for a second author
+  list, which left a paper without title, authors and abstract. Labels in
+  capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
+  longer read as authors, and the numbers behind a code are linked as
+  affiliations.
+- Standard mode exports a non-breaking hyphen in the title, names, affiliations,
+  abstract and keywords as a plain hyphen. In a name it could split one author
+  into two.
+- Affiliations are linked when their numbers follow a degree such as "FRCSEd",
+  and when their raised letters follow a symbol or stand together ("Ada Kell,†a",
+  "Bea Moss,cd").
+- The corresponding author is marked in more layouts: a note that reads "Author
+  to whom any correspondence should be addressed", a surname of two letters, a
+  name in the block below a lone "Correspondence", one starred name with two
+  e-mail addresses, and a star in the author list that the paper explains
+  nowhere.
 - On a CPU, a paper's subject field and section types no longer depend on the
   papers `bibr batch` or `bibr serve` reads at the same time.
 - Award numbers go to the same funder in every run. When a statement named a

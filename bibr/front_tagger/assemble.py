@@ -20,6 +20,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from bibr.export.normalize import license_ids
@@ -53,6 +54,7 @@ _PAGE_RANGE_RE = re.compile(
     r"^\s*([A-Za-z]{0,2}\d+[A-Za-z]?)\s*[-–—]+\s*([A-Za-z]{0,2}\d+[A-Za-z]?)"
 )
 _CORRESPONDING_RE = re.compile(
+    r"authors? to whom (?:any |all )?correspond|"
     r"correspond|address correspondence|reprint requests|автор для переписки|"
     r"autor(?:a)? (?:de )?correspond|auteur correspondant|korrespondenz|通讯作者|責任著者",
     re.IGNORECASE,
@@ -86,6 +88,12 @@ _COLLECTIVE_RE = re.compile(
     r"task\s*force|panel|board|commission|bureau|organi[sz]ation",
     re.IGNORECASE,
 )
+# Postnominals that mix capitals and small letters (see _degree_word), and those of a
+# Royal College's fellows and members: "FRCSEd", "FRCPath", "MRCPsych".
+_MIXED_CASE_DEGREES = frozenset(
+    {"PhD", "MSc", "BSc", "DSc", "MEd", "EdD", "MPhil", "DPhil", "PsyD", "DrPH", "MBChB", "PharmD"}
+)
+_ROYAL_COLLEGE_RE = re.compile(r"[FM]RC[PS]?(?:Ed(?:in)?|Eng|Glasg?|Can|Path|Psych|Ophth)")
 # Words a byline prints between names without naming anyone.
 _BYLINE_FILLERS = frozenset(
     {"and", "und", "et", "y", "e", "i", "og", "en", "och", "a", "&", "with", "on", "behalf", "of"}
@@ -193,6 +201,10 @@ _MAX_GLUED_LETTERS = 3
 _MIN_RUN_NAME_LETTERS = 4
 # Lines keyed by a glued letter that stand for each other: two, with distinct letters.
 _MIN_KEYED_LINES = 2
+# A byline line "ABCD 1,2 Ada Kell": what the author did, in the letters of a list such as
+# "Study design A, data collection B", and the keys of their affiliations. A line with a
+# number after the name is from "Kell D1, Moss E2", broken before an initial.
+_CODED_NAME_RE = re.compile(r"[A-G]{1,7}((?:(?: ,)? [1-9]\d?)+) [^\W\d_]\D*")
 # A lower-case run followed by a capitalised one: two of them in one word
 # ("AnxietyinCollegeStudents") are words a text layer printed without spaces.
 # Short pieces are acronyms and brand names ("CoViD", "ConvNeXt").
@@ -1443,35 +1455,61 @@ def _keyed_line_reads_as_affiliation(inp: TaggerInput, tags, i: int) -> bool:
 
 
 def _degree_word(text: str) -> bool:
-    """A postnominal in a comma-separated credential list, as in "MSc, MD, FRCP"."""
-    return text in {"PhD", "MSc", "BSc", "MPhil", "DPhil", "MBChB", "PharmD"} or (
-        2 <= len(text) <= 8 and text.isalpha() and text.isupper()
+    """A postnominal in a comma-separated credential list, as in "MSc, MD, FRCP".
+
+    Capitals and small letters mixed count only as spelled here: "McDonald" and
+    "DeWitt" are surnames.
+    """
+    return (
+        text in _MIXED_CASE_DEGREES
+        or _ROYAL_COLLEGE_RE.fullmatch(text) is not None
+        or (2 <= len(text) <= 8 and text.isalpha() and text.isupper())
+    )
+
+
+@lru_cache(maxsize=8)
+def _raised_print(styled: str, text: str) -> tuple[str, tuple[bool, ...]] | None:
+    """A region's characters without the spaces, and which are raised.
+
+    The tagger input flattens line breaks. None unless all non-space characters
+    of the PDF styles match the text in order, including punctuation.
+    """
+    from bibr.utils.inline_markup import SUP, parse
+
+    plain, styles = parse(styled)
+    compact = "".join(plain.split())
+    if compact != "".join(text.split()):
+        return None
+    return compact, tuple(
+        bool(mask & SUP) for ch, mask in zip(plain, styles, strict=True) if not ch.isspace()
     )
 
 
 def _separate_raised_letter(inp: TaggerInput, index: int) -> bool:
     """Distinguish "Silva,<sup>b</sup>" from "Silv<sup>a,b</sup>".
 
-    The tagger input flattens line breaks. Only use PDF styles when all
-    non-space characters match in order, including punctuation.
+    The word is one letter or a run ("Silva,<sup>bc</sup>"), and symbols may stand
+    before it ("Silva,†<sup>b</sup>", "Silva *<sup>b</sup>").
     """
     word = inp.words[index]
     region = inp.regions[word.region]
-    if not isinstance(region.styled, str) or "<sup>" not in region.styled or len(word.text) != 1:
+    if (
+        not isinstance(region.styled, str)
+        or "<sup>" not in region.styled
+        or not re.fullmatch(r"[a-z]{1,3}", unicodedata.normalize("NFKC", word.text))
+        or (printed := _raised_print(region.styled, region.text)) is None
+    ):
         return False
-    from bibr.utils.inline_markup import SUP, parse
-
-    plain, styles = parse(region.styled)
-    compact = "".join(plain.split())
-    if compact != "".join(region.text.split()):
-        return False
-    masks = [mask for ch, mask in zip(plain, styles, strict=True) if not ch.isspace()]
+    compact, raised = printed
     start = inp.text.rfind("\n", 0, word.start) + 1
     pos = len("".join(inp.text[start : word.start].split()))
-    if pos >= len(masks) or compact[pos] != word.text or not masks[pos] & SUP:
+    end = pos + len(word.text)
+    if compact[pos:end] != word.text or not all(raised[pos:end]):
         return False
-    before = pos - 2 if pos and compact[pos - 1] == "," else pos - 1
-    return before >= 0 and not masks[before] & SUP
+    before = pos - 1
+    while before >= 0 and (compact[before] == "," or compact[before] in _SYMBOL_MARKS):
+        before -= 1
+    return before >= 0 and not raised[before]
 
 
 def _keys_stand_apart(inp: TaggerInput, tags, last_word: int, key: str) -> bool:
@@ -1480,7 +1518,8 @@ def _keys_stand_apart(inp: TaggerInput, tags, last_word: int, key: str) -> bool:
     "Silva a", "Silva ᵇ" and "Silva, a" print the key apart from the name, and
     so does "Silva *,b", a run of marks set off by a space that holds a letter.
     "Vegaa, b" is the run "a, b" with its first letter glued on, so a higher
-    letter says nothing, and neither does a symbol alone ("Morna *").
+    letter says nothing, and neither does a symbol alone ("Morna *"), unless the
+    letters are raised and the end of the name is not ("Silva,bc", "Silva,†b").
     """
     words = inp.words
     region = words[last_word].region
@@ -1506,11 +1545,13 @@ def _keys_stand_apart(inp: TaggerInput, tags, last_word: int, key: str) -> bool:
         and (letter <= key or _separate_raised_letter(inp, last_word + 2))
     ):
         return True
-    if following[0].start <= words[last_word].end:
-        return False
-    for word in words[last_word + 1 :]:
+    set_off = following[0].start > words[last_word].end
+    for i in range(last_word + 1, len(words)):
+        word = words[i]
         if word.region != region or not (word.text == "," or _is_symbol_mark(word.text)):
-            return _letter_key(word.text) is not None and word.region == region
+            return word.region == region and (
+                (set_off and _letter_key(word.text) is not None) or _separate_raised_letter(inp, i)
+            )
     return False
 
 
@@ -1714,7 +1755,8 @@ def _read_untagged_marks(
     prints in front of an affiliation, and the reading stops at the first word
     that is neither a key nor punctuation. A comma-separated credential list
     can precede the keys ("Silva, MD, PhD,a,b" or "Silva, MDa"). A letter that is also a connective
-    ("a", "e", "i", "y") is a key only inside a list ("a , b", ", e").
+    ("a", "e", "i", "y") is a key only inside a list ("a , b", ", e") or raised behind the
+    name ("Tana †a"), and only raised letters are a run of keys ("Tana,bd").
     """
     words = inp.words
     for pos, author in enumerate(authors):
@@ -1742,11 +1784,16 @@ def _read_untagged_marks(
                     text = text[-1:]
             key = _printed_key(text)
             if key not in keys:
-                break
+                run = text not in keys and len({*text} & {*keys}) == len(text) > 1
+                if not (run and _separate_raised_letter(inp, i)):
+                    break
+                marks.extend(text)
+                found = True
+                continue
             if key in _BYLINE_FILLERS:
                 before = n > 0 and words[zone[n - 1]].text in _LIST_SEPARATORS
                 after = n + 1 < len(zone) and words[zone[n + 1]].text in _LIST_SEPARATORS
-                if not (before or after):
+                if not (before or after or _separate_raised_letter(inp, i)):
                     break
             marks.append(text)
             found = True
@@ -2038,7 +2085,7 @@ def _is_name_word(text: str) -> bool:
 
 
 def _name_unit_end(inp: TaggerInput, tags: list[str], i: int) -> int:
-    """Last word of the name word at ``i``, over hyphens printed tight ("Myeong\u2011Ha")."""
+    """Last word of the name word at ``i``, over hyphens printed tight ("Myeong\u2010Ha")."""
     words = inp.words
     while (
         i + 2 < len(words)
@@ -3589,6 +3636,18 @@ def _own_citation_regions(inp: TaggerInput) -> tuple[set[int], bool]:
     return found, names_paper
 
 
+def _own_citation_text(inp: TaggerInput) -> str:
+    """The paper's own citation as printed, without its label; "" when the page has none."""
+    from bibr.extract.self_citation import _cue
+
+    parts = []
+    for r in sorted(_own_citation_regions(inp)[0]):
+        text = (inp.regions[r].text or "").strip()
+        match, _ = _cue(text)
+        parts.append(text[match.end() :].lstrip(" :|-–—.") if match is not None else text)
+    return " ".join(part for part in parts if part)
+
+
 def _drop_own_citation_names(inp: TaggerInput, tags: list[str]) -> None:
     """Untag the names printed in the paper's own citation.
 
@@ -3758,6 +3817,27 @@ def _names_before_in_region(inp: TaggerInput, tags: list[str], authors: list[_Au
                 _tag_whole_name(inp, tags, units)
 
 
+def _names_in_own_citation(
+    inp: TaggerInput, spans: list[Span], authors: list[_Author]
+) -> frozenset[str]:
+    """The words before the title in the paper's own citation: its authors' names, folded.
+
+    Empty when they cannot tell who is no author: the citation names none of
+    ``authors``, or cuts its list short ("Kell, A., et al.").
+    """
+    # A name can end its line at a hyphen: "Marn-" over "Kell".
+    citation = re.sub(r"(?<=[-\u2010\u2011])\s+", "", _own_citation_text(inp))
+    cited = [_fold(word) for word in citation.split()]
+    title = [_fold(word) for s in spans if s.field == "TITLE" for word in s.text.split()][:2]
+    for pos in range(len(cited)):
+        if title and cited[pos : pos + len(title)] == title:
+            cited = cited[:pos]
+            break
+    names = frozenset(word for word in cited if len(word) > 1)
+    families = {_fold(word) for a in authors for s in a.family for word in s.text.split()}
+    return frozenset() if names.isdisjoint(families) or {"et", "al"} <= names else names
+
+
 def _adjacent_stacked_authors(
     inp: TaggerInput, tags: list[str], spans: list[Span], authors: list[_Author]
 ) -> None:
@@ -3768,7 +3848,9 @@ def _adjacent_stacked_authors(
     JOHNSEN`` / ``ABSTRACT``). When all tagged authors live in single-author
     ALL-CAPS regions, recover untagged ALL-CAPS whole-name regions immediately
     neighboring them (skipping at most one generic article-type furniture region
-    and stopping at ``ABSTRACT`` / ``AFFILIATION``).
+    and stopping at ``ABSTRACT`` / ``AFFILIATION``). These layouts also print how to
+    cite the paper: a region that citation does not name ("EYE OPENER", "METHODS
+    NOTE") is a label, not an author.
     """
     if not authors:
         return
@@ -3797,6 +3879,7 @@ def _adjacent_stacked_authors(
         default=len(inp.regions),
     )
     last_reg = max(author_regions)
+    cited = _names_in_own_citation(inp, spans, authors)
     furniture_skipped = 0
     for reg in range(last_reg + 1, min(len(inp.regions), abstract_region, last_reg + 4)):
         reg_words = [i for i, w in enumerate(words) if w.region == reg]
@@ -3818,10 +3901,11 @@ def _adjacent_stacked_authors(
         if not letters or not all(ch.isupper() for ch in letters):
             break
         units = _name_units(inp, tags, reg_words[0], reg_words[-1] + 1)
-        if units and units[-1][-1] == reg_words[-1] and _whole_name(inp, units):
-            _tag_whole_name(inp, tags, units)
-        else:
+        if not (units and units[-1][-1] == reg_words[-1] and _whole_name(inp, units)):
             break
+        if cited and cited.isdisjoint(_fold(word) for word in inp.regions[reg].text.split()):
+            continue
+        _tag_whole_name(inp, tags, units)
 
 
 # What an author card prints under the name, and how long a card region runs.
@@ -4207,6 +4291,36 @@ def _split_separatorless_name_pairs(
             tags[row[pos + 1]] = "B-FAMILY"
 
 
+def _set_codes_aside(
+    inp: TaggerInput, tags: Sequence[str]
+) -> tuple[list[str], dict[int, list[str]]]:
+    """Untag what a byline prints in front of its names: "ABCD 1,2 Ada Kell", one a line.
+
+    The letters tell what the author did ("A: study design") and the numbers are the
+    keys of their affiliations, but the tagger may read a letter as a name, and marks
+    are read after a name. Returns the tags, and the keys by the first word of the name
+    they stand before. Only where two lines or more are printed so.
+    """
+    words = inp.words
+    rows: dict[tuple[int, int], list[int]] = {}
+    for i, line in enumerate(_word_lines(inp)):
+        rows.setdefault(line, []).append(i)
+    keys: dict[int, list[str]] = {}
+    aside: set[int] = set()
+    for row in rows.values():
+        coded = _CODED_NAME_RE.fullmatch(" ".join(words[i].text for i in row))
+        if coded is None:
+            continue
+        printed = coded[1].split()
+        name = row[1 + len(printed) :]
+        if any(_field(tags[i]) in _NAME_FIELDS for i in name):
+            keys[name[0]] = _mark_keys(printed)
+            aside.update(row[: 1 + len(printed)])
+    if len(keys) < 2:
+        return list(tags), {}
+    return ["O" if i in aside else tag for i, tag in enumerate(tags)], keys
+
+
 def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float]) -> list[str]:
     """The tags with the name parts in print that the tagger left out added back,
     and the names that are no author's taken out."""
@@ -4527,7 +4641,9 @@ def assemble(
     """
     if not len(tags) == len(confidences) == len(inp.words):
         raise ValueError("tags and confidences must have one entry per tagger word")
+    leading_keys: dict[int, list[str]] = {}
     if rules:
+        tags, leading_keys = _set_codes_aside(inp, tags)
         tags = _repair_byline(inp, tags, confidences)
     spans = _spans(inp, tags, confidences)
     problems: list[str] = []
@@ -4601,9 +4717,10 @@ def assemble(
                 ),
                 len(inp.words),
             )
-        author.marks = _mark_keys(
-            _words_between(inp, tags, author.last_word + 1, zone_end, "AUTHOR_MARK")
-        )
+        author.marks = [
+            *leading_keys.get(author.first_word, ()),
+            *_mark_keys(_words_between(inp, tags, author.last_word + 1, zone_end, "AUTHOR_MARK")),
+        ]
         for span in spans:
             if not author.last_word < span.words[0] < zone_end:
                 continue
@@ -5312,22 +5429,8 @@ def _align_surnames_from_citation(authors: list[_Author], inp: TaggerInput) -> s
     move the confirmed surname prefix from ``given`` to ``family``.
     Returns the ``id(author)`` set whose surname boundary is confirmed by the citation.
     """
-    from bibr.extract.self_citation import _cue
-
     confirmed: set[int] = set()
-    regions, _ = _own_citation_regions(inp)
-    if not regions or not authors:
-        return confirmed
-    cite_parts = []
-    for r in sorted(regions):
-        rt = (inp.regions[r].text or "").strip()
-        m, _ = _cue(rt)
-        if m is not None:
-            rt = rt[m.end() :].lstrip(" :|-–—.")
-        if rt:
-            cite_parts.append(rt)
-    cite_text = " ".join(cite_parts)
-    entries = _CITE_AUTHOR_ENTRY_RE.findall(cite_text)
+    entries = _CITE_AUTHOR_ENTRY_RE.findall(_own_citation_text(inp))
     if not entries:
         return confirmed
     for author in authors:
@@ -5495,19 +5598,26 @@ def _flag_corresponding(
         # the cue carries no marker symbol (e.g. Taylor & Francis "CONTACT Name email").
         # Restrict to text starting at the cue word so a byline sharing the region
         # cannot match every author.
-        post_cue_text = _fold(
-            "".join(
-                inp.words[i].text for indices, first_cue in cue_regions for i in indices[first_cue:]
-            )
-        )
+        post_cue = [
+            _fold(inp.words[i].text)
+            for indices, first_cue in cue_regions
+            for i in indices[first_cue:]
+        ]
+        post_cue_text = "".join(post_cue)
+        post_cue_words = f" {' '.join(filter(None, post_cue))} "
         named: list[_Author] = []
         for author in authors:
             family = _fold(" ".join(s.text for s in author.family))
             given_full = _fold(" ".join(s.text for s in author.given))
             given_first = _fold((author.given[0].text.split() or [""])[0]) if author.given else ""
-            if not family or len(family) < 3 or not given_full:
+            if not family or not given_full:
                 continue
-            if (
+            if len(family) < 3:
+                # Word by word: "An Li" is not in "Japan Limited".
+                given = [_fold(inp.words[i].text) for s in author.given for i in s.words]
+                if f" {' '.join(filter(None, given))} {family} " in post_cue_words:
+                    named.append(author)
+            elif (
                 f"{given_full}{family}" in post_cue_text
                 or f"{family}{given_full}" in post_cue_text
                 or (len(given_first) >= 2 and f"{given_first}{family}" in post_cue_text)
@@ -5522,8 +5632,36 @@ def _flag_corresponding(
         if named and (len(authors) < 3 or len(named) < len(authors)):
             for author in named:
                 author.corresponding = True
+    if rules and not any(author.corresponding for author in authors):
+        # A cue alone in its region heads the next one, which then opens with the name:
+        # "Correspondence" over "A. Kell, Department of Law". Over the byline itself it
+        # is the label of a letter to the editor.
+        bylines = {inp.words[author.first_word].region for author in authors}
+        for indices, _ in cue_regions:
+            region = inp.words[indices[0]].region + 1
+            if len(indices) > _LONE_CUE_WORDS or region not in region_words or region in bylines:
+                continue
+            opening = re.split(r"[,;:(\d\n]", inp.regions[region].text.strip(), maxsplit=1)[0]
+            named = [author for author in authors if _prints_name(opening, author)]
+            if len(named) == 1:
+                named[0].corresponding = True
 
 
+def _prints_name(text: str, author: _Author) -> bool:
+    """Whether *text* is the author's name, the given name in full or in initials."""
+    given = " ".join(s.text for s in author.given)
+    family = _fold(" ".join(s.text for s in author.family))
+    printed = _fold(re.sub(r"^\s*(?:(?:Dr|Prof(?:essor)?)\b\.?\s*)+", "", text, flags=re.I))
+    lead = printed.removesuffix(family)
+    if lead in {"", printed}:
+        return False
+    initials = "".join(_fold(part)[:1] for part in re.split(r"[\s.-]+", given))
+    return _fold(given).startswith(lead) or initials.startswith(lead)
+
+
+# The most words of a region that holds a correspondence cue and nothing else:
+# "* Corresponding author:", "Address for correspondence:".
+_LONE_CUE_WORDS = 4
 # How far from a correspondence cue its note's symbol may stand, in words:
 # "* To whom correspondence", "Corresponding author *".
 _CUE_SYMBOL_BEFORE = 4

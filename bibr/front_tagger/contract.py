@@ -139,8 +139,11 @@ class TaggerInput:
 
 
 def _region_text(region: FrontRegion) -> str:
-    # A newline inside a region becomes a space: newlines mark region bounds.
-    return re.sub(r"\s*\n\s*", " ", region.text or "").strip()
+    # A newline inside a region becomes a space: newlines mark region bounds. A
+    # non-breaking hyphen becomes the plain one a word may hold ("Bo\u2011Ake" is one
+    # name): one character for one, so every offset stays.
+    text = (region.text or "").replace("\u2011", "-")
+    return re.sub(r"\s*\n\s*", " ", text).strip()
 
 
 def _word_features(word: str, pos: int, n_words: int) -> dict[str, float]:
