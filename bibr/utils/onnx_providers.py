@@ -8,6 +8,7 @@ providers ad-hoc.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import io
 import logging
@@ -980,6 +981,27 @@ def apply_cpu_memory(
     return True
 
 
+@functools.cache
+def cpu_clips_int8_sums(ort) -> bool:
+    """:func:`~bibr.statement_tagger.runtime.clips_int8_sums`, asked once per process.
+
+    The function lives there because that module may not import from bibr.
+    """
+    from bibr.statement_tagger.runtime import clips_int8_sums
+
+    return clips_int8_sums(ort)
+
+
+def apply_exact_int8(options, ort) -> None:
+    """Have ORT add INT8 products in 32 bits on a processor that would clip the sums.
+
+    Only there: on a processor with AVX-VNNI the option would replace exact
+    kernels by slower ones.
+    """
+    if cpu_clips_int8_sums(ort):
+        options.add_session_config_entry("session.x64quantprecision", "1")
+
+
 def cpu_ort_session_options():
     """``SessionOptions`` with ORT's CPU memory arena disabled, if available.
 
@@ -996,6 +1018,7 @@ def cpu_ort_session_options():
     options = ort.SessionOptions()
     options.enable_cpu_mem_arena = False
     apply_cpu_threading(options)
+    apply_exact_int8(options, ort)
     return options
 
 
@@ -1122,9 +1145,10 @@ def _graph_cache_path(model_path: Path, providers, ort) -> Path | None:
     if _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved)):
         return None
     fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
-    digest = hashlib.sha256(
-        f"v2|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}".encode()
-    ).hexdigest()[:24]
+    key = f"v2|{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
+    if cpu_clips_int8_sums(ort):
+        key += "|exact-int8"
+    digest = hashlib.sha256(key.encode()).hexdigest()[:24]
     return cache_dir / f"{digest}.onnx"
 
 
@@ -1355,6 +1379,7 @@ def create_session(
         apply_cpu_threading(
             opts, requested=cpu.threads or cpu_intra_threads or 0, spinning=cpu.spinning
         )
+        apply_exact_int8(opts, ort)
         enabled = apply_cpu_memory(
             opts, disable_arena=disable_cpu_arena, cpu_arena_setting=cpu.arena
         )

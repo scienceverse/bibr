@@ -18,6 +18,12 @@ def _fresh_cuda_preload(monkeypatch):
     monkeypatch.setattr(onnx_providers, "_cuda_libraries_preloaded", False)
 
 
+@pytest.fixture(autouse=True)
+def _exact_int8_processor(monkeypatch):
+    """The session options compared here are those of a processor that clips no INT8 sums."""
+    monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: False)
+
+
 def _cuda_build_ort():
     """A mock onnxruntime whose build includes the CUDA provider (onnxruntime-gpu)."""
     mock_ort = MagicMock()

@@ -673,6 +673,8 @@ def test_cpu_splitter_reuses_the_cached_graph_where_links_are_refused(monkeypatc
         return open_session(path, **kwargs)
 
     monkeypatch.setattr(ort, "InferenceSession", record)
+    # The INT8 probe would open one more session.
+    monkeypatch.setattr("bibr.utils.onnx_providers.cpu_clips_int8_sums", lambda ort: False)
     for _ in range(2):
         model_kwargs = {
             "tokenizer_name_or_path": "unused",

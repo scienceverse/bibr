@@ -677,6 +677,16 @@ can move a box across a detection threshold. BF16 can change reading order,
 text, tables and metadata. Compare throughput at the same request concurrency
 and exclude model loading and warmup from steady-state measurements.
 
+## INT8 text models on a CPU
+
+On a CPU the sentence splitter, the reference parser, the front-matter and
+statement taggers and the section and paper classifiers run with INT8
+weights. ONNX Runtime's fast INT8 kernels clip large sums on x86 processors
+without VNNI instructions (AMD before Zen 4 and many Intel processors before
+2021). bibr checks for that when it opens the first model and uses exact
+kernels there. These processors give the same results as others and need more
+CPU time.
+
 ## CPU threads
 
 bibr sizes CPU thread pools using the available logical CPUs, accounting for

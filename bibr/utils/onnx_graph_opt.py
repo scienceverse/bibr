@@ -2161,18 +2161,20 @@ def quantize_dynamic_matmul_int8(
     *,
     exclude_substrings: tuple[str, ...] = (),
     min_dim: int = 128,
+    own_zero_points: bool = False,
 ) -> int:
     """Pure-NumPy per-channel symmetric ``QInt8`` dynamic quantization for CPU ``MatMul``.
 
     Shares one ``DynamicQuantizeLinear(A)`` across sibling ``MatMul`` nodes that
-    read the same activation ``A`` (e.g. Q/K/V projections).
+    read the same activation ``A`` (e.g. Q/K/V projections), and one weight zero
+    point across all, unless ``own_zero_points`` is set: ORT's exact INT8 mode (see
+    ``apply_exact_int8``) rewrites the zero point of each node and fails on a shared one.
     """
     inits = {i.name: i for i in graph.initializers}
     new_nodes: list[_OnnxNode] = []
     new_inits: dict[str, _OnnxInit] = {}
     removed_inits: set[str] = set()
     dql_cache: dict[str, tuple[str, str, str]] = {}
-    w_zero_name = "__gopt_int8_zero"
     converted = 0
 
     for idx, n in enumerate(graph.nodes):
@@ -2205,6 +2207,7 @@ def quantize_dynamic_matmul_int8(
             wq = np.rint(w / scale).clip(-127, 127).astype(np.int8)
             new_inits[wq_name] = _OnnxInit.from_array(wq_name, wq)
             new_inits[ws_name] = _OnnxInit.from_array(ws_name, scale)
+        w_zero_name = f"__gopt_int8_zero_{idx}" if own_zero_points else "__gopt_int8_zero"
         if w_zero_name not in new_inits:
             new_inits[w_zero_name] = _OnnxInit.from_array(w_zero_name, np.int8(0))
         removed_inits.add(w_name)
@@ -2820,6 +2823,7 @@ def _optimize_model_inplace(
     *,
     kind: str,
     target_device: str,
+    own_zero_points: bool = False,
 ) -> bool:
     """Apply verified optimizations for ``(kind, target_device)``. Returns True if modified."""
     if any(i.is_external for i in model.graph.initializers):
@@ -2886,6 +2890,7 @@ def _optimize_model_inplace(
                 model.graph,
                 exclude_substrings=("classifier", "out_proj", "head"),
                 min_dim=128,
+                own_zero_points=own_zero_points,
             )
             _prune_dead_nodes_and_inits(model.graph)
         return changed
@@ -2947,7 +2952,12 @@ def _optimize_model_inplace(
                 if kind in ("section_cls", "paper_cls")
                 else ("head", "classifier", "emission", "feature")
             )
-            if quantize_dynamic_matmul_int8(model.graph, exclude_substrings=cpu_excl, min_dim=128):
+            if quantize_dynamic_matmul_int8(
+                model.graph,
+                exclude_substrings=cpu_excl,
+                min_dim=128,
+                own_zero_points=own_zero_points,
+            ):
                 changed = True
         if changed:
             _prune_dead_nodes_and_inits(model.graph)
@@ -2979,7 +2989,12 @@ def get_optimized_model_path(
     if st.st_size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
         return src
 
-    from bibr.utils.onnx_providers import _has_external_data, _model_content_fingerprint
+    from bibr.utils.onnx_providers import (
+        _has_external_data,
+        _model_content_fingerprint,
+        cpu_clips_int8_sums,
+        import_onnxruntime,
+    )
 
     if _has_external_data(src) or (resolved != src and _has_external_data(resolved)):
         return src
@@ -2995,6 +3010,9 @@ def get_optimized_model_path(
         f"{_OPT_SCHEMA_VERSION}|{fp}|{st.st_size}|{target_device}|"
         f"fp16={int(use_fp16)}|int8={int(use_int8)}|{low}"
     )
+    exact_int8 = use_int8 and cpu_clips_int8_sums(import_onnxruntime())
+    if exact_int8:
+        cache_key += "|exact-int8"
     digest = hashlib.sha256(cache_key.encode()).hexdigest()[:24]
     cache_dir = _opt_cache_dir()
     cached = cache_dir / f"{digest}_opt.onnx"
@@ -3019,6 +3037,7 @@ def get_optimized_model_path(
             model,
             kind=kind,
             target_device=target_device,
+            own_zero_points=exact_int8,
         )
         if not modified:
             with contextlib.suppress(OSError):

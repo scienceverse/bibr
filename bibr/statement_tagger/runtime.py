@@ -74,6 +74,12 @@ _PROBE_SENTENCES = (
 )
 #: The most tokens of the short block the load probe sends besides the full-length batch.
 _SHORT_PROBE_TOKENS = 24
+#: An ONNX model of one ``MatMulInteger``: a UINT8 row of two times the INT8 column (127, 127).
+_INT8_SUM_MODEL = bytes.fromhex(
+    "0808420210113a560a180a01610a0177120179220d4d61744d756c496e7465676572"
+    "1201702a0d0802080110034201774a027f7f5a130a0161120e0a0c080212080a0208"
+    "010a02080262130a0179120e0a0c080612080a0208010a020801"
+)
 
 _WS = re.compile(r"\s+")
 _LONE_SURROGATES = re.compile(r"[\ud800-\udfff]")
@@ -115,6 +121,24 @@ def bundle_dir(path: str | Path) -> Path:
         f"statement tagger bundle {str(path)!r} not found: want {MANIFEST}, model.onnx and "
         "tokenizer.json in the directory or in its onnx/ subdirectory"
     )
+
+
+def clips_int8_sums(ort: Any) -> bool:
+    """Whether ONNX Runtime clips sums of INT8 products at 16 bits on this processor.
+
+    An x86 processor without VNNI adds two UINT8 x INT8 products in 16 bits:
+    twice 255 x 127 comes out as 32,767 instead of 64,770, and an INT8 graph
+    gives different probabilities there than on other machines. NumPy's CPU
+    flags leave out AVX-VNNI, so a model of one node is run to see (about 1 ms).
+    """
+    try:
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        session = ort.InferenceSession(_INT8_SUM_MODEL, options, providers=["CPUExecutionProvider"])
+        total = session.run(None, {"a": np.full((1, 2), 255, dtype=np.uint8)})[0]
+        return int(total.item()) == 32_767
+    except Exception:  # noqa: BLE001 — a failed probe must not stop a model from opening
+        return False
 
 
 def _member(directory: Path, name: Any) -> Path:
@@ -297,6 +321,9 @@ class StatementTagger:
                 if threads is not None:
                     session_options.intra_op_num_threads = max(1, int(threads))
                     session_options.inter_op_num_threads = 1
+                if clips_int8_sums(ort):
+                    # Exact sums, by slower kernels.
+                    session_options.add_session_config_entry("session.x64quantprecision", "1")
             ep_list = list(providers) if providers is not None else ["CPUExecutionProvider"]
             try:
                 self._session = ort.InferenceSession(
