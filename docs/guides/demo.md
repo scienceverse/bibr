@@ -38,8 +38,8 @@ use the [Colab notebook](https://colab.research.google.com/github/scienceverse/b
 Word (`.docx`), JATS XML, HTML or ePub, up to 10 MB and 50 PDF pages.
 Choose the file, then click **Extract**. Choosing another file clears the
 previous result. In standard mode, a Word file gives no author names and often no
-correct title; a PDF exported from Word reads better. If the demo cannot read your
-paper, the result area shows the problem and what to try next.
+correct title, so export a PDF from Word and upload that instead. If the demo cannot
+read your paper, the result area shows the problem and what to try next.
 
 For [scanned PDFs](#scanned-pdfs) or a Google Drive folder, use the
 [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)

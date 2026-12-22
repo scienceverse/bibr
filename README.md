@@ -23,9 +23,8 @@ on its own.
 > [where bibr is strong and where it isn't](https://bibr.org/limitations/). The
 > [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), bibr against GROBID on
 > 300 open-access papers, is public with its papers, answer key and scores. Its bibr
-> scores are with a local language model (XL mode), not the default standard mode; the
-> [standard-mode scores](https://bibr.org/limitations/#standard-mode-the-default) are on
-> the same page as the limits.
+> scores are for XL mode, with a local language model. The scores of standard mode, the
+> default, are [on the limitations page](https://bibr.org/limitations/#standard-mode-the-default).
 
 ## Try it
 
@@ -61,11 +60,11 @@ no LLM and no API key.
 
 - **First run.** With an empty cache, the sample downloads about 2.5 GB of models
   from Hugging Face. `bibr chew paper.pdf --dry-run` lists what would download.
-- **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. On a CPU,
-  bibr also writes about 3 GB of optimised model graphs to `~/.cache/bibr/ort_opt`,
-  and the Python packages take about 0.55 GB.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
+- **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. Besides the
+  download, bibr on a CPU writes about 3 GB of optimised model graphs to
+  `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
   scan has none and needs an OCR backend or bibr XL (`--xl`): see
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,

@@ -566,8 +566,8 @@ tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts
 The image holds the downloaded models, but not the optimised copies of the model
 graphs (several GB on a CPU). A new container writes them again, in the `bibr`
 user's `~/.cache/bibr/ort_opt`, as it first loads each model. To keep them
-between containers, mount a volume at `/app/.onnx_models` (the folder exists in
-the image and belongs to the `bibr` user) and set
+between containers, mount a named volume at `/app/.onnx_models` (the folder exists
+in the image and belongs to the `bibr` user) and set
 `BIBR_ORT_CACHE_DIR=/app/.onnx_models/ort_opt`.
 
 ### Environment variables
