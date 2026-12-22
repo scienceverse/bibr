@@ -518,6 +518,21 @@ def test_run_mcp_maps_crossref_flag_to_forced_on(monkeypatch):
     assert captured["options"] == {}
 
 
+def test_run_mcp_caps_the_malloc_arenas_before_it_builds_the_server(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from bibr.utils import heap
+
+    steps: list[str] = []
+    monkeypatch.setattr(heap, "limit_arenas_for_batch", lambda: steps.append("cap"))
+    monkeypatch.setattr(
+        "bibr.mcp_server.build_server", lambda **_kw: steps.append("build") or MagicMock()
+    )
+    assert run_mcp(argparse.Namespace()) == 0
+
+    assert steps == ["cap", "build"]
+
+
 def test_cli_parser_accepts_mcp_subcommand():
     from bibr.local.cli.parser import _build_parser
 

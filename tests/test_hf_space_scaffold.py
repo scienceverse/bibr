@@ -174,6 +174,30 @@ def test_space_app_keeps_an_operators_settings(monkeypatch, tmp_path):
     assert app.os.environ["DEMO_MAX_FILE_SIZE_MB"] == "10"
 
 
+@pytest.mark.usefixtures("_clean_space_env")
+def test_space_app_caps_the_malloc_arenas_before_it_builds_the_demo(monkeypatch, tmp_path):
+    pytest.importorskip("gradio")
+    import logging
+    import runpy
+    from unittest.mock import MagicMock
+
+    import bibr.demo.local_app as local_app
+    from bibr.utils import heap
+
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path / "gradio"))
+    monkeypatch.setenv("DEMO_CACHE_TTL_SECONDS", "0")  # no sweeper thread
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")  # no model prefetch
+    # The script sets this logger's level: put it back afterwards.
+    monkeypatch.setattr(logging.getLogger("bibr.demo.local_app"), "level", logging.NOTSET)
+    demo = MagicMock(warm_up_seconds=None, warmup_done=None)
+    steps: list[str] = []
+    monkeypatch.setattr(heap, "limit_arenas_for_batch", lambda: steps.append("cap"))
+    monkeypatch.setattr(local_app, "create_local_demo", lambda **_kw: steps.append("build") or demo)
+    runpy.run_path(str(SPACE_DIR / "app.py"), run_name="__main__")
+
+    assert steps == ["cap", "build"]
+
+
 @pytest.fixture
 def shipped_model_pins(monkeypatch):
     """Drop the test suite's model overrides, so settings name the models bibr ships."""
