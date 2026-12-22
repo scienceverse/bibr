@@ -19,6 +19,9 @@ from bibr.statement_tagger import runtime
 from bibr.utils import onnx_providers
 from bibr.utils.onnx_graph_opt import (
     _DT_FLOAT,
+    _DT_INT32,
+    _DT_UINT8,
+    _OPT_SCHEMA_VERSION,
     _load_onnx,
     _make_tensor_value_info,
     _OnnxGraph,
@@ -144,6 +147,28 @@ def test_only_a_processor_that_clips_gets_exact_mode(monkeypatch, cache, tmp_pat
     assert len(zero_points) == (2 if clips else 1)
 
 
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "AMD64"), reason="x86 only")
+def test_a_model_that_exact_mode_refuses_opens_without_it(monkeypatch, cache, tmp_path, caplog):
+    """A custom INT8 model whose two products share a weight: ORT cannot convert it twice."""
+    monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: True)
+    outputs = ("y1", "y2")
+    tensors = {"w": np.full((2, 1), 100, np.int8), "za": np.uint8(0), "zw": np.int8(0)}
+    graph = _OnnxGraph(
+        name="shared",
+        nodes=[_OnnxNode("MatMulInteger", ["a", "w", "za", "zw"], [y], name=y) for y in outputs],
+        initializers=[_OnnxInit.from_array(name, tensor) for name, tensor in tensors.items()],
+        inputs=[_make_tensor_value_info("a", _DT_UINT8, [1, 2])],
+        outputs=[_make_tensor_value_info(y, _DT_INT32, [1, 1]) for y in outputs],
+    )
+    path = tmp_path / "model.onnx"
+    path.write_bytes(_OnnxModel(opsets=[("", 17)], graph=graph).encode())
+
+    session, _ = onnx_providers.create_session(path, device="cpu", allow_mlx=False)
+
+    assert [y.item() for y in session.run(None, {"a": np.array([[1, 2]], np.uint8)})] == [300, 300]
+    assert "does not open with exact INT8 sums" in caplog.text
+
+
 def test_cache_files_of_the_two_kinds_of_processor_are_kept_apart(monkeypatch, cache, tmp_path):
     path, _, _ = _two_products(tmp_path / "model.onnx")
     size = path.stat().st_size
@@ -161,7 +186,8 @@ def test_cache_files_of_the_two_kinds_of_processor_are_kept_apart(monkeypatch, c
     exact = names()
     # Where nothing is clipped, the names carry no flag.
     assert exact == (
-        digest(f"gopt-v5|{fingerprint}|{size}|cpu|fp16=0|int8=1|{_NAME.lower()}") + "_opt.onnx",
+        digest(f"{_OPT_SCHEMA_VERSION}|{fingerprint}|{size}|cpu|fp16=0|int8=1|{_NAME.lower()}")
+        + "_opt.onnx",
         digest(f"v3|{fingerprint}|{size}|{ort.__version__}|cpu|{platform.machine()}"),
     )
 

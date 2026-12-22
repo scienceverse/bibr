@@ -1306,7 +1306,17 @@ def open_ort_session(
                     weights.unlink()  # its graph does not load here
         if session is not None:
             return session
-    return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+    try:
+        return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+    except Exception as exc:
+        if selected_device(providers) != "cpu" or not cpu_clips_int8_sums(ort):
+            raise
+        # ORT's exact mode refuses a weight or zero point that several INT8 products share.
+        logger.warning(
+            "%s does not open with exact INT8 sums (%s); opening it without", model_path, exc
+        )
+        options.add_session_config_entry("session.x64quantprecision", "0")
+        return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
 
 
 def create_session(
