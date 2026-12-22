@@ -66,8 +66,9 @@ if (NROW(paper$bib) > 0) {
 }
 ```
 
-A reference without a text row has `NA` as its `text_id`. Add the printed
-entries with `left_join()`, because `inner_join()` drops these references.
+A reference that bibr could not link to its printed entry has `NA` as its
+`text_id`. Add the printed entries with `left_join()`, because `inner_join()`
+drops these references.
 In `paper$table`, the first row of `contents` is the header. `header_rows`
 counts rows of `html` and does not apply to `contents`.
 

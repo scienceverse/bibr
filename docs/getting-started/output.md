@@ -213,6 +213,8 @@ prints several header rows, bibr joins them into that row, as in
 `Group A / Mean`. `header_rows` counts the header rows in `html`, so don't
 use it to skip rows of `contents`. In JATS XML and Word files, bibr takes
 only the first printed row as the header. Further header rows stay in the data.
+If an HTML or ePub table marks no header cells with `<th>` or `<thead>`, the
+first row holds column numbers and the printed header stays in the data.
 
 **`figure`** can include an image as a data URI if you pass `--figure-images`.
 This JATS example has no page number.

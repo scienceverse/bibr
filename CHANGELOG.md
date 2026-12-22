@@ -32,8 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   should get from it: `valid/reader_contract.json` and
   `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
   The output guide now says that the first row of a table's `contents` is
-  the header, that `header_rows` counts rows of `html`, and that a reference
-  can have no text row.
+  the header, that `header_rows` counts rows of `html`, and that the
+  `text_id` of a reference can be null.
 
 ### Changed
 
