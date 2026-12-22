@@ -45,6 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   country and prints nothing between them, bibr puts commas there.
 - Long table cells stay whole when several XML, Word or Markdown papers are read
   at once. Some cells were cut to 50 characters in `table[].html`.
+- A caption of a figure or table keeps the line with its label when the layout
+  box cuts that line off, as in many Frontiers papers. (Standard mode; the
+  version of the OCR cache goes up, so papers in it are read again.)
 
 ## [0.10.0] - 2026-12-21
 
