@@ -413,9 +413,32 @@ def slow_batch(batch, monkeypatch):
     return options, ledger, stub
 
 
-def test_open_shard_is_published_once_the_interval_has_passed(slow_batch):
+@pytest.fixture(params=["local", "remote"])
+def run_slow(request, slow_batch, monkeypatch):
+    """``run_batch`` for *slow_batch*, on this machine or through a serve that asks the stub."""
+    if request.param == "local":
+        return run_batch
+    import httpx
+
+    from bibr.batch.remote import RemoteOptions
+    from tests.batch.test_remote import FakeServe
+
+    options, _, stub = slow_batch
+    options.local = None
+    options.remote = RemoteOptions(
+        serve_url="http://serve", poll_interval=0.001, concurrency=1, max_concurrency=1
+    )
+    monkeypatch.setattr(
+        "tests.batch.test_remote._export", lambda stem: stub([Path(stem)], 1)[0].data
+    )
+    return partial(run_batch, transport=httpx.MockTransport(FakeServe(polls_to_finish=1).handler))
+
+
+@pytest.mark.parametrize("shard_size", [1000, 2])
+def test_open_shard_is_published_once_the_interval_has_passed(slow_batch, run_slow, shard_size):
     options, ledger, stub = slow_batch
-    assert run_batch(options) == EXIT_OK
+    options.shard_size = shard_size  # a full shard restarts the clock, so 2 gives the same parts
+    assert run_slow(options) == EXIT_OK
     # Every second paper completes an interval. The papers between do not publish.
     first_part = {"alpha": "ok", "beta": "ok"}
     assert stub.verdicts == [{}, {}, first_part, first_part]
@@ -429,33 +452,20 @@ def test_open_shard_is_published_once_the_interval_has_passed(slow_batch):
     assert not _part(options, 3).exists()
 
 
-def test_papers_that_only_fail_do_not_hold_back_a_finished_one(slow_batch):
+def test_papers_of_one_chunk_are_published_together(slow_batch):
+    options, ledger, _ = slow_batch
+    options.local.batch_size = 2
+    assert run_batch(options) == EXIT_OK
+    # The interval ends with the second chunk, whose two papers arrive at once.
+    assert [row["shard_index"] for row in ledger.latest().values()] == [1, 1, 1, 1]
+
+
+def test_papers_that_only_fail_do_not_hold_back_a_finished_one(slow_batch, run_slow):
     options, ledger, stub = slow_batch
     stub.broken = ("beta", "delta", "gamma")
-    assert run_batch(options) == EXIT_FAILURES
+    assert run_slow(options) == EXIT_FAILURES
     assert stub.verdicts[:3] == [{}, {}, {"alpha": "ok", "beta": "failed"}]
     assert _ids(options) == ["alpha"]
-
-
-def test_remote_results_are_published_on_time(slow_batch, monkeypatch):
-    import httpx
-
-    from bibr.batch.remote import RemoteOptions
-    from tests.batch.test_remote import FakeServe
-
-    options, ledger, stub = slow_batch
-    options.local = None
-    options.remote = RemoteOptions(
-        serve_url="http://serve", poll_interval=0.001, concurrency=1, max_concurrency=1
-    )
-    monkeypatch.setattr(
-        "tests.batch.test_remote._export", lambda stem: stub([Path(stem)], 1)[0].data
-    )
-    serve = FakeServe(polls_to_finish=1)
-    assert run_batch(options, transport=httpx.MockTransport(serve.handler)) == EXIT_OK
-    first_part = {"alpha": "ok", "beta": "ok"}
-    assert stub.verdicts == [{}, {}, first_part, first_part]
-    assert _ids(options) == ["alpha", "beta", "delta", "gamma"]
 
 
 def test_failed_timed_publication_retries_only_its_papers(slow_batch, monkeypatch):
