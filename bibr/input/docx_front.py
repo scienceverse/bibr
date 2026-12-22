@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from bibr.extract.front_role_features import FrontRegion
 from bibr.paper_contents import CANONICAL_SECTION_ALIASES, CanonicalSection
-from bibr.utils.inline_markup import StyledText
+from bibr.utils.inline_markup import SUP, StyledText
 from bibr.utils.text import normalize_text
 
 if TYPE_CHECKING:
@@ -88,6 +88,10 @@ def _section_name(text: str) -> tuple[str, str]:
     return "" if name[-1:].isdigit() else normalize_text(name), "".join(run_in).strip()
 
 
+# A raised letter that is a mark, alone or first of several ("a", "b,*"), not "th".
+_RAISED_MARK_RE = re.compile(r"[a-z](?![^\W\d_])")
+
+
 @dataclass(slots=True)
 class OpeningRow:
     """A paragraph, or a part of one, that becomes a region of its own."""
@@ -100,8 +104,18 @@ class OpeningRow:
     # The text, a line break in it as "\n", and the same with its formatting.
     parts: list[str] = field(default_factory=list)
     styled: StyledText = field(default_factory=StyledText)
+    # Whether the last text added is the mark of an affiliation.
+    marked: bool = False
 
     def add(self, text: str, *, size: float, bold: bool, style: int = 0) -> None:
+        mark = bool(style & SUP and _RAISED_MARK_RE.match(text))
+        if (mark and self.parts and self.parts[-1][-1:].islower()) or (
+            self.marked and text[:1].isupper()
+        ):
+            # Set against a name or an address, a mark would read as a letter of it.
+            self.parts.append(" ")
+            self.styled.add(" ", 0)
+        self.marked = mark
         self.parts.append(text)
         self.styled.add(text, style)
         if printed := len("".join(text.split())):

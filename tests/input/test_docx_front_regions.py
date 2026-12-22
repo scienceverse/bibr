@@ -234,29 +234,34 @@ def test_an_abstract_the_tagger_is_unsure_of_needs_a_heading_of_its_own(body, re
     assert checked_abstract(tagged, rows, 0.7).title_keywords.abstract == read
 
 
-@pytest.mark.parametrize(("first", "second"), [("1", "2"), ("a", "b")])
-def test_affiliation_marks_stand_next_to_the_names_as_in_a_pdf(first, second):
+@pytest.mark.parametrize(
+    ("first", "second", "byline"),
+    [
+        ("1", "2", "Ana Ruiz<sup>1</sup>, Ben Silva<sup>2</sup>"),
+        # A raised letter is not read as the end of the name.
+        ("a", "b", "Ana Ruiz <sup>a</sup>, Ben Silva <sup>b</sup>"),
+    ],
+)
+def test_affiliation_marks_are_words_of_their_own(first, second, byline):
     rows = _regions(
         _p("Memory in toddlers", size=16)
         + _p(_r("Ana Ruiz") + _r(first, sup=True) + _r(", Ben Silva") + _r(second, sup=True))
-        + _p(_r(first, sup=True) + _r(" University of Bern"))
-        + _p(_r(second, sup=True) + _r(" University of Porto"))
+        + _p(_r(first, sup=True) + _r("University of Bern"))
+        + _p(_r(second, sup=True) + _r("University of Porto"))
     )
-    assert rows[1].text == f"Ana Ruiz{first}, Ben Silva{second}"
-    assert rows[1].styled == f"Ana Ruiz<sup>{first}</sup>, Ben Silva<sup>{second}</sup>"
+    assert rows[1].styled == byline
+    assert rows[1].text == byline.replace("<sup>", "").replace("</sup>", "")
 
-    # A letter stays part of the name for the model; the rules take it off.
     inp = build_tagger_input(rows)
-    marked = first.isdigit()
     tags = label(
         inp,
         ("TITLE", "Memory in toddlers"),
         ("GIVEN", "Ana"),
-        ("FAMILY", "Ruiz" if marked else "Ruiza"),
-        *([("AUTHOR_MARK", first)] if marked else []),
+        ("FAMILY", "Ruiz"),
+        ("AUTHOR_MARK", first),
         ("GIVEN", "Ben"),
-        ("FAMILY", "Silva" if marked else "Silvab"),
-        *([("AUTHOR_MARK", second)] if marked else []),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", second),
         ("AFF_MARK", first),
         ("AFFILIATION", "University of Bern"),
         ("AFF_MARK", second),
@@ -267,6 +272,19 @@ def test_affiliation_marks_stand_next_to_the_names_as_in_a_pdf(first, second):
         ("Ana", "Ruiz", "University of Bern"),
         ("Ben", "Silva", "University of Porto"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("before", "raised", "after", "text"),
+    [
+        ("Ana Ruiz", "a,b,*", ", Ben Silva", "Ana Ruiz a,b,*, Ben Silva"),
+        ("the 19", "th", " century", "the 19th century"),
+        ("au XIX", "e", " siècle", "au XIXe siècle"),
+        ("the i", "th", " trial", "the ith trial"),
+    ],
+)
+def test_only_the_mark_of_an_affiliation_is_set_apart(before, raised, after, text):
+    assert _regions(_p(_r(before) + _r(raised, sup=True) + _r(after)))[0].text == text
 
 
 def test_a_line_break_stays_in_its_row_unless_the_type_changes_with_it():
