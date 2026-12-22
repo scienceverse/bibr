@@ -1,0 +1,374 @@
+"""A Word file's opening as page regions (DocxParser.front_regions).
+
+The front-matter tagger of a standard run reads them as it reads the regions of a
+PDF's first pages: text, place, type size and weight, and the layout label.
+"""
+
+from __future__ import annotations
+
+import io
+
+import pytest
+
+pytest.importorskip("docx")
+
+from docx import Document
+from docx.oxml import parse_xml
+
+from bibr.front_tagger.assemble import TaggedFrontMatter, assemble
+from bibr.front_tagger.contract import build_tagger_input
+from bibr.input.docx_front import checked_abstract
+from bibr.input.docx_native import DocxParser
+from bibr.schemas import TitleKeywordsLLM
+from tests.front_tagger.helpers import label
+
+_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" '
+    'xmlns:v="urn:schemas-microsoft-com:vml"'
+)
+_BODY_TEXT = "Memory is what is left of an event. " * 12
+
+
+def _r(text: str, *, size: float | None = None, bold: bool = False, sup: bool = False) -> str:
+    props = "<w:b/>" * bold + (f'<w:sz w:val="{round(size * 2)}"/>' if size else "")
+    props += '<w:vertAlign w:val="superscript"/>' * sup
+    return f'<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def _p(content: str, *, props: str = "", **run) -> str:
+    runs = content if content.startswith("<") else _r(content, **run)
+    return f"<w:p><w:pPr>{props}</w:pPr>{runs}</w:p>"
+
+
+def _style(name: str) -> str:
+    return f'<w:pStyle w:val="{name}"/>'
+
+
+def _docx(body: str, change=None) -> bytes:
+    doc = Document()
+    for element in parse_xml(f"<w:body {_NS}>{body}</w:body>"):
+        doc.element.body.insert(len(doc.element.body) - 1, element)
+    if change is not None:
+        change(doc)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _regions(body: str, change=None):
+    parser = DocxParser(_docx(body, change))
+    parser.parse()
+    return parser.front_regions()
+
+
+def _texts(regions) -> list[tuple[int, str]]:
+    return [(region.page, region.text) for region in regions]
+
+
+def _labels(regions) -> dict[str, str]:
+    return {region.text: region.label for region in regions}
+
+
+def test_a_title_page_becomes_rows_down_a_page():
+    rows = _regions(
+        _p("Memory in toddlers", props=_style("Title"))
+        + _p("Ana Ruiz", props='<w:jc w:val="center"/>')
+        + _p("Abstract", props=_style("Heading1"))
+        + _p(_BODY_TEXT, size=10)
+    )
+    assert [row.label for row in rows] == ["doc_title", "text", "paragraph_title", "abstract"]
+    assert [row.font_size for row in rows] == [26.0, 11.0, 14.0, 10.0]
+    assert [(row.page, row.index) for row in rows] == [(0, 0), (0, 1), (0, 2), (0, 3)]
+    # Down the page without overlap, a centred line in the middle, text across the page.
+    assert all(a.y1 < b.y0 for a, b in zip(rows, rows[1:], strict=False))
+    assert rows[0].y0 > 0 and rows[-1].y1 < 1
+    assert (rows[1].x0 + rows[1].x1) / 2 == pytest.approx(0.5)
+    assert rows[1].x1 - rows[1].x0 < 0.2
+    assert rows[3].x1 - rows[3].x0 > 0.7
+    assert rows[3].y1 - rows[3].y0 > 3 * (rows[1].y1 - rows[1].y0)
+
+
+def test_a_title_without_the_title_style_is_told_by_its_type():
+    title, second = "Memory in toddlers and their parents", "A longitudinal study"
+    body = (
+        _p("Research Article", size=10, bold=True)
+        + _p(title, size=16)
+        + _p(second, size=16)
+        + _p("Ana Ruiz", size=12, bold=True)
+        + _p("Introduction", size=16, bold=True)
+        + _p(_BODY_TEXT, size=12)
+    )
+    labels = _labels(_regions(body))
+    assert labels[title] == labels[second] == "doc_title"
+    assert labels["Research Article"] == labels["Ana Ruiz"] == "paragraph_title"
+    assert labels["Introduction"] == "paragraph_title"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # One type for all of it: nothing says which line is the title.
+        _p("Memory in toddlers", size=12, bold=True) + _p("Ana Ruiz") + _p(_BODY_TEXT, size=12),
+        # The largest type is a section's name.
+        _p("Memory in toddlers", size=12) + _p("Abstract", size=16) + _p(_BODY_TEXT, size=12),
+        # The largest type is a paragraph of text.
+        _p("Memory in toddlers", size=10) + _p(_BODY_TEXT, size=12),
+    ],
+)
+def test_no_row_is_called_the_title_when_its_type_does_not_tell(body):
+    assert "doc_title" not in _labels(_regions(body)).values()
+
+
+def test_a_title_style_wins_over_larger_type():
+    labels = _labels(
+        _regions(
+            _p("JOURNAL OF MEMORY", size=40)
+            + _p("Memory in toddlers", props=_style("Title"))
+            + _p(_BODY_TEXT)
+        )
+    )
+    assert labels["Memory in toddlers"] == "doc_title"
+    assert labels["JOURNAL OF MEMORY"] == "text"
+
+
+_ONE, _TWO = "We asked 40 parents.", "Methods: a diary of six weeks."
+_PAGE_BREAK = '<w:r><w:br w:type="page"/></w:r>'
+
+
+@pytest.mark.parametrize(
+    ("body", "abstract"),
+    [
+        (
+            _p("Abstract", bold=True)
+            + _p(_ONE)
+            + _p(_TWO)
+            + _p("Keywords: memory")
+            + _p("Memory matters."),
+            [_ONE, _TWO],
+        ),
+        (_p("ABSTRACT. " + _ONE) + _p("1. Introduction") + _p(_TWO), ["ABSTRACT. " + _ONE]),
+        # Two languages.
+        (_p("Öz") + _p(_ONE) + _p("2. Abstract:") + _p(_TWO), [_ONE, _TWO]),
+        # Its heading is the last row of a page; it ends with the page it starts on.
+        (
+            _p(_r("Abstract") + _PAGE_BREAK) + _p(_r(_ONE) + _PAGE_BREAK) + _p("Memory matters."),
+            [_ONE],
+        ),
+        # Nothing names it, or a sentence only opens with the word.
+        (_p(_ONE) + _p(_TWO), []),
+        (_p("Summary statistics of the sample are given below.") + _p(_ONE), []),
+        (_p("Introduction") + _p(_ONE) + _p("4. Summary") + _p(_TWO), []),
+    ],
+    ids=[
+        "heading",
+        "run in",
+        "two languages",
+        "over a page end",
+        "no heading",
+        "a sentence",
+        "the conclusion",
+    ],
+)
+def test_the_text_under_an_abstract_heading_is_labelled(body, abstract):
+    rows = _regions(_p("Memory in toddlers", size=16) + _p("Ana Ruiz") + body)
+    assert [row.text for row in rows if row.label == "abstract"] == abstract
+
+
+@pytest.mark.parametrize(
+    ("read", "abstract"),
+    [
+        (f"{_ONE} {_TWO} Keywords: memory, toddlers.", f"{_ONE} {_TWO}"),
+        # Cut off by the tagger before its end.
+        (f"{_ONE} {_TWO} Keywords: memory", f"{_ONE} {_TWO}"),
+        # Nothing to cut: no keywords, or the word in a sentence of its own.
+        (f"{_ONE} {_TWO}", f"{_ONE} {_TWO}"),
+        (f"{_ONE} Keywords: memory was one of them.", f"{_ONE} Keywords: memory was one of them."),
+    ],
+)
+def test_the_keywords_below_an_abstract_are_no_part_of_it(read, abstract):
+    rows = _regions(_p("Abstract") + _p(_ONE) + _p(_TWO) + _p("Keywords: memory, toddlers."))
+    tagged = TaggedFrontMatter(TitleKeywordsLLM(title="Memory", abstract=read), byline=None)
+    checked = checked_abstract(tagged, rows, 0.9).title_keywords
+    assert (checked.title, checked.abstract) == ("Memory", abstract)
+
+
+@pytest.mark.parametrize(("first", "second"), [("1", "2"), ("a", "b")])
+def test_affiliation_marks_stand_next_to_the_names_as_in_a_pdf(first, second):
+    rows = _regions(
+        _p("Memory in toddlers", size=16)
+        + _p(_r("Ana Ruiz") + _r(first, sup=True) + _r(", Ben Silva") + _r(second, sup=True))
+        + _p(_r(first, sup=True) + _r(" University of Bern"))
+        + _p(_r(second, sup=True) + _r(" University of Porto"))
+    )
+    assert rows[1].text == f"Ana Ruiz{first}, Ben Silva{second}"
+    assert rows[1].styled == f"Ana Ruiz<sup>{first}</sup>, Ben Silva<sup>{second}</sup>"
+
+    # A letter stays part of the name for the model; the rules take it off.
+    inp = build_tagger_input(rows)
+    marked = first.isdigit()
+    tags = label(
+        inp,
+        ("TITLE", "Memory in toddlers"),
+        ("GIVEN", "Ana"),
+        ("FAMILY", "Ruiz" if marked else "Ruiza"),
+        *([("AUTHOR_MARK", first)] if marked else []),
+        ("GIVEN", "Ben"),
+        ("FAMILY", "Silva" if marked else "Silvab"),
+        *([("AUTHOR_MARK", second)] if marked else []),
+        ("AFF_MARK", first),
+        ("AFFILIATION", "University of Bern"),
+        ("AFF_MARK", second),
+        ("AFFILIATION", "University of Porto"),
+    )
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    assert [(a.given, a.family, a.affiliation) for a in authors] == [
+        ("Ana", "Ruiz", "University of Bern"),
+        ("Ben", "Silva", "University of Porto"),
+    ]
+
+
+def test_a_line_break_stays_in_its_row_unless_the_type_changes_with_it():
+    lines = (
+        _r("MEMORY IN TODDLERS", size=22)
+        + "<w:r><w:br/></w:r>"
+        + _r("Ana Ruiz", size=11)
+        + "<w:r><w:br/></w:r>"
+        + _r("University of Bern", size=11)
+    )
+    assert _texts(_regions(_p(lines) + _p(_BODY_TEXT[:60]))) == [
+        (0, "MEMORY IN TODDLERS"),
+        (0, "Ana Ruiz\nUniversity of Bern"),
+        (0, _BODY_TEXT[:60].strip()),
+    ]
+
+
+_RENDERED = "<w:r><w:lastRenderedPageBreak/></w:r>"
+_SECTION = '<w:sectPr><w:type w:val="{}"/></w:sectPr>'
+
+
+@pytest.mark.parametrize(
+    ("body", "pages"),
+    [
+        (_p("One") + _p(_PAGE_BREAK) + _p("Two"), [0, 1]),
+        (_p(_r("One") + _PAGE_BREAK + _r("Two")), [0, 1]),
+        (_p("One") + _p("Two", props="<w:pageBreakBefore/>"), [0, 1]),
+        (_p("One") + _p("Two", props='<w:pageBreakBefore w:val="0"/>'), [0, 0]),
+        # Two breaks in a row leave no empty page behind.
+        (_p("One") + _p(_PAGE_BREAK) + _p("Two", props="<w:pageBreakBefore/>"), [0, 1]),
+        # Where Word last broke the page: before the text of a paragraph, or inside it.
+        (_p("One") + _p(_RENDERED + _r("Two")), [0, 1]),
+        (_p(_r("One") + _RENDERED + _r(" and more")) + _p("Two"), [0, 1]),
+        # How a section starts is said at the end of the section.
+        (_p("One", props=_SECTION.format("continuous")) + _p("Two"), [0, 1]),
+        (
+            _p("One", props="<w:sectPr/>") + _p("Two", props=_SECTION.format("continuous")),
+            [0, 0],
+        ),
+    ],
+)
+def test_the_files_page_breaks_end_its_pages(body, pages):
+    assert [row.page for row in _regions(body)] == pages
+
+
+def test_a_page_without_breaks_ends_where_its_rows_fill_it():
+    rows = _regions("".join(_p(_BODY_TEXT) for _ in range(40)))
+    assert [row.page for row in rows] == sorted(row.page for row in rows)
+    assert {row.page for row in rows} == {0, 1, 2, 3, 4}  # and the reading stops there
+    assert 5 < sum(row.page == 0 for row in rows) < 15
+    assert all(row.y1 <= 0.92 for row in rows)
+
+
+def test_a_file_that_says_where_its_pages_end_is_not_cut_by_the_estimate():
+    rows = _regions(
+        "".join(_p(_BODY_TEXT) for _ in range(12)) + _p(_RENDERED + _r("Page two starts here."))
+    )
+    assert [row.page for row in rows] == [0] * 12 + [1]
+    assert all(row.y1 <= 0.92 for row in rows)  # set closer together to fit
+
+
+_CELL = "<w:tc><w:tcPr/>{}</w:tc>"
+
+
+def _table(*cells: str) -> str:
+    rows = "".join(f"<w:tr>{_CELL.format(cell)}</w:tr>" for cell in cells)
+    return f"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}</w:tbl>"
+
+
+def _text_box(content: str) -> str:
+    """A text box as Word writes one: the shape, and a copy for older versions."""
+    return (
+        '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx>'
+        f"<w:txbxContent>{content}</w:txbxContent></wps:txbx></w:drawing></mc:Choice>"
+        "<mc:Fallback><w:pict><v:textbox>"
+        f"<w:txbxContent>{content}</w:txbxContent></v:textbox></w:pict></mc:Fallback>"
+        "</mc:AlternateContent></w:r>"
+    )
+
+
+def _content_control(content: str) -> str:
+    return f"<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+
+
+_FRONT = _p("Memory in toddlers", size=16) + _p("Ana Ruiz") + _p("University of Bern")
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        _FRONT,
+        _table(_FRONT),
+        _table(_p("Memory in toddlers", size=16), _p("Ana Ruiz"), _p("University of Bern")),
+        _p(_text_box(_FRONT)),
+        _table(_p(_text_box(_FRONT))),
+        _content_control(_FRONT),
+        _p(_content_control(_r("Memory in toddlers", size=16)))
+        + _p("Ana Ruiz")
+        + _p("University of Bern"),
+    ],
+    ids=["plain", "one cell", "cells", "text box", "box in a cell", "control", "inline control"],
+)
+def test_a_title_page_reads_the_same_wherever_it_is_set(front):
+    rows = _regions(front + _p("Introduction", bold=True) + _p(_BODY_TEXT))
+    assert [(row.label, row.text) for row in rows] == [
+        ("doc_title", "Memory in toddlers"),
+        ("text", "Ana Ruiz"),
+        ("text", "University of Bern"),
+        ("paragraph_title", "Introduction"),
+        ("text", _BODY_TEXT.strip()),
+    ]
+
+
+def test_a_text_box_after_text_goes_below_it():
+    rows = _regions(_p(_r("Memory in toddlers") + _text_box(_p("Ana Ruiz"))))
+    assert _texts(rows) == [(0, "Memory in toddlers"), (0, "Ana Ruiz")]
+
+
+def test_tables_and_text_boxes_of_the_body_are_left_out():
+    rows = _regions(
+        _p("Memory in toddlers", size=16)
+        + _p("1. Einleitung", bold=True)
+        + _table(_p("Age"), _p("12.4"))
+        + _p(_r("A paragraph.") + _text_box(_p("An aside")))
+    )
+    assert _texts(rows) == [(0, "Memory in toddlers"), (0, "1. Einleitung"), (0, "A paragraph.")]
+
+
+def test_only_what_the_page_prints_is_read():
+    def furnish(doc):
+        doc.core_properties.author = "Properties Person"
+        doc.core_properties.title = "Properties title"
+        doc.sections[0].header.paragraphs[0].text = "RUNNING HEAD"
+        doc.sections[0].footer.paragraphs[0].text = "Page 1"
+
+    deleted = "<w:del><w:r><w:delText>Old Name</w:delText></w:r></w:del>"
+    inserted = f"<w:ins>{_r('Ana Ruiz')}</w:ins>"
+    comment = '<w:r><w:commentReference w:id="0"/></w:r>'
+    rows = _regions(_p("Memory in toddlers") + _p(deleted + inserted + comment), furnish)
+    assert _texts(rows) == [(0, "Memory in toddlers"), (0, "Ana Ruiz")]
+
+
+def test_a_file_without_text_has_no_rows():
+    assert _regions("") == []
+    assert _regions(_p("<w:r><w:br/></w:r>") + _p("   ")) == []
