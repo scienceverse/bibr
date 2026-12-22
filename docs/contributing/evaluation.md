@@ -6,6 +6,10 @@ plus paper-level pass rates and cohort coverage. **Primary** metrics participate
 in the optional `--threshold` mean gate. **Diagnostic** metrics support analysis
 and do not participate in that gate.
 
+For ongoing runs with only a sample of independently checked papers, see
+[Monitoring extraction quality](extraction-quality.md). It covers how to
+count failures, sample for review and compare automated checks with reviewers.
+
 !!! note "Source checkout required"
     Run `uv run python -m evaluation.evaluate` from a source checkout with the
     development dependencies installed. The harness is not part of the
