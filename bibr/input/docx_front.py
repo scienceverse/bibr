@@ -42,6 +42,8 @@ _LAID_OUT_SLACK = 2.0
 
 # A longer row is text, whatever its style and type.
 MAX_HEADING_CHARS = 300
+# How much of an abstract tells the row it starts in.
+_ABSTRACT_START = 40
 
 _SECTION_NAMES = frozenset(
     alias for aliases in CANONICAL_SECTION_ALIASES.values() for alias in aliases
@@ -70,7 +72,17 @@ _BODY_SECTION_NAMES = frozenset(
 def names_a_body_section(text: str) -> bool:
     """Whether a paragraph is no more than the name of a section of the body, in
     a language the section aliases know ("Introduction", "2. Metode", "Giriş")."""
-    return normalize_text(text).rstrip(": ") in _BODY_SECTION_NAMES
+    name, run_in = _section_name(text)
+    return name in _BODY_SECTION_NAMES and not run_in
+
+
+def _section_name(text: str) -> tuple[str, str]:
+    """What a paragraph prints before a colon, a dash or a line break, spelled as
+    the section aliases are, and what follows. A line of a table of contents
+    ("Abstract 2") names nothing."""
+    name, *run_in = _RUN_IN_END_RE.split(text, maxsplit=1)
+    name = name.rstrip()
+    return "" if name[-1:].isdigit() else normalize_text(name), "".join(run_in).strip()
 
 
 @dataclass(slots=True)
@@ -210,9 +222,8 @@ def _label_abstracts(pages: Sequence[Sequence[OpeningRow]]) -> None:
         for row in rows:
             if names_a_body_section(row.text):
                 return
-            name, *text = _RUN_IN_END_RE.split(row.text, maxsplit=1)
-            name = normalize_text(name)
-            open_heading = name in _ABSTRACT_NAMES and not "".join(text).strip()
+            name, run_in = _section_name(row.text)
+            open_heading = name in _ABSTRACT_NAMES and not run_in
             if name in _ABSTRACT_NAMES:
                 in_abstract = True
             elif row.label != "text" or name in _KEYWORDS_NAMES:
@@ -244,6 +255,21 @@ def _span(row: OpeningRow) -> tuple[float, float]:
     return _LEFT, _LEFT + width
 
 
+def _is_named(abstract: str, regions: Sequence[FrontRegion]) -> bool:
+    """Whether an abstract starts in a row that is labelled one, or right below its
+    heading (a structured one has the name of its first part there)."""
+    below_heading = False
+    for region in regions:
+        name, run_in = _section_name(region.text)
+        if below_heading or region.label == "abstract":
+            for printed in (region.text, run_in):
+                text = " ".join(printed.split())
+                if text and (abstract.startswith(text) or abstract[:_ABSTRACT_START] in text):
+                    return True
+        below_heading = name in _ABSTRACT_NAMES and not run_in
+    return False
+
+
 def checked_abstract(
     tagged: TaggedFrontMatter, regions: Sequence[FrontRegion], min_confidence: float | None
 ) -> TaggedFrontMatter:
@@ -259,7 +285,7 @@ def checked_abstract(
     if read is None or not read.abstract:
         return tagged
     unsure = tagged.confidence.get("abstract", 1.0) < (min_confidence or 0.0)
-    if unsure and not any(region.label == "abstract" for region in regions):
+    if unsure and not _is_named(read.abstract, regions):
         return replace(
             tagged,
             title_keywords=read.model_copy(update={"abstract": None}),

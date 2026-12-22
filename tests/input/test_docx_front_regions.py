@@ -160,6 +160,8 @@ _PAGE_BREAK = '<w:r><w:br w:type="page"/></w:r>'
         (_p(_ONE) + _p(_TWO), []),
         (_p("Summary statistics of the sample are given below.") + _p(_ONE), []),
         (_p("Introduction") + _p(_ONE) + _p("4. Summary") + _p(_TWO), []),
+        # The lines of a table of contents are no headings.
+        (_p("Abstract 2") + _p("Methods 3") + _p("Abstract") + _p(_ONE), [_ONE]),
     ],
     ids=[
         "heading",
@@ -169,6 +171,7 @@ _PAGE_BREAK = '<w:r><w:br w:type="page"/></w:r>'
         "no heading",
         "a sentence",
         "the conclusion",
+        "contents",
     ],
 )
 def test_the_text_under_an_abstract_heading_is_labelled(body, abstract):
@@ -192,6 +195,33 @@ def test_the_keywords_below_an_abstract_are_no_part_of_it(read, abstract):
     tagged = TaggedFrontMatter(TitleKeywordsLLM(title="Memory", abstract=read), byline=None)
     checked = checked_abstract(tagged, rows, 0.9).title_keywords
     assert (checked.title, checked.abstract) == ("Memory", abstract)
+
+
+@pytest.mark.parametrize(
+    ("body", "read", "named"),
+    [
+        (_p("Abstract") + _p(_ONE) + _p(_TWO), f"{_ONE} {_TWO}", True),
+        (_p(f"Abstract: {_ONE}") + _p(_TWO), f"{_ONE} {_TWO}", True),
+        # Its parts have headings of their own.
+        (_p("Abstract") + _p("Background") + _p(_ONE), f"Background {_ONE}", True),
+        (_p("Dear colleague,") + _p(_ONE), _ONE, False),
+        # The heading names another text.
+        (_p(_TWO) + _p("Abstract") + _p(_ONE), _TWO, False),
+        (
+            _p("Contents") + _p("Abstract 2") + _p("Methods 3"),
+            "Contents Abstract 2 Methods 3",
+            False,
+        ),
+    ],
+    ids=["heading", "run in", "structured", "no heading", "another text", "contents"],
+)
+def test_an_abstract_the_tagger_is_unsure_of_needs_a_heading_of_its_own(body, read, named):
+    rows = _regions(_p("Memory in toddlers", size=16) + body)
+    tagged = TaggedFrontMatter(
+        TitleKeywordsLLM(title="Memory", abstract=read), byline=None, confidence={"abstract": 0.8}
+    )
+    assert checked_abstract(tagged, rows, 0.9).title_keywords.abstract == (read if named else None)
+    assert checked_abstract(tagged, rows, 0.7).title_keywords.abstract == read
 
 
 @pytest.mark.parametrize(("first", "second"), [("1", "2"), ("a", "b")])
