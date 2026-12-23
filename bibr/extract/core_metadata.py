@@ -2920,6 +2920,11 @@ class CoreMetadataExtractor:
                 full_text = render_block_context(resolution)
             else:
                 full_text = self._format_meta_text(meta_df) if not meta_df.empty else ""
+            # What the tagger read in a Word file is checked against the pages it
+            # read: a title page in a table or a text box is in none of the rows.
+            tagged = getattr(self.contents, "front_tagger_result", None)
+            if opening_text := getattr(tagged, "opening_text", ""):
+                full_text = f"{full_text}\n{opening_text}".strip()
 
             if not full_text:
                 logger.warning("No metadata text available to extract.")
@@ -3932,13 +3937,15 @@ class CoreMetadataExtractor:
         (``_TAGGER_WITHHELD_FIELDS``).
 
         With no answer the record is empty, and the warning says why: the tagger
-        did not answer (an input with page regions: its model did not load, or
-        it failed on this paper), or the input has no page layout for it to read.
+        did not answer (a PDF or a Word file: its model did not load, or it
+        failed on this paper), or the input has no page layout for it to read.
         """
         parts = frozenset({"title_keywords", "authors"})
         result = getattr(self.contents, "front_tagger_result", None)
         if result is None:
-            if getattr(self.contents, "region_summaries", None):
+            if getattr(self.contents, "region_summaries", None) or getattr(
+                self.contents, "front_tagger_asked", False
+            ):
                 logger.warning(
                     "Front-matter tagger gave no answer (hash=%s); the front matter is empty",
                     self.file_hash,

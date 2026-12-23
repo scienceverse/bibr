@@ -863,6 +863,32 @@ def _attach_front_matter_resolution(
     return issues
 
 
+def _tagged_title_page_stands(contents: PaperContents) -> bool:
+    """Whether what the tagger read in a Word file stands where the front-matter
+    resolver picked no record.
+
+    The resolver groups the document's rows of text. A title page set in a table
+    or a text box is in none of them, and one above a list of contents can pass
+    for a journal issue's. It abstains then, as for a file of several papers, but
+    without a second record nothing competes with the tagger's title page: a
+    title with an abstract or an institution, neither of which a journal's list
+    of contents prints.
+    """
+
+    tagged, resolution = contents.front_tagger_result, contents.front_matter_resolution
+    if (
+        tagged is None
+        or not tagged.opening_text
+        or resolution is None
+        or resolution.selected_block_id is not None
+        or len(resolution.blocks) > 1
+    ):
+        return False
+    front, authors = tagged.title_keywords, tagged.byline.authors if tagged.byline else ()
+    institution = tagged.unattached_affiliations or any(author.affiliation for author in authors)
+    return bool(front and front.title and (front.abstract or institution))
+
+
 def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
     """Whether *fn* accepts keyword argument *name* (explicitly or via ``**kwargs``)."""
     try:
@@ -2202,6 +2228,11 @@ async def post_parse(
                 file_hash,
                 settings=effective_settings,
             )
+            detected_title = contents.detected_title
+            if expected_identity is None and _tagged_title_page_stands(contents):
+                contents.front_matter_resolution, front_matter_issues = None, ()
+                # The first heading of the text is one of the body's, not the title.
+                detected_title = None
 
             # --- Metadata + Equations in parallel ---
             # RefLocator finishes any REFERENCES section retyping before core/
@@ -2243,8 +2274,8 @@ async def post_parse(
             _start_stmt_task()
             _start_cite_task(paper_metadata)
             _start_printed_cite_task()
-            # A standard run on an input with no page layout (a DOCX) has no
-            # tagger reading to put in the front-matter record's place, so the
+            # A standard run on an input with no page for the tagger to read has
+            # no reading to put in the front-matter record's place, so the
             # record owns nothing: the title and abstract come from the
             # document's headings and sections, and any doc-info can fill.
             front_matter_not_read = any(
@@ -2288,7 +2319,7 @@ async def post_parse(
                     paper_metadata, "title", source="native" if native_metadata else None
                 ),
                 resolution=contents.front_matter_resolution,
-                detected_title=contents.detected_title,
+                detected_title=detected_title,
                 sections=contents.sections,
                 journal=paper_metadata.journal,
                 publisher=_masthead_publisher(contents, paper_metadata, effective_settings),

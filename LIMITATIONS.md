@@ -127,7 +127,7 @@ development papers the smaller models score lower than the 27B; see
 | Statements | Funding, conflicts of interest, ethics approval, data availability | ⚪ Not measured | None yet | Exported, no answer key |
 | Paper type | Research article, review and so on | 🟡 Good | Answer key (MEDLINE / multi-domain labels) | v2 mmBERT-small hierarchical classifier predicts all 8 paper types from document context (replaced the Jul 2026 v1 MiniLM model, which scored 0.94 macro F1 on MEDLINE). Dec 2026 |
 | Research field | OECD field of science (6 L1, 36 L2) | 🟠 Fair | Rough labels only | v2 mmBERT-small hierarchical classifier predicts L1 and L1-conditioned L2 domains (replaced the Jul 2026 v1 model, ~0.68 L1 macro F1 against OpenAlex labels). Dec 2026 |
-| Word files (DOCX) in standard mode | Read natively, without OCR | 🔴 Weak for title and authors | Small sample, compared by a script with the Zenodo records | On 31 manuscripts from Zenodo, most with one author, the title was right in 7, authors were read in none of the 27 that print them, and the abstract was right in 18 of 26. Use `--llm`, or export a PDF from Word. Dec 2026 |
+| Word files (DOCX) in standard mode | Read natively, without OCR | 🟡 Good for title, authors and abstract · 🟠 Fair for affiliations | Small sample, answers written by hand | On 30 new manuscripts from Zenodo the title was right in 25 of 29, the full author list in 20 of 24, all affiliations in 14 of 18 and the abstract in 16 of 21. Dec 2026 |
 | JATS, HTML and ePub files | Read natively, without OCR | ⚪ Not measured | None yet | All our benchmarks are PDFs |
 
 Most of these papers are in English, and most are from the social sciences.
@@ -232,11 +232,12 @@ Less is known about performance on:
   own markup. The benchmark sets are PDF-only, so field coverage for these inputs
   is less measured.
 
-- Word files. Standard mode reads no author names from a Word file and often
-  misses the title (numbers in the
-  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Use `--llm`,
-  so that a language model reads the front matter, or export a PDF from Word and
-  read that.
+- Word files. Standard mode reads the title page with a model that learned from PDF
+  pages (numbers in the
+  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Check the authors
+  and affiliations, above all where degrees follow the names. A manuscript that prints
+  no abstract often gets its introduction as the abstract. Text that Word hides
+  stays in the `text` rows, so a blinded file can still contain a hidden name.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
 inspect representative JSON output manually, run `bibr inspect`, and keep an
@@ -265,21 +266,16 @@ Known caveats:
 
 ## Results can differ between processors
 
-On a CPU, bibr runs some models with 8-bit integer (INT8) weights, since 0.9.5.
-On x86 processors without VNNI instructions (AMD before Zen 4, most Intel Core
-before about 2020) results can differ slightly from those on other machines. We
-read 40 papers on one processor, with VNNI and with VNNI switched off. Every
-export changed somewhere: 346 of 16,149 sentence rows were joined to a
-neighbouring row, and five papers from one journal lost their publication year.
-Without VNNI, no main score was significantly worse than with full-precision
-models. `BIBR_CPU_INT8=0` avoids most of the difference and is slower.
+On a CPU, bibr runs some models with 8-bit integer (INT8) weights. Processors with
+AVX-512 can differ from others in a few sentences and references: their
+floating-point results have other last digits, and rounding to INT8 magnifies the
+difference. We read 420 papers on a processor with AVX-512 and on one without it.
+Of about 147,000 sentence breaks 313 differed, in 178 papers. Compare two versions
+of bibr on the same machine.
 
-On Linux, this command prints `avx_vnni` or `avx512_vnni` if the processor has
-VNNI, and nothing if it does not:
-
-```bash
-grep -m1 -owE 'avx_vnni|avx512_vnni' /proc/cpuinfo
-```
+bibr 0.9.5 and 0.10.0 also read worse on x86 processors without VNNI instructions
+(AMD before Zen 4 and many Intel processors before 2021): they joined neighbouring
+sentences and lost some publication years. Read a paper again if it was read there.
 
 ## The text-layer route reads born-digital PDFs only
 

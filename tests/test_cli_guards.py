@@ -558,8 +558,9 @@ async def test_a_standard_run_that_chose_paddle_ocr_keeps_the_gpu_route(
 # --- Standard mode needs the front-matter tagger ----------------------------------
 
 
+@pytest.mark.parametrize("name", ["paper.pdf", "paper.docx"])
 async def test_standard_refuses_to_start_when_the_tagger_bundle_is_missing(
-    tmp_path, first_run, monkeypatch, capsys
+    tmp_path, first_run, monkeypatch, capsys, name
 ):
     """Without the bundle every paper would come out with no title, authors or abstract."""
     from bibr.local.cli import _build_parser, _run_process
@@ -567,9 +568,10 @@ async def test_standard_refuses_to_start_when_the_tagger_bundle_is_missing(
     monkeypatch.setattr(
         "bibr.local.cli.run_config._front_tagger_bundle", lambda model_id, revision: None
     )
+    paper = _pdf(tmp_path).rename(tmp_path / name)
 
     with pytest.raises(SystemExit) as exc_info:
-        await _run_process(_build_parser().parse_args(["chew", str(_pdf(tmp_path)), "--standard"]))
+        await _run_process(_build_parser().parse_args(["chew", str(paper), "--standard"]))
 
     assert exc_info.value.code == 1
     assert _RecordingPipeline.built == []
@@ -578,6 +580,28 @@ async def test_standard_refuses_to_start_when_the_tagger_bundle_is_missing(
     assert "scienceverse/bibr-front-tagger" in err
     assert "was not found" in err
     assert "ML_FRONT_TAGGER_MODEL_ID" in err
+
+
+@pytest.mark.parametrize(
+    ("name", "refused"), [("paper.docx", True), ("paper.html", False), ("paper.xml", False)]
+)
+def test_a_standard_batch_checks_the_tagger_for_the_inputs_it_reads(
+    tmp_path, first_run, monkeypatch, name, refused
+):
+    from rich.console import Console
+
+    from bibr.local.cli import _build_parser
+    from bibr.local.cli.batch import _local_options
+
+    monkeypatch.setattr(
+        "bibr.local.cli.run_config._front_tagger_bundle", lambda model_id, revision: None
+    )
+    monkeypatch.setattr("bibr.local.cli.dry_run.announce_downloads", lambda *a, **k: None)
+    args = _build_parser().parse_args(["batch", str(tmp_path), "--out", "out", "--standard"])
+
+    problem = _local_options(args, Console(stderr=True)).preflight([tmp_path / name])
+
+    assert (problem is not None and "front-matter tagger" in problem) is refused
 
 
 async def test_standard_reports_a_network_failure_as_one(tmp_path, first_run, monkeypatch, capsys):

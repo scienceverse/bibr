@@ -530,18 +530,14 @@ def _open_sat_with_cache(
     *,
     allow_mlx: bool = True,
 ) -> Any:
-    """Open ``wtpsplit_lite.SaT`` reusing the shared ORT CPU graph cache on disk.
+    """Open ``wtpsplit_lite.SaT``, on the CPU around the session ``create_session`` opens.
 
-    When ``sat_target`` is a real local directory holding ``model_optimized.onnx``
-    and ``config.json`` and the session targets CPU, caches ORT's pre-optimized
-    graph under ``~/.cache/bibr/ort_opt/`` (same mechanism as ``open_ort_session``)
-    so subsequent starts load with ``ORT_DISABLE_ALL`` (~2x faster cold load).
+    SaT opens ``model_optimized.onnx`` of a directory itself, so it would miss the
+    rewritten graph and the graph cache every other bibr model gets there. On the
+    CPU the session is opened first and SaT is built around it. A CUDA session, and
+    a stand-in for ``SaT`` in a test, take the class's own constructor.
     """
-    import contextlib
-    import os
-    import uuid
-
-    from bibr.utils.onnx_providers import _graph_cache_path, selected_device
+    from bibr.utils.onnx_providers import create_session, selected_device
 
     _install_fast_token_to_char_probs()
     if selected_device(providers) != "cpu":
@@ -553,9 +549,8 @@ def _open_sat_with_cache(
         return sat_cls(sat_target, **model_kwargs)
 
     # Native Apple Silicon MLX Metal GPU / optional OpenVINO CPU backends for
-    # wtpsplit-sat: construct the real SaT wrapper directly around the custom
-    # session without opening a 471 MB ORT session first. Skipped when
-    # ``sat_cls`` is a test mock.
+    # wtpsplit-sat come first, then ONNX Runtime. Skipped when ``sat_cls`` is a
+    # test mock.
     if (
         isinstance(sat_cls, type)
         and getattr(sat_cls, "__module__", "").startswith("wtpsplit_lite")
@@ -614,125 +609,19 @@ def _open_sat_with_cache(
                     exc,
                 )
 
-    ort_kwargs = model_kwargs.get("ort_kwargs")
-    sess_options = ort_kwargs.get("sess_options") if isinstance(ort_kwargs, dict) else None
-    if sess_options is None:
-        return sat_cls(sat_target, **model_kwargs)
-    try:
-        import onnxruntime as ort
-    except Exception:  # noqa: BLE001 — defer import failure to SaT itself
-        return sat_cls(sat_target, **model_kwargs)
-
-    # On pure CPU, apply our cached FP16->FP32 + UINT8-emb + dyn-QInt8 rewrite
-    # (~2.3x faster CPU SaT, ~3.3x smaller weights). CUDA keeps native FP16.
-    src_onnx_path = onnx_path
-    src_sat_target = sat_target
-    if providers == ["CPUExecutionProvider"]:
-        from bibr.utils.onnx_graph_opt import get_optimized_model_path
-
-        opt_sat = get_optimized_model_path(
-            onnx_path, target_device="cpu", model_name="wtpsplit-sat"
+        session, _device = create_session(
+            onnx_path,
+            device="cpu",
+            model_name="wtpsplit-sat",
+            disable_cpu_arena=True,
+            allow_openvino=False,
+            allow_mlx=False,
         )
-        if opt_sat != onnx_path and opt_sat.is_file():
-            src_onnx_path = opt_sat
-            opt_view = opt_sat.parent / f"{opt_sat.stem}_sat_src"
-            try:
-                opt_view.mkdir(parents=True, exist_ok=True)
-                for name, link_src in (
-                    ("model_optimized.onnx", opt_sat),
-                    ("config.json", cfg_path.resolve()),
-                ):
-                    dst = opt_view / name
-                    if dst.is_symlink() or dst.exists():
-                        if dst.resolve() != link_src.resolve():
-                            dst.unlink()
-                            dst.symlink_to(link_src)
-                    else:
-                        dst.symlink_to(link_src)
-                src_sat_target = str(opt_view)
-            except OSError:
-                src_onnx_path = onnx_path
-                src_sat_target = sat_target
+        return _wrap_sat_custom_session(
+            sat_cls, sat_target, target_dir, model_kwargs, providers, session
+        )
 
-    cached = _graph_cache_path(src_onnx_path, providers, ort)
-    if cached is None:
-        model = sat_cls(src_sat_target, **model_kwargs)
-        model.model_name_or_model = sat_target
-        return model
-
-    if cached.is_file() and cached.stat().st_size > 0:
-        view_dir = cached.parent / f"{cached.stem}_sat"
-        try:
-            view_dir.mkdir(parents=True, exist_ok=True)
-            for name, src in (
-                ("model_optimized.onnx", cached),
-                ("config.json", cfg_path.resolve()),
-            ):
-                dst = view_dir / name
-                if dst.is_symlink() or dst.exists():
-                    if dst.resolve() != src.resolve():
-                        dst.unlink()
-                        dst.symlink_to(src)
-                else:
-                    dst.symlink_to(src)
-            saved_level = getattr(sess_options, "graph_optimization_level", None)
-            sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-            try:
-                model = sat_cls(str(view_dir), **model_kwargs)
-                # Preserve original target path so wtpsplit_lite's
-                # get_default_threshold(str(self.model_name_or_model)) sees
-                # the real model name (e.g. "-sm" suffix) instead of cache dir.
-                model.model_name_or_model = sat_target
-                return model
-            except Exception:  # noqa: BLE001 — corrupt/stale cache falls back to source
-                logger.debug(
-                    "Failed to load cached SaT ORT graph %s; rebuilding from %s",
-                    cached,
-                    sat_target,
-                    exc_info=True,
-                )
-                with contextlib.suppress(OSError):
-                    cached.unlink()
-                if saved_level is not None:
-                    sess_options.graph_optimization_level = saved_level
-                else:
-                    sess_options.graph_optimization_level = (
-                        ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                    )
-        except OSError:
-            pass
-
-    tmp_path: Path | None = None
-    try:
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = cached.parent / f".{cached.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp.onnx"
-        sess_options.optimized_model_filepath = str(tmp_path)
-    except OSError:
-        tmp_path = None
-
-    try:
-        model = sat_cls(src_sat_target, **model_kwargs)
-        model.model_name_or_model = sat_target
-    except Exception:
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
-        if src_sat_target != sat_target:
-            sess_options.optimized_model_filepath = ""
-            return sat_cls(sat_target, **model_kwargs)
-        raise
-
-    if tmp_path is not None:
-        try:
-            if tmp_path.is_file() and tmp_path.stat().st_size > 0:
-                os.replace(tmp_path, cached)
-            else:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink()
-        except OSError:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
-    return model
+    return sat_cls(sat_target, **model_kwargs)
 
 
 class BaseSentenceSegmenter:

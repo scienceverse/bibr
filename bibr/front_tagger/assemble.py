@@ -264,6 +264,10 @@ class TaggedFrontMatter:
     #: The printed title was repeated in a preceding disclosure statement.
     #: The byline and abstract were read after the disclosures.
     disclosure_cover: bool = False
+    #: The text of the pages a Word file opens with, as they were read. Its title
+    #: page can stand in a table or a text box, outside the document's rows of
+    #: text. Empty for a PDF.
+    opening_text: str = ""
 
     def affiliation_rows(self, *, untagged: bool = True) -> list[Affiliation]:
         """The affiliations no author carries, as rows that name no author.

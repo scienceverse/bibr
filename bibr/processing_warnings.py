@@ -216,9 +216,9 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.FRONT_TAGGER_FLAGGED: "A standard run took the front-matter tagger's answer "
     "although it reported problems with it (the message lists them); the title, authors or "
     "abstract may be incomplete.",
-    WarningCode.FRONT_MATTER_NOT_READ: "A standard run has no page layout for the front-matter "
-    "tagger to read (a DOCX, for one): the title and abstract come from the document's headings "
-    "and sections where it has them, and the authors were not read.",
+    WarningCode.FRONT_MATTER_NOT_READ: "A standard run had no page for the front-matter tagger to "
+    "read (exports of Word files by earlier versions carry this): the title and abstract come "
+    "from the document's headings and sections where it has them, and the authors were not read.",
     WarningCode.SELF_CITATION_FILLED: "The extraction found no title or no authors, and they "
     "were read from the citation the paper prints on its first page ('To cite this article: "
     "...', SELF_CITATION_METADATA); the message names the fields and the text rows.",

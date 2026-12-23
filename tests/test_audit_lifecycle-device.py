@@ -23,7 +23,11 @@ def _session_providers(available: list[str], device: str | None) -> list:
     mock_ort = MagicMock()
     mock_ort.get_available_providers.return_value = available
     mock_ort.InferenceSession.return_value.get_providers.return_value = ["CPUExecutionProvider"]
-    with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
+    with (
+        patch.dict("sys.modules", {"onnxruntime": mock_ort}),
+        # The INT8 probe would open one more session.
+        patch.object(onnx_providers, "cpu_clips_int8_sums", return_value=False),
+    ):
         onnx_providers.create_session("model.onnx", device=device, model_name="layout")
     return mock_ort.InferenceSession.call_args_list[0].kwargs["providers"]
 
