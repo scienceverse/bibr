@@ -159,6 +159,19 @@ def test_a_font_that_numbers_its_glyphs_anew_keeps_its_signs():
 
 
 @pytest.mark.parametrize(
+    ("characters", "text"),
+    [
+        ({1: " ", 2: "𝑝", 3: "𝑥", 4: "𝑁"}, " pxN"),  # 1 is the space in the font as well
+        ({3: "𝐴", 10: "𝑝", 11: "𝑥"}, "Apx"),  # and 3 the letter A
+    ],
+)
+def test_a_chance_match_does_not_prove_the_numbers(characters, text):
+    pdf = _pdf(_table(characters), [*characters])
+
+    assert _read(plain_math_letters(pdf)) == text
+
+
+@pytest.mark.parametrize(
     ("character", "plain"),
     [
         ("𝑝", "p"),
@@ -167,6 +180,8 @@ def test_a_font_that_numbers_its_glyphs_anew_keeps_its_signs():
         ("𝐑", "R"),
         ("𝟗", "9"),
         ("ℎ", "h"),
+        ("\U0001d455", "h"),  # an empty place in Unicode, where the italic h would be
+        ("𝛼", "α"),
         ("𝑎𝑏", "ab"),
         ("ff", "ff"),
         ("ℝ", "ℝ"),
@@ -186,6 +201,10 @@ def test_one_plain_letter_per_glyph(character, plain):
         b"1 beginbfrange\n<0001><0003>[<D835DC4E> <D835 DC4F>\n<d835dc50>]\nendbfrange",
         b"2 beginbfchar <0001><D835DC4E> <0002><D835DC4F> endbfchar "
         b"1 beginbfrange <0003><0003><D835DC50> endbfrange",
+        b"1 beginbfrange <0001> <0003> <D835DC4E> endbfrange\n"
+        b"%1 beginbfchar <0002> <0058> endbfchar\n",
+        # PDFium takes the end of this range for 0002, before its start, and skips it.
+        b"2 beginbfrange <0001><0003><D835DC4E> <0003><0102><0058> endbfrange",
     ],
 )
 def test_every_way_to_write_a_table_is_read(entries):
@@ -203,9 +222,22 @@ def test_a_pdf_without_styled_letters_is_left_alone():
 @pytest.mark.parametrize(
     "table",
     [
-        # No character ends after three bytes, and a range needs two codes.
+        # No character ends after three bytes, a range needs two codes and a list as many
+        # characters.
         _stream(b"begincmap 1 beginbfchar <0001> <D835DC> endbfchar", packed=True),
         _stream(b"begincmap 1 beginbfrange <0001> <D835DC5D> endbfrange", packed=True),
+        _stream(b"begincmap 1 beginbfrange <0001><0003>[<D835DC5D>] endbfrange", packed=True),
+        # It adds to another table, or numbers glyphs.
+        _stream(
+            b"begincmap /Adobe-Japan1-UCS2 usecmap 1 beginbfchar <0002><D835DC5D> endbfchar",
+            packed=True,
+        ),
+        _stream(b"begincmap 1 begincidrange <D835DC00><D835DFFF> 0 endcidrange", packed=True),
+        # A few bytes that stand for 300 million characters.
+        _stream(
+            b"begincmap 1 beginbfrange <0000><00FF><D835DC5D%s> endbfrange" % (b"0041" * 1_200_000),
+            packed=True,
+        ),
         # Shorter than any new table.
         _stream(b"begincmap 1 beginbfchar <0001> <D835DC5D> endbfchar"),
         # Packed in a second way, or cut off.

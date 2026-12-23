@@ -18,8 +18,8 @@ font itself, which are the same in every release of it (``bibr/data/stix_two_mat
 
 The tables are repaired in the bytes of the PDF before PDFium opens it, so everything
 that reads the text sees the same characters. A new table is written over the old one
-and is never longer, so nothing else in the file moves. PDFium does not draw with these
-tables: the pages look the same.
+and is never longer, so nothing else in the file moves. The pages look the same, because
+PDFium draws an embedded font without its table. An encrypted file stays as it is.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from functools import cache
 from importlib import resources
 from itertools import chain
+from string import ascii_lowercase, ascii_uppercase
 
 logger = logging.getLogger(__name__)
 
@@ -42,18 +43,26 @@ _STYLED = re.compile("[\U0001d400-\U0001d7ff\u210e]")
 _STYLED_HEX = re.compile(rb"D835\s*D[C-F]", re.IGNORECASE)
 
 _STREAM = re.compile(rb"stream\r?\n")
-_OBJECT = re.compile(rb"(\d+)\s+\d+\s+obj\b")
+_NUMBER = re.compile(rb"(\d+)\s+\d+\s+$")
+_COMMENT = re.compile(rb"%[^\r\n]*")
 _WORD = re.compile(rb"<[0-9A-Fa-f\s]*>|\[|\]")
+# Tables that build on another one, or that number glyphs instead of naming characters.
+_OTHER_TABLE = re.compile(rb"usecmap|-UCS2|begincid")
 _STIX_TWO_MATH = re.compile(rb"/BaseFont\s*/(?:[A-Z]{6}\+)*STIXTwoMath[\w-]*")
 _TO_UNICODE = re.compile(rb"/ToUnicode\s+(\d+)\s+\d+\s+R")
 
 _HEAD_BYTES = 2048  # a table says "begincmap" within its first few hundred bytes
 _DICTIONARY_BYTES = 1000
-# A small file can unpack to much more. These limits are for a whole PDF, and far
-# above what one with real fonts needs.
+# A small file can unpack to much more. These limits are for a whole PDF, and far above
+# what one with real fonts needs: bytes to unpack, and bytes and characters to translate.
 _MAX_BYTES = 1 << 26
+_MAX_WORK = 1 << 20
 _MAX_CODES = 1 << 16
 _SECTION_ENTRIES = 100  # the most that the PDF reference allows
+# STIX Two Math has its signs, digits and styled letters above this number. Programs that
+# number the glyphs anew begin with 1.
+_FIRST_KNOWN_GLYPH = 256
+_LATIN = ascii_uppercase + ascii_lowercase
 
 
 @dataclass(frozen=True)
@@ -83,8 +92,9 @@ def _streams(pdf: bytes, *, head: bytes = b"", dictionary: bytes = b"") -> Itera
                 continue
         except zlib.error:
             continue
-        objects = list(_OBJECT.finditer(pdf, max(0, start - _DICTIONARY_BYTES), start))
-        entries = pdf[objects[-1].end() : keyword.start()] if objects else b""
+        header = pdf.rfind(b"obj", max(0, start - _DICTIONARY_BYTES), keyword.start())
+        number = _NUMBER.search(pdf, max(0, header - 20), header) if header > 0 else None
+        entries = pdf[header : keyword.start()] if number else b""
         if dictionary not in entries or b"/DecodeParms" in entries:
             continue
         place = pdf.find(b"endstream", start)
@@ -101,7 +111,7 @@ def _streams(pdf: bytes, *, head: bytes = b"", dictionary: bytes = b"") -> Itera
             if rest is None:
                 continue
             end = place - rest
-        yield _Stream(int(objects[-1][1]) if objects else -1, start, end, packed, text)
+        yield _Stream(int(number[1]) if number else -1, start, end, packed, text)
 
 
 def _unpacked(data: bytes, size: int) -> tuple[bytes, int | None]:
@@ -115,11 +125,17 @@ def _characters(digits: str) -> str:
     return bytes.fromhex(digits.zfill(4) if digits else "").decode("utf-16-be")
 
 
-def _read_table(table: bytes, limit: int = _MAX_CODES) -> tuple[dict[int, str], int]:
-    """``{code: characters}`` of *table*, and how many digits it writes a code with."""
+def _read_table(table: bytes, limit: int = _MAX_WORK) -> tuple[dict[int, str], int]:
+    """``{code: characters}`` of *table* as PDFium reads it, and the digits of its codes.
+
+    A table that is broken, too large or of another kind raises ValueError or IndexError.
+    """
+    limit -= len(table)
+    if limit < 0 or _OTHER_TABLE.search(table):
+        raise ValueError("too large, or not a list of characters")
     characters: dict[int, str] = {}
-    digits = entries = 0
-    for part in table.split(b"beginbf")[1:]:
+    digits = 0
+    for part in _COMMENT.sub(b"", table).split(b"beginbf")[1:]:
         section, _, _ = part.partition(b"endbf")
         words = [re.sub(rb"[<>\s]", b"", word).decode() for word in _WORD.findall(section)]
         place = 0
@@ -128,20 +144,26 @@ def _read_table(table: bytes, limit: int = _MAX_CODES) -> tuple[dict[int, str], 
             first = last = int(words[place], 16)
             if section.startswith(b"range"):
                 place += 1
-                last = int(words[place], 16)
-            entries += last - first + 1
-            if last >= _MAX_CODES or entries > limit:
-                raise ValueError("too many codes")
+                # PDFium takes only the last byte of the code that ends a range.
+                last = first & ~0xFF | int(words[place], 16) & 0xFF
+            if first >= _MAX_CODES:
+                raise ValueError("a code of more than two bytes")
+            codes = range(first, last + 1)
             if words[place + 1] == "[":
                 close = words.index("]", place)
-                listed = map(_characters, words[place + 2 : close])
-                characters.update(zip(range(first, last + 1), listed, strict=False))
+                listed = [_characters(word) for word in words[place + 2 : close]]
+                characters.update(zip(codes, listed, strict=True))
                 place = close + 1
                 continue
             text = _characters(words[place + 1])
-            for code in range(first, last + 1) if text else ():
+            limit -= len(codes) * len(text)
+            if limit < 0:
+                raise ValueError("too many characters")
+            for code in codes if text else ():
                 characters[code] = text[:-1] + chr(ord(text[-1]) + code - first)
             place += 2
+    if not characters:
+        raise ValueError("no characters")
     return characters, digits
 
 
@@ -164,11 +186,20 @@ def _write_table(characters: dict[int, str], digits: int) -> bytes:
     return "\n".join([*lines, "endcmap"]).encode()
 
 
+def _plain_letter(styled: str) -> str:
+    # 13 Latin alphabets of 52 letters come first. A few places in them are empty, because
+    # the letter is elsewhere in Unicode, but fonts use them all the same.
+    place = ord(styled) - 0x1D400
+    if 0 <= place < 13 * len(_LATIN):
+        return _LATIN[place % len(_LATIN)]
+    return unicodedata.normalize("NFKC", styled)
+
+
 def _plain(text: str) -> str:
     """*text* with plain letters instead of styled ones, and one letter for a repeated one."""
     if len(set(text)) == 1 and _STYLED.match(text):
         text = text[0]
-    return _STYLED.sub(lambda letter: unicodedata.normalize("NFKC", letter[0]), text)
+    return _STYLED.sub(lambda letter: _plain_letter(letter[0]), text)
 
 
 @cache
@@ -202,21 +233,23 @@ def _repaired(characters: dict[int, str], *, stix_two_math: bool) -> dict[int, s
     if not stix_two_math:
         return plain
     glyphs = {code: _stix_two_math()[code] for code in plain if code in _stix_two_math()}
-    # Every false entry is a styled letter. If signs and digits differ as well, the
-    # program that wrote the PDF gave the glyphs numbers of its own.
-    right = sum(plain[code] == glyph for code, glyph in glyphs.items())
+    # Do the codes number the glyphs of the font? Then the true entries agree. The false
+    # ones are styled letters, so a sign or digit that differs speaks against it.
+    agree = sum(
+        plain[code] == glyph for code, glyph in glyphs.items() if code >= _FIRST_KNOWN_GLYPH
+    )
     differ = sum(
         plain[code] != glyph and not _STYLED.search(characters[code])
         for code, glyph in glyphs.items()
     )
-    return {**plain, **glyphs} if right > differ else plain
+    return {**plain, **glyphs} if agree > differ else plain
 
 
 def plain_math_letters(pdf: bytes) -> bytes:
     """*pdf* with plain letters in the tables of its math fonts, or *pdf* itself without such."""
     repaired = bytearray()
     stix_two_math: set[int] = set()
-    left = _MAX_CODES
+    left = _MAX_WORK
     for table in _streams(pdf, head=b"begincmap"):
         if not _STYLED_HEX.search(table.text):
             continue
@@ -225,7 +258,7 @@ def plain_math_letters(pdf: bytes) -> bytes:
             stix_two_math = _stix_two_math_tables(pdf)
         try:
             characters, digits = _read_table(table.text, left)
-            left -= len(characters)
+            left -= len(table.text) + sum(map(len, characters.values()))
             named = _repaired(characters, stix_two_math=table.number in stix_two_math)
             text = _write_table(named, digits)
         except (ValueError, IndexError):
