@@ -570,8 +570,8 @@ again, in the `bibr` user's `~/.cache/bibr/ort_opt`, as it first loads each mode
 To keep them between containers, mount a named volume at `/app/.onnx_models` (the
 folder exists in the image and belongs to the `bibr` user) and set
 `BIBR_ORT_CACHE_DIR=/app/.onnx_models/ort_opt`. Use a separate volume for each type
-of processor. The copies are made for the processor that wrote them, and on
-another one they can fail or give wrong results.
+of processor. bibr keeps the copies of the processor types it can tell apart under
+different names, but one folder shared by different machines is not tested.
 
 ### Environment variables
 

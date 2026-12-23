@@ -265,21 +265,16 @@ Known caveats:
 
 ## Results can differ between processors
 
-On a CPU, bibr runs some models with 8-bit integer (INT8) weights, since 0.9.5.
-On x86 processors without VNNI instructions (AMD before Zen 4, most Intel Core
-before about 2020) results can differ slightly from those on other machines. We
-read 40 papers on one processor, with VNNI and with VNNI switched off. Every
-export changed somewhere: 346 of 16,149 sentence rows were joined to a
-neighbouring row, and five papers from one journal lost their publication year.
-Without VNNI, no main score was significantly worse than with full-precision
-models. `BIBR_CPU_INT8=0` avoids most of the difference and is slower.
+On a CPU, bibr runs some models with 8-bit integer (INT8) weights. Processors with
+AVX-512 can differ from others in a few sentences and references: their
+floating-point results have other last digits, and rounding to INT8 magnifies the
+difference. We read 420 papers on a processor with AVX-512 and on one without it.
+Of about 147,000 sentence breaks 313 differed, in 178 papers. Compare two versions
+of bibr on the same machine.
 
-On Linux, this command prints `avx_vnni` or `avx512_vnni` if the processor has
-VNNI, and nothing if it does not:
-
-```bash
-grep -m1 -owE 'avx_vnni|avx512_vnni' /proc/cpuinfo
-```
+bibr 0.9.5 and 0.10.0 also read worse on x86 processors without VNNI instructions
+(AMD before Zen 4 and many Intel processors before 2021): they joined neighbouring
+sentences and lost some publication years. Read a paper again if it was read there.
 
 ## The text-layer route reads born-digital PDFs only
 

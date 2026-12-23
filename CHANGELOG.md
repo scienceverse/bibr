@@ -22,6 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `bibr.chew()` leaves less behind. The `bibr serve` worker, the demo and the
   MCP server also limit glibc to two malloc arenas, as `bibr batch` does.
   `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn these off.
+- A bibr process on a CPU needs 0.6 to 0.8 GB less memory. The optimized model
+  graphs in `~/.cache/bibr/ort_opt` now keep their weights in a second file,
+  which bibr maps instead of copying it. The first start after the update
+  writes these files once, which can take up to a minute longer on a slow disk,
+  and removes the ones they replace. On processors without VNNI, 2.3 GB of old
+  files stay until a later update writes new ones. You can delete the folder
+  while bibr is not running.
+- When bibr writes a new optimized model graph, it removes those that nobody
+  has used for 30 days. Graphs of former models and versions stayed for good.
 
 ### Fixed
 
@@ -89,6 +98,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   funder by its short name, by its full name and then by both together, the
   numbers of the last mention went to one entry in some runs and to the other in
   the rest.
+- Standard mode no longer reads papers differently on x86 processors without
+  VNNI instructions (AMD before Zen 4, many Intel processors before 2021).
+  ONNX Runtime clipped sums inside the INT8 text models at 16 bits there,
+  which joined sentences, changed section labels and lost years. bibr now uses
+  exact kernels on these processors, which need more CPU time. Processors with
+  and without AVX-512 can still differ in a few sentences and references.
+- Machines with and without AVX-512 can share a home directory. They now keep
+  separate optimized model graphs. A graph written on the one kind gave empty
+  papers on the other.
+- On Windows without the right to make symbolic links, the sentence splitter
+  now runs the same INT8 graph as on Linux and macOS and keeps it between
+  starts. It fell back to the original model, which is slower, was prepared
+  again at every start and split a few paragraphs differently.
 
 ## [0.10.0] - 2026-12-23
 

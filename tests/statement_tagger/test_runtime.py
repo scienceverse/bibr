@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import platform
 from pathlib import Path
 
 import numpy as np
@@ -184,6 +185,56 @@ def test_a_manifest_that_is_not_json_is_refused(bundle):
         StatementTagger(bundle)
 
 
+def _share_a_weight(path: Path) -> None:
+    """Add two INT8 products with one weight to the graph; their sum counts zero times."""
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    model = onnx.load(str(path))
+    graph = model.graph
+    next(n for n in graph.node if n.output[0] == "probs").output[0] = "raw"
+    tensors = {
+        "w": np.full((1, 1), 100, np.int8),
+        "za": np.uint8(0),
+        "zw": np.int8(0),
+        "zero": np.float32(0),
+    }
+    graph.initializer.extend(numpy_helper.from_array(np.asarray(t), n) for n, t in tensors.items())
+    for name in ("input_ids", "attention_mask"):
+        graph.node.extend(
+            [
+                helper.make_node("Cast", [name], [f"{name}_8"], to=TensorProto.UINT8),
+                helper.make_node("Unsqueeze", [f"{name}_8", "axis"], [f"{name}_3"]),
+                helper.make_node("MatMulInteger", [f"{name}_3", "w", "za", "zw"], [f"{name}_y"]),
+            ]
+        )
+    graph.node.extend(
+        [
+            helper.make_node("Add", ["input_ids_y", "attention_mask_y"], ["sum"]),
+            helper.make_node("Cast", ["sum"], ["sumf"], to=TensorProto.FLOAT),
+            helper.make_node("ReduceMax", ["sumf", "axis1"], ["top"], keepdims=0),
+            helper.make_node("Mul", ["top", "zero"], ["nothing"]),
+            helper.make_node("Add", ["raw", "nothing"], ["probs"]),
+        ]
+    )
+    onnx.save(model, str(path))
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "AMD64"), reason="x86 only")
+def test_a_graph_that_exact_mode_refuses_opens_without_it(tmp_path, bundle, monkeypatch, caplog):
+    """A custom model: ORT's exact kernels cannot convert a weight twice."""
+    shared = write_bundle(tmp_path / "shared")
+    _share_a_weight(shared / "onnx" / "model.onnx")
+    monkeypatch.setattr(runtime, "clips_int8_sums", lambda ort: True)
+
+    pairs = ["This work was funded by a grant.", "We thank the results."]
+    expected = StatementTagger(bundle).probabilities(pairs)
+    assert "exact INT8 sums" not in caplog.text
+
+    np.testing.assert_array_equal(StatementTagger(shared).probabilities(pairs), expected)
+    assert "does not open with exact INT8 sums" in caplog.text
+
+
 def test_the_runtime_needs_nothing_from_bibr():
     """Another tool can call the same function on its own blocks."""
     tree = ast.parse(Path(runtime.__file__).read_text(encoding="utf-8"))
@@ -196,6 +247,7 @@ def test_the_runtime_needs_nothing_from_bibr():
     assert imported <= {
         "__future__",
         "json",
+        "logging",
         "re",
         "threading",
         "unicodedata",
