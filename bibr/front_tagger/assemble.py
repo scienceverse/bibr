@@ -1652,9 +1652,9 @@ def _unglue_letter_keys(
         if not author.family:
             continue
         last = author.family[-1]
-        if inp is not None and (keys := _raised_letters_behind(inp, last.words[-1])):
-            author.family[-1] = replace(last, text=last.text[: -len(keys)])
-            author.marks = [*keys, *(mark for mark in author.marks if mark not in keys)]
+        if inp is not None and (raised := _raised_letters_behind(inp, last.words[-1])):
+            author.family[-1] = replace(last, text=last.text[: -len(raised)])
+            author.marks = [*raised, *(mark for mark in author.marks if mark not in raised)]
             continue
         if not letters and not romans:
             continue

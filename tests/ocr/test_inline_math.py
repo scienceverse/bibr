@@ -34,9 +34,13 @@ from bibr.utils.inline_markup import plain_text
         (r"\(\frac{1}{2}\), \(\frac{a+b}{c}\), \(\sqrt{n}\)", "1/2, (a+b)/c, √n", ""),
         (r"\(\left( \ln\alpha \right) \cdot \cos x\)", "(ln α) · cos x", ""),
         (r"\(10\,000\) of \(x\!y\)", "10 000 of xy", ""),
+        (r"\(1\frac{1}{2}\) h, \(\sqrt[3]{8}\), \(\sqrt[n]{a}\)", "1 1/2 h, ∛8, n√a", None),
+        (r"\(\binom{n}{k}\), \(p \leqq .05\), \(x \notin A\)", "(n k), p ≤ .05, x ∉ A", ""),
         # Nested scripts and styles
         (r"$P_{O_{2}}$", "PO2", "P<sub>O2</sub>"),
         (r"\(\mathbf{J}(r) = \textit{ab}\)", "J(r) = ab", "<b>J</b>(r) = <i>ab</i>"),
+        # Two dollar signs without LaTeX between them
+        (r"$P=0.004$, the $n$th of $X$", "P=0.004, the nth of X", ""),
         # Symbols without formula marks, as in some table cells
         (r"6.72 \pm 14.58, A \beta 42, 5\%", "6.72 ± 14.58, A β 42, 5%", ""),
         # Commands that only wrap text
@@ -64,6 +68,11 @@ def test_inline_math_reads_as_printed(ocr, text, styled):
         "It costs $5 in item_a and $10 in item_b.",
         "Price ($) and cost ($)",
         "from $5 to $10 each",
+        "between $1.5-$2.0 million, ($5-$10), $2/$3 or a $5+$2 bonus",
+        "<$25,000; $25,000-$49,999; ≥$50,000",
+        "in $/kg and €/$",
+        "lm(df$y ~ df$x) and data$age, data$sex",
+        r"saved in C:\data\in\x and C:\Program Files\P\to",
         "one \\( without its end",
         "10.86\\n Mode = 11.93, gro\\hirnrinden",
         "",
