@@ -524,7 +524,39 @@ def test_which_fonts_are_math_fonts():
         ("AdvP80675", "156", "+=±"),
         ("AdvP7DED", "2", "−"),
         ("AdvP6658", "n", "■"),
+        ("AdvP4C4E74", "\ue001", "−"),
     ],
 )
 def test_the_newer_fonts_of_apa_journals(font, printed, signs):
     assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
+
+
+@pytest.mark.parametrize(
+    ("font", "reported", "sign"),
+    [
+        # The code with 0xF000 added, or the bare code.
+        ("ABCDEF+SymbolMT", "\uf068", "η"),
+        ("StandardSymL", "\uf0b3", "≥"),
+        ("ABCDEF+Symbol", "a", "α"),
+        ("ABCDEF+EuclidSymbol-Italic", "h", "η"),
+        ("Symbol,Bold", "£", "≤"),
+        # The sign itself, or another name of it.
+        *(("ABCDEF+SymbolMT", sign, sign) for sign in "βχ×±<(-*µ•"),
+        # Other fonts.
+        ("ABCDEF+SegoeUISymbol", "a", "a"),
+        ("ABCDEF+SymbolStd-Medium", "a", "a"),
+        ("ABCDEF+LMMathSymbols10-Regular", "h", "h"),
+    ],
+)
+def test_the_codes_of_the_symbol_font(font, reported, sign):
+    dictionary = (
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /FirstChar 65 /LastChar 65 "
+        b"/Widths [600] /ToUnicode 9 0 R >>" % font.encode()
+    )
+    table = b"begincmap 1 beginbfchar <41> <%04X> endbfchar endcmap" % ord(reported)
+    pdf = _pdf([["p < .001, ", (0, b"41"), "2 = .47"]], [dictionary], extra=[_stream(table)])
+
+    text, chars = _read(pdf)
+
+    assert text == f"p < .001, {sign}2 = .47"
+    assert chars == text

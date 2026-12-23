@@ -11,6 +11,9 @@ code points are printable (e.g., ``¼`` for ``=``, ``5`` for ``=``, ``2`` for ``
 ``ð Þ`` for ``( )``, ``þ`` for ``+``), they pass printability gates and silently
 corrupt tables (``n 5 198``), inline statistics (``d 5 0.9``, ``q ¼ 0.05``), and
 display formulas. A fixed map per font repairs them (:data:`LEGACY_MATH_FONT_MAPS`).
+Adobe's Symbol font has a Greek letter or a sign on every code, and some PDFs report
+only the code: ``a = .025`` for ``α = .025``, or nothing readable for the η in
+``ηp² = .47``, which then looked like ``p = .47``.
 
 **Numbered glyphs.** The Mathematical Pi fonts of APA's journals call their
 glyphs ``H11005`` (``=``) or ``H11021`` (``<``), and Advent's TeX fonts call theirs
@@ -66,6 +69,7 @@ _ADVP4C4E74_MAP: dict[int, int] = {
     0x0038: 0x2200,  # '8' -> '∀'
     0x0072: 0x2207,  # 'r' -> '∇'
     0x0079: 0x2020,  # 'y' -> '†'
+    0xE001: 0x2212,  # a private code -> '−'
 }
 
 # Wiley / Elsevier Advent AdvP4C4E46 math extension font encoding.
@@ -103,6 +107,30 @@ _ADVP6658_MAP: dict[int, int] = {
 }
 _ADVP7DED_MAP: dict[int, int] = {
     0x0032: 0x2212,  # '2' -> '−'
+}
+
+# Adobe's Symbol font (0x20 to 0xFE, see SYMBOL.TXT at unicode.org) and those made like it.
+# "SymbolStd-Medium" is another one, with Latin letters: ITC Symbol.
+_SYMBOL_FONT_RE = re.compile(r"symbol(?:mt|std)?(?:,.*)?|euclidsymbol(?:[,-].*)?|standardsym.*")
+_SYMBOLS: dict[int, str] = dict(
+    zip(
+        (*range(0x21, 0x7F), *range(0xA1, 0xF0), *range(0xF1, 0xFF)),
+        "!∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼"
+        "ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…|⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪"
+        "〉∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭",
+        strict=True,
+    )
+)
+# A PDF reports the character, or the code with 0xF000 added, as Windows does, or the bare
+# code. That is certain for a letter or another character that is not in the font.
+_BARE_SYMBOLS = {
+    code
+    for code in _SYMBOLS
+    if (code > 0xA0 or chr(code).isalpha()) and chr(code) not in {*_SYMBOLS.values(), *"·µ\xad"}
+}
+_SYMBOL_MAP: dict[int, int] = {
+    **{0xF000 + code: ord(sign) for code, sign in _SYMBOLS.items()},
+    **{code: ord(_SYMBOLS[code]) for code in _BARE_SYMBOLS},
 }
 
 LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
@@ -175,7 +203,8 @@ def font_repair_map(font_name: str) -> dict[int, int] | None:
     """Return the codepoint repair map for *font_name*, or ``None`` if standard."""
     if not font_name:
         return None
-    return LEGACY_MATH_FONT_MAPS.get(normalize_pdf_font_name(font_name))
+    name = normalize_pdf_font_name(font_name)
+    return _SYMBOL_MAP if _SYMBOL_FONT_RE.fullmatch(name) else LEGACY_MATH_FONT_MAPS.get(name)
 
 
 def repair_legacy_math_code(font_name: str, code: int) -> int:

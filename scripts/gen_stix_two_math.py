@@ -5,7 +5,7 @@
 """Generate bibr/data/stix_two_math.json: the character of each glyph of STIX Two Math.
 
 Springer's PDFs name the glyphs of their formulas by their numbers in this font
-(see ``bibr/ocr/math_font_tables.py``). Download the font of several releases from
+(see ``bibr/ocr/font_tables.py``). Download the font of several releases from
 https://github.com/stipub/stixfonts (``OTF/STIX2Math.otf`` up to 2.0.2, after that
 ``fonts/static_otf/STIXTwoMath-Regular.otf``) and run::
 
