@@ -219,6 +219,7 @@ def test_ci_exposes_one_stable_required_aggregator() -> None:
     [
         ("ci.yml", "PRIMARY_PYTHON"),
         ("maintenance.yml", "PYTHON_VERSION"),
+        ("fresh-install.yml", "PYTHON_VERSION"),
         ("release.yml", "PYTHON_VERSION"),
         ("docker.yml", "PYTHON_VERSION"),
     ],
@@ -336,6 +337,32 @@ def test_maintenance_rechecks_security() -> None:
 
     assert "audit_dependencies.py" in yaml.dump(jobs["security"])
     assert all("timeout-minutes" in job for job in jobs.values())
+
+
+def test_the_public_version_reads_the_sample_paper_every_day() -> None:
+    # As in the README: no version, no lock file, no cache, so that a dependency
+    # that breaks new installs is noticed the next morning.
+    fresh = workflow("fresh-install.yml")
+    text = workflow_text("fresh-install.yml")
+
+    assert fresh["on"]["schedule"] == [{"cron": "41 5 * * *"}]
+    assert "workflow_dispatch" in fresh["on"]
+    assert fresh["permissions"] == {"contents": "read"}
+    assert all("timeout-minutes" in job for job in fresh["jobs"].values())
+    assert re.search(r"uv tool install --python \S+ bibr$", text, flags=re.MULTILINE)
+    assert "chew --sample" in text
+    assert "scripts/ci/check_sample_export.py" in text
+    assert "actions/cache" not in text
+    assert "enable-cache: true" not in text
+
+
+def test_release_reads_the_sample_paper_with_the_wheel_before_it_is_uploaded() -> None:
+    names = [step["name"] for step in workflow("release.yml")["jobs"]["build-dist"]["steps"]]
+    install = names.index("Install wheel into a clean environment")
+    read = names.index("Read the sample paper with the wheel")
+
+    assert install < read < names.index("Upload exact distributions")
+    assert "scripts/ci/check_sample_export.py" in workflow_text("release.yml")
 
 
 def test_dependabot_covers_uv_actions_and_docker() -> None:
