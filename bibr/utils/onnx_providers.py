@@ -1129,7 +1129,7 @@ def _model_content_fingerprint(model_path: Path, resolved: Path, size: int) -> s
 def _graph_cache_path(model_path: Path, providers, ort, *, old_format=False) -> Path | None:
     """Path without suffix of a CPU-optimized ONNX graph in the cache, or ``None`` to bypass.
 
-    ``old_format`` asks for the graph of bibr 0.10.0, which had its weights inside.
+    ``old_format`` asks for the graph of bibr 0.9.5, which had its weights inside.
     """
     # Only cache pure-CPU chains: CUDA and CoreML perform EP-specific graph
     # partitioning that must not be shared with CPUExecutionProvider cache files.
@@ -1178,14 +1178,14 @@ def mark_graph_used(graph: Path) -> None:
             os.utime(file)
 
 
-# Graphs, their weights, and what a crash or bibr 0.10.0 left beside them.
+# Graphs, their weights, and what a crash or bibr 0.9.5 left beside them.
 _GRAPH_FILES = re.compile(r"\.?[0-9a-f]{24}(_opt)?((\..+)?\.(onnx|weights|tmp)|_sat|_sat_src)")
 
 
 def _remove_unused_graphs(cache_dir: Path, *, replaced: Path | None) -> None:
     """Delete the graph ``replaced`` and all that nobody opened for 30 days.
 
-    bibr 0.10.0 does not renew the time of a graph it opens, so the last read
+    bibr 0.9.5 does not renew the time of a graph it opens, so the last read
     counts too, where the system records it.
     """
     limit = time.time() - 30 * 86_400

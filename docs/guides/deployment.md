@@ -21,8 +21,8 @@ The interactive API docs are at <http://127.0.0.1:8000/docs>, and `GET /`
 lists the main paths. The server loads its models before it answers: the line
 `bibr serve is ready: http://127.0.0.1:8000  (API docs …)` comes once the
 inference worker is ready and requests are answered. Stop it with Ctrl-C, or
-SIGTERM (`kill <pid>`, `docker stop`): either lets the requests in flight
-finish, then stops the API and the inference worker.
+SIGTERM (`kill <pid>`, `docker stop --time 40`): requests in flight get
+30 seconds to finish, then the API and the inference worker stop.
 
 This starts a FastAPI application, served by uvicorn, exposing the full
 extraction pipeline over HTTP, bound by default to loopback at

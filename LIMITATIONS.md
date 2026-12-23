@@ -273,9 +273,9 @@ difference. We read 420 papers on a processor with AVX-512 and on one without it
 Of about 147,000 sentence breaks 313 differed, in 178 papers. Compare two versions
 of bibr on the same machine.
 
-bibr 0.9.5 and 0.10.0 also read worse on x86 processors without VNNI instructions
-(AMD before Zen 4 and many Intel processors before 2021): they joined neighbouring
-sentences and lost some publication years. Read a paper again if it was read there.
+bibr 0.9.5 also read worse on x86 processors without VNNI instructions (AMD before
+Zen 4 and many Intel processors before 2021): it joined neighbouring sentences and
+lost some publication years. Read a paper again if it was read there.
 
 ## The text-layer route reads born-digital PDFs only
 
