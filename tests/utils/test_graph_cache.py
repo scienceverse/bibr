@@ -226,7 +226,7 @@ def test_graphs_unused_for_30_days_go_when_one_is_written(cache, source):
     unused = [_put(cache / name, read=31, written=31) for name in names]
     crashed = _put(cache / f".{_OTHER}.0123456789ab.tmp" / f"{_OTHER}.onnx", read=31, written=31)
     os.utime(crashed.parent, (0, 0))
-    # bibr 0.10.0 leaves no other trace of a graph it opened than the time of reading.
+    # bibr 0.9.5 leaves no other trace of a graph it opened than the time of reading.
     used = _put(cache / "fedcba987654321001234567.onnx", read=29, written=60)
     foreign = [
         _put(cache / name, read=99, written=99)
@@ -268,7 +268,7 @@ def test_opening_a_graph_renews_it_and_removes_nothing(cache, source, monkeypatc
     assert time.time() - rewritten.stat().st_mtime < 3_600
 
 
-def test_the_file_of_bibr_0_10_0_goes_when_the_new_ones_are_there(cache, source, monkeypatch):
+def test_the_file_of_bibr_0_9_5_goes_when_the_new_ones_are_there(cache, source, monkeypatch):
     size = source.stat().st_size
     fingerprint = onnx_providers._model_content_fingerprint(source, source, size)
     key = f"v2|{fingerprint}|{size}|{ort.__version__}|cpu|{platform.machine()}"
