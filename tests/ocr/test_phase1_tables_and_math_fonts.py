@@ -514,6 +514,7 @@ class TestB9AndB10AndSchema127:
 
     def test_b10_math_font_repair_maps_legacy_fonts_and_preserves_standard_fonts(self):
         assert normalize_pdf_font_name("ABCDEF+AdvP4C4E74") == "advp4c4e74"
+        assert normalize_pdf_font_name("ABCDEF+GHIJKL+ AdvP4C4E74") == "advp4c4e74"
         assert font_repair_map("Times-Roman") is None
         assert chr(repair_legacy_math_code("ABCDEF+AdvP4C4E74", ord("¼"))) == "="
         assert chr(repair_legacy_math_code("ABCDEF+AdvP4C4E74", ord("ð"))) == "("

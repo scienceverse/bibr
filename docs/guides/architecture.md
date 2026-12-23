@@ -182,7 +182,10 @@ for the interaction with saved settings.
 A page must pass the coverage, corrupt-text and lexical checks in
 `bibr/ocr/text_layer_quality.py`. Otherwise it receives a
 `TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Private-use
-code points are dropped and counted. Glyphs with no character mapping are
+code points are dropped and counted. The signs that some publishers' math
+fonts draw without a character mapping, such as `=`, `<` and `−` in APA's
+journals, are read from the PDF's own glyph names
+(`bibr/ocr/math_font_repair.py`). Other glyphs with no character mapping are
 shown as U+FFFD and counted (`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr
 itself fails to read stays empty (`TEXT_LAYER_READ_ERROR`). A file with
 fewer than `OCR_MIN_SUCCESS_RATE` (default 0.5) of its text regions readable
