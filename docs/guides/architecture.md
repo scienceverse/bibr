@@ -371,6 +371,11 @@ fields and enum values. Readers should tolerate both.
   `CorePaperExport` describe the portable paper content and external matches
   with a minimal, extensible `extraction` header.
 
+To test a program that reads bibr's JSON, compare what it finds in this
+[example export](https://github.com/scienceverse/bibr/blob/main/tests/fixtures/schema_conformance/valid/reader_contract.json)
+with the
+[expected values](https://github.com/scienceverse/bibr/blob/main/tests/fixtures/schema_conformance/expected/reader_contract.json).
+
 Each schema has a stable `$id` under `https://bibr.org/schema/`. The older
 [v12](../schema/bibr-export-v12.schema.json),
 [v11](../schema/bibr-export-v11.schema.json) and

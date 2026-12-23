@@ -34,6 +34,7 @@ from pathlib import Path
 from stat import S_ISREG
 from typing import IO, Any, Literal
 
+from bibr.batch import DEFAULT_SHARD_SIZE
 from bibr.batch.ledger import (
     CHUNK_ERROR,
     INTERRUPTED,
@@ -65,6 +66,7 @@ from bibr.batch.publication import (
     ShardPublisher,
     check_layout,
     reconcile,
+    remove_staging,
 )
 from bibr.batch.remote import RemoteAuthError, RemoteExecutor, RemoteOptions, configured_value
 from bibr.batch.report import compute_report, render_report
@@ -96,7 +98,6 @@ class LocalOptions:
 
 
 OutputFormat = Literal["parquet", "jsonl-zst", "json"]
-DEFAULT_SHARD_SIZE = 1000
 
 
 @dataclass
@@ -192,12 +193,13 @@ def _try_lock(handle: IO[bytes]) -> bool:
 
 
 @contextlib.contextmanager
-def out_dir_lock(out_dir: Path) -> Iterator[None]:
+def out_dir_lock(out_dir: Path) -> Iterator[bool]:
     """Hold ``<out>/.lock`` for one run: two runs on one out dir would both
     process the same papers and race on the ledger, ``run_info.json`` and
     the tables.
 
-    Raises :class:`OutDirBusy` at once when another run holds it. The lock
+    Raises :class:`OutDirBusy` at once when another run holds it. Yields False
+    when the filesystem has no locks, so another run could be active. The lock
     is the OS's, so a killed run never leaves a stale one; the file stays.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -215,7 +217,7 @@ def out_dir_lock(out_dir: Path) -> Iterator[None]:
                 f"another bibr batch run is using {out_dir} (it holds {out_dir / LOCK_FILENAME})"
             )
         try:
-            yield
+            yield bool(locked)
         finally:
             if locked and sys.platform == "win32":
                 import msvcrt
@@ -586,11 +588,15 @@ class LocalExecutor:
         deadline: float | None = None,
         stop: threading.Event | None = None,
         on_chunk: Callable[[int, int, Sequence[BatchItem]], None] | None = None,
+        on_chunk_done: Callable[[], None] | None = None,
         alone: Collection[str] = (),
     ) -> str:
         """Returns ``completed`` | ``deadline`` | ``stopped`` | ``interrupted``, or
         ``model_override_failed`` (with :attr:`fatal` set) when a model setting
         changed from its default names a model that does not exist.
+
+        *on_chunk* is called as a chunk begins, *on_chunk_done* once each of its
+        papers has an outcome, unless the run stops there.
 
         Papers whose ids are in *alone* (their last attempt killed the run)
         come last, each in a chunk of its own: one that kills the run again
@@ -619,6 +625,7 @@ class LocalExecutor:
                         deadline=deadline,
                         stop=stop,
                         on_chunk=on_chunk,
+                        on_chunk_done=on_chunk_done,
                     )
                 )
             except KeyboardInterrupt:
@@ -643,8 +650,10 @@ class LocalExecutor:
                 )
                 if reason is not None:
                     return reason
-                continue
-            self._record_results(chunk, results, started_at, utc_now_iso(), t0, on_outcome)
+            else:
+                self._record_results(chunk, results, started_at, utc_now_iso(), t0, on_outcome)
+            if on_chunk_done is not None:
+                on_chunk_done()
         return "completed"
 
     def _stop_reason(self, stop: threading.Event | None, deadline: float | None) -> str | None:
@@ -664,6 +673,7 @@ class LocalExecutor:
         deadline: float | None,
         stop: threading.Event | None,
         on_chunk: Callable[[int, int, Sequence[BatchItem]], None] | None,
+        on_chunk_done: Callable[[], None] | None,
     ) -> str:
         """:meth:`run`'s loop with the next chunk started at the last one's FRONT_HALF_DONE."""
         total_chunks = len(chunks)
@@ -674,7 +684,10 @@ class LocalExecutor:
             index, chunk = running[0]
             await asyncio.wait({chunk.task})
             running.pop(0)
-            return self._settle(chunk, index, total_chunks, on_outcome)
+            stopped = self._settle(chunk, index, total_chunks, on_outcome)
+            if stopped is None and on_chunk_done is not None:
+                on_chunk_done()
+            return stopped
 
         try:
             reason = "completed"
@@ -1134,7 +1147,7 @@ def run_batch(
 
     with contextlib.ExitStack() as held:
         try:
-            held.enter_context(out_dir_lock(options.out))
+            locked = held.enter_context(out_dir_lock(options.out))
         except OutDirBusy as exc:
             ui.error(console, f"{exc}.", hint="Wait for it to finish, or pass another --out.")
             return EXIT_USAGE
@@ -1150,6 +1163,8 @@ def run_batch(
                 ledger.append(row)
             if options.output_format != "json":
                 journal.unlink(missing_ok=True)
+                if locked:
+                    remove_staging(options.out)
             return _execute(options, plan, ledger, console=console, transport=transport, stop=stop)
         except OSError as exc:
             from rich.markup import escape
@@ -1339,6 +1354,10 @@ def _execute(
                 )
         show_verdict(ledger.record(item, outcome, context=context))
 
+    def publish_if_due() -> None:
+        if publisher is not None:
+            publisher.publish_if_due()
+
     capped = plan.resume.override_capped
     console.print(
         f"  [dim]{total} to run {ui.SEP} {len(plan.resume.skipped_ok)} already ok "
@@ -1373,11 +1392,15 @@ def _execute(
                     f"in-flight {executor.gate.size}[/dim]"
                 )
 
+            def record_and_publish(item: BatchItem, outcome: Outcome) -> None:
+                record(item, outcome)
+                publish_if_due()
+
             try:
                 reason = _run_remote(
                     executor,
                     plan.to_run,
-                    on_outcome=record,
+                    on_outcome=record_and_publish,
                     on_ready=on_ready,
                     deadline=options.deadline,
                     stop=stop,
@@ -1432,6 +1455,9 @@ def _execute(
                     deadline=options.deadline,
                     stop=stop,
                     on_chunk=on_chunk,
+                    # Not after each paper: a chunk's results arrive together,
+                    # and its first one would leave the others for the next shard.
+                    on_chunk_done=publish_if_due,
                     alone=plan.resume.unfinished,
                 )
             finally:

@@ -6,6 +6,8 @@ import re
 import sys
 from typing import NoReturn
 
+from bibr.batch import DEFAULT_SHARD_SIZE, PUBLISH_INTERVAL_S
+
 
 def normalize_ocr_backend(name: str | None) -> str:
     """Expand short OCR backend aliases to their full registry names.
@@ -697,8 +699,13 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument(
         "--shard-size",
         type=int,
-        default=1000,
-        help="Papers per Parquet or JSONL+Zstd shard (default: 1000)",
+        default=DEFAULT_SHARD_SIZE,
+        help=(
+            f"Maximum number of papers in one Parquet or JSONL+Zstd shard "
+            f"(default: {DEFAULT_SHARD_SIZE}). "
+            f"A shard is also published once {PUBLISH_INTERVAL_S // 60} minutes have passed "
+            "since the last one, so a crash loses little work"
+        ),
     )
     batch.add_argument(
         "--no-tables",
@@ -1066,11 +1073,12 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Write the references of bibr exports as one file for a reference "
             "manager: CSL-JSON (Zotero, Mendeley, Pandoc), BibTeX or RIS. Values are "
-            "as printed; what a reference does not print is filled from the record "
-            "Crossref enrichment matched to it, but only when the reference check "
-            "found the two agree (bib_check status matched). A note on each reference "
-            "says what the check found when it is not matched, and names a retraction "
-            "or withdrawal of its record. Cite keys are unique across the file. "
+            "as printed, and a field a reference does not print stays empty "
+            "(--prefer record fills it from a matched Crossref record). A note names the "
+            "fields that differ when the title, first author, year or DOI clearly "
+            "differs from the matched record, or when two smaller details do. bibr does "
+            "not check for retractions. "
+            "Cite keys are unique across the file. "
             "Pass per-paper JSON files, a directory of exports or Parquet tables, "
             "or a default Parquet batch directory."
         ),
