@@ -139,8 +139,10 @@ not printed, or that the rules cannot tell from the rest, is `null`.
  "section_type": "method"}
 ```
 
-**`text`** holds one sentence per row for the body, abstract and reference
-list. A caption or note occupies one row even if it contains several sentences.
+**`text`** holds one sentence per row for the body and the abstract. A caption, a
+note or a reference occupies one row even if it contains several sentences; from a
+PDF, one row can hold several references. Only the references of Word files are
+split into sentences.
 Use `kind` to select `body`, `abstract`, `reference`, `caption` or `footnote`.
 `page_number` can be `null` for unpaginated sources.
 
@@ -200,8 +202,8 @@ A mention of a figure or table is matched to its printed `label`. If bibr
 could not read that label, the link can still be worked out from the labels
 around it: an unlabelled figure between Figures 2 and 4 is Figure 3. If no
 figure has a label, the third one is Figure 3.
-`extraction.diagnostics.xref_tier` says `position` for such links and `label`
-for the others.
+`extraction.diagnostics.xref_tier` says `position` for such links, `label` for
+the others, and `native` for links that JATS XML declares itself.
 
 **`table`** gives the cells as a list of rows (`contents`) and as HTML.
 Its `text_id` points to the caption (row 32), while `section_id` identifies
@@ -218,8 +220,9 @@ the section where the table appears. The sample has one header row.
 
 The first row of `contents` is the header. If a PDF, HTML or ePub table
 prints several header rows, bibr joins them into that row, as in
-`Group A / Mean`. `header_rows` counts the header rows in `html`, so don't
-use it to skip rows of `contents`. In JATS XML and Word files, bibr takes
+`Group A / Mean`. `header_rows` is the number of printed header rows that bibr
+recorded, so don't use it to skip rows of `contents`. It is `null` for Word tables
+and `1` for a table whose source marks no header cells. In JATS XML and Word files, bibr takes
 only the first printed row as the header. Further header rows stay in the data.
 If an HTML or ePub table marks no header cells with `<th>` or `<thead>`, the
 first row holds column numbers and the printed header stays in the data.
@@ -338,7 +341,7 @@ For the sample, `extraction.fields.title.state` is `extracted` and
 `extraction.ocr.backend` identifies the PDF reader (`text-layer` here).
 `extraction.llm` is null in this run. When present, `extraction.llm.model`
 names the model, and `extraction.usage` can provide token counts in
-`totals` and a per-model `breakdown`.
+`totals` and a `breakdown` by kind of call (`label`), provider and model.
 
 Validation checks consistency. A valid file can still contain mistakes.
 See [Known limitations](../limitations.md) for how accurate each field is.

@@ -92,7 +92,7 @@ The same command reads Word (`.docx`), JATS XML, HTML and ePub files directly.
 | Save one JSON file per paper in a folder | `bibr chew papers/ -o results/` |
 | Read only pages 1 to 3 | `bibr chew paper.pdf --pages 1-3` |
 | Skip the reference list | `bibr chew paper.pdf --refs off` |
-| Send references to Crossref for lookup | `bibr chew paper.pdf --crossref` |
+| Look up the references and the paper's DOI at Crossref, and institutions and funders at ROR | `bibr chew paper.pdf --crossref` |
 | Preview the plan without processing the paper | `bibr chew paper.pdf --dry-run` |
 | See more detail while bibr runs | `bibr chew paper.pdf -v` |
 | Export all reference lists from a folder of results | `bibr references results/ -o refs.bib` |

@@ -33,7 +33,7 @@ choose the run mode and the OCR route:
 
 | Flag | Description | Default |
 |---|---|---|
-| `--host` | Host to bind to | `127.0.0.1` |
+| `--host` | Address to bind to: `127.0.0.1`, `0.0.0.0` or `::` | `127.0.0.1` |
 | `--port` | Port to bind to | `8000` |
 | `--standard` | Use local metadata extraction with no LLM checks. Check OCR and enrichment settings separately (`PIPELINE_MODE=standard`) | follow `PIPELINE_MODE` (default: `standard`) |
 | `--xl` | Serve in XL mode, with OCR and the configured LLM; refuses to start with none (`PIPELINE_MODE=xl`) | follow `PIPELINE_MODE` (default: `standard`) |
@@ -57,8 +57,8 @@ bibr serve --host 127.0.0.1 --port 9000
 
 Binding to a non-loopback address is refused unless `AUTH_API_KEY` is set
 and is at least 32 characters long. Core installs run local layout and
-classifiers through ONNX Runtime. The bundled serve image selects the PyTorch
-runtime; see [local model runtime](configuration.md#local-model-runtime).
+classifiers through ONNX Runtime, and so does the bundled serve image by default;
+see [local model runtime](configuration.md#local-model-runtime).
 Add `cache` to use Redis and `mcp` for the optional agent endpoint.
 
 The REST surface itself — `/papers/extract`, the async job API, health
@@ -66,8 +66,9 @@ and readiness probes, request/response shapes, caching, and error codes —
 is documented in the [REST API reference](../reference/rest-api.md); this
 page focuses on running the server. `/ready` checks the OCR endpoint,
 configured classifier artifacts, and Redis when response caching is enabled.
-Without a valid bearer token, it reports only the overall status; authenticated
-callers also receive the individual checks and `BIBR_BUILD_SHA`. The OCR, Redis
+With `AUTH_API_KEY` set, callers without a valid bearer token get only the overall
+status. Authenticated callers, and all callers of a server without a key, also get
+`checks`, `mode` and `build_sha` (from `BIBR_BUILD_SHA`). The OCR, Redis
 and job-store results are reused for 2 seconds, so probe traffic, which needs
 no credentials, cannot multiply requests to those services.
 
@@ -78,8 +79,8 @@ each upload to the inference worker as a private descriptor; there is no second
 upload API, and the old private dispatch path `POST /_bibr/inference` answers
 `404` like any other unknown path.
 
-The API process accepts exactly one `file` part and the ten documented option
-fields, each at most once; text fields it does not know are ignored, up to 25
+The API process accepts exactly one `file` part and the eleven documented option
+fields, each at most once; text fields it does not know are ignored, up to 27
 text parts in all. A duplicate field, a second file, more text parts or any
 option value over 64 bytes is rejected with `400` before descriptor creation.
 Starlette retains at most 1 MiB of the one file in API memory by default before
@@ -158,7 +159,7 @@ Scale concurrency with these settings:
 | `LLM_MAX_CONCURRENCY` | `6` in serve | Shared limit for concurrent LLM calls. An explicit setting overrides the server default. |
 | `JOBS_MAX_RUNNING` | `8` | Maximum async jobs dispatched to inference at once. |
 | `JOBS_MAX_ACTIVE` | `32` | Maximum queued plus running async jobs. |
-| `JOBS_MAX_RETAINED` | `128` | Maximum completed job results held in memory; oldest completed records are evicted. |
+| `JOBS_MAX_RETAINED` | `1024` | Maximum completed job results kept, in memory or, with `JOBS_STORE=redis`, across all replicas. The oldest are evicted first. |
 | `JOBS_DEDUPE_INFLIGHT` | `false` | Answer an upload whose file, filename and options match a job this replica still has queued or running with that job. Single-tenant deployments only: every caller shares the one API key. |
 
 `PIPELINE_MAX_PAGES` caps the requested processing range; raise it explicitly
@@ -184,7 +185,7 @@ ignored rather than rejected, but it no longer does anything and should be
 deleted.
 
 `bibr serve` always uses one HTTP API-server process, even when jobs are
-disabled or the inference-worker count is raised. The upload root, leases,
+disabled. The upload root, leases,
 dispatch tracker, admission accounting, readiness state, and the job queue are
 process-local and share one destructive cleanup lifecycle. To add capacity
 beyond one instance, run more *instances* of `bibr serve` — each with its own
@@ -203,7 +204,7 @@ that every replica shares:
 | Shared through Redis | Stays on the replica that took the upload |
 |---|---|
 | Job status and timestamps (`GET /papers/jobs/{id}`) | The uploaded file, in that replica's owner-only temporary directory |
-| Results (`GET /papers/jobs/{id}/result`; stored zlib-compressed under their own key) | Execution: the replica's own `JOBS_MAX_RUNNING` dispatcher runs the job through its inference worker |
+| Results (`GET /papers/jobs/{id}/result`; stored Zstd-compressed under their own key) | Execution: the replica's own `JOBS_MAX_RUNNING` dispatcher runs the job through its inference worker |
 | The active-job cap: `JOBS_MAX_ACTIVE` counts queued + running jobs across all replicas | Admission (`PIPELINE_MAX_ACTIVE_UPLOADS`) and the in-flight limits |
 | Retention: `JOBS_TTL_SECONDS`, `JOBS_MAX_RETAINED`, `JOBS_MAX_RETAINED_BYTES` bound the whole namespace, oldest first | |
 
@@ -320,11 +321,10 @@ curl -X POST http://localhost:8000/papers/extract \
   -F "file=@paper.pdf"
 ```
 
-Without `AUTH_API_KEY` the server binds only `127.0.0.1`, `::1` or
-`localhost`, and it refuses requests that a web page open in your browser
-could make on your behalf: any request whose `Host` header is not one of
-those names (`localhost`, `127.0.0.1`, `[::1]`, any port; a DNS-rebinding
-page sends its own) gets a `421`, and a `POST` or other state-changing
+Without `AUTH_API_KEY` the server binds only `127.0.0.1`, and it refuses
+requests that a web page open in your browser could make on your behalf: any
+request whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]` (any
+port; a DNS-rebinding page sends its own) gets a `421`, and a `POST` or other state-changing
 request from another site's `Origin` (or with `Sec-Fetch-Site: cross-site`)
 gets a `403`. REST routes and `/mcp` apply the same rule. `bibr batch
 --serve-url`, MCP clients, curl, and your own browser on
@@ -423,7 +423,9 @@ OCR_PROFILE=glm
 ```
 
 If your server serves a model under a different name, set `OCR_MODEL` to
-match — a mismatch 404s. Custom aliases additionally require `OCR_PROFILE`
+match. On a mismatch `/ready` answers `503` with `model_missing (<model>)`, and an
+extraction that needs OCR fails with `502` once `PIPELINE_DEPLOYMENT_READY_TIMEOUT`
+(120 seconds by default) is over. Custom aliases additionally require `OCR_PROFILE`
 so bibr can choose the correct prompt and output normalizer.
 
 Remote OCR URLs must use HTTPS by default. Set `OCR_API_KEY` to send a
@@ -556,9 +558,8 @@ where `bibr-ocr` cannot run, choose one of two routes:
 The image builds on the ONNX stack by default: no PyTorch and no `ml` extra, every
 model, layout included, runs on ONNX Runtime, and the image pins `ML_RUNTIME=onnx`.
 `--build-arg ML_STACK=torch` builds the PyTorch stack, which can use torch.compile on
-layout, and pins `ML_RUNTIME=torch`. It cannot run the default layout model,
-PP-DocLayoutV4, until the locked transformers reaches 5.25 (the `vllm` extra holds
-it below 5.20), so build it with PP-DocLayoutV3:
+layout, and pins `ML_RUNTIME=torch`. It runs the default layout model,
+PP-DocLayoutV4, too. To run PP-DocLayoutV3 instead, pass
 `--build-arg LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
@@ -581,7 +582,7 @@ Set these in `.env` (run `bibr config example --full` or see the
 | Variable | Description | Default |
 |---|---|---|
 | `PIPELINE_MODE` | Run mode: `standard` (local metadata extraction), `xl` (OCR + LLM) or `auto` | `standard` |
-| `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq`, or `ollama` | `google` |
+| `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq` (needs the `groq` package, which the image does not hold), or `ollama` | `google` |
 | `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
 | `GOOGLE_API_KEY` | Google AI API key (`google` provider) | — |
 | `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider) | — |
@@ -677,15 +678,14 @@ REF_SEG_STRATEGY=geom   # "geom" (default) | "region" | "llm" | "crf"
 REF_PARSE_STRATEGY=ner  # "ner" (default) | "llm" | "llm-chunked" | "ref-llm" | "off"
 ```
 
-By default, segmentation runs on a local geometry model (`geom`), which
-cascades to LLM assistance only when its own confidence is low, and
-parsing runs on a local encoder-CRF model (`ner`) — zero per-reference
-LLM cost in the common case. `REF_PARSE_STRATEGY=llm` trades that cost for
-LLM-based field extraction by parsing the bibliography with the
-configured LLM in batches (size controlled by
-`REF_PARSE_BATCH_SIZE`, default `15`); `REF_PARSE_STRATEGY=off` skips
-reference extraction entirely (empty `bib`/`bib_match`/`xref`) while
-keeping core metadata. See [Architecture](architecture.md) for how the
+By default, segmentation runs on a local geometry model (`geom`), and parsing
+runs on a local encoder-CRF model (`ner`), so a reference costs no LLM call. In XL
+mode, bibr asks the LLM for help when the geometry model is unsure. There,
+`REF_PARSE_STRATEGY=llm` parses the bibliography with the configured LLM, in
+batches of `REF_PARSE_BATCH_SIZE` references (default `15`). Standard mode uses
+`ner` instead. `REF_PARSE_STRATEGY=off` skips reference extraction: `bib` and
+`bib_match` stay empty and `xref` holds no citations. Core metadata and links to
+figures and tables stay. See [Architecture](architecture.md) for how the
 segmentation cascade and parsing strategies fit together internally.
 
 Crossref reference enrichment is off by default (`CROSSREF_ENRICH=false`):
@@ -699,9 +699,10 @@ collide. Deployments that upgraded from a version where enrichment was on
 by default must now set `CROSSREF_ENRICH=true` to keep that behaviour.
 
 At volume, Crossref enrichment is rate-limited (`CROSSREF_RATE_LIMIT_RPM`,
-default `200`; raise it once you've set `CROSSREF_API_EMAIL` or have an
-API key) and can optionally be cached in Redis across requests
-(`CROSSREF_REDIS_CACHE`, off by default — falls back to `REDIS_URL`).
+default `200`). Until you set `CROSSREF_API_EMAIL`, the limit is 60 requests a
+minute, also with an API key. The answers can be cached in Redis across requests:
+set `CROSSREF_REDIS_CACHE=true` (off by default), and `CROSSREF_CACHE_REDIS_URL` if
+that Redis is not the one at `REDIS_URL`.
 With `REDIS_URL` set, every process that uses it shares one Crossref rate
 limit through Redis. The LLM rate limit is shared per provider and model:
 processes with the same `LLM_PROVIDER` and `LLM_MODEL` share one
@@ -713,9 +714,10 @@ Redis again every 30 seconds.
 Both cache tiers also remember a DOI lookup's 404 for
 `CROSSREF_NOT_FOUND_TTL_SECONDS` (default one day; `0` disables), so a
 re-run does not spend a request on each DOI Crossref has no record of.
-`CROSSREF_CONSOLIDATE` (`off`/`fill`/`replace`, or the `consolidate` form
-field on `/papers/extract`) controls whether accepted Crossref matches get
-merged back into `bib`, or left only in `bib_match`.
+`CROSSREF_CONSOLIDATE` (`off`, `fill` or `replace`; default `off`) controls whether
+accepted Crossref matches get merged back into `bib`, or left only in `bib_match`.
+The `consolidate` form field on `/papers/extract` takes only `fill` or `replace`;
+without it, a request follows the setting.
 `CROSSREF_VERIFY` (default `true`) checks each reference's parsed volume,
 issue and pages against its confident match before that: a value the parser
 missed or misread is replaced by the match's value only when the reference
@@ -737,7 +739,7 @@ enrichment is on (`--crossref` or `CROSSREF_ENRICH=true`).
 | `BIBR_RESOLVER_ENRICH` | `true` | Master gate; `false` disables even when a URL is set. |
 | `BIBR_RESOLVER_TIMEOUT` | `30.0` | Per-request timeout (seconds). |
 | `BIBR_RESOLVER_RETRIES` | `3` | Times a call is tried again after a busy answer (429/502/503/504), a timeout (once at most) or a dropped connection. `0` disables retries. |
-| `BIBR_RESOLVER_RETRY_BACKOFF` | `1.0` | First wait (seconds) before a retry; it doubles each time, with jitter, up to 30 s, and is never shorter than the resolver's `Retry-After`. |
+| `BIBR_RESOLVER_RETRY_BACKOFF` | `1.0` | First wait (seconds) before a retry; it doubles each time, with jitter. A longer `Retry-After` in seconds from the resolver replaces it. No wait is longer than 30 s. |
 | `BIBR_RESOLVER_MAX_CONCURRENCY` | `8` | Max resolver requests in flight across all papers in one bibr process. `0` = no cap. |
 | `BIBR_RESOLVER_LIMIT` | `20` | Max candidates requested from `/search`. |
 | `BIBR_RESOLVER_SEARCH_CONCURRENCY` | `4` | Max concurrent `/search` calls when prefetching one paper's title searches. |
@@ -762,9 +764,8 @@ resolver, keep their caps together at or below the resolver's own
 ## Hardware sizing
 
 Size the API host separately from the OCR and LLM services. The default serve
-image (`--build-arg ML_STACK=torch`) includes PyTorch, the layout model,
-classifiers, and the sentence segmenter; build with `--build-arg ML_STACK=onnx`
-for a smaller, torch-free ONNX-only image.
+image includes the layout model, the classifiers and the sentence segmenter, and no
+PyTorch. An image built with `--build-arg ML_STACK=torch` is larger.
 The API can run these local stages on CPU. The bundled SGLang OCR service
 requires an NVIDIA GPU. Exact RAM and VRAM requirements depend on the model,
 PDF page dimensions, batch sizes, and concurrently processed pages; measure a

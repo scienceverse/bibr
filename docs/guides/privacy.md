@@ -55,7 +55,7 @@ with cloud OCR.
 |---|---|---|
 | Default local extraction with no OCR service, LLM or enrichment | Nothing from the paper | — |
 | A local OCR or LLM server that bibr starts (`--ocr paddle`, `--llm local`, `--llm vllm`) | OCR receives page images and the LLM receives text | A server on your computer |
-| A server you specify (`--ocr-url`, `OCR_BASE_URL` with an HTTP backend, `OCR_VISION_BASE_URL` for vision OCR, or `LLM_BASE_URL`) | OCR receives page images and the LLM receives text | The server at that address |
+| A server you specify (`--ocr-url`, `OCR_BASE_URL` with an HTTP backend, `OCR_VISION_BASE_URL` with `--ocr openai`, or `LLM_BASE_URL` with `LLM_PROVIDER=openai`) | OCR receives page images and the LLM receives text | The server at that address |
 | Dedicated reference parser (`REF_LLM_BASE_URL` and `REF_LLM_MODEL`) | Printed references selected for parsing or review | The configured reference server |
 | A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND`, `OCR_CONSENSUS_BACKEND` or `OCR_ESCALATION_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |
 | A cloud LLM (`LLM_PROVIDER` set to `google`, `openai`, `anthropic` or `groq`) | Text from the paper | The LLM provider |
@@ -84,8 +84,9 @@ enabled, `--refs ref-llm` sends every reference to that server. With
 `REF_LLM_BASE_URL` and `REF_LLM_MODEL` are set. Set `REF_NER_LLM_FALLBACK=false`
 to skip that review. Standard mode turns off both routes.
 
-bibr sends an API key over plain `http://` only to loopback and
-private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`.
+bibr sends the key of an LLM or OCR server over plain `http://` only to loopback and
+private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`. It does not check
+this for `REF_LLM_API_KEY`: use `https://` for a reference server on the internet.
 
 ### Cloud OCR
 
@@ -101,11 +102,13 @@ go to Anthropic as well as text.
 ### Crossref enrichment
 
 Enrichment is off by default. With `--crossref` or `CROSSREF_ENRICH=true`,
-bibr looks each reference up at Crossref and sends the references' DOIs,
-titles and author names, and your `CROSSREF_API_EMAIL` if you set one.
-Affiliation strings and funder names go to ROR (`api.ror.org`) unless
-`ROR_ENRICH=false`. An enabled resolver at `BIBR_RESOLVER_URL` can also receive
-reference details, including the full printed reference for some lookups.
+bibr looks up the paper itself and each reference at Crossref. It sends the paper's
+DOI and the references' DOIs, titles, author names and years; for a reference without a
+title also its journal, volume and first page. Affiliation strings and funder names go
+to ROR (`api.ror.org`) unless `ROR_ENRICH=false`. Both services also receive your
+`CROSSREF_API_EMAIL` if you set one. An enabled resolver at `BIBR_RESOLVER_URL` can also
+receive the paper's DOI and reference details, including the full printed reference for
+some lookups.
 
 ## What happens without a setting of yours
 

@@ -43,7 +43,7 @@ because bibr changes every week.
 ### Standard mode, the default
 
 **Standard mode** uses local models only, with no language model and no API key.
-These are its scores from the release check of bibr 0.10.0 (21 December 2026),
+These are its scores from the release check of bibr 0.10.0 (23 December 2026),
 on born-digital PDFs, on a CPU, with scorer version 8.
 
 These papers were used while bibr was developed, and some fixes were written
@@ -52,26 +52,26 @@ mode on unseen papers has not been published yet.
 
 | Measure | 120 development papers: bibr | 300 public JATS papers: bibr | Same 300 papers: GROBID 0.9.1 |
 |---|---|---|---|
-| Papers that pass: title, DOI, author names and reference list all clear their thresholds | 111 (92.5%) | 299 (99.7%) | 198 (66.0%) |
+| Papers that pass: title, DOI, author names and reference list all clear their thresholds | 111 (92.5%) | 300 (100%) | 198 (66.0%) |
 | Title, share right (small differences allowed) | 0.983 (119) | 1.000 (300) | 0.910 |
 | DOI, share right | 0.990 (105) | 1.000 (300) | 0.983 |
-| Author full names, F1 | 0.995 (119) | 0.999 (300) | 0.905 |
+| Author full names, F1 | 0.987 (119) | 1.000 (300) | 0.905 |
 | Abstract, text overlap (ROUGE-L) | 0.961 (112) | 0.993 (300) | 0.874 |
 | Reference list, F1 | 0.978 (120) | 0.997 (300) | 0.976 |
 | Journal name of a reference, share right | 0.942 (117) | 0.986 (300) | 0.962 |
-| Pages of a reference, share right | 0.974 (115) | 0.995 (300) | 0.918 |
+| Pages of a reference, share right | 0.975 (115) | 0.995 (300) | 0.918 |
 | Author–affiliation pairs, F1 (a partly matching affiliation counts) | 0.919 (118) | Not scored | Not scored |
-| Corresponding author, share right | No answer key | 0.938 (289) | 0.616 |
-| In-text citations of references, F1 | 0.852 (118) | No answer key | No answer key |
-| Links to tables, F1 | 0.824 (79) | No answer key | No answer key |
-| Links to figures, F1 | 0.790 (75) | No answer key | No answer key |
+| Corresponding author, share right | No answer key | 0.945 (289) | 0.616 |
+| In-text citations of references, F1 | 0.853 (118) | No answer key | No answer key |
+| Links to tables, F1 | 0.821 (79) | No answer key | No answer key |
+| Links to figures, F1 | 0.841 (75) | No answer key | No answer key |
 
 Below the first row, each score is an average over the number of papers in
 brackets; GROBID was scored on the same papers as bibr. A paper passes when the
 title matches (ignoring case and punctuation; a title cut short still counts if
 at least 70% of it is there), the DOI is exact, author full-name F1 is at least
 0.9 and reference F1 is at least 0.8, each where the answer key has the field.
-If the whole affiliation has to be the same, the affiliation score is 0.758.
+If the whole affiliation has to be the same, the affiliation score is 0.766.
 
 - The 120 development papers come from many fields, were published from 2015 to
   2025 and are mostly in English. Language models transcribed their answer keys
@@ -84,13 +84,13 @@ If the whole affiliation has to be the same, the affiliation score is 0.758.
   against the publishers' own XML. The sealed test in the next table used the
   same papers, with an earlier build and an older scorer that counted references
   left empty in the answer key as missed.
-- In the same check, XL mode with bibr extract 4B passed 108 of the 120 and 298
+- In the same check, XL mode with bibr extract 4B passed 109 of the 120 and 298
   of the 300.
 - GROBID's output is its stored run of 24 November 2026, without consolidation,
   converted and scored again with the same scorer and answer key as bibr. GROBID
   passed none of the 34 Frontiers in Psychology papers, because it lists the
   handling editor and reviewers as authors. Without those papers it passed 198
-  of 266, and bibr 265. GROBID reads papers several times faster than bibr.
+  of 266, and bibr all 266. GROBID reads papers several times faster than bibr.
 
 ### Reading the paper, in XL mode and earlier builds
 
@@ -115,11 +115,11 @@ development papers the smaller models score lower than the 27B; see
 | Corresponding author | Who to write to | 🟡 Good (0.9.3 4B) · 🟠 Fair (earlier) | Answer key | 0.807 on 643 papers in the 1,226-paper evaluation with the 0.9.3 4B revision (up from 0.505 on the earlier revision; 0.74 F1 on 300 biomedical papers in Oct 2026). See [extraction models](docs/guides/extraction-models.md). Dec 2026 |
 | Reference list | Finds and splits every printed reference | 🟢 Strong | Answer key | 0.96 F1 on 188 papers, 0.98 on 200. Oct 2026 |
 | Reference details | Authors, title, year, DOI, journal and pages of each reference | 🟢 Strong for authors, titles, years, journal names and pages · 🟡 Good for DOIs | Answer key; sealed test for footnote styles | Authors 0.98, titles 0.96, years 0.98, DOIs 0.93 on 192 papers (Oct 2026). Journal names and pages: see the standard mode table above. Footnote styles and other languages are harder: every field right on 42% of 9,728 German, Italian and English footnote references (sealed test) and 56% of 10,000 RenoBench references |
-| Reference reviewer (opt-in, experimental) | A small fine-tuned model (0.8B) double-checks the parsed references. Needs a GPU server | 🟡 Good, for the model on its own | Sealed test | Every field right on 82.6% of the sealed footnote references above (built-in parser: 42.4%), and on 68.0% of RenoBench references it never saw (55.7%). Not yet measured inside bibr. Oct 2026 |
+| Reference reviewer (opt-in, experimental) | A small fine-tuned model (0.8B) double-checks the parsed references. Needs a GPU server and a run with an LLM (`--llm` or `--xl`) | 🟡 Good, for the model on its own | Sealed test | Every field right on 82.6% of the sealed footnote references above (built-in parser: 42.4%), and on 68.0% of RenoBench references it never saw (55.7%). Not yet measured inside bibr. Oct 2026 |
 | Scanned papers | Scans and image-only PDFs, read with bibr's own OCR | 🟡 Good | Answer key; sealed test for simulated scans, now public | 80.0% of 80 real scans from before 2000 pass with the 15 October build and the 4B (GROBID: 23.8%). On 6 October, an earlier build with the 27B passed 82.5%, including all 8 scans with no text layer at all, where GROBID passed none. When 90 of the sealed-test papers were turned into image-only scans, bibr passed 94.4%, about the same as on the originals; GROBID can't read image-only PDFs. Slower than born-digital PDFs. Oct 2026 |
 | Body text and headings | The running text, its headings and how they nest | 🟡 Good | Answer key | Sections recovered 0.81, headings found 0.85, nesting right 0.89. Oct 2026 |
-| Section types | Labels sections as introduction, methods, results and so on | 🟡 Good in English · 🔴 Weak in other languages | Answer key | 88% of sections typed right on 119 papers (Oct 2026). The classifier retrained for 0.7.1 mostly helps unusual English headings; other languages still lag |
-| Tables | Finds each table and its caption | 🟡 Good · 🟠 Fair for captions | Answer key, not yet checked by people | Tables found: 0.92 F1. Captions 0.56 similarity. Oct 2026. Cell structure in standard mode: 0.875 (TEDS) on 281 tables in 76 papers. Dec 2026 |
+| Section types | Labels sections as introduction, methods, results and so on | 🟡 Good in English · ⚪ Not measured again in other languages | Answer key, earlier model | 88% of sections typed right on 119 papers with the classifier of bibr 0.7.1, which was weak in other languages. Since 0.9.5, bibr has a new, multilingual classifier, which has not been scored on these papers yet. Oct 2026 |
+| Tables | Finds each table and its caption | 🟡 Good · 🟠 Fair for captions | Answer key, not yet checked by people | Tables found: 0.92 F1. Captions 0.56 similarity. Oct 2026. Cell structure in standard mode: 0.877 (TEDS) on 281 tables in 76 papers. Dec 2026 |
 | Figures | Finds each figure and its caption | 🟡 Good | Answer key, not yet checked by people | Figures found: 0.88 F1. Captions 0.73 similarity. Oct 2026 |
 | Equations | Equation regions and their text | ⚪ Not measured | None yet | Exported, no answer key |
 | In-text citations | Links "(Smith, 2020)" to the right reference | 🟡 Good | Answer key | See the standard mode table above, which also has links to tables and figures. Dec 2026 |
@@ -139,8 +139,8 @@ than the 27B, and the 2B passed 4 fewer.
 
 | Part | What it does | Rating | How we know | Latest result |
 |---|---|---|---|---|
-| Crossref enrichment (opt-in) | Looks each reference up and fills in missing DOIs, volumes and pages | 🟡 Good | Answer key, partial | On 630 papers it left the parsed reference list unchanged and raised correct volumes from 86% to 93% and pages from 81% to 84%. DOI precision stayed at about 96%. Most filled-in values can't be checked against our key, which only has the DOIs papers print. Sep 2026 |
-| Whole-reference search (needs a bibr resolver) | Searches with the full reference text when a title search finds nothing | 🟡 Good | Spot checks | Found a record for 106 of 923 previously unmatched references on 119 papers; a hand check of the riskiest found one wrong version. Where a match already existed, it agreed on the DOI 98.6% of the time. Oct 2026 |
+| Crossref enrichment (opt-in) | Looks each reference up and keeps the record in `bib_match`. Corrects volumes, issues and pages where the reference prints the record's value. With `--consolidate`, it also fills in missing DOIs and other empty fields | 🟡 Good | Answer key, partial | On 630 papers it left the parsed reference list unchanged and raised correct volumes from 86% to 93% and pages from 81% to 84%. DOI precision stayed at about 96%. Most filled-in values can't be checked against our key, which only has the DOIs papers print. Sep 2026 |
+| Whole-reference search (needs Crossref enrichment and a bibr resolver) | Searches with the full reference text when a title search finds nothing | 🟡 Good | Spot checks | Found a record for 106 of 923 previously unmatched references on 119 papers; a hand check of the riskiest found one wrong version. Where a match already existed, it agreed on the DOI 98.6% of the time. Oct 2026 |
 
 ### Choosing an extraction model
 
@@ -154,18 +154,20 @@ author names and reference list are all right.
 |---|---|---|---|
 | Qwen3.8-27B | Your own model server on a 24 GB GPU | 223 of 252 (88.5%) | Reference |
 | Claude Haiku 5.5 | Anthropic's API, with your key. Page images and text from your papers go to Anthropic. Setup offers it when there's no suitable GPU | 221 of 252 | −0.8 points |
-| bibr extract 4B (Qwen3.5-4B, fine-tuned for bibr), previous revision | bibr's default wherever one of its builds fits: on vLLM with a Linux NVIDIA GPU of 10 GB or more; on llama.cpp on Windows, NVIDIA GPUs of 5 to 9 GB and cards older than Ampere; on Apple Silicon (experimental) | 216 of 252 | −2.8 points |
-| bibr extract 2B (Qwen3.5-2B, fine-tuned for bibr) | Not a default on NVIDIA GPUs: `bibr setup --advanced` offers it on vLLM from 12 GB, and its llama.cpp builds for smaller cards. Setup picks it on an Apple Silicon Mac with too little memory for the 4B | 207 of 252 | −6.3 points |
+| bibr extract 4B (Qwen3.5-4B, fine-tuned for bibr), an earlier revision | bibr's default wherever one of its builds fits: on vLLM with a Linux NVIDIA GPU of 10 GB or more; on llama.cpp on Windows, NVIDIA GPUs of 5 to 9 GB and cards older than Ampere; on Apple Silicon (experimental) | 216 of 252 | −2.8 points |
+| bibr extract 2B (Qwen3.5-2B, fine-tuned for bibr), an earlier revision | Not a default on NVIDIA GPUs of 5 GB or more; on smaller ones, `--llm local` uses it. `bibr setup --advanced` offers it on vLLM from 12 GB, and its llama.cpp builds for smaller cards. Setup picks it on an Apple Silicon Mac with too little memory for the 4B | 207 of 252 | −6.3 points |
 
-The current revision of the 4B was not part of this comparison; on a later
-build it passed 218 to the previous revision's 217 on the same machine.
+The current revisions of the 4B and the 2B were not part of this comparison. On
+1,226 papers, the current 4B passed 92.0%, against 90.1% for the revision before it.
 
 On Windows, on NVIDIA GPUs with 5 to 9 GB and on cards older than Ampere, setup
 runs a compressed build of the 4B through llama.cpp, which you install yourself;
-on a 10 or 11 GB card it does so too when it finds a CUDA build of llama.cpp. On the same papers, its
-8-bit build passed 218 and its 4-bit build 214, in single runs. On Apple Silicon
+on a 10 or 11 GB card it does so too when it finds a CUDA build of llama.cpp. On
+550 papers, its 8-bit build passed as many as the full model (94.7%), and its 4-bit
+build 95.1%. On Apple Silicon
 Macs, setup runs a Mac build of the 4B, or of the 2B on a Mac with less memory.
-We have only smoke-tested these, so setup marks them as experimental. Haiku's result used bibr's own OCR. When setup offers
+We have only smoke-tested these, so `bibr setup --advanced` marks them as
+experimental. Haiku's result used bibr's own OCR. When setup offers
 Haiku, it uses Claude for the OCR too, which we haven't scored yet. The
 [extraction model guide](docs/guides/extraction-models.md) has the full
 comparison, and the [configuration guide](docs/guides/configuration.md) shows
@@ -284,9 +286,12 @@ no GPU or OCR server. `--no-ocr` or `--ocr text-layer` selects this reader
 even with LLM checks. A saved OCR setting may choose a different reader.
 Check the plan with `bibr chew paper.pdf --dry-run`.
 
-When region diagnostics are enabled, `extraction.regions[].read_as` records
-how bibr read each region.
+With `--regions` (`include_regions=true` in the API),
+`extraction.regions[].read_as` records how bibr read each region.
 
+- A line can stand in the text twice. This happens where the boxes that the layout
+  model draws around two text blocks overlap, in about one of five papers, and
+  mostly to a single line.
 - The local table model can infer cells and place PDF words in them
   (`table_tsr`). When bibr uses glyph positions alone (`table_rebuilt`,
   `TEXT_LAYER_TABLE_REBUILT`), a merged cell may split or a wrapped line may
@@ -296,10 +301,13 @@ how bibr read each region.
   `TEXT_LAYER_FORMULA_TEXT`), superscripts, subscripts and fractions can
   flatten.
 - Private-use glyphs, such as publisher icons and symbols a font draws without
-  mapping them to text, are always dropped and counted
-  (`TEXT_LAYER_PRIVATE_USE_DROPPED`). A letter a font draws that way inside a word
-  is missing from the text, so a name or term can be misspelt; the warning's
-  count of glyphs next to a letter or digit shows where to look.
+  mapping them to text, are dropped and counted (`TEXT_LAYER_PRIVATE_USE_DROPPED`)
+  in body text, references, captions and tables. In titles, headings, abstracts,
+  footnotes, headers and footers they can stay in the text, uncounted. A display
+  formula with such glyphs is `unread` unless the formula model recovers its LaTeX.
+  A letter a font draws that way inside a word is missing from the text, so a name
+  or term can be misspelt; the warning's count of glyphs next to a letter or digit
+  shows where to look.
 - A scan needs a real OCR route. A page with no usable text layer (a scan, or
   text in a broken font encoding) stays unread (`TEXT_LAYER_PAGE_UNUSABLE`,
   `read_as: unread`), and the rest of the file is still read. A file with fewer
@@ -424,10 +432,14 @@ Pay extra attention to:
   some field precision for speed and zero token cost; `--refs llm` is more
   precise and sends every reference to the LLM.
 - Silent fallbacks are no longer silent, but they still change results. When a
-  trained section or paper-type classifier cannot load or fails, the LLM
-  classifies instead and the export records it in `extraction.warnings`
-  (codes `SECTION_CLASSIFIER_DEGRADED` and `PAPER_CLASSIFIER_DEGRADED`). Treat
-  those exports as less validated than a clean run.
+  trained section or paper-type classifier cannot load or fails, a run with an LLM
+  (`--llm` or `--xl`) lets the LLM classify instead (for JATS, HTML and ePub files,
+  only the sections) and records `SECTION_CLASSIFIER_DEGRADED` or
+  `PAPER_CLASSIFIER_DEGRADED` in `extraction.warnings`. Standard mode has no LLM:
+  headings keep the type that their wording gives, or `unknown`
+  (`SECTION_CLASSIFIER_FAILED`), and `paper_type` and the OECD fields stay empty
+  (`PAPER_CLASSIFICATION_FAILED`). Treat those exports as less validated than a
+  clean run.
 
 ## Benchmark results depend on the evaluation protocol
 

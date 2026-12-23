@@ -21,7 +21,8 @@ fail on every paper, because they get `tokenizers` 1.0.0.
 
 - Python 3.11 needs to be 3.11.5 or later.
 - The first run can take up to a minute longer, because bibr writes new
-  optimized model graphs. `--ocr` and `--xl` also download PaddleOCR-VL 1.8.
+  optimized model graphs. With an NVIDIA GPU on Linux, or on Apple Silicon,
+  `--ocr` and `--xl` also download PaddleOCR-VL 1.8.
 - Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for
   `bibr serve`, change it.
 - The export stays at schema 13.0. Text IDs can change when you process a paper
@@ -150,14 +151,14 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   scanned papers with `--ocr`, the share of affiliations that match the
   publisher's rose from 27% to 76%, that of author names from 93% to 99%, and
   that of linked citations from 80% to 94%. Display formulas stay LaTeX.
-- **Surnames end where the paper prints their end (`--ocr` and `--xl`).** The
-  text of a PDF joins a name and the raised letters behind it, as in
-  `Marshalld,e`. The LLM sometimes kept such a letter (`Omera` for `Omer`) or
+- **Surnames end where the paper prints their end (`--llm`, `--ocr` and
+  `--xl`).** The text of a PDF joins a name and the raised letters behind it, as
+  in `Marshalld,e`. The LLM sometimes kept such a letter (`Omera` for `Omer`) or
   took the end of a name for one (`Madalis` for `Madaliso`): in one test, 7 of
-  1,737 authors. bibr now checks these surnames against the raised letters on
-  the page. On scans, it also recognises the ORCID icon in front of a raised
-  letter, which cost a surname its last letter, and no longer drops the authors
-  of a paper in which every name carries such a letter.
+  1,737 authors. With `--llm` and `--xl`, bibr now checks these surnames against
+  the raised letters on the page. On scans, it also recognises the ORCID icon in
+  front of a raised letter, which cost a surname its last letter, and no longer
+  drops the authors of a paper in which every name carries such a letter.
 - **Formulas in PDFs are read with the right letters.** In many PDFs that Springer
   and BioMed Central published in 2026, the font of the formulas names wrong
   letters. bibr read `F(1, 23) = 14.98` as `𝐹𝐹𝐹𝐹𝐹 23𝐹 𝛼 𝐹4𝛼98`, and in some
@@ -187,11 +188,12 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   right number instead of 80%.
 - **The columns of a table keep their names.** In Standard mode, a caption printed
   close above a table got mixed into the names of the columns: "Number of
-  profiles" became "a e t Number of profiles". The end of a long name could also
-  land in the next column, as in "Mean score P" and "value". Of the numbers in the
-  tables of 112 papers, 93% now stand under the right name instead of 76%. With
-  `--ocr` and `--xl`, a caption that the OCR model takes for the first row of a
-  table is its caption again.
+  profiles" became "a e t Number of profiles". A word of a name could also land in
+  the column beside it, as in "Mean score P" and "value" for "Mean score" and "P
+  value". Of the numbers in the tables of 112 papers, 93% now stand under the right
+  name instead of 76%. With PaddleOCR-VL (`--ocr` and `--xl` on NVIDIA GPUs and
+  Apple Silicon), a caption that the OCR model takes for the first row of a table is
+  its caption again.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided
   at a line end. In Standard mode, one in four papers had one. It stopped three of
   Metacheck's p-value modules in R, on 29 of 420 papers.
@@ -265,12 +267,12 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   follows it in many papers. (Standard mode)
 - A caption of a figure or table keeps the line with its label when the layout
   box cuts that line off, as in many Frontiers papers. (Standard mode)
-- Ranges of citations, figures, tables and equations are read with every dash that
-  journals print, also with a minus sign or a non-breaking hyphen: "(3−5)" links
-  references 3, 4 and 5. Citations after "ranging from" are no longer taken for
-  the ends of a scale.
-- A DOI or link at the end of a reference stays with it where two references run
-  together. bibr gave it to the second one.
+- Ranges of citations, figures, tables and equations are also read when the journal
+  prints a minus sign, a figure dash or a non-breaking hyphen in them: "(3−5)" links
+  references 3, 4 and 5.
+- Where two references with the year in brackets run together, each keeps its own
+  authors and its DOI. The first authors of the second reference stood at the end of
+  the first.
 - A mention such as "Figure 3" points to the right figure or table in more
   papers where bibr missed the printed label. In a PDF, a figure without a
   caption takes the label printed next to it. A figure or table that still has
@@ -289,7 +291,7 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   and without AVX-512 can still differ in a few sentences and references.
 - On a CPU, a paper's subject field and section types no longer depend on the
   papers `bibr batch` or `bibr serve` reads at the same time.
-- Long table cells stay whole when several XML, Word or Markdown papers are read
+- Long table cells stay whole when several XML, Word or PDF papers are read
   at once. Some cells were cut to 50 characters in `table[].html`.
 - HTML, PDF and JATS tables keep row-spanning values in their original
   columns when a row ends early.
@@ -374,8 +376,6 @@ fail on every paper, because they get `tokenizers` 1.0.0.
 - Model provenance reports explicit overrides per run, even when the selected
   revision matches a cached default. Tree models reject malformed index arrays
   before inference.
-- Bulk job polling works with custom stores that delegate or disable the
-  optional `get_many` method.
 - Standalone paper and section classifiers now honor changes to the model,
   revision, device and runtime between calls, including re-enabling a model.
 - Cancelling layout, streaming OCR or paper assembly now settles outstanding

@@ -5,8 +5,8 @@ returns titles, authors, affiliations, abstracts, funding and similar fields as
 JSON. It does not parse references (see the
 [fine-tuned reference model](reference-model.md)) or run OCR.
 
-`bibr setup` picks one of three recommended models for you, based on what your
-machine can run:
+`bibr setup` first offers standard mode, which needs no LLM. If you decline, it
+picks a model for you, based on what your machine can run:
 
 | Scenario | Recommended model | Needs | How it scores |
 |---|---|---|---|
@@ -66,8 +66,9 @@ chooses it for each run, so a run with another `--llm` or `--ocr`, or under a
 container's memory limit, gets the mode that fits it. Set
 `PIPELINE_MEMORY_MODE` to hold every run to one mode. The one exception is a 10–11 GB card where setup finds a CUDA build of
 llama.cpp ([below](#on-10-and-11-gb-cards)): setup looks on your PATH, the runtime
-never does. A card that reports up to 0.25 GiB under a size counts as that size (an
-RTX 4060 reports 8,188 MiB, an RTX 5070 12,227 MiB).
+never does. For the choice of the LLM, a card that reports up to 0.25 GiB under a size
+counts as that size (an RTX 5070 reports 12,227 MiB). PaddleOCR-VL needs the full
+8 GB: an RTX 4060 (8,188 MiB) gets GLM-OCR on llama.cpp.
 
 | Card (Ampere or newer) | Default from `bibr setup` | `--llm local --ocr paddle` without setup | Memory mode | Batch run beside a 0.5 GiB desktop |
 |---|---|---|---|---|
@@ -146,7 +147,7 @@ at a time or two) on 550 of them: the 300 born-digital benchmark papers and the
 | GGUF Q4_K_M | llama.cpp b11783 | 550 | 0.951 | 0.947 | +0.4 [+0.0, +0.9] |
 
 Each build stays within the −4 point rule of the bf16 build, and none is more than half a point from it. The 2B's builds were scored
-only in the evaluation below: served by llama.cpp, its Q8_0 passes 209 and its
+only in the evaluation below, in an earlier revision (`81d0442d`): served by llama.cpp, its Q8_0 passes 209 and its
 Q4_K_M 204 (bf16 on vLLM: 207). These are single runs, and the differences
 from bf16 have not been tested.
 
@@ -162,7 +163,7 @@ as well, but it may run out of memory while PaddleOCR-VL and extraction share
 the card. The 4B's 216/252 and its
 difference from Qwen3.8-27B belong to an earlier revision (`6ab47a4e`) and come from the
 reference run, which served the fine-tune as an unmerged LoRA on another GPU.
-The MLX builds have not been scored (the current one was checked structurally only: its conversion reproduces the previous build byte for byte, and its dequantized weights match the bf16 source; the earlier ones were smoke-tested on one prompt), so setup marks them experimental. There
+The MLX builds have not been scored (the current one was checked structurally only: its conversion reproduces the previous build byte for byte, and its dequantized weights match the bf16 source; the earlier ones were smoke-tested on one prompt), so `bibr setup --advanced` marks them experimental. There
 are no 4-bit MLX builds: in their smoke tests the 4B's duplicated a funding
 entry and the 2B's returned award IDs as numbers.
 
@@ -171,18 +172,22 @@ entry and the 2B's returned award IDs as numbers.
 The advanced wizard also offers the 2B student on vLLM from 12 GB
 (`scienceverse/bibr-extract-qwen35-2b`, a 6.25 GiB budget at 128 sequences and
 8.25 GiB free to start), Gemma 4 E4B on CUDA, and custom model IDs.
-When `LLM_LOCAL_MODEL` is unset, every managed runtime uses the build
-`bibr setup` recommends for the card: on vLLM the 4B bf16 from 20 GB and its
-W4A16 build below, on llama.cpp the 4B Q8_0 from 7 GB and Q4_K_M below, and the
-8-bit build on vllm-mlx.
+When `LLM_LOCAL_MODEL` is unset, bibr picks the build by memory: on vLLM the 4B bf16
+from 20 GB and its W4A16 build below; on llama.cpp the 4B Q8_0 from 7 GB, its Q4_K_M
+build from 5 GB, and the 2B below; on vllm-mlx the 8-bit build, of the 4B from 6 GB
+and of the 2B below. Two runtimes have a setting of their own: Rapid-MLX serves
+`LLM_RAPID_MLX_MODEL` (default `qwen3.5-4b-4bit`, which is not fine-tuned for bibr),
+and llmster reads `LLM_LLMSTER_MODEL`.
 
 bibr used to recommend [NuExtract 3](https://huggingface.co/numind/NuExtract3)
 for llama.cpp and MLX. On the same papers it passes 200/252, −9.1 points
 [−12.7, −5.6], behind both fine-tuned models, so bibr no longer offers it.
 
-Run `bibr setup --advanced` to choose another model, or set `LLM_LOCAL_MODEL`
-(local) or `LLM_PROVIDER` and `LLM_MODEL` (hosted) yourself; see
-[configuration](configuration.md). A hosted Gemini or Claude model needs the
+Run `bibr setup --advanced` to choose another model, or set it yourself. Standard
+mode calls no LLM, so set `PIPELINE_MODE=xl` as well, or pass `--llm` or `--xl`. For
+a local model, set `LLM_BACKEND` (such as `vllm` or `llama-cpp`) and
+`LLM_LOCAL_MODEL`. For a hosted one, set `LLM_BACKEND=cloud`, `LLM_PROVIDER`,
+`LLM_MODEL` and the API key; see [configuration](configuration.md). A hosted Gemini or Claude model needs the
 `google` or `anthropic` extra.
 
 ### Builds and revisions
@@ -322,15 +327,15 @@ lower end of that interval stays above −4 points.
 | bibr extract 4B, an earlier revision (`6ab47a4e`; Qwen3.5-4B, fine-tuned) | 216 | −2.8 [−5.2, −0.8] |
 | Qwen3.5-4B, not fine-tuned | 208 | −6.0 [−9.1, −3.2] |
 | K2-Horizon-7B, not fine-tuned | 208 | −6.0 [−9.1, −3.2] |
-| bibr extract 2B (Qwen3.5-2B, fine-tuned) | 207 | −6.3 [−9.9, −3.2] |
+| bibr extract 2B, an earlier revision (`81d0442d`; Qwen3.5-2B, fine-tuned) | 207 | −6.3 [−9.9, −3.2] |
 | NuExtract 3 (4.5B) | 200 | −9.1 [−12.7, −5.6] |
 | Granite 4.2-8B, not fine-tuned | 195 | −11.1 [−15.1, −7.1] |
 | Qwen3.5-2B, not fine-tuned | 190 | −13.1 [−17.5, −9.1] |
 | Qwen3.5-0.8B, fine-tuned | 180 | −17.1 [−21.8, −12.7] |
 
-The current 4B revision was not part of this evaluation. On a later bibr
-commit (e491ed64) it passed 218 to the previous revision's 217 on the same
-machine, +0.4 points [−0.8, +2.0].
+The current 4B (`06651e93`) and 2B (`8ab4c42b`) were not part of this evaluation. The
+4B before the current one (`9199424d`) passed 218 on a later bibr commit (e491ed64),
+against 217 for `6ab47a4e` on the same machine, +0.4 points [−0.8, +2.0].
 
 What this shows:
 
@@ -342,12 +347,13 @@ What this shows:
   parameters trail it by 6 to 11 points and 2B models by about 13. Most of the
   loss is on author lists and non-English papers.
 - **Fine-tuning on bibr's tasks closes about half of that gap,** but no small
-  open model clears the −4 point rule yet. The fine-tuned 4B (previous
-  revision) is 2.8 points behind, closer than any 7–8B model off the shelf. The fine-tuned 2B is 6.3
+  open model clears the −4 point rule yet. The fine-tuned 4B
+  (`6ab47a4e`) is 2.8 points behind, closer than any 7–8B model off the shelf. The
+  fine-tuned 2B (`81d0442d`) is 6.3
   points behind, ahead of NuExtract 3 at less than half its size. Below 2B the
   loss grows quickly.
 - **Non-English papers are the weak spot.** On the 29 non-English papers, the
-  fine-tuned 4B (previous revision) and Haiku 5.5 each trail the 27B by 6.9 points, the 2B by 13.8
+  fine-tuned 4B (`6ab47a4e`) and Haiku 5.5 each trail the 27B by 6.9 points, the 2B by 13.8
   and NuExtract 3 by 20.7. These intervals are wide.
 
 Limits of this evidence:
@@ -376,21 +382,22 @@ Tests check the selected local LLM and automatic OCR runtimes against the
 **These runs emulate the card's memory, not its speed.** Each one ran on an
 RTX 3090 whose free memory a separate process cut to what the named card has,
 with 0.5 GiB more taken for a desktop (on 24 GB, only the desktop), and with
-bibr told the card's size, and they served the previous revision of the 4B's
-builds, whose files have the same sizes. The papers an hour are that RTX 3090's speed with
+bibr told the card's size, and they served an earlier revision of the 4B's
+builds (`6ab47a4e`), whose files have the same sizes. The papers an hour are that RTX 3090's speed with
 that much memory; a real card of that size runs at its own speed, which has
 not been measured. Each run used bibr's default memory mode and chunk size
 for the card, with the `gpu` extra installed: bibr's layout model and
 sentence segmenter ran on the GPU, and so did the NER reference parser in
 the balanced rows (the aggressive mode keeps it on the CPU). The classifiers
-stayed on the CPU in every row. `bibr setup` installs the extra on Linux for
-every row here. On the same 100 papers the 8 GB default passed as many as the
+stayed on the CPU in every row. `bibr setup` installs the extra for
+every row here on Linux x86_64, if the driver supports CUDA 12 or newer. On the same 100 papers the 8 GB default passed as many as the
 24 GB one (86 each, by bibr's per-paper scorer); on 48 papers the 6 GB
 default passed 38 to the bf16 4B's 41, a difference within chance at that
 size.
 
-The 16 GB run (2026-10-26, on this release's code) had at least 4.74 GiB to
-spare at every start of the LLM (free memory beyond the 8 GiB a start needs).
+The 16 GB run (2026-10-26, with bibr before 0.8.0 and vLLM 0.31) had at least
+4.74 GiB to spare at every start of the LLM (free memory beyond the 8 GiB a start
+needed then; it needs 7.75 GiB now).
 The 6 GB default has almost none: beside a 1.0 GiB desktop it finished, but the
 card fell to 2 MiB free and the sentence segmenter fell back to the CPU 107
 times. No run covers a 6 GB card beside a desktop above 1 GiB.
@@ -432,10 +439,13 @@ on it about 7 GiB is free to CUDA, and bibr refused every start of the W4A16
 build (it needed 8 GiB free on vLLM 0.31, and needs 7.75 on vLLM 0.32).
 There setup runs both OCR (GLM-OCR) and the 4B's GGUF build on llama.cpp,
 which take turns on the card. If nothing else uses an 8 GB card, you can
-still run the W4A16 build on vLLM by setting the LLM's share yourself
+still run the W4A16 build on vLLM: choose vLLM (`--llm vllm`; `--llm local` takes
+llama.cpp below 10 GB) and set the LLM's share yourself
 (`LLM_LOCAL_MEM_FRACTION=0.83`, about 6.3 GiB of 7.6, ran 48 papers with many
-ONNX out-of-memory retries); with a desktop on the card the same setting
-failed. The 2B student needs more than the W4A16 build on vLLM (6.25 GiB at
+ONNX out-of-memory retries). If `bibr setup` wrote your settings, also set
+`LLM_LOCAL_MODEL=scienceverse/bibr-extract-qwen35-4b-W4A16` and another OCR backend
+than `glm-llama`, for which bibr does not stop the vLLM server. With a desktop on the
+card the same setting failed. The 2B student needs more than the W4A16 build on vLLM (6.25 GiB at
 128 sequences, measured on vLLM 0.31). On an emulated 8 GB card with no
 desktop, bibr refused every start of it at the default settings; with the LLM's share
 set by hand it ran 48 papers. No run at the default settings beside a desktop
@@ -449,20 +459,23 @@ checkpoints can use speculative decoding like their base (see
 [speculative decoding](model-runtime.md#speculative-decoding-on-vllm) for when
 bibr turns it on).
 
-- **bibr extract 4B** was trained on 1,444 rows from 162 open-access PMC
-  papers: 1,113 answers that Qwen3.8-27B gave to bibr's own prompts, which its
-  previous revision (`6ab47a4e`) was trained on, plus 331 of the title and
-  keywords and authors answers restated as pointer answers. A pointer row was
+- **bibr extract 4B** (`06651e93`) was trained on about 10,400 title/keywords and
+  authors rows from 5,501 CC BY or CC0 papers, labelled from the publishers' JATS XML,
+  plus the answers of Qwen3.8-27B that its earlier revisions were trained on. The first
+  revision (`6ab47a4e`) was trained on 1,113 answers that Qwen3.8-27B gave to bibr's own
+  prompts on 162 open-access PMC papers. The second (`9199424d`) was trained on the same
+  answers plus 331 of them restated as pointer answers. A pointer row was
   kept only when bibr's pointer resolver turned it back into the 27B's answer,
   ignoring whitespace (and, in 7 title/keywords rows, punctuation).
-- **bibr extract 2B** was trained on the same 1,113 answers plus 4,186 author
-  lists from JATS XML of 6,526 open-access papers, which made up for most of its
-  weakness on authors.
+- **bibr extract 2B** (`8ab4c42b`) continues an earlier revision (`81d0442d`), which was
+  trained on the same 1,113 answers plus 4,186 author lists from JATS XML of 6,526
+  open-access papers. The author lists made up for most of its weakness on authors. The
+  current revision was trained for one more epoch on 8,000 rows.
 
 The training papers were filtered by licence. For the 27B answers, the licence
 statement in each PDF was read: CC BY and CC0 papers were kept and 11 with
-non-commercial, no-derivatives or no licence statement were dropped. The 4B's
-training rows come from 162 of the kept papers and its validation rows from 19
+non-commercial, no-derivatives or no licence statement were dropped. The
+training rows come from 162 of the kept papers and the validation rows from 19
 others. For the
 JATS author lists, the licence recorded in bibr's training pool was used: CC BY
 or CC0 papers were kept and 474 papers without a recorded licence were dropped.

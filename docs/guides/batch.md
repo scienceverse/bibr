@@ -160,7 +160,9 @@ place after an interruption. On the next run, bibr restores missing verdicts
 for published papers and retries papers whose shard never appeared. It also
 removes the temporary `tables/.bibr-shard-*` folder that a killed run leaves
 behind. A failed shard does not count towards any paper's crash limit. A dry
-run previews the same decisions without changing any file.
+run previews the same decisions without changing any file in `<out>`. It still
+makes the checks of a real start: a local run can download the front-matter model,
+and the dry run exits with 1 when a check fails.
 
 An older ledger may lack shard numbers. If it records a single success,
 bibr checks that the paper exists. Multiple successes for the same id leave
@@ -191,21 +193,25 @@ Ctrl-C is graceful in both executors: the local executor records the chunks
 that were running as `interrupted`; the remote executor stops submitting,
 waits up to 30 s for in-flight jobs, cancels the ones still queued on the
 serve and records the rest as `interrupted`.
-A second Ctrl-C exits immediately. SIGTERM and SIGHUP (`kill`, `docker stop`,
+A second Ctrl-C exits immediately; while the remote executor still waits for the
+serve to become ready, only the second one stops it. SIGTERM and SIGHUP (`kill`, `docker stop`,
 a closed SSH session) are handled the same way, so managed local servers are
 shut down rather than left holding GPU memory. The end-of-run table counts
 those papers as `interrupted`, apart from `failed`, and the run ends with how
-many are left and "re-run the same command to continue". The process exits 130 when
-interrupted (by Ctrl-C, SIGTERM or SIGHUP alike), 1 when any paper failed, 0
-otherwise.
+many are left and "re-run the same command to continue". The process exits with 130
+when interrupted (by Ctrl-C, SIGTERM or SIGHUP alike), 2 on a usage error or when
+nothing can go on (the serve refuses the token, `--ready-timeout` runs out, a
+model override fails), 1 when any paper failed, and 0 otherwise.
 
 ## Local vs remote
 
 **Local** (the default) builds one warm pipeline (`bibr.api.Chewer`) and feeds
 it chunks of `--batch-size` files (auto-sized from the memory mode like
-`bibr chew`). Inside a chunk the pipeline is stage-major — every file's
-layout, then every file's OCR, and so on — so models load once and OCR batches
-fill up. Each paper's `started` line is written as its chunk begins. Success
+`bibr chew`). Models load once. Inside a chunk, bibr takes the files one after the
+other through layout, text layer and OCR (with a remote OCR server, up to
+`OCR_MAX_CONCURRENT_FILES`, default 4, together), so only the page images of those
+files are in memory. With a managed local LLM or `aggressive` memory, the later
+stages start when the whole chunk has been read. Each paper's `started` line is written as its chunk begins. Success
 appears in the ledger once the file or shard is published. All of `bibr chew`'s
 pipeline flags apply: `--ocr`, `--ocr-url`, `--llm`, `--refs`, `--ref-seg`,
 `--consolidate`, `--no-crossref`, `--no-llm`, `--pages`, `--memory`,
@@ -215,9 +221,10 @@ On the streaming path (a cloud LLM or a standard run, memory mode not
 `aggressive`), a chunk starts as soon as the chunk before it has read its last
 page, so its pages are read while the last papers of the chunk before are
 parsed and exported. Without that, the reading of pages, the slowest part of a
-standard run, waited for each chunk's last paper. At most two chunks are in flight;
-they share the limit of two files in the later stages at once, and
-the executor passes their results to the writer in chunk order. A paper
+standard run, waited for each chunk's last paper. At most two chunks are in flight.
+They share the limit on papers in the later stages at once: two, or
+`PIPELINE_MAX_CONCURRENT_POST_PARSE` (default 4) when the text layer is read, as in
+standard mode. The executor passes their results to the writer in chunk order. A paper
 run in a chunk of its own after a crash never overlaps another chunk.
 `PIPELINE_OVERLAP_CHUNKS=false` runs each chunk after the one before has
 ended, as before. The other plans, a managed local LLM or `aggressive` memory,
@@ -267,18 +274,20 @@ the client keeps polling and fetches the result, even after the deadline.
 Papers still waiting to submit or retry get no new ledger entry and can
 resume on the next run.
 
-The options the job API accepts are passed through — `--refs`, `--ref-seg`,
-`--consolidate`, `--pages` (as `start_page`/`end_page`), `--figure-images`,
-`--include-regions` — plus arbitrary `--form k=v` fields; the pipeline flags
+The options the job API accepts are passed through — `--standard` and `--xl` (as
+`mode`), `--crossref`, `--refs`, `--ref-seg`, `--consolidate`, `--pages` (as
+`start_page`/`end_page`), `--figure-images`, `--include-regions`, `--region-meta`,
+`--diagnostics` — plus arbitrary `--form k=v` fields; the pipeline flags
 that configure a *local* pipeline are ignored with a warning (the serve's own
 settings apply).
 
 Concurrency adapts to the serve:
 
 - `--concurrency` jobs start in flight (default 2).
-- A **429** on submit is the serve's queue cap (`JOBS_MAX_ACTIVE`) — normal
-  under load. In-flight drops to `--min-concurrency` and the submit waits
-  up to 60 seconds based on `Retry-After`, plus jitter. An individual 429
+- A **429** on submit is the serve's queue cap (`JOBS_MAX_ACTIVE`) or its cap on
+  uploads at once (`PIPELINE_MAX_ACTIVE_UPLOADS`) — normal under load. In-flight
+  drops to `--min-concurrency` and the submit waits 5 seconds, then longer each time
+  up to 60, or as long as the serve's `Retry-After` says, plus jitter. An individual 429
   does not count as a failed paper. A full hour waiting for a slot
   exhausts a submission attempt.
 - **502/503/504** answers to a submit or poll (an open circuit breaker on
@@ -337,7 +346,7 @@ All formats also write these files.
 <out>/
   outcomes.jsonl      the ledger — a verdict line per attempt (local: a started line first)
   run_info.json       the latest run: options, executor, redacted settings, counts
-  runs.jsonl          run_info of every run, appended
+  runs.jsonl          the start of every run (run_info without end time, counts and reason), appended
   .lock               held by the running run
 ```
 
@@ -415,7 +424,7 @@ One JSON object per line of `outcomes.jsonl`:
 | `n_sentences` | int | `text` rows |
 | `warnings` | `{count, first, codes}` | `extraction.warnings` (legacy: `processing_warnings`): total, the first three (as `CODE: message`), and a frequency map by warning code |
 | `n_validation_errors`, `n_validation_warnings` | int | from the export's `extraction.validation` block |
-| `bibr_version`, `build_sha` | str | producing bibr; remote runs record the serve's build |
+| `bibr_version`, `build_sha` | str, str or null | the bibr that ran the batch, also for remote runs; `build_sha` is the serve's build for remote runs. The serve's version is in each export, `extraction.producer.version` |
 | `executor` | `local` / `remote` | |
 | `attempt` | int | 1 for the paper's first attempt, +1 per further attempt; a `started` line and its verdict share one |
 | `run_id` | str | the run that wrote the line (matches `run_info.json`) |
@@ -442,7 +451,8 @@ papers again one by one, so only a paper that crashes on its own gets it, or
 the whole chunk when the pipeline could not run at all), `interrupted`;
 in both executors, `output_write_failed` (the export could not be written to
 `<out>`: a full disk, a permission, a value JSON cannot hold);
-remotely, the serve's `error_code` when it gave one, else `http_<status>`,
+remotely, the serve's `error_code` when it gave one, else `job_failed_<status>`
+for a job that failed and `http_<status>` for a request that did,
 `connection_error`, `upstream_unavailable`, `job_lost`,
 `submit_wait_exhausted`, `pipeline_timeout`, `poll_timeout`,
 `bad_submit_response`, `bad_result_json`, `invalid_remote_export`,
@@ -450,9 +460,9 @@ remotely, the serve's `error_code` when it gave one, else `http_<status>`,
 
 ## Comparing two runs
 
-`python -m bibr.export.compare RUN_A RUN_B` compares the exports of two output
-folders paper by paper, matched by file name, and counts what differs per place
-in the schema:
+`python -m bibr.export.compare RUN_A RUN_B` compares two folders of JSON exports
+(from `--format json`, or made with `bibr export-json`) paper by paper, matched by
+file name, and counts what differs per place in the schema:
 
 ```
 60 papers in both folders: 57 the same, 3 differ (2 outside the extraction record)
@@ -490,7 +500,7 @@ bibr batch report · results/
   papers       412 ok · 9 failed · 421 total (430 attempts)
   window       2026-09-02T10:00:00+00:00 → 2026-09-03T04:12:31+00:00 (18.21 h)
   throughput   22.6 papers/h
-  latency      p50 128.4s · p90 301.0s · max 812.7s (n=421)
+  latency      p50 128.4s · p90 301.0s · max 812.7s (n=412)
   stage share  ocr 63% · extract 24% · enrich 8% · parse 3% · layout 2%
   llm tokens   41,220,118 total · 100,049 / paper
   references   19,870 refs · 17,102 matched (86%) · 48.2 / paper
