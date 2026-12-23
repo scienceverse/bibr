@@ -14,6 +14,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   agency. It stays empty where the string prints only a department or a place,
   or runs two names together. XL mode still asks the LLM.
 
+### Changed
+
+- Long-lived processes give freed memory back to the system: a warm `Chewer`,
+  the demo and the MCP server after each paper, a `bibr serve` worker when no
+  request is left running, and every pipeline once when it closes, so a one-shot
+  `bibr.chew()` leaves less behind. The `bibr serve` worker, the demo and the
+  MCP server also limit glibc to two malloc arenas, as `bibr batch` does.
+  `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn these off.
+
 ### Fixed
 
 - Standard mode reads small PDF tables from the ordinary page image again. In a

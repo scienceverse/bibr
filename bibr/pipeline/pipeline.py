@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bibr.pipeline.progress import NullProgress
+from bibr.utils.heap import arelease_free_heap, heap_trim_mode, trim_after_chunk
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -79,6 +80,8 @@ class Pipeline:
     _resources: ResourceManager
     _config: RunConfig
     _settings: GlobalSettings
+    #: ``process_file`` hands freed heap back once its paper is done (bibr.utils.heap).
+    trims_after_file: bool = True
 
     def __init__(
         self,
@@ -142,6 +145,8 @@ class Pipeline:
             fs.caller_bytes = content
         fs.content_sha256 = content_hash
         await self.process_chunk([fs], progress=progress, config=config)
+        if self.trims_after_file:
+            await trim_after_chunk(self._settings)
         if fs.error:
             from bibr.exceptions import (
                 InputValidationError,
@@ -268,3 +273,7 @@ class Pipeline:
             await self._resources.close_models()
         except Exception:  # noqa: BLE001 — best-effort teardown
             logger.warning("Resident model shutdown failed during aclose", exc_info=True)
+        # The caller's process may live on without these models. min_interval=0:
+        # the last paper's trim may have run a moment ago, before they were closed.
+        if heap_trim_mode(self._settings) != "off":
+            await arelease_free_heap(min_interval=0)
