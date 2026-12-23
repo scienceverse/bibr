@@ -13,6 +13,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   institution is the top-level organisation: a university, hospital, company or
   agency. It stays empty where the string prints only a department or a place,
   or runs two names together. XL mode still asks the LLM.
+- Standard mode reads the title, authors, affiliations, abstract and keywords
+  of a Word file (`.docx`) with the front-matter tagger, as it does for a PDF.
+  Before, it took the title from Word's heading styles, read no authors, and
+  marked the export with `FRONT_MATTER_NOT_READ`. The title page can be
+  ordinary paragraphs, a table, text boxes or content controls. A name or title
+  that stands only in a header, a comment, deleted or hidden text or the file's
+  properties is not used, so a blinded manuscript keeps an empty author list.
+  The first Word file now needs the tagger's model, as a PDF does: `bibr chew`
+  and `bibr batch` download it (about 0.3 GB) where it is missing, and stop with
+  a message when they cannot. Runs with an LLM, and PDFs, read as before.
 
 ### Changed
 

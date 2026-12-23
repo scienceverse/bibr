@@ -250,6 +250,7 @@ def _local_options(args: Any, console: Any) -> Any:
             problem = _preflight_ocr_runtime(config)
             if problem is not None:
                 return problem
+        if any(f.suffix.lower() in (".pdf", ".docx") for f in files):
             problem = _preflight_front_tagger(config)
             if problem is not None:
                 return problem

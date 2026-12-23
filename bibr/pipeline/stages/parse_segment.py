@@ -170,7 +170,9 @@ async def _tag_front_matter(
 
     Never raises, except for an overridden tagger that cannot be loaded, or that
     raised on several papers in a row; an overridden tagger's error on this
-    paper adds a warning to ``warnings``.
+    paper adds a warning to ``warnings``. ``front_regions`` are the regions
+    built from ``ocr_regions``, or what reads a Word file's (its parser's
+    ``front_regions``), called off the loop as well.
 
     ``settings`` are the run's: a standard run turns the tagger on for itself, so
     the resource manager's own settings would leave it off. Loading the tagger
@@ -189,20 +191,28 @@ async def _tag_front_matter(
         rules = bool(getattr(settings, "FRONT_TAGGER_RULES", False))
         min_confidence = getattr(getattr(settings, "ml", None), "front_tagger_min_confidence", None)
         from bibr.extract.front_role import build_front_regions
+        from bibr.front_tagger.contract import MAX_PAGES
         from bibr.front_tagger.runtime import tag_front_matter
+        from bibr.input.docx_front import checked_front_matter
 
         def run():
-            regions = (
-                front_regions
-                if front_regions is not None
-                else build_front_regions(ocr_regions, first_page_index=first_page_index)
-            )
-            return tag_front_matter(
+            word_file = callable(front_regions)
+            if front_regions is None:
+                regions = build_front_regions(ocr_regions, first_page_index=first_page_index)
+            else:
+                regions = front_regions() if word_file else front_regions
+            answer = tag_front_matter(
                 tagger,
                 regions,
                 first_page_index=first_page_index,
                 rules=rules,
                 min_confidence=min_confidence,
+            )
+            if not word_file:
+                return answer
+            return replace(
+                checked_front_matter(answer, regions, min_confidence),
+                opening_text="\n".join(row.text for row in regions if row.page < MAX_PAGES),
             )
 
         tagged = await asyncio.to_thread(run)
@@ -355,6 +365,21 @@ class ParseSegmentStage:
                 if native_parser is not None:
                     parser = native_parser
                     contents = fs.contents
+                    # A standard run reads the title page of a Word file as it
+                    # reads a PDF's first pages; an LLM run reads its text.
+                    title_page = getattr(native_parser, "front_regions", None)
+                    if title_page is not None and ctx.settings.ml.front_tagger_mode == "only":
+                        tagger_job = partial(
+                            _tag_front_matter,
+                            rm,
+                            (),
+                            first_page_index=0,
+                            settings=ctx.settings,
+                            warnings=tagger_warnings,
+                            paper=paper_key(fs),
+                            front_regions=title_page,
+                        )
+                        side_task = asyncio.create_task(_gather_cancelling(None, None, tagger_job))
                 else:
                     if ctx.settings.pipeline.scan_article_split is True and fs.ocr_regions:
                         _split_scanned_articles(fs)
@@ -501,6 +526,7 @@ class ParseSegmentStage:
                             if predictions is not None:
                                 contents.front_role_predictions = predictions
                             if tagger_job is not None:
+                                contents.front_tagger_asked = True
                                 if tagged is not None and scanned:
                                     tagged = replace(
                                         tagged, problems=[*tagged.problems, "scanned_front_page"]

@@ -727,8 +727,11 @@ async def _run_process(args) -> None:
                 _report_missing_llm(console, credential_problem)
             ui.error(console, escape(ocr_reason))
             sys.exit(1)
-        # A standard run reads the front matter with the tagger alone; without its
-        # bundle every paper would come out with no title, authors or abstract.
+    tagged = (".pdf", ".docx") if config.mode == "standard" else (".pdf",)
+    if not args.dry_run and any(p.suffix.lower() in tagged for p in files):
+        # A standard run reads the front matter of a PDF or a Word file with the
+        # tagger alone; without its bundle every paper would come out with no
+        # title, authors or abstract.
         # The check fetches the bundle on a first run, so the download notice
         # comes first: it used to follow, with the largest model already
         # downloaded in silence and missing from its list.

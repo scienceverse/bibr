@@ -117,6 +117,22 @@ list ends it, and goes back to the section open before the references
 heading. HTML text outside any paragraph element (`<div>text</div>`, a
 `<dd>`) is read as a paragraph of its own, as a browser lays it out.
 
+**Title page of a Word file in standard mode.** The front-matter tagger reads
+the title, authors, affiliations, abstract and keywords from the regions of a
+PDF's first pages. For a DOCX, bibr makes such regions from the paragraphs the
+document opens with (`bibr/input/docx_front.py`): their text, style, type size,
+bold, alignment and page breaks. Where the file does not record its page ends,
+bibr estimates them from the amount of text. Tables and text boxes count, since
+a title page is often set in one. Headers, footers, comments, deleted or hidden
+text and the file's properties do not: what the document does not print is not
+taken for its title or an author. The `text` rows still contain hidden text. A
+running head typed into the text ("Running head: ...") is left out too. Where no
+heading names an abstract, a passage is taken for it only when the tagger is
+sure, since a Word file can also be a letter or a questionnaire. What the tagger
+found is checked against the text of those pages. A file with the title pages of
+several papers gives no front matter, as for a PDF. In a run with an LLM, the LLM
+reads the document's text instead.
+
 **Table structure.** HTML and ePub readers extract tables inside a
 `<figure>`. For a table wrapper, the first visible table can use the
 `<figcaption>` when it lacks a caption of its own. A separate image or

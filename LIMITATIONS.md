@@ -127,7 +127,7 @@ development papers the smaller models score lower than the 27B; see
 | Statements | Funding, conflicts of interest, ethics approval, data availability | ⚪ Not measured | None yet | Exported, no answer key |
 | Paper type | Research article, review and so on | 🟡 Good | Answer key (MEDLINE / multi-domain labels) | v2 mmBERT-small hierarchical classifier predicts all 8 paper types from document context (replaced the Jul 2026 v1 MiniLM model, which scored 0.94 macro F1 on MEDLINE). Dec 2026 |
 | Research field | OECD field of science (6 L1, 36 L2) | 🟠 Fair | Rough labels only | v2 mmBERT-small hierarchical classifier predicts L1 and L1-conditioned L2 domains (replaced the Jul 2026 v1 model, ~0.68 L1 macro F1 against OpenAlex labels). Dec 2026 |
-| Word files (DOCX) in standard mode | Read natively, without OCR | 🔴 Weak for title and authors | Small sample, compared by a script with the Zenodo records | On 31 manuscripts from Zenodo, most with one author, the title was right in 7, authors were read in none of the 27 that print them, and the abstract was right in 18 of 26. Use `--llm`, or export a PDF from Word. Dec 2026 |
+| Word files (DOCX) in standard mode | Read natively, without OCR | 🟡 Good for title, authors and abstract · 🟠 Fair for affiliations | Small sample, answers written by hand | On 30 new manuscripts from Zenodo the title was right in 25 of 29, the full author list in 20 of 24, all affiliations in 14 of 18 and the abstract in 16 of 21. Dec 2026 |
 | JATS, HTML and ePub files | Read natively, without OCR | ⚪ Not measured | None yet | All our benchmarks are PDFs |
 
 Most of these papers are in English, and most are from the social sciences.
@@ -232,11 +232,12 @@ Less is known about performance on:
   own markup. The benchmark sets are PDF-only, so field coverage for these inputs
   is less measured.
 
-- Word files. Standard mode reads no author names from a Word file and often
-  misses the title (numbers in the
-  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Use `--llm`,
-  so that a language model reads the front matter, or export a PDF from Word and
-  read that.
+- Word files. Standard mode reads the title page with a model that learned from PDF
+  pages (numbers in the
+  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Check the authors
+  and affiliations, above all where degrees follow the names. A manuscript that prints
+  no abstract often gets its introduction as the abstract. Text that Word hides
+  stays in the `text` rows, so a blinded file can still contain a hidden name.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
 inspect representative JSON output manually, run `bibr inspect`, and keep an
