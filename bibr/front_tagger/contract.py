@@ -196,7 +196,9 @@ def build_tagger_input(
         if parts:
             parts.append("\n")
             offset += 1
-        matches = list(WORD_RE.finditer(text))
+        # A non-breaking hyphen stays inside its word like the plain one: "Bo\u2011Ake" is
+        # one name. The model and the answers keep the character that is printed.
+        matches = list(WORD_RE.finditer(text.replace("\u2011", "-")))
         label = region.label if region.label in LAYOUT_LABELS else "other"
         base = {key: float(row[key]) for key in _REGION_KEYS}
         base["page_rel"] = float(region.page - first_page_index)

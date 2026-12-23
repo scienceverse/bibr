@@ -801,11 +801,63 @@ def _normalize_vol_issue(
     return vol, iss
 
 
+# A thesis word. "thesis" stands alone or closes a compound ("Masterthesis"):
+# "hypothesis" and "synthesis" name no thesis, nor does "micro-TESE".
+_THESIS_RE = re.compile(
+    r"dissertation|\b(?-i:[Dd]iss)(?:\.| abstr)"
+    r"|\b(?:(?:phd|doctoral|master|bachelor|diploma)s?)?thes[ie]s\b"
+    r"|\b(?:tesis|(?-i:[Tt]ese)|thèse|dissertação|habilitationsschrift"
+    r"|(?:doktor|diplom|magister|master)arbeit)\b",
+    re.IGNORECASE,
+)
+# Journals called "Proceedings", also for an entry printed without volume or pages.
+_PROCEEDINGS_JOURNAL_RE = re.compile(
+    r"\bproceedings of (?:the )?(?:national academy|royal society|nutrition society|ieee\W*$)"
+    r"|\bmayo clinic proceedings\b",
+    re.IGNORECASE,
+)
+# A venue that is no journal even with a volume and pages: a meeting (its word,
+# number, year or name: "Proceedings of the ACL", "Proceedings of Interspeech")
+# or its series, a list of dissertations, a preprint server, a series of reports.
+_NO_JOURNAL_RE = re.compile(
+    r"\b(?:conf(?:erences?)?|workshops?|symp(?:osi(?:um|a))?|congress|convention|meetings?"
+    r"|spie|pmlr|lecture notes|proceedings in|\d+(?:st|nd|rd|th)|(?:19|20)\d\d)\b"
+    r"|\bproceedings of (?:(?!the\b)|the (?:international|cognitive science|human factors"
+    r"|(?-i:(?!(?:IEEE|IEE|IRE)\W*$|ACM on\b)[A-Z]{3,}))\b)"
+    r"|\b(?:diss(?:ertation|\.? abstr)|preprint|ssrn|working paper|tech(?:nical|\.) rep)|rxiv\b",
+    re.IGNORECASE,
+)
+# A chapter's entry names the editors of the book or opens a part on "In:"
+# ("Fitting In: …" is a title, "Louis ED," an author).
+_CHAPTER_RE = re.compile(r"(?<![a-z]\s)\bIn\s*:|\((?:[Ee]ds?|[Hh]rsg)\b|, Eds?\.;")
+
+
+def _is_journal_article(
+    container: str | None, volume: str | None, first_page: str | None, bib_text: str
+) -> bool:
+    """True when the printed venue is a journal, whatever words the title has:
+    a venue with a volume and a page or article number, or one of the journals
+    called "Proceedings"."""
+    if not container:
+        return False
+    if _PROCEEDINGS_JOURNAL_RE.search(container):
+        return True
+    return bool(
+        volume
+        and first_page
+        and not _NO_JOURNAL_RE.search(container)
+        and not _CHAPTER_RE.search(bib_text)
+    )
+
+
 def _infer_bibtype(
     container: str | None,
     isbn: str | None,
     bib_text: str,
     crossref_type: str | None = None,
+    *,
+    volume: str | None = None,
+    first_page: str | None = None,
 ) -> str | None:
     """Infer reference type from available fields.
 
@@ -817,17 +869,22 @@ def _infer_bibtype(
 
     if isbn:
         return BibType.BOOK.value
+    if _is_journal_article(container, volume, first_page, bib_text):
+        return BibType.JOURNAL_ARTICLE.value
     text_lower = bib_text.lower()
     if any(kw in text_lower for kw in ("proceedings", "conference", "workshop", "symposium")):
         return BibType.CONFERENCE_PAPER.value
-    if any(kw in text_lower for kw in ("thesis", "dissertation")):
+    if _THESIS_RE.search(bib_text):
         return BibType.THESIS.value
     if any(kw in text_lower for kw in ("preprint", "arxiv", "biorxiv", "medrxiv", "ssrn")):
         return BibType.PREPRINT.value
     if any(kw in text_lower for kw in ("technical report", "working paper", "tech. rep.")):
         return BibType.REPORT.value
-    if "chapter" in text_lower or (
-        "in:" in text_lower and not any(kw in text_lower for kw in ("proceedings", "conference"))
+    # "in:" as a word: "pain:" and "Berlin:" mark no chapter.
+    if (
+        "chapter" in text_lower
+        or re.search(r"\bin:", text_lower)
+        or (container and _CHAPTER_RE.search(bib_text))
     ):
         return BibType.BOOK_CHAPTER.value
     if container:
@@ -1092,7 +1149,13 @@ def _finalize_reference_fields(fields: dict[str, Any], segment: str | None) -> d
     )
     fields["bib_type"] = migrate_bib_type(
         fields.get("bib_type")
-        or _infer_bibtype(fields.get("container"), None, segment or fields.get("title") or "")
+        or _infer_bibtype(
+            fields.get("container"),
+            None,
+            segment or fields.get("title") or "",
+            volume=fields.get("volume"),
+            first_page=fields.get("first_page"),
+        )
     )
     return fields
 

@@ -76,6 +76,7 @@ from bibr.structure.html_table import (
     max_table_width,
 )
 from bibr.structure.xref_utils import detect_xrefs, printed_number, tagged_equation_labels
+from bibr.utils.frame_html import frame_html
 from bibr.utils.inline_markup import join_styled
 from bibr.utils.inline_markup import parse as parse_inline
 from bibr.utils.inline_markup import render as render_inline
@@ -2239,8 +2240,20 @@ class JatsParser:
                         )
 
     def _aff_text(self, aff) -> str:
-        """Flattened ``<aff>`` text (label excluded), including id-less ones."""
-        return collapse_ws(_flatten_excluding(aff, {"label"})).strip()
+        """Flattened ``<aff>`` text, including id-less ones, without its label and registry IDs.
+
+        Fields with nothing printed between them ("<institution>…</institution> <city>…</city>")
+        are separated by commas; a web address among them is left out.
+        """
+        skip = {"label", "institution-id"}
+        if (aff.text or "").strip() or any((child.tail or "").strip() for child in aff):
+            return collapse_ws(_flatten_excluding(aff, skip)).strip()
+        fields = [
+            (_ln(child), collapse_ws(_flatten_excluding(child, skip)).strip(" ,;"))
+            for child in aff
+            if _ln(child) and _ln(child) not in skip
+        ]
+        return ", ".join(x for name, x in fields if x and (name != "ext-link" or " " in x))
 
     def _parse_authors(self, article_meta) -> list[PaperAuthor]:
         authors: list[PaperAuthor] = []
@@ -2727,7 +2740,7 @@ class JatsParser:
         df = self._tables_to_df(table_els, self._table_budget)
         if df is not None:
             try:
-                html = df.to_html(index=False)
+                html = frame_html(df)
             except Exception:  # noqa: BLE001 — degrade gracefully, never crash
                 html = ""
         elif caption:

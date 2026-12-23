@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Standard mode fills the `institution` and `department` of each `affiliation`
+  row, which it left empty. Local rules split the printed string. The
+  institution is the top-level organisation: a university, hospital, company or
+  agency. It stays empty where the string prints only a department or a place,
+  or runs two names together. XL mode still asks the LLM.
 - Standard mode reads the title, authors, affiliations, abstract and keywords
   of a Word file (`.docx`) with the front-matter tagger, as it does for a PDF.
   Before, it took the title from Word's heading styles, read no authors, and
@@ -18,6 +23,104 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The first Word file now needs the tagger's model, as a PDF does: `bibr chew`
   and `bibr batch` download it (about 0.3 GB) where it is missing, and stop with
   a message when they cannot. Runs with an LLM, and PDFs, read as before.
+
+### Changed
+
+- Long-lived processes give freed memory back to the system: a warm `Chewer`,
+  the demo and the MCP server after each paper, a `bibr serve` worker when no
+  request is left running, and every pipeline once when it closes, so a one-shot
+  `bibr.chew()` leaves less behind. The `bibr serve` worker, the demo and the
+  MCP server also limit glibc to two malloc arenas, as `bibr batch` does.
+  `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn these off.
+- A bibr process on a CPU needs 0.6 to 0.8 GB less memory. The optimized model
+  graphs in `~/.cache/bibr/ort_opt` now keep their weights in a second file,
+  which bibr maps instead of copying it. The first start after the update
+  writes these files once, which can take up to a minute longer on a slow disk,
+  and removes the ones they replace. On processors without VNNI, 2.3 GB of old
+  files stay until a later update writes new ones. You can delete the folder
+  while bibr is not running.
+- When bibr writes a new optimized model graph, it removes those that nobody
+  has used for 30 days. Graphs of former models and versions stayed for good.
+
+### Fixed
+
+- Standard mode reads small PDF tables from the ordinary page image again. In a
+  test on 94 papers, the sharper crop that 0.10.0 introduced led to slightly
+  fewer right cells and numbers.
+- A PDF table keeps its whole header when the first row leaves columns without a
+  name (Standard mode): titles over several columns, column numbers such as
+  "(1) (2) (3)", or the caption of the table. The row with the names was read as
+  data before.
+- References get the right type more often, and with it the right entry type in
+  BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
+  reference a thesis. An article with a volume and a page or article number
+  stays a journal article when its title says "conference", "workshop" or
+  "thesis". Journals called "Proceedings", such as PNAS, are no longer
+  conference papers. A chapter printed with the editors of its book is a book
+  chapter. With `--refs llm` the LLM names the type, as before.
+- The parts of an affiliation are read for Tel Aviv University and for addresses
+  in Fairfax, Halifax and Sfax. Their names were taken for a telephone or fax
+  number.
+- The country of an address is read for about 80 more countries and territories,
+  such as Guinea and Malawi, and where it is printed as "U.S.A.", "Kingdom of
+  Saudi Arabia" or "Hong Kong SAR". `city` held all or part of it. The city of an
+  address in Colorado ("Denver, CO") no longer ends with a comma.
+- Journal of Cognition and other Ubiquity Press journals print only the
+  corresponding author's address on page 1 and list everyone's affiliation at
+  the end. bibr gave the address on page 1 to every author. It now reads the
+  list. An author without a readable entry there gets no affiliation, except the
+  corresponding author, who keeps the address on page 1.
+- The yin-yang sign (☯) that PLOS prints for equal contribution, and the
+  sentence after it, no longer stay at the end of the last affiliation, where
+  they hid its country.
+- The text of an affiliation read from publisher XML no longer starts with
+  registry IDs (ROR, GRID, ISNI). Where the XML tags the institution, city and
+  country and prints nothing between them, bibr puts commas there.
+- Long table cells stay whole when several XML, Word or Markdown papers are read
+  at once. Some cells were cut to 50 characters in `table[].html`.
+- A caption of a figure or table keeps the line with its label when the layout
+  box cuts that line off, as in many Frontiers papers. (Standard mode; the
+  version of the OCR cache goes up, so papers in it are read again.)
+- A mention such as "Figure 3" points to the right figure or table in more
+  papers where bibr missed the printed label. In a PDF, a figure without a
+  caption takes the label printed next to it. A figure or table that still has
+  no label gets the links to a number when its labelled neighbours leave no
+  other choice. Its `label` then stays empty and
+  `extraction.diagnostics.xref_tier` says `position`.
+- Standard mode no longer takes the label "ARTICLE HISTORY" for a second author
+  list, which left a paper without title, authors and abstract. Labels in
+  capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
+  longer read as authors, and the numbers behind a code are linked as
+  affiliations.
+- A name printed with a non-breaking hyphen ("Pak-Hin") is no longer split into
+  two authors in Standard mode.
+- Affiliations are linked when their numbers follow a degree such as "FRCSEd",
+  and when their raised letters follow a symbol or stand together ("Ada Kell,†a",
+  "Bea Moss,cd").
+- The corresponding author is marked in more layouts: a note that reads "Author
+  to whom any correspondence should be addressed", a surname of two letters, a
+  name in the block below a lone "Correspondence", one starred name with two
+  e-mail addresses, and a star in the author list that the paper explains
+  nowhere.
+- On a CPU, a paper's subject field and section types no longer depend on the
+  papers `bibr batch` or `bibr serve` reads at the same time.
+- Award numbers go to the same funder in every run. When a statement named a
+  funder by its short name, by its full name and then by both together, the
+  numbers of the last mention went to one entry in some runs and to the other in
+  the rest.
+- Standard mode no longer reads papers differently on x86 processors without
+  VNNI instructions (AMD before Zen 4, many Intel processors before 2021).
+  ONNX Runtime clipped sums inside the INT8 text models at 16 bits there,
+  which joined sentences, changed section labels and lost years. bibr now uses
+  exact kernels on these processors, which need more CPU time. Processors with
+  and without AVX-512 can still differ in a few sentences and references.
+- Machines with and without AVX-512 can share a home directory. They now keep
+  separate optimized model graphs. A graph written on the one kind gave empty
+  papers on the other.
+- On Windows without the right to make symbolic links, the sentence splitter
+  now runs the same INT8 graph as on Linux and macOS and keeps it between
+  starts. It fell back to the original model, which is slower, was prepared
+  again at every start and split a few paragraphs differently.
 
 ## [0.10.0] - 2026-12-23
 

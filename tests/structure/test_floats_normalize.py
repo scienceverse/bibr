@@ -242,6 +242,15 @@ class TestMergeFigurePanels:
         out = merge_figure_panels([far, target])
         assert len(out) == 2
 
+    @pytest.mark.parametrize("caption", [None, "A"])
+    @pytest.mark.parametrize(("label", "left"), [(None, 1), ("2", 2)])
+    def test_a_figure_that_got_its_label_from_the_page_is_no_panel(self, caption, label, left):
+        """Layout can miss the caption of a figure that stands next to another."""
+        near = _fig_at(1, 4, caption, (100, 100, 500, 300))
+        near.label = label
+        target = _fig_at(2, 4, "Figure 3: Correct", (100, 320, 500, 500))
+        assert len(merge_figure_panels([near, target])) == left
+
     def test_uncaptioned_figure_beyond_page1_is_kept(self):
         figures = [_fig(1, 5, None)]
         out = merge_figure_panels(figures)

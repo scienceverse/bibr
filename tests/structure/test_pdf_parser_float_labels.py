@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from bibr.paper_contents import PaperSentence
 from bibr.structure.pdf_parser import PDFParser
 from bibr.structure.xref_utils import detect_xrefs
@@ -104,3 +106,86 @@ def test_the_same_label_still_continues_across_pages():
 
     (table,) = contents.tables
     assert (table.label, len(table.parts)) == ("3.1", 2)
+
+
+_IMAGE = [100, 200, 700, 500]
+_BELOW = [100, 510, 700, 540]
+
+
+def _labels(*pages: list[dict]) -> list[tuple[int, str | None]]:
+    figures = PDFParser(list(pages)).parse().figures
+    return [(figure.page_number, figure.label) for figure in figures]
+
+
+@pytest.mark.parametrize("kind", ["footnote", "vision_footnote", "text"])
+def test_a_figure_without_a_caption_takes_the_label_printed_next_to_it(kind):
+    """Layout took the caption for a note or for running text, so it owns no figure."""
+    contents = PDFParser(
+        [
+            [
+                _region(0, "text", "The curves in Figure 2 differ.", [50, 40, 900, 90]),
+                _region(1, "image", bbox=_IMAGE),
+                _region(2, kind, "Figure 2 Survival curves of both groups.", _BELOW),
+            ]
+        ]
+    ).parse()
+
+    (figure,) = contents.figures
+    assert (figure.label, figure.caption) == ("2", None)
+
+
+@pytest.mark.parametrize(
+    ("text", "bbox"),
+    [
+        ("Figure 2 shows the survival curves of both groups.", _BELOW),
+        ("Table 2 Survival of both groups.", _BELOW),
+        ("Figure 2 Survival curves of both groups.", [100, 600, 700, 630]),
+    ],
+    ids=["mention", "table", "far"],
+)
+def test_a_figure_takes_no_label_from_a_mention_or_from_far_away(text, bbox):
+    page = [_region(0, "image", bbox=_IMAGE), _region(1, "footnote", text, bbox)]
+    assert _labels(page) == [(1, None)]
+
+
+def test_a_label_another_figure_has_is_not_taken():
+    caption = [
+        _region(0, "image", bbox=_IMAGE),
+        _region(1, "figure_title", "Figure 1. Study design", _BELOW),
+    ]
+    repeated = [
+        _region(0, "image", bbox=_IMAGE),
+        _region(1, "footnote", "Figure 1 Study design", _BELOW),
+    ]
+    assert _labels(caption, repeated) == [(1, "1"), (2, None)]
+
+
+def test_the_figure_nearest_to_a_label_takes_it():
+    page = [
+        _region(0, "image", bbox=[100, 200, 480, 500]),
+        _region(1, "image", bbox=[520, 200, 900, 480]),
+        _region(2, "footnote", "Figure 4 Survival curves", [100, 520, 900, 540]),
+    ]
+    assert _labels(page) == [(1, "4"), (1, None)]
+
+
+def test_a_label_between_two_figures_without_one_is_nobodys():
+    page = [
+        _region(0, "image", bbox=[100, 100, 700, 300]),
+        _region(1, "footnote", "Figure 4 Survival curves", [100, 330, 700, 350]),
+        _region(2, "image", bbox=[100, 370, 700, 570]),
+        _region(3, "footnote", "Figure 5 Hazard ratios", [100, 600, 700, 620]),
+    ]
+    assert _labels(page) == [(1, None), (1, "5")]
+
+
+@pytest.mark.parametrize(
+    ("caption", "label"), [("Figure 3. Study design", "3"), ("Scheme 3. Synthesis", None)]
+)
+def test_a_caption_decides_before_the_page_does(caption, label):
+    page = [
+        _region(0, "footnote", "Figure 7 Survival curves", [100, 170, 700, 195]),
+        _region(1, "image", bbox=_IMAGE),
+        _region(2, "figure_title", caption, _BELOW),
+    ]
+    assert _labels(page) == [(1, label)]

@@ -49,7 +49,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
-from bibr.ocr.table_headers import detect_header_rows
+from bibr.ocr.table_headers import complete_header, detect_header_rows
 from bibr.utils.inline_markup import SUB, SUP
 from bibr.utils.inline_markup import transfer as transfer_inline_markup
 
@@ -1647,6 +1647,7 @@ def build_table_structure(
     row_specs: list[list[tuple[int, str]]] = []  # per row: list of (colspan, text)
     grid: list[list[str]] = []
     row_has_span: list[bool] = []
+    merged: list[tuple[int, int, int, int, float]] = []
     for row_idx, row_lines in enumerate(rows):
         spans = (
             _detect_row_colspans(
@@ -1702,6 +1703,7 @@ def build_table_structure(
             row_specs.append(spec)
             grid.append(row_grid)
             row_has_span.append(True)
+            merged.extend((row_idx, row_idx, left, right, 1.0) for left, right in spans)
             continue
 
         cells: list[list[str]] = [[] for _ in range(ncols)]
@@ -1739,6 +1741,7 @@ def build_table_structure(
         row_has_span=row_has_span,
         h_rule_after_row=h_rule_after_row if h_rules else None,
     )
+    header_rows = complete_header(header_rows, grid, merged)
 
     def _render_row(spec: list[tuple[int, str]], tag: str) -> str:
         parts = ["<tr>"]

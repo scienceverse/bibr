@@ -677,15 +677,33 @@ can move a box across a detection threshold. BF16 can change reading order,
 text, tables and metadata. Compare throughput at the same request concurrency
 and exclude model loading and warmup from steady-state measurements.
 
-## CPU INT8 models
+## INT8 text models on a CPU
 
-On a CPU, bibr writes INT8 copies of some model graphs to `~/.cache/bibr/ort_opt`
-(`BIBR_ORT_CACHE_DIR`) and runs those. On x86 processors without VNNI
-instructions (AMD before Zen 4, most Intel Core before about 2020) their results
-can differ slightly from other machines. `BIBR_CPU_INT8=0` avoids most of the
-difference and is slower. The statement tagger ships with INT8 weights and runs
-them either way. See
-[Known limitations](../limitations.md#results-can-differ-between-processors).
+On a CPU the sentence splitter, the reference parser, the front-matter and
+statement taggers and the section and paper classifiers run with INT8
+weights. ONNX Runtime's fast INT8 kernels clip large sums on x86 processors
+without VNNI instructions (AMD before Zen 4 and many Intel processors before
+2021). bibr checks for that when it opens the first model and uses exact
+kernels there. Such a processor gives the same results as one with VNNI, apart
+from the last digits of a few confidence values, and needs more CPU time.
+
+Processors with AVX-512 can still differ from others in a few sentences and
+references. Their floating-point kernels give other last digits, and rounding
+to INT8 magnifies the difference. Compare two versions of bibr on the same
+machine.
+
+## Optimized model graphs
+
+bibr optimizes each model once for the processor it runs on and keeps the
+result in `~/.cache/bibr/ort_opt`, about 3 GB for Standard mode.
+A graph has its weights in a file of their own. bibr maps that file instead of
+copying it, which saves 0.6 to 0.8 GB of memory in each process.
+
+`BIBR_ORT_CACHE_DIR` names another folder. If your home directory is on a
+network drive, take one on a local disk, because bibr reads the weights from
+it as long as it runs. You can delete the folder while bibr is not running; the
+next start writes it again. Whenever bibr writes a graph, it removes those that
+nobody has used for 30 days.
 
 ## CPU threads
 

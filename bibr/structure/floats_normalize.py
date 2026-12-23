@@ -159,7 +159,8 @@ def merge_figure_panels_with_remap(
     spatially near the group being assembled (missing bbox info falls back
     to trusting sequential order, matching ``_is_bbox_nearby``). Absorbed figures donate their provenance, and their
     crop when the survivor has none. Figures with no target are always kept —
-    survival is the ownership layer's call. Survivors are renumbered from 1.
+    survival is the ownership layer's call — and so is one that got its label
+    from the page. Survivors are renumbered from 1.
 
     Returns the merged list plus the ``figure:<old>`` → ``figure:<new>`` map
     that renumbering implies, with every absorbed panel pointing at its
@@ -235,7 +236,7 @@ def merge_figure_panels_with_remap(
 
     # Pass 1 — bare panel markers: strong evidence, same-page target suffices.
     for i, fig in enumerate(figures):
-        if is_target[i]:
+        if is_target[i] or fig.label is not None:
             continue
         caption = (fig.caption or "").strip()
         if not caption or not _BARE_PANEL_RE.match(caption):
@@ -250,7 +251,7 @@ def merge_figure_panels_with_remap(
     # target stays the order-rule one: picking the nearest group instead
     # also pulls in a separate figure whose own caption went unassigned.
     for i, fig in enumerate(figures):
-        if is_target[i] or i in absorbed or (fig.caption or "").strip():
+        if is_target[i] or fig.label is not None or i in absorbed or (fig.caption or "").strip():
             continue
         target = nearest_target(i, fig, geometric=False)
         bbox = _figure_bbox(fig)
@@ -494,6 +495,10 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
         # punctuation, or a token shifted across a column boundary on a shorter
         # continuation page; the first page's labels stand and the rows align by
         # position.
+        return [body]
+    first_row = [_header_key(str(c).split(" / ")[0]) for c in s_columns]
+    if any(c_keys) and all(c in ("", s) for c, s in zip(c_keys, first_row, strict=True)):
+        # The page repeats only the first row of a header of several rows.
         return [body]
     # Multi-row headers on continuation pages can flatten with slightly different
     # parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact

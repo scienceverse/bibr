@@ -99,6 +99,10 @@ class ServePipeline(Pipeline):
     text and leaves the HTTP client, semaphore and breaker unused.
     """
 
+    # Requests overlap, so the worker trims once none is left running
+    # (bibr.serve.worker), not after each paper.
+    trims_after_file = False
+
     def __init__(
         self,
         *,

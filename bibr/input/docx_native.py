@@ -84,6 +84,7 @@ from bibr.structure.float_labels import FIGURE_WORD, SUPPLEMENT_WORD, TABLE_WORD
 from bibr.structure.html_table import rendered_size as _rendered_size
 from bibr.structure.section_tree import infer_level_from_numbering
 from bibr.structure.xref_utils import detect_xrefs
+from bibr.utils.frame_html import frame_html
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
 from bibr.utils.text import YEARISH_RE, CollapsedLength, normalize_unicode
 
@@ -2176,7 +2177,7 @@ class DocxParser:
         header_row = cell_rows[0]
         data_rows = cell_rows[1:] if len(cell_rows) > 1 else []
         df = pd.DataFrame(data_rows, columns=header_row)
-        html = df.to_html(index=False)
+        html = frame_html(df)
         self.tables.append(
             PaperTable(
                 table_id=self._table_counter,

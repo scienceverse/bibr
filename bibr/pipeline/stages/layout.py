@@ -35,7 +35,7 @@ def effective_render_dpi(ctx: PipelineContext) -> int:
 
     In ``text-layer`` mode with figure crops disabled and no consensus OCR,
     layout detection resizes to 800x800, so ``settings.layout.text_layer_dpi``
-    caps the render DPI. The table specialist can rerender small crops on demand.
+    caps the render DPI. The table specialist reads its crops from the same images.
     """
     settings = ctx.settings
     base_dpi = int(settings.layout.dpi)

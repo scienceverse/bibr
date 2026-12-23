@@ -2597,3 +2597,149 @@ def test_fresh_explicit_cue_after_plural_heading_still_enforces_front_page_scope
     ).harvest(authors)
     assert authors[0].email is None
     assert authors[0].corresponding is False
+
+
+def _paper_with_an_address_behind_every_affiliation(
+    byline, *notes, later=(), footers=(), header="", mails="abc", count=4
+):
+    """A byline whose affiliations are footnotes with an address each, as chemistry journals do.
+
+    ``notes`` follow on the first page under ``header`` and ``later`` on the last one;
+    ``footers`` are lines the parser took for page footers.
+    """
+    footnotes = [
+        ("a", "West College. E-mail: ada.kell@west.edu"),
+        ("b", "East College. E-mail: bea.moss@east.edu"),
+        ("c", "South College. E-mail: ivo.marn@south.edu"),
+        ("d", "Hill College."),
+    ]
+    blocks = [("title", "", 1, [byline])]
+    blocks += [("footnote", "", 1, [f"{key} {text}"]) for key, text in footnotes]
+    blocks += [("unknown", header, 1, list(notes)), ("unknown", "", 9, list(later))]
+    sections = [
+        SimpleNamespace(section_id=i, section_type=kind, header=head, page_number=page)
+        for i, (kind, head, page, _) in enumerate(blocks)
+    ]
+    lines = [(i, page, text) for i, (_, _, page, texts) in enumerate(blocks) for text in texts]
+    sentences = [
+        SimpleNamespace(text=text, section_id=i, page_number=page, text_id=n)
+        for n, (i, page, text) in enumerate(lines)
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+        PaperAuthor(author_id=4, given="Tea", family="Roth", affiliation=""),
+    ][:count]
+    for author, (key, text) in zip(authors, footnotes, strict=False):
+        if key in mails:
+            author.email = text.split(": ")[1]
+    contents = SimpleNamespace(
+        sections=sections, sentences=sentences, detected_headers=[], detected_footers=list(footers)
+    )
+    return contents, authors
+
+
+@pytest.mark.parametrize(
+    ("last", "expected"), [("Tea Roth*d", ["Moss", "Roth"]), ("Tea Roth,d", ["Moss"])]
+)
+def test_a_byline_star_no_note_explains_marks_the_corresponding_authors(last, expected):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    # The dagger's note and the star of a later table say nothing about the byline's star.
+    contents, authors = _paper_with_an_address_behind_every_affiliation(
+        f"Ada Kell,†a Bea Moss *b Ivo Marn,†c and {last}",
+        "† These authors contributed equally.",
+        later=["* p < .05."],
+    )
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.family for a in authors if a.corresponding] == expected
+
+
+@pytest.mark.parametrize(
+    "paper",
+    [
+        {"notes": ["* These authors contributed equally."]},
+        {"notes": ["* On leave."]},
+        {"notes": ["* Author to whom correspondence should be addressed."]},
+        {"notes": ["Ada Kell, West College"], "header": "Correspondence"},
+        {"later": ["Correspondence and requests for materials should be addressed to A. Kell."]},
+        {"later": ["* Deceased 4 May 2026."]},
+        {"later": ["Bea Moss and Tea Roth contributed equally to this work."]},
+        {"later": ["Bea Moss and Tea Roth share first authorship."]},
+        {"footers": ["* On leave."]},
+        # Every author has a star, or none of the starred ones an address.
+        {"byline": "Ada Kell*a and Bea Moss*b", "count": 2},
+        {"mails": "a"},
+    ],
+)
+def test_a_byline_star_is_left_alone_when_it_may_mean_something_else(paper):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    byline = "Ada Kell,a Bea Moss *b Ivo Marn,c and Tea Roth*d"
+    paper = {"byline": byline, "notes": (), **paper}
+    contents, authors = _paper_with_an_address_behind_every_affiliation(
+        paper.pop("byline"), *paper.pop("notes"), **paper
+    )
+    assert not AuthorEmailHarvester(contents)._flag_unexplained_stars(authors, contents.sentences)
+    assert not any(a.corresponding for a in authors)
+
+
+def test_a_byline_star_does_not_contradict_an_author_already_flagged():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents, authors = _paper_with_an_address_behind_every_affiliation(
+        "Ada Kell,a Bea Moss *b Ivo Marn,c and Tea Roth,d"
+    )
+    authors[0].corresponding = True
+    assert not AuthorEmailHarvester(contents)._flag_unexplained_stars(authors, contents.sentences)
+    assert [a.corresponding for a in authors] == [True, False, False, False]
+
+
+def _flagged_by_the_footnote(*lines, byline="Ada Kell, Bea Moss and Ivo Marn"):
+    """Who is corresponding when the first page ends in a footnote with these lines."""
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(["Study Title", byline])
+    contents.sections.append(
+        SimpleNamespace(section_id=1, section_type="footnote", header="Footnote 1")
+    )
+    contents.sentences.extend(
+        SimpleNamespace(text=text, section_id=1, text_id=n, page_number=1)
+        for n, text in enumerate(lines, start=2)
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    return [a.family for a in authors if a.corresponding]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["* Ada Kell \r\nada.kell@west.edu; \r\nakell7@mail.example"],
+        ["* Ada Kell", "E-mail: ada.kell@west.edu; akell7@mail.example"],
+    ],
+)
+def test_two_addresses_behind_one_starred_name_mark_that_author(lines):
+    assert _flagged_by_the_footnote(*lines) == ["Kell"]
+    starred = "Ada Kell*, Bea Moss and Ivo Marn"
+    assert _flagged_by_the_footnote(*lines, byline=starred) == ["Kell"]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Two people, once with both names and once with the second one left out.
+        ["* Ada Kell, Bea Moss \r\nada.kell@west.edu; bea.moss@east.edu"],
+        ["* Ada Kell \r\nada.kell@west.edu; bea.moss@east.edu"],
+        # No star, or a note that says something else about the author.
+        ["Ada Kell \r\nada.kell@west.edu; akell7@mail.example"],
+        ["* Ada Kell is now at South College \r\nada.kell@west.edu; akell7@mail.example"],
+    ],
+)
+def test_two_addresses_in_a_footnote_mark_nobody_unless_it_is_one_starred_name(lines):
+    assert _flagged_by_the_footnote(*lines) == []

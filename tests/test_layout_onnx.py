@@ -180,6 +180,8 @@ def test_backend_never_asks_for_coreml(layout_bundle, monkeypatch, device):
         ort, "get_available_providers", lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"]
     )
     monkeypatch.setattr(ort, "InferenceSession", recording_session)
+    # The INT8 probe would open one more session.
+    monkeypatch.setattr("bibr.utils.onnx_providers.cpu_clips_int8_sums", lambda ort: False)
 
     OnnxLayoutBackend(bundle, device=device, threshold=0.3)
 

@@ -1634,6 +1634,7 @@ def test_chew_ref_seg_invalid_raises():
 
 @pytest.fixture
 def heap_trims(monkeypatch):
+    import bibr.pipeline.pipeline  # noqa: F401 - binds the real trim functions first
     from bibr.utils import heap
 
     calls: list[int] = []
@@ -1691,21 +1692,62 @@ def test_heap_trim_off_never_trims(heap_trims):
     assert calls == []
 
 
-def test_a_single_file_chew_never_trims(stub_pipeline, heap_trims):
-    calls, _ = heap_trims
+@pytest.fixture
+def heap_calls(monkeypatch):
+    """A real ``Pipeline`` that only exports, in place of ``LocalPipeline``; what it does to the heap."""
+    from unittest.mock import MagicMock
 
+    from bibr.config import GlobalSettings
+    from bibr.pipeline.context import RunConfig
+    from bibr.pipeline.pipeline import Pipeline
+    from bibr.utils import heap
+
+    class _Export:
+        name = "export"
+
+        async def run(self, ctx):
+            for fs in ctx.file_states:
+                fs.result_json = _export_fixture()
+
+    class _ExportOnly(Pipeline):
+        def __init__(self, **_kwargs):
+            super().__init__(
+                stages=[_Export()],
+                resources=MagicMock(),
+                config=RunConfig(),
+                settings=GlobalSettings(),
+            )
+
+    calls: list[str] = []
+
+    def trim(pad):
+        calls.append("trim")
+        heap._last_trim = float("-inf")  # as if the next one came much later
+
+    monkeypatch.setattr(heap, "_malloc_trim", trim)
+    monkeypatch.setattr(heap, "_last_trim", float("-inf"))
+    monkeypatch.setattr(heap, "limit_arenas_for_batch", lambda settings=None: calls.append("cap"))
+    with patch("bibr.local.pipeline.LocalPipeline", _ExportOnly):
+        yield calls
+
+
+def test_a_one_shot_chew_trims_after_the_paper_and_after_the_close(heap_calls):
     bibr.chew("paper.pdf")
+
+    # No arena cap: it would hold for the caller's whole program.
+    assert heap_calls == ["trim", "trim"]
+
+
+def test_a_warm_chewer_trims_after_each_paper_and_once_for_a_chunk(heap_calls):
     with bibr.Chewer() as chewer:
         chewer.chew("a.pdf")
         chewer.chew("b.pdf")
+        assert heap_calls == ["trim", "trim"]
 
-    assert calls == []
-    chewer_batch = bibr.Chewer()
-    try:
-        chewer_batch.chew(["a.pdf", "b.pdf"])
-    finally:
-        chewer_batch.close()
-    assert len(calls) == 1
+        chewer.chew(["a.pdf", "b.pdf"])
+        assert heap_calls[2:] == ["cap", "trim"]
+
+    assert heap_calls[4:] == ["trim"]
 
 
 def test_a_trim_that_cannot_be_scheduled_keeps_the_batch_results(monkeypatch):
