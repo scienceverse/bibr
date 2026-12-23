@@ -153,6 +153,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   checkpoints and run sidecars no longer count as separate predictions.
 - CLI help and examples now distinguish reported statistics from equations
   and show how to read partitioned batches or export per-paper JSON.
+- The help for `bibr references`, the Python API and the MCP tool no longer
+  promises notes about retractions, which bibr does not check for.
+- The limitations page now has scores for Standard mode, and the docs state
+  the disk space and memory bibr needs.
 - Malformed authoritative resolver searches now fall back to Crossref.
   An empty result still counts as a clean miss.
 - A late worker can no longer reverse a cancelled or failed job or replace
