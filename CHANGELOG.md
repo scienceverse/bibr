@@ -56,6 +56,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of 93%, and 94% of the citations are linked instead of 80%. Display
   formulas stay LaTeX. (The version of the OCR cache goes up, so papers in it are
   read again.)
+- The header of a table ends where every column has a name. Before, the first
+  rows of data often counted as header, or a second line of names as data. Of 691
+  tables whose header rows the publisher marks, 96% get the right number instead of
+  80%.
 - Standard mode reads small PDF tables from the ordinary page image again. In a
   test on 94 papers, the sharper crop that 0.10.0 introduced led to slightly
   fewer right cells and numbers.

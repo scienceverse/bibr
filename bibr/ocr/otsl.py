@@ -164,7 +164,8 @@ def _render_spanned(rows: list[list[_Cell]]) -> str:
     """Resolve OTSL continuation markers and render their rectangular spans."""
     owners: list[list[tuple[int, int] | None]] = [[None for _ in row] for row in rows]
     anchors: dict[tuple[int, int], str] = {}
-    owned: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    # The last row and column of each anchor's cell, and how many places it covers.
+    extents: dict[tuple[int, int], tuple[int, int, int]] = {}
 
     for row_index, row in enumerate(rows):
         for column_index, cell in enumerate(row):
@@ -174,29 +175,22 @@ def _render_spanned(rows: list[list[_Cell]]) -> str:
                 if cell.marker == "<ecel>" and cell.content:
                     raise ValueError("empty-cell marker carries text")
                 anchors[owner] = cell.content
-                owned[owner] = {coordinate}
+                extents[owner] = (row_index, column_index, 0)
             elif cell.content:
                 raise ValueError("continuation marker carries text")
 
             owners[row_index][column_index] = owner
-            if owner not in owned:
+            if owner not in extents:
                 raise ValueError("continuation has no anchor")
-            owned[owner].add(coordinate)
+            bottom, right, places = extents[owner]
+            extents[owner] = (max(bottom, row_index), max(right, column_index), places + 1)
 
-    for coordinates in owned.values():
-        row_numbers = [coordinate[0] for coordinate in coordinates]
-        column_numbers = [coordinate[1] for coordinate in coordinates]
-        top, bottom = min(row_numbers), max(row_numbers)
-        left, right = min(column_numbers), max(column_numbers)
-        rectangle = {
-            (row_index, column_index)
-            for row_index in range(top, bottom + 1)
-            for column_index in range(left, right + 1)
-        }
-        if coordinates != rectangle:
+    # No cell reaches above or left of its anchor.
+    for (top, left), (bottom, right, places) in extents.items():
+        if places != (bottom - top + 1) * (right - left + 1):
             raise ValueError("continuation coverage is not rectangular")
 
-    return _render_anchors(rows, owners, anchors, owned)
+    return _render_anchors(rows, owners, anchors, extents)
 
 
 def _resolve_owner(
@@ -231,54 +225,34 @@ def _render_anchors(
     rows: list[list[_Cell]],
     owners: list[list[tuple[int, int] | None]],
     anchors: dict[tuple[int, int], str],
-    owned: dict[tuple[int, int], set[tuple[int, int]]],
+    extents: dict[tuple[int, int], tuple[int, int, int]],
 ) -> str:
     n_rows = len(rows)
-    grid: list[list[str]] = []
-    row_has_span: list[bool] = []
-    rowspan_crosses_after: list[bool] = []
-
-    for row_index, row in enumerate(rows):
-        grid_row: list[str] = []
-        has_span = False
-        crosses_after = False
-        for column_index in range(len(row)):
-            owner = owners[row_index][column_index]
-            if owner is None:
-                grid_row.append("")
-                continue
-            grid_row.append(read_inline_math(anchors[owner])[0])
-            coordinates = owned[owner]
-            if len(coordinates) > 1:
-                has_span = True
-            if max(pt[0] for pt in coordinates) > row_index:
-                crosses_after = True
-        grid.append(grid_row)
-        row_has_span.append(has_span)
-        rowspan_crosses_after.append(crosses_after)
-
+    printed = {anchor: read_inline_math(content)[0] for anchor, content in anchors.items()}
     header_rows = detect_header_rows(
-        grid,
-        row_has_span=row_has_span,
-        rowspan_crosses_after=rowspan_crosses_after,
+        [["" if owner is None else printed[owner] for owner in row] for row in owners],
+        [
+            (top, bottom, left, right, 1.0)
+            for (top, left), (bottom, right, places) in extents.items()
+            if places > 1
+        ],
     )
 
     def _render_row(row_index: int, tag: str) -> str:
-        row = rows[row_index]
         cells: list[str] = []
-        for column_index in range(len(row)):
-            owner = owners[row_index][column_index]
-            if owner != (row_index, column_index):
+        for column_index in range(len(rows[row_index])):
+            anchor = (row_index, column_index)
+            if owners[row_index][column_index] != anchor:
                 continue
-            coordinates = owned[owner]
-            row_span = max(point[0] for point in coordinates) - row_index + 1
-            column_span = max(point[1] for point in coordinates) - column_index + 1
+            bottom, right, _ = extents[anchor]
+            row_span = bottom - row_index + 1
+            column_span = right - column_index + 1
             attributes = ""
             if row_span > 1:
                 attributes += f' rowspan="{row_span}"'
             if column_span > 1:
                 attributes += f' colspan="{column_span}"'
-            cells.append(f"<{tag}{attributes}>{_escape_cell(anchors[owner])}</{tag}>")
+            cells.append(f"<{tag}{attributes}>{_escape_cell(anchors[anchor])}</{tag}>")
         return f"<tr>{''.join(cells)}</tr>"
 
     if header_rows > 0:
