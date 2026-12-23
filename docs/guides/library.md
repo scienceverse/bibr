@@ -417,10 +417,12 @@ The export itself is never changed. Which values are written:
   reference's authors.
 - **Pages.** An abbreviated last page is written in full ("1267–89" as
   1267–1289); an article number ("e0123456") is the first page only.
-- **Notes.** When a reference and its record disagree, a note names the
-  fields that differ, after any note the reference printed. `check_note=False`
-  leaves it out. In CSL-JSON the note is `note`, which Zotero keeps in the
-  Extra field.
+- **Notes.** When the title, first author, year or DOI clearly differs from
+  the matched record, or two smaller details do, a note names the fields that
+  differ. It comes after any note the reference printed. A single small
+  difference gets no note, and bibr does not check for retractions.
+  `check_note=False` leaves the note out. In CSL-JSON the note is `note`, which
+  Zotero keeps in the Extra field.
 
 | `bib_type` | CSL-JSON | BibTeX | RIS |
 |---|---|---|---|

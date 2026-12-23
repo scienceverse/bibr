@@ -85,6 +85,25 @@ def test_unpublished_child_parts_never_override_committed_version(tmp_path: Path
     assert report.papers == report.shards == report.rows["bib"] == 1
 
 
+def test_part_files_are_on_disk_before_they_get_their_names(tmp_path: Path, monkeypatch):
+    fsync, rename = os.fsync, os.replace
+    synced: set[int] = set()
+
+    def record(fd):
+        fsync(fd)
+        synced.add(os.fstat(fd).st_ino)
+
+    def require_sync(src, dst):
+        assert os.stat(src).st_ino in synced, f"{dst} published before it was synced"
+        rename(src, dst)
+
+    monkeypatch.setattr(os, "fsync", record)
+    monkeypatch.setattr(os, "replace", require_sync)
+    with StreamingTablesWriter(tmp_path) as writer:
+        writer.add(_paper("p"))
+    assert tables.latest_paper_shards(tmp_path) == {"p": 1}
+
+
 def test_missing_child_part_does_not_fall_back_to_old_version(tmp_path: Path):
     original = _paper("p")
     unaffected = _paper("q")

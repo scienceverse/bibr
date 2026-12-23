@@ -57,6 +57,8 @@ without an LLM or API key. The first request may take longer while models load.
 - For scans, [set up OCR](https://bibr.org/guides/configuration/#ocr-backends)
   or choose an OCR backend in the [Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
   The notebook also handles Google Drive batches on Google infrastructure.
+- For a Word file, export a PDF from Word and upload that. Standard mode reads no
+  author names from Word files and often misses the title.
 - For private files, [install bibr locally](https://bibr.org/getting-started/install/)
   and [review your settings](https://bibr.org/guides/privacy/).
 - [Understand the output](https://bibr.org/getting-started/output/) and

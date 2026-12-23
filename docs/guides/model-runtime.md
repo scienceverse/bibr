@@ -677,6 +677,16 @@ can move a box across a detection threshold. BF16 can change reading order,
 text, tables and metadata. Compare throughput at the same request concurrency
 and exclude model loading and warmup from steady-state measurements.
 
+## CPU INT8 models
+
+On a CPU, bibr writes INT8 copies of some model graphs to `~/.cache/bibr/ort_opt`
+(`BIBR_ORT_CACHE_DIR`) and runs those. On x86 processors without VNNI
+instructions (AMD before Zen 4, most Intel Core before about 2020) their results
+can differ slightly from other machines. `BIBR_CPU_INT8=0` avoids most of the
+difference and is slower. The statement tagger ships with INT8 weights and runs
+them either way. See
+[Known limitations](../limitations.md#results-can-differ-between-processors).
+
 ## CPU threads
 
 bibr sizes CPU thread pools using the available logical CPUs, accounting for
