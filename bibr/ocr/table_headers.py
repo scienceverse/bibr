@@ -21,7 +21,7 @@ Span = tuple[int, int, int, int, float]
 
 _WS_RE = re.compile(r"\s+")
 _NUM_PAT = (
-    r"[<>≤≥≈~±+\-]?\s*\d+(?:,\d{3}(?!\d))*(?:\.\d+|,\d++(?!\.\d))?"
+    r"[<>≤≥≈~±+\-]?\s*(?:\d+(?:,\d{3}(?!\d))*(?:\.\d+|,\d++(?!\.\d))?|\.\d+)"
     r"(?:\s*(?:%|×\s*10\^?[+\-]?\d+|e[+\-]?\d+))?"
 )
 # "1, 2" can be split in several ways. Possessive loops keep the first one, so a
@@ -47,6 +47,7 @@ _DASH_TRANS = str.maketrans(
 _COLUMN_NUMBER_RE = re.compile(r"\(\s*\d{1,2}\s*\)")  # "(1)"
 _CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d", re.IGNORECASE)
 _NAME_RE = re.compile(r"[^\W\d_]|^%$")  # a column's name has a letter, or it is "%"
+_MARK_RE = re.compile(r"[-‐–—−+]+")  # "—" and "++" stand for values
 _UNNAMED_LEVEL_RE = re.compile(r"^Unnamed:\s*\d+(?:_level_\d+)?$")
 _MAX_HEADER_CELL_CHARS = 45
 _DEFAULT_MAX_HEADER_ROWS = 4
@@ -94,6 +95,7 @@ class _HeadRow:
     """One of the first rows of a table."""
 
     texts: dict[int, str]  # of the cells that begin in this row, by their first column
+    filled: set[int]  # the columns with any text in this row
     names: set[int]  # the columns this row names: no title over several columns, no "(1)"
     is_title: bool  # empty, or one text for the whole row: in the first cell or over all columns
     has_wide_cell: bool  # over several columns
@@ -105,13 +107,20 @@ class _HeadRow:
 
     @property
     def holds_values(self) -> bool:
-        """Whether at least 40% of the texts after the first column are numbers."""
+        """Whether at least 40% of the texts after the first column are numbers or marks."""
         texts = self.texts_after_first
-        return sum(map(_is_numeric_cell, texts)) >= max(1, len(texts) * 0.4)
+        values = sum(bool(_is_numeric_cell(text) or _MARK_RE.fullmatch(text)) for text in texts)
+        return values >= max(1, len(texts) * 0.4)
 
     @property
     def has_only_names(self) -> bool:
         return not any(map(_is_value, self.texts.values()))
+
+    @property
+    def is_in_brackets(self) -> bool:
+        """Whether all texts after the first column are: "(n = 50)", "(mm)", "(1)"."""
+        texts = self.texts_after_first
+        return bool(texts) and all(text[0] in "([" and text[-1] in ")]" for text in texts)
 
     @property
     def is_concise(self) -> bool:
@@ -137,6 +146,7 @@ def _head_rows(grid: Sequence[Sequence[str]], spans: Sequence[Span], count: int)
         rows.append(
             _HeadRow(
                 texts=texts,
+                filled={c for c, text in enumerate(row) if text},
                 names={
                     c
                     for c, (text, (_, _, left, right, _)) in enumerate(zip(row, cells, strict=True))
@@ -163,8 +173,9 @@ def detect_header_rows(
     *spans* lists these cells.
 
     A header with several rows goes on until every column but the first has a name of
-    its own. It ends before a row of values, a long text, or the title of a group of
-    rows ("Panel A"), and at a full-width line (*h_rule_after_row*). A first cell over
+    its own. A further line of these names ("(n = 50)", "M (SD)") belongs to it when
+    values follow. It ends before a row of values, a long text, or the title or label of
+    a group of rows, and at a full-width line (*h_rule_after_row*). A first cell over
     several rows belongs to the header with all of them.
 
     Never returns a positive count for a table with fewer than 2 rows (so
@@ -202,35 +213,55 @@ def detect_header_rows(
     first_cell_end = max(
         (bottom + 1 for top, bottom, left, *_ in spans if top == left == 0), default=1
     )
+    label_ends = {top: bottom + 1 for top, bottom, left, *_ in spans if left == 0 and top < bottom}
     named = set[int]().union(*(row.names for row in rows[:hdr]))
     while hdr < cap:
-        above, row, below = rows[hdr - 1 : hdr + 2]
+        above, row = rows[hdr - 1 : hdr + 1]
         if h_rule_after_row and h_rule_after_row[hdr - 1] and not above.has_wide_cell:
             break
         if not row.texts or not row.is_concise:
             break
+        if 0 not in row.texts and all(map(_COLUMN_NUMBER_RE.fullmatch, row.texts_after_first)):
+            hdr += 1  # "(1) (2) (3)"
+            continue
         # Where columns still need a name, "1 2 3" are names, and so is all that stands next
-        # to a first cell over several rows ("< 20", "20-39").
+        # to a first cell over several rows ("< 20", "20-39") or, with no text in the first
+        # column, below a title over several columns.
         if row.holds_values and not (
-            columns - named and (hdr < first_cell_end or _count_up(row.texts_after_first))
+            columns - named
+            and (
+                hdr < first_cell_end
+                or _count_up(row.texts_after_first)
+                or (0 not in row.texts and above.has_wide_cell and not above.is_title)
+            )
         ):
             break
+        below = next((other for other in rows[hdr + 1 :] if not other.is_title), None)
+        ends_above_values = row.has_only_names and below is not None and below.holds_values
         if hdr >= first_cell_end:
             if row.is_title and not all(title.is_title for title in rows[:hdr]):
                 break
+            if 0 in named and hdr in label_ends:
+                # The label of several rows, unless the values start right below them.
+                end = label_ends[hdr]
+                if end >= len(rows) or not rows[end].holds_values:
+                    break
             if columns <= named:
                 # Only a further line of these names can follow, right above the numbers. It
                 # may name the first column as well where no row did.
                 names_first = (
                     0 not in named
                     and row.names == columns | {0}
-                    and any(title.has_wide_cell for title in rows[:hdr])
+                    and (row.is_in_brackets or any(title.has_wide_cell for title in rows[:hdr]))
                 )
-                if not (row.has_only_names and below.holds_values) or (
-                    0 in row.texts and not names_first
-                ):
+                if not ends_above_values or (0 in row.texts and not names_first):
                     break
-            elif not (above.has_wide_cell or row.has_merged_cell or not grid[hdr - 1][0].strip()):
+            elif not row.filled & (columns - named) or not (
+                above.has_wide_cell
+                or row.has_merged_cell
+                or not grid[hdr - 1][0].strip()
+                or (ends_above_values and 0 not in row.texts and columns <= named | row.names)
+            ):
                 break
         named |= row.names
         hdr += 1
@@ -254,11 +285,14 @@ def _is_value(text: str) -> bool:
 
 
 def _count_up(texts: Sequence[str]) -> bool:
-    """True when the values among *texts* count up by one, as names do: "1 2 3", "2019 2020"."""
+    """True when the values among *texts* are names: "1 2 3", or years in order."""
     values = [text for text in texts if _is_value(text)]
     if len(values) < 2 or not all(re.fullmatch(r"\d{1,4}", text) for text in values):
         return False
-    return [int(text) - int(values[0]) for text in values] == list(range(len(values)))
+    numbers = [int(text) for text in values]
+    if all(1800 <= number < 2100 for number in numbers):
+        return all(a < b for a, b in zip(numbers, numbers[1:], strict=False))
+    return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
 
 
 def _has_only_names(row: Sequence[str]) -> bool:

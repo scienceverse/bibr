@@ -141,6 +141,33 @@ def test_the_header_goes_on_until_every_column_has_a_name(rows, titles, header):
         # The second line of the names says what the numbers below are.
         (["Predictor | Rare | Common", "| OR (95% CI) | OR (95% CI)", "Age | 0.9 | 0.8"], [], 2),
         (["Theme | Quote | Source", "| Another quote | Diary", "Fear | A quote | Blog"], [], 1),
+        (["Item | Girls | Boys", "| M (SD) | M (SD)", "Sizes | |", "Arm | 1.2 | 1.3"], [], 2),
+        (["| Girls | Boys", "Item | (n = 50) | (n = 52)", "Age | 12.1 | 13.5"], [], 2),
+        (["| Wage | Wage | Hours", "| (1) | (2) | (3)", "Age | 0.12 | 0.13 | 0.14"], [], 2),
+        # A column that only the second line names, and one that has no name at all.
+        (["Item | Standard | Standard |", "| score | error | p", "Age | 0.2 | 0.1 | .01"], [], 2),
+        (["| Method | Dataset |", "Smith | CNN | Images |", "Jones | SVM | Texts |"], [], 1),
+        # Below a title, numbers are names when nothing stands in front of them. Years are, too.
+        (["| Dose | Dose | Dose", "| 0 | 10 | 50", "Alive | 99 | 80 | 40"], [(0, 0, 1, 3)], 2),
+        (["| Year | Year", "Region | 2018 | 2021", "North | 100 | 200"], [(0, 0, 1, 2)], 2),
+        (["| Room | Room", "Mean | .55 | .60", "SD | .17 | .21"], [(0, 0, 1, 2)], 1),
+        # The label of several rows of a table, and one that begins beside the header.
+        (
+            ["Theme | Quotes | Quotes", "Fear | good | fine", "Fear | bad | poor", "Joy | a | b"],
+            [(0, 0, 1, 2), (1, 2, 0, 0)],
+            1,
+        ),
+        (
+            ["Task | Score | Score", "Recall | Right | Right", "Recall | M | SD", "| 13.3 | 2.9"],
+            [(0, 0, 1, 2), (1, 2, 0, 0), (1, 1, 1, 2)],
+            3,
+        ),
+        # Dashes and plus signs stand for values.
+        (
+            ["Strain | 1 | 1", "Strain | Low | Low", "A | — | —", "B | + | ++"],
+            [(0, 1, 0, 0), (0, 0, 1, 2), (1, 1, 1, 2)],
+            2,
+        ),
     ],
 )
 def test_the_header_ends_where_every_column_has_a_name(rows, merged, header):
