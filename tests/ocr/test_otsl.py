@@ -72,7 +72,7 @@ def test_check_otsl_completeness_rejects_incomplete_raw_output(raw, reason):
         ),
         (
             '<fcel>line one\nline two & <tag> "quoted" \\alpha<nl>',
-            "<table><tr><td>line one<br>line two &amp; &lt;tag&gt; &quot;quoted&quot; \\alpha</td></tr></table>",
+            "<table><tr><td>line one<br>line two &amp; &lt;tag&gt; &quot;quoted&quot; α</td></tr></table>",
         ),
         (
             r"<fcel>line one\n line two<nl>",
@@ -118,13 +118,13 @@ def test_decode_otsl_malformed_input_keeps_all_anchor_text():
 
 
 @pytest.mark.parametrize(
-    "command",
-    [r"\nu", r"\nabla", r"\neq", r"\newcommand"],
+    ("command", "printed"),
+    [(r"\nu", "ν"), (r"\nabla", "∇"), (r"\neq", "≠"), (r"\newcommand", r"\newcommand")],
 )
-def test_decode_otsl_preserves_latex_commands_starting_with_n(command):
+def test_decode_otsl_takes_no_latex_command_for_a_line_break(command, printed):
     result = decode_otsl(f"<fcel>{command}<nl>")
 
-    assert result.html == f"<table><tr><td>{command}</td></tr></table>"
+    assert result.html == f"<table><tr><td>{printed}</td></tr></table>"
 
 
 def test_decode_otsl_converts_literal_encoded_newline_before_non_command_text():
@@ -134,6 +134,29 @@ def test_decode_otsl_converts_literal_encoded_newline_before_non_command_text():
 
 
 _SPANNED = '<table><thead><tr><th colspan="2">A</th></tr></thead><tbody><tr><td>B</td><td>C</td></tr></tbody></table>'
+
+
+def test_decode_otsl_reads_inline_latex_in_cells():
+    raw = r"<fcel>Model$^{a}$<fcel>$\mathbf{\beta}$<nl><fcel>Age & sex<fcel>$7.96^{**}$, $p < .05$<nl>"
+
+    assert decode_otsl(raw).html == (
+        "<table><thead><tr><th>Model<sup>a</sup></th><th>β</th></tr></thead>"
+        "<tbody><tr><td>Age &amp; sex</td><td>7.96<sup>**</sup>, p &lt; .05</td></tr></tbody></table>"
+    )
+
+
+def test_numbers_with_raised_stars_are_no_header():
+    raw = (
+        "<ecel><fcel>(1)<fcel>(2)<nl>"
+        "<ecel><fcel>Sales<fcel>Profit<nl>"
+        "<fcel>Size<fcel>$7.9620^{**}$<fcel>$0.6359^{*}$<nl>"
+        "<ecel><fcel>(2.12)<fcel>(1.24)<nl>"
+    )
+
+    html = decode_otsl(raw).html
+
+    assert "Profit" in html.split("</thead>")[0]
+    assert "7.9620" in html.split("</thead>")[1]
 
 
 @pytest.mark.parametrize(

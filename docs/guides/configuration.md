@@ -179,7 +179,9 @@ OCR_PROFILE=paddle
 ```
 
 Profiles also preserve output semantics. The Paddle profile decodes OTSL table
-markers (`<fcel>`, `<lcel>`, `<nl>`, `<ecel>`) into HTML and removes one outer
+markers (`<fcel>`, `<lcel>`, `<nl>`, `<ecel>`) into HTML. It reads the LaTeX that the
+model writes inside text and table cells as the page prints it
+(`Smith\(^{1,2}\)` becomes "Smith1,2" with a raised "1,2"), and removes one outer
 Markdown/LaTeX fence or balanced display wrapper from formulas. The GLM profile
 leaves the output as it is. Both retain the unmodified model response as
 `raw_ocr_content` in the opt-in `extraction.regions` diagnostic payload. The selected backend, model, and

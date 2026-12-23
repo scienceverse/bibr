@@ -73,8 +73,11 @@ def test_raised_letter_keeps_the_surname_intact_only_with_matching_print(styled,
 _COLLEGES = {"a": "West College", "b": "East College", "c": "South College", "e": "Hill College"}
 
 
-def _raised(styled, *families, print_styles=True):
-    """[(family, affiliation)] of a byline whose marks ``styled`` raises: no key is tagged."""
+def _raised(styled, *families, print_styles=True, tag_keys=False):
+    """[(family, affiliation)] of a byline whose marks ``styled`` raises.
+
+    No key is tagged; with ``tag_keys`` those in front of the addresses are.
+    """
     rows = [
         {"label": "text", "content": styled.replace("<sup>", "").replace("</sup>", "")},
         *[{"label": "text", "content": f"{key} {name}"} for key, name in _COLLEGES.items()],
@@ -84,6 +87,9 @@ def _raised(styled, *families, print_styles=True):
     inp = build_tagger_input(build_front_regions([rows]))
     names = [span for f in families for span in (("GIVEN", "Lena"), ("FAMILY", f))]
     tags = label(inp, *names, *[("AFFILIATION", name) for name in _COLLEGES.values()])
+    for i, word in enumerate(inp.words):
+        if tag_keys and word.text in _COLLEGES and tags[i + 1] == "B-AFFILIATION":
+            tags[i] = "B-AFF_MARK"
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     return [(a.family, a.affiliation) for a in got.byline.authors]
 
@@ -127,6 +133,30 @@ def test_a_raised_key_glued_to_the_surname_before_a_second_one_still_comes_off()
     assert _raised(styled, "Rotha", "Marnc") == [
         ("Roth", "West College; East College"),
         ("Marn", "South College; Hill College"),
+    ]
+
+
+def test_a_raised_letter_is_a_key_even_when_no_affiliation_has_it():
+    # OCR lost the "g" in front of the address; the name still ends before it.
+    styled = "Lena Roth<sup>g</sup>, Lena Marn<sup>a,g</sup>, Lena Tana<sup>b</sup>"
+    families = ["Rothg", "Marna", "Tanab"]
+    assert _raised(styled, *families, tag_keys=True) == [
+        ("Roth", ""),
+        ("Marn", "West College"),
+        ("Tana", "East College"),
+    ]
+    flat = _raised(styled, *families, print_styles=False, tag_keys=True)
+    assert flat[0] == ("Rothg", "")
+
+
+def test_a_key_in_a_superscript_character_comes_off_the_surname():
+    byline = "Lena Rothᵃ,ᵇ, Lena Marnᶜ, Lena Silvaª, Lena Tanaᵍ"
+    families = ["Rothᵃ", "Marnᶜ", "Silvaª", "Tanaᵍ"]
+    assert _raised(byline, *families, print_styles=False, tag_keys=True) == [
+        ("Roth", "West College; East College"),
+        ("Marn", "South College"),
+        ("Silva", "West College"),
+        ("Tana", ""),
     ]
 
 
