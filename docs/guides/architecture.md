@@ -200,11 +200,13 @@ A page must pass the coverage, corrupt-text and lexical checks in
 `TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Private-use
 code points are dropped and counted. The signs that some publishers' math fonts
 draw without a character mapping, such as `=`, `<` and `−` in APA's journals,
-are read from the PDF's own glyph names (`bibr/ocr/math_font_repair.py`). Fonts
-for formulas often name a styled letter (`𝑝` for `p`), the same letter twice
-or, in many Springer PDFs from 2026, a false one. bibr corrects these names in
-the file's bytes before PDFium opens it (`bibr/ocr/math_font_tables.py`), so
-the text has plain letters. Other glyphs with no character mapping are shown as
+are read from the PDF's own glyph names, and the bare codes of the Symbol font
+as Greek letters and signs (`bibr/ocr/math_font_repair.py`). Fonts for formulas
+often name a styled letter (`𝑝` for `p`), the same letter twice or, in many
+Springer PDFs from 2026, a false one. Fonts of some publishers name only the
+first letter of a joined glyph such as "fi", or a private code. bibr corrects
+these names in the file's bytes before PDFium opens it
+(`bibr/ocr/font_tables.py`). Other glyphs with no character mapping are shown as
 U+FFFD and counted (`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr itself fails
 to read stays empty (`TEXT_LAYER_READ_ERROR`). A file with fewer than
 `OCR_MIN_SUCCESS_RATE` (default 0.5) of its text regions readable stops with

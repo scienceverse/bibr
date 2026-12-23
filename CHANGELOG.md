@@ -64,6 +64,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Styled letters become plain ones: `𝑝 < .001` from Word's equation editor is
   now `p < .001`, which a search or Metacheck finds. This holds for every mode
   that uses the text of the PDF.
+- **Words and numbers are complete in PDFs from Hindawi, the Royal Society of
+  Chemistry and Frontiers.** Fonts of these publishers can draw "fi", "ff" or "Th"
+  as one glyph, for which the PDF names only the first letter, a private code or
+  nothing. bibr read `signifcant`, `signicant`, `dierent` and `Te`, so a search
+  for these words missed them. In a few Hindawi papers a digit was lost as well:
+  `<0.001` became `<0.00`. Of papers from 2022 to 2026, this concerned 22 of 57
+  from Hindawi, all 34 from the Royal Society of Chemistry and 6 of 46 from
+  Frontiers.
+- **Greek letters and signs from Symbol fonts are read.** Some PDFs give only the
+  code of such a letter. bibr left it out or read a Latin letter: `ηp² = .47`
+  became `p = .47`, which looks like a p-value, `ηg² = .12` became `g = .12`,
+  `50 μA` became `50 A` and `α = .025` became `a = .025`. The minus sign of
+  another font was lost in the same way, so that `r = −0.55` became `r = 0.55`.
 - The header of a table ends where every column has a name. Before, the first
   rows of data often counted as header, or a second line of names as data. Of 691
   tables whose header rows the publisher marks, 96% get the right number instead of
