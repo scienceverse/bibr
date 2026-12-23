@@ -16,9 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Standard mode reads small PDF tables from the ordinary page image again.
-  The sharper crop that 0.10.0 introduced joined printed rows in some tables,
-  and in 94 papers it found fewer table cells and numbers than the page image.
+- Standard mode reads small PDF tables from the ordinary page image again. With
+  the sharper crop that 0.10.0 introduced, bibr found fewer table cells and
+  numbers in 94 papers.
+- The names below a row of column numbers ("(1) (2) (3)" over "VARIABLES N mean",
+  as Stata prints them) count as a header row in Standard mode.
 - References get the right type more often, and with it the right entry type in
   BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
   reference a thesis. An article with a volume and a page or article number
@@ -29,13 +31,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The parts of an affiliation are read for Tel Aviv University and for addresses
   in Fairfax, Halifax and Sfax. Their names were taken for a telephone or fax
   number.
-- The country of an address is read for 75 more countries, such as Guinea
-  and Malawi, and where it is printed as "U.S.A.", "Kingdom of Saudi Arabia" or
-  "Hong Kong SAR". `city` held all or part of it.
+- The country of an address is read for about 80 more countries and territories,
+  such as Guinea and Malawi, and where it is printed as "U.S.A.", "Kingdom of
+  Saudi Arabia" or "Hong Kong SAR". `city` held all or part of it. The city of an
+  address in Colorado ("Denver, CO") no longer ends with a comma.
 - Journal of Cognition and other Ubiquity Press journals print only the
   corresponding author's address on page 1 and list everyone's affiliation at
   the end. bibr gave the address on page 1 to every author. It now reads the
-  list. An author the list does not name gets no affiliation, except the
+  list. An author without a readable entry there gets no affiliation, except the
   corresponding author, who keeps the address on page 1.
 - The yin-yang sign (☯) that PLOS prints for equal contribution, and the
   sentence after it, no longer stay at the end of the last affiliation, where
@@ -53,7 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   caption takes the label printed next to it. A figure or table that still has
   no label gets the links to a number when its labelled neighbours leave no
   other choice. Its `label` then stays empty and
-  `extraction.diagnostics.xref_tier` says `inferred`, a new value.
+  `extraction.diagnostics.xref_tier` says `position`.
 - Standard mode no longer takes the label "ARTICLE HISTORY" for a second author
   list, which left a paper without title, authors and abstract. Labels in
   capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
@@ -73,8 +76,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On a CPU, a paper's subject field and section types no longer depend on the
   papers `bibr batch` or `bibr serve` reads at the same time.
 - Award numbers go to the same funder in every run. When a statement named a
-  funder first by its short name and later by both names, the numbers of the
-  later mention went to one entry in some runs and to the other in the rest.
+  funder by its short name, by its full name and then by both together, the
+  numbers of the last mention went to one entry in some runs and to the other in
+  the rest.
 
 ## [0.10.0] - 2026-12-21
 

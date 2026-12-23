@@ -512,14 +512,16 @@ async def test_batch_requests_keep_order_and_skip_empty_batches():
 
 
 @pytest.mark.parametrize(
-    ("device", "sections", "papers"),
+    ("placed", "got", "sections", "papers"),
     [
         # INT8 models scale a batch by its values: another paper's items must not be in it.
-        ("cpu", [[1, 2, 3], [4, 5]], [["a"], ["b"]]),
-        ("cuda", [[1, 2, 3, 4, 5]], [["a", "b"]]),
+        ("cpu", "cpu", [[1, 2, 3], [4, 5]], [["a"], ["b"]]),
+        ("cuda", "cuda", [[1, 2, 3, 4, 5]], [["a", "b"]]),
+        # A session that cannot open on the GPU opens on the CPU.
+        ("cuda", "cpu", [[1, 2, 3], [4, 5]], [["a"], ["b"]]),
     ],
 )
-async def test_two_papers_share_a_batch_only_on_a_gpu(monkeypatch, device, sections, papers):
+async def test_two_papers_share_a_batch_only_on_a_gpu(monkeypatch, placed, got, sections, papers):
     import asyncio
 
     from bibr.pipeline import classifier_resources
@@ -528,8 +530,9 @@ async def test_two_papers_share_a_batch_only_on_a_gpu(monkeypatch, device, secti
     monkeypatch.setattr(classifier_resources, "_peak_vram_bytes", lambda _device: None)
     paper = _Model("paper")
     section = _Model("section")
+    paper.device = section.device = got
     settings = _settings()
-    settings.ml.paper_classifier_device = settings.ml.section_classifier_device = device
+    settings.ml.paper_classifier_device = settings.ml.section_classifier_device = placed
     resources = ClassifierResources(
         settings,
         memory_mode="balanced",

@@ -633,12 +633,13 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 
 # Manuscript and preprint cover-sheet labels printed as headings ("Word count",
 # "Running title: ...", "Posted Date: September 29th, 2026", "Manuscript
-# Number: ...", "Disclaimer: The manuscript ..."). They name no section: the
-# classifier types them UNKNOWN instead of letting the model or the LLM guess a
-# title or an abstract.
+# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"). They
+# name no section: the classifier types them UNKNOWN instead of letting the model or the
+# LLM guess a title or an abstract.
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
     r"manuscript (?:number|no|id)|authors?|corresponding authors?|disclaimer)\s*(?::.*)?$"
+    r"|^responsible editor\b"
 )
 
 # Author-metadata labels printed as headings: where to write to an author, who
@@ -1015,8 +1016,8 @@ class PaperXref:
     text_id: int  # The sentence containing this reference
     # How the xref was linked: for bib xrefs the detection tier ("numeric",
     # "paren-numeric", "flattened-superscript", "author-year", "llm"), for
-    # table/figure xrefs "label", "inferred" or "position" (``detect_xrefs``);
-    # None for other types and until the citation linker records it. Exported as
+    # table/figure xrefs "label" or "position" (``detect_xrefs``); None for
+    # other types and until the citation linker records it. Exported as
     # ``extraction.diagnostics.xref_tier``.
     tier: str | None = None
     # Character span of the reference in the sentence text, when the detector

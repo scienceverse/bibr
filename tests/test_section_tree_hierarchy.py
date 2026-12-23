@@ -594,6 +594,18 @@ def test_cover_sheet_labels_sit_at_level_one_and_contain_nothing():
     assert _tree(secs) == [(1, 1, 0), (2, 1, 0), (3, 1, 0), (4, 1, 0), (5, 1, 0)]
 
 
+def test_an_editors_label_in_the_abstract_is_no_part_of_it():
+    """Printed in the margin beside a structured abstract, with the editor's name."""
+    secs = [
+        _parsed(1, "Background", CanonicalSection.INTRODUCTION, "exact_alias"),
+        _parsed(2, "ARTICLE HISTORY", CanonicalSection.UNKNOWN, None),
+        _parsed(3, "RESPONSIBLE EDITOR Ada Lee", CanonicalSection.UNKNOWN, None),
+        _parsed(4, "Methods", CanonicalSection.METHODS, "exact_alias"),
+    ]
+    assign_hierarchy_from_top_level(secs)
+    assert _tree(secs) == [(1, 1, 0), (2, 1, 0), (3, 1, 0), (4, 1, 0)]
+
+
 def test_guessed_back_matter_after_the_numbered_body_sits_at_level_one():
     """In a numbered paper, an unnumbered heading after the last numbered body
     heading with a guessed back-matter type is back matter, not part of the

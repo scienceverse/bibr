@@ -197,9 +197,10 @@ a row for each. In the sample, `[1, 2]` in sentence 5 gives two rows with
 
 A mention of a figure or table is matched to its printed `label`. If bibr
 could not read that label, the link can still be worked out from the labels
-around it. `extraction.diagnostics.xref_tier` lists how each link was made:
-`label`, `inferred` when a single figure or table is left for the number,
-or `position` when none of them has a label.
+around it: an unlabelled figure between Figures 2 and 4 is Figure 3. If no
+figure has a label, the third one is Figure 3.
+`extraction.diagnostics.xref_tier` says `position` for such links and `label`
+for the others.
 
 **`table`** gives the cells as a list of rows (`contents`) and as HTML.
 Its `text_id` points to the caption (row 32), while `section_id` identifies

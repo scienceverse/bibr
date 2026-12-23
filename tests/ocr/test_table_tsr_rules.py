@@ -161,6 +161,24 @@ def test_midrule_corrects_one_extra_tier_with_a_repeated_measurement_column():
 
 
 @pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        ([["", "(1)", "(2)"], ["VARIABLES", "N", "mean"], ["lnA", "638.0", "0.6"]], 2),
+        ([["Model", "(i)", "(ii)"], ["Outcome", "Sales", "Growth"], ["lnA", "0.5**", "0.6"]], 2),
+        # Not every numbered column has a name; the row holds data; no data follow it.
+        ([["", "(1)", "(2)"], ["Panel A", "", ""], ["lnA", "638.0", "0.6"]], 1),
+        ([["", "(1)", "(2)"], ["lnA", "638.0", "0.6"], ["lnB", "638.0", "0.1"]], 1),
+        ([["", "(1)", "(2)"], ["Region", "North", "South"], ["Design", "Survey", "Trial"]], 1),
+        # The first row already names a column.
+        ([["", "Sales", "(2)"], ["VARIABLES", "N", "mean"], ["lnA", "638.0", "0.6"]], 1),
+    ],
+)
+def test_the_names_below_column_numbers_belong_to_the_header(rows, header):
+    words = _words([*rows, ["lnZ", "638.0", "0.2"]])
+    assert decode_tatr_predictions(*_boxes(), words).header_rows == header
+
+
+@pytest.mark.parametrize(
     "case", ["grid", "vertical", "prose", "integer", "crossing", "rowspan", "partial", "long"]
 )
 def test_ambiguous_evidence_preserves_the_original_decoding(case):

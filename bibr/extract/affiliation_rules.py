@@ -15,12 +15,14 @@ printed, department first and country last
 * **Institution** is the top-level organisation: the last segment that names a university,
   or without one the last that names a hospital, an academy, a company or the like. An
   "Institute of ..." or "Center for ..." is taken only when no other organisation is printed,
-  a name without such a word ("Novo Nordisk") only when nothing else is left, a unit
-  ("School of Nursing", "Radiology Department") never. A department and its university printed
-  without a comma between them are split.
+  a name without such a word ("Novo Nordisk") or one that ends like a unit ("World Bank
+  Group") only when nothing else is left, a unit ("School of Nursing", "Radiology
+  Department") never. A department and its university printed without a comma between them
+  are split.
 * **City** is the first place-like segment (a few capitalised words, no digits, no
   organisation word) after the university, or without one the last place-like segment. A
-  region after the city ("Muncie, Indiana") is not the city.
+  region after the city ("Muncie, Indiana") is not the city, nor is a laboratory's acronym
+  before it ("LPNC, Grenoble").
 * **Department** is what is left before the institution, and the segments after it that are
   not places.
 
@@ -47,7 +49,7 @@ _COUNTRIES = frozenset(
     {"afghanistan", "albania", "algeria", "andorra", "angola", "antigua and barbuda", "argentina",
      "armenia", "australia", "austria", "azerbaijan", "bahamas", "bahrain", "bangladesh",
      "barbados", "belarus", "belgique", "belgium", "belgië", "belize", "benin", "bhutan",
-     "bolivia", "bosnia & herzegovina", "bosnia and herzegovina", "botswana", "brasil", "brazil",
+     "bolivia", "bosnia and herzegovina", "botswana", "brasil", "brazil",
      "brunei", "brunei darussalam", "bulgaria", "burkina faso", "burundi", "cabo verde",
      "cambodia", "cameroon", "can", "canada", "cape verde", "central african republic", "chad",
      "chile", "china", "colombia", "comoros", "congo", "costa rica", "cote d'ivoire", "croatia",
@@ -87,10 +89,12 @@ _COUNTRIES = frozenset(
 _REGIONS = frozenset(
     {"alabama", "alaska", "alberta", "arizona", "arkansas", "british columbia", "california",
      "colorado", "connecticut", "delaware", "district of columbia", "florida", "georgia",
-     "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
-     "manitoba", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri",
-     "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico",
-     "new south wales", "new york", "north carolina", "north dakota", "nova scotia", "ohio",
+     "hawaii", "idaho", "illinois", "indiana", "iowa", "jammu & kashmir", "jammu and kashmir",
+     "kansas", "kentucky", "louisiana", "maine", "manitoba", "maryland", "massachusetts",
+     "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada",
+     "new hampshire", "new jersey", "new mexico", "new south wales", "new york",
+     "newfoundland & labrador", "newfoundland and labrador", "north carolina", "north dakota",
+     "nova scotia", "ohio",
      "oklahoma", "ontario", "oregon", "pennsylvania", "quebec", "queensland", "québec",
      "rhode island", "saskatchewan", "south australia", "south carolina", "south dakota",
      "tasmania", "tennessee", "texas", "utah", "vermont", "victoria", "virginia", "washington",
@@ -121,6 +125,7 @@ _ORG = re.compile(
     r"\b(?:college|institut\w*|instituto|istituto|hospital\w*|klinikum|academy|akademie|académie|"
     r"foundation|stiftung|ministry|council|agency|inc|ltd|llc|gmbh|corporation|company|clinic|"
     r"centre|center|centro|laborator\w*|school|schule|organi[sz]ation|society|trust|office|"
+    r"conservator(?:y|i(?:um|o))|conservatoire|"
     r"bureau|museum|library|government|authority|association|service|services|network|"
     r"consortium|observatory)\b",
     re.I,
@@ -172,7 +177,7 @@ _NOT_AFFILIATION = re.compile(
 )
 _PAREN_COUNTRY = re.compile(r"\s*\(([^()]+)\)\s*$")
 _COMPANY_FORM = r"(?:Inc|Ltd|LLC|GmbH|Corp|Co|S\.A|B\.V|AG|plc|S\.L|SpA|S\.p\.A)\.?"
-_COMPANY = re.compile(_COMPANY_FORM, re.I)
+_COMPANY = re.compile(rf"(?!(?-i:CO)$){_COMPANY_FORM}", re.I)  # "Denver, CO" is Colorado
 # Organisations printed without one of the words of _ORG.
 _KNOWN_ORG = re.compile(
     r"\b(?:CAS|CHUV?|CNRS|CSIC|INSERM|Inserm|Inria|LMU|LSE|NHS|NIH|RIKEN|RWTH|UCL|UCLouvain|U?MC)\b"
@@ -185,7 +190,8 @@ _KNOWN_ORG = re.compile(
 # A unit, never the institution itself: "School of Nursing", "Nuffield Department of Medicine",
 # "Radiology Department". "Yale School of Medicine" is none: often no other name is printed.
 _UNIT = re.compile(
-    r"^(?:the\s+)?(?:(?:graduate|medical|business|law|nursing|dental|veterinary)\s+)*"
+    r"^(?:the\s+)?research\s+(?:group|unit)\b"
+    r"|^(?:the\s+)?(?:(?:graduate|medical|business|law|nursing|dental|veterinary)\s+)*"
     r"(?:school|clinic|klinik|service|college(?!\s+of\s+(?:charleston|new\s+jersey|the\s+holy|"
     r"william|wooster)))\s+(?:of|for|für|de)\b"
     r"|^(?:the\s+)?(?:(?!states?\b|u\.?s\b)[\w’'.&\-]+\s+){0,3}(?:department\w*|dept\.?|"
@@ -203,6 +209,8 @@ _GENERIC = re.compile(
     re.I,
 )
 _LAB_NUMBER = re.compile(r"\b(?:UMR|UPR|UR|EA|CNRS|INSERM|Inserm)\b")  # "UMR 5022" is no postcode
+# One word with two capitals: "LPNC" and "LaPsyDÉ" are laboratories printed before the city.
+_ACRONYM = re.compile(r"(?=(?:[^A-ZÀ-Þ]*[A-ZÀ-Þ]){2})[^\W\d_]+")
 _UC = re.compile(r"(?:The\s+)?University of California")
 _LIST_END = re.compile(r"\s(?:and|&|e|y|et|und)\s")  # "Labour and Welfare" is no city
 # A journal's running head read into the string: "... Psychological Science 2022, Vol. 33(9)".
@@ -342,7 +350,7 @@ def parse_affiliation(text: str) -> AffiliationParts:
         idx = (plain or universities)[-1]
         places = [x for x in segs[idx + 1 :] if _placeish(x) and x.lower() not in _NON_CITY_REGIONS]
         if places:
-            out["city"] = places[0]
+            out["city"] = ([x for x in places if not _ACRONYM.fullmatch(x)] or places)[0]
         before = segs[:idx]
         # "LMU Munich" after "LMU University Hospital" is no department.
         after = [
@@ -394,11 +402,25 @@ def _organisation(segs: list[str]) -> int | None:
     own = [i for i in named if not _GENERIC.match(segs[i])] or named
     if own:
         return own[-1]
+    if len(segs) == 1 and _is_named_group(segs[0]):
+        return 0
     # A name without such a word ("Novo Nordisk") only where it is all that is left.
     name = segs[rest[0]] if len(rest) == 1 else ""
     if name.islower() or _is_country(name) or not re.search(r"[^\W\d_]{2}", name):
         return None
     return rest[0]
+
+
+def _is_named_group(seg: str) -> bool:
+    """A name of its own that ends like a unit: "World Bank Group", "Pause Lab"."""
+    words = seg.removeprefix("The ").split()
+    name = words[:-1]
+    return (
+        bool(name)
+        and words[-1] in ("Group", "Team", "Lab", "Program", "Programme")
+        and name[0] not in ("Research", "Working", "Study", "Project")
+        and all(x[0].isupper() or x in ("&", "and", "for", "of") for x in name)
+    )
 
 
 def _segments(text: str) -> list[str]:
@@ -435,7 +457,9 @@ def _merge_split_names(segs: list[str]) -> list[str]:
     merged: list[str] = []
     for x in segs:
         last = merged[-1] if merged else ""
-        listed = _LIST_END.search(x) and not (_names_org(x) or _KNOWN_ORG.search(x))
+        listed = _LIST_END.search(x) and not (
+            _names_org(x) or _KNOWN_ORG.search(x) or _is_country(x) or x.lower() in _REGIONS
+        )
         if last and (
             _COMPANY.fullmatch(x)
             or (_UC.fullmatch(last) and _placeish(x))
@@ -450,7 +474,7 @@ def _merge_split_names(segs: list[str]) -> list[str]:
 def _is_country(seg: str) -> bool:
     # "Taiwan (Republic of China)" is Taiwan.
     cleaned = re.sub(r"\s*\([^()]*\)$", "", seg).replace(".", "").strip()
-    low = cleaned.lower().replace("’", "'")
+    low = cleaned.lower().replace("’", "'").replace(" & ", " and ")
     if low in _UPPER_ONLY_COUNTRIES:
         return cleaned.isupper()
     return low in _COUNTRIES
@@ -458,7 +482,7 @@ def _is_country(seg: str) -> bool:
 
 def _placeish(seg: str) -> bool:
     """A few capitalised words with no digit and no organisation word: a city or a region."""
-    if _COLLEGE_TOWN.fullmatch(seg):
+    if _COLLEGE_TOWN.fullmatch(seg) or seg.lower() in _REGIONS or _is_country(seg):
         return True
     if re.search(r"\d", seg) or _LIST_END.search(seg):
         return False

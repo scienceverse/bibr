@@ -639,6 +639,12 @@ class TestTextBoundaries:
                 b"<ext-link>uu.nl</ext-link>",
                 "Utrecht University, Utrecht",
             ),
+            # The XML may print the comma itself, inside a field or in one of its own.
+            (
+                b"<institution>Utrecht University,</institution><city>Utrecht</city><x>, </x>"
+                b"<country>Netherlands</country>",
+                "Utrecht University, Utrecht, Netherlands",
+            ),
         ],
     )
     def test_registry_ids_and_web_addresses_are_not_aff_text(self, fields, text):

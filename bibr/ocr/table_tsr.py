@@ -445,7 +445,7 @@ def decode_tatr_predictions(
     v_rules_rel: Sequence[RulingLine] = (),
 ) -> TatrPrediction:
     """Decode TATR v1.1 ``(logits, boxes)`` + PDF words into a canonical :class:`RebuiltTable`."""
-    from bibr.ocr.table_tsr_rules import refine_header
+    from bibr.ocr.table_tsr_rules import include_names_below_numbers, refine_header
 
     lg = logits[0] if logits.ndim == 3 else logits
     b = boxes[0] if boxes.ndim == 3 else boxes
@@ -551,6 +551,7 @@ def decode_tatr_predictions(
         n_hdr, cols, row_cell_texts, row_words, span_rects, h_rules_rel, v_rules_rel
     )
     span_rects.extend(recovered)
+    n_hdr = include_names_below_numbers(n_hdr, row_cell_texts, span_rects)
 
     # Projected row headers (class 4): only emit full-row colspan when text crosses past col 0
     # and trailing columns contain no numeric data cells.

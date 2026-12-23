@@ -205,8 +205,6 @@ _NOTES_ORCID_RE = re.compile(r"(?:https?://)?orcid\.org/(?:\d{4}-\s*){3}\d{3}[\d
 _BACK_MATTER_AFFILIATIONS_RE = re.compile(
     r"\baffiliations?\s+can\s+be\s+found\s+in\s+the\s+back\s+matter\b", re.IGNORECASE
 )
-# What an ORCID link leaves before the address: ".g Faculty of ...", "uy urarorc.org--- Centre ...".
-_ORCID_DEBRIS_RE = re.compile(r"^(?:[^\sA-Z\u00c0-\u00de,]+\s+)+")
 _AFFILIATION_INITIALS_RE = re.compile(
     r"\((?P<codes>[A-Z][A-Z.]{1,6}(?:,\s*[A-Z][A-Z.]{1,6})*)\)\s*(?P<end>[.;]|$)"
 )
@@ -2557,6 +2555,17 @@ def _clean_affiliation_value(value: str) -> str:
     return text
 
 
+def _without_orcid_debris(text: str) -> str:
+    """``text`` without what an ORCID link leaves before the address: words without a capital
+    letter (".g Faculty of ...", "uy urarorc.org--- Centre ...")."""
+    words = text.split()
+    while words and not (
+        "," in words[0] or words[0] in _NAME_PARTICLES or any(char.isupper() for char in words[0])
+    ):
+        del words[0]
+    return " ".join(words)
+
+
 def _note_institution(text: str) -> str:
     """Keep postal institutions and exclude disclosure and contribution prose."""
     value = _clean_affiliation_value(text)
@@ -2670,7 +2679,7 @@ def _reconcile_back_matter_affiliations(authors: list[PaperAuthor], frame: pd.Da
                     break
         for person in people:
             owner = named(person)
-        if institution := _note_institution(_ORCID_DEBRIS_RE.sub("", rest.strip())):
+        if institution := _note_institution(_without_orcid_debris(rest)):
             if owner:
                 found.setdefault(owner.author_id, institution)
             owner = None  # the name above the next address was not read

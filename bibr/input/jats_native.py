@@ -2249,7 +2249,7 @@ class JatsParser:
         if (aff.text or "").strip() or any((child.tail or "").strip() for child in aff):
             return collapse_ws(_flatten_excluding(aff, skip)).strip()
         fields = [
-            (_ln(child), collapse_ws(_flatten_excluding(child, skip)).strip())
+            (_ln(child), collapse_ws(_flatten_excluding(child, skip)).strip(" ,;"))
             for child in aff
             if _ln(child) and _ln(child) not in skip
         ]

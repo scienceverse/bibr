@@ -11,7 +11,7 @@ import time
 import pandas as pd
 import pytest
 
-from bibr.paper_contents import PaperFigure, PaperSentence, PaperTable
+from bibr.paper_contents import PaperFigure, PaperSentence, PaperTable, Provenance
 from bibr.structure.float_labels import (
     caption_label,
     is_supplementary_label,
@@ -334,7 +334,7 @@ class TestInferredNumber:
     def test_the_only_figure_between_two_labelled_ones(self):
         figures = [_figure(1, "1", page=2), _figure(2, page=3), _figure(3, "3", page=5)]
         assert _links("Figure 2b and Figure 3 show", figures=figures) == [
-            ("figure", 2, "inferred"),
+            ("figure", 2, "position"),
             ("figure", 3, "label"),
         ]
         assert figures[1].label is None
@@ -342,33 +342,47 @@ class TestInferredNumber:
     def test_before_the_first_and_after_the_last(self):
         tables = [_table(1), _table(2, "2"), _table(3)]
         assert _links("Tables 1–3 list", tables) == [
-            ("table", 1, "inferred"),
+            ("table", 1, "position"),
             ("table", 2, "label"),
-            ("table", 3, "inferred"),
+            ("table", 3, "position"),
         ]
 
     def test_as_many_numbers_as_figures_go_in_page_order(self):
         figures = [_figure(1, "1"), _figure(2, page=6), _figure(3, page=4), _figure(4, "4", page=7)]
         assert _links("Figures 2 and 3 show", figures=figures) == [
-            ("figure", 3, "inferred"),
-            ("figure", 2, "inferred"),
+            ("figure", 3, "position"),
+            ("figure", 2, "position"),
         ]
 
     def test_labels_outside_the_count_do_not_break_it(self):
         figures = [_figure(1), _figure(2, "S1"), _figure(3, "2a"), _figure(4, "2b"), _figure(5)]
         assert _links("Figures 1, 2b and 3 show", figures=figures) == [
-            ("figure", 1, "inferred"),
+            ("figure", 1, "position"),
             ("figure", 4, "label"),
-            ("figure", 5, "inferred"),
+            ("figure", 5, "position"),
         ]
 
     def test_a_scheme_is_no_figure(self):
         figures = [_figure(1, "1"), _figure(2), _figure(3), _figure(4, "3")]
         figures[1].caption = "Scheme 1 Synthesis of the particles"
-        assert _links("Figure 2 shows", figures=figures) == [("figure", 3, "inferred")]
+        assert _links("Figure 2 shows", figures=figures) == [("figure", 3, "position")]
         assert _links("Figure 2 shows", figures=[*figures[:2], figures[3]]) == [
             ("figure", 0, "label")
         ]
+
+    @pytest.mark.parametrize(
+        ("bbox", "caption", "target"),
+        [
+            ((60, 190, 150, 280), None, 0),  # a portrait
+            ((60, 190, 150, 280), "Tidal levels at the pier", 1),
+            ((60, 190, 660, 480), None, 1),
+        ],
+    )
+    def test_a_small_picture_without_a_caption_gets_no_number(self, bbox, caption, target):
+        figures = [_figure(1, page=2), _figure(2, "2", page=3)]
+        figures[0].provenance = [Provenance(page_no=2, bbox=bbox)]
+        figures[0].caption = caption
+        assert [x[1] for x in _links("Figure 1 shows", figures=figures)] == [target]
 
     @pytest.mark.parametrize(
         ("labels", "text"),
@@ -385,7 +399,7 @@ class TestInferredNumber:
     )
     def test_no_number_when_the_neighbours_leave_a_choice(self, labels, text):
         figures = [_figure(k, label) for k, label in enumerate(labels, start=1)]
-        assert "inferred" not in [tier for _type, _id, tier in _links(text, figures=figures)]
+        assert "position" not in [tier for _type, _id, tier in _links(text, figures=figures)]
 
     @pytest.mark.parametrize(("page", "target"), [(8, 0), (9, 1)])
     def test_not_when_the_caption_is_printed_on_another_page(self, page, target):

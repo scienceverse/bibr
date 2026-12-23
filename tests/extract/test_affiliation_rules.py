@@ -217,6 +217,8 @@ def test_the_institution_is_the_top_organisation(text, institution, department):
         ("and", None),
         # Several names are left, and none says which one is the organisation.
         ("Department of Tests, EXMPL, Bengaluru, Karnataka, India", "Department of Tests"),
+        ("Research Group, Leuven, Belgium", "Research Group"),
+        ("Research Group Health Tests, Leuven, Belgium", "Research Group Health Tests"),
         ("National Heart, Lung, and Blood Institute, Bethesda, MD, USA", None),
         # Nothing shows where the department ends and the name begins, or where the name ends.
         ("Department of Physics Example University", None),
@@ -226,6 +228,60 @@ def test_the_institution_is_the_top_organisation(text, institution, department):
 def test_the_institution_stays_empty_when_it_is_not_printed_or_not_clear(text, department):
     parts = parse_affiliation(text)
     assert (parts["institution"], parts["department"]) == (None, department)
+
+
+@pytest.mark.parametrize(
+    ("text", "institution", "department"),
+    [
+        ("World Example Group, Washington, DC, USA", "World Example Group", None),
+        ("The Example Insights Team, London, UK", "The Example Insights Team", None),
+        ("Example Lab, Beijing, China", "Example Lab", None),
+        ("Example Lab, University of Tests, Leeds, UK", "University of Tests", "Example Lab"),
+        (
+            "Example Lab, Department of Tests, Leeds, UK",
+            None,
+            "Example Lab, Department of Tests",
+        ),
+        (
+            "Department of Composition, Example Conservatory of Music, Leeds, UK",
+            "Example Conservatory of Music",
+            "Department of Composition",
+        ),
+    ],
+)
+def test_a_name_that_ends_like_a_unit_is_the_institution_when_it_stands_alone(
+    text, institution, department
+):
+    parts = parse_affiliation(text)
+    assert (parts["institution"], parts["department"]) == (institution, department)
+
+
+@pytest.mark.parametrize(
+    ("text", "institution", "country"),
+    [
+        (
+            "Institute of Tests, Bosnia and Herzegovina",
+            "Institute of Tests",
+            "Bosnia and Herzegovina",
+        ),
+        ("Example Hospital, Trinidad & Tobago", "Example Hospital", "Trinidad & Tobago"),
+        ("Example Hospital, Newfoundland and Labrador, Canada", "Example Hospital", "Canada"),
+        # The end of a name with a comma in it, not a place.
+        (
+            "Ministry of Tests, Labour and Welfare, Japan",
+            "Ministry of Tests, Labour and Welfare",
+            "Japan",
+        ),
+    ],
+)
+def test_a_country_or_region_with_and_in_its_name(text, institution, country):
+    parts = parse_affiliation(text)
+    assert (parts["institution"], parts["city"], parts["country"]) == (institution, None, country)
+
+
+def test_a_region_after_the_university_is_no_department():
+    parts = parse_affiliation("Example University, Leeds, Newfoundland and Labrador, Canada")
+    assert (parts["department"], parts["city"], parts["country"]) == (None, "Leeds", "Canada")
 
 
 @pytest.mark.parametrize(
@@ -266,6 +322,10 @@ def test_the_institution_stays_empty_when_it_is_not_printed_or_not_clear(text, d
             "Leeds",
         ),
         ("Novo Example, Lanzhou, 730000 People’s Republic of China", "Novo Example", "Lanzhou"),
+        # A laboratory's acronym before the city; a city in capitals; Colorado, not "Co".
+        ("Example Univ, CNRS, LPC, Marseille, France", "Example Univ", "Marseille"),
+        ("Example University, BAGALKOT, India", "Example University", "BAGALKOT"),
+        ("Example Hospital, Denver, CO, USA", "Example Hospital", "Denver"),
     ],
 )
 def test_words_of_an_organisation_in_a_place_name(text, institution, city):
@@ -273,7 +333,7 @@ def test_words_of_an_organisation_in_a_place_name(text, institution, city):
     assert (parts["institution"], parts["city"]) == (institution, city)
 
 
-@pytest.mark.parametrize("text", ["", "Corresponding author: Jane Doe"])
+@pytest.mark.parametrize("text", ["", "Corresponding author: Jane Doe", "(NY)", "Street 1, (NY)"])
 def test_a_string_that_is_not_an_affiliation_gives_no_parts(text):
     assert set(parse_affiliation(text).values()) == {None}
 

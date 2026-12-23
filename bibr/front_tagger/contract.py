@@ -139,11 +139,8 @@ class TaggerInput:
 
 
 def _region_text(region: FrontRegion) -> str:
-    # A newline inside a region becomes a space: newlines mark region bounds. A
-    # non-breaking hyphen becomes the plain one a word may hold ("Bo\u2011Ake" is one
-    # name): one character for one, so every offset stays.
-    text = (region.text or "").replace("\u2011", "-")
-    return re.sub(r"\s*\n\s*", " ", text).strip()
+    # A newline inside a region becomes a space: newlines mark region bounds.
+    return re.sub(r"\s*\n\s*", " ", region.text or "").strip()
 
 
 def _word_features(word: str, pos: int, n_words: int) -> dict[str, float]:
@@ -199,7 +196,9 @@ def build_tagger_input(
         if parts:
             parts.append("\n")
             offset += 1
-        matches = list(WORD_RE.finditer(text))
+        # A non-breaking hyphen stays inside its word like the plain one: "Bo\u2011Ake" is
+        # one name. The model and the answers keep the character that is printed.
+        matches = list(WORD_RE.finditer(text.replace("\u2011", "-")))
         label = region.label if region.label in LAYOUT_LABELS else "other"
         base = {key: float(row[key]) for key in _REGION_KEYS}
         base["page_rel"] = float(region.page - first_page_index)

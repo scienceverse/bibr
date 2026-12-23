@@ -1273,6 +1273,27 @@ def test_each_author_gets_the_address_the_back_matter_lists_under_their_name():
     ]
 
 
+@pytest.mark.parametrize(
+    ("printed", "address"),
+    [
+        # A capital letter outside A to Z and À to Þ is one too.
+        ("Łódź University, Łódź, Poland", "Łódź University, Łódź, Poland"),
+        ("İzmir Hospital, İzmir, Turkey", "İzmir Hospital, İzmir, Turkey"),
+        (".g šorarc.org Žilina University, Slovakia", "Žilina University, Slovakia"),
+        # Better no address than one without its first word.
+        ("de Moor University, Leeds, UK", ""),
+    ],
+)
+def test_only_what_an_orcid_link_leaves_comes_off_a_back_matter_address(printed, address):
+    authors = _byline_with_one_address()[:2]
+    frame = _back_matter_frame(
+        (8, "Affiliations", "Nia B. Jones orcid.org/0000-0001-0000-0001 Hill College, York, UK"),
+        (8, "Affiliations", f"Zoë K.L. Müller orcid.org/0000-0001-0000-0002 {printed}"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == ["Hill College, York, UK", address]
+
+
 def test_the_back_matter_list_may_consist_of_headings_and_print_the_family_name_first():
     authors = _byline_with_one_address()[:2]
     frame = _back_matter_frame(

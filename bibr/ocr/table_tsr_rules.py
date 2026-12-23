@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from collections.abc import Sequence
 
@@ -11,6 +12,8 @@ from bibr.ocr.text_layer_tables import RulingLine, _median
 _Word = tuple[str, float, float, float, float]
 _Band = tuple[float, float, float]
 _Span = tuple[int, int, int, int, float]
+
+_COLUMN_NUMBER_RE = re.compile(r"\(\s*(?:\d{1,2}|[ivx]{1,4})\s*\)", re.IGNORECASE)  # "(1)", "(iv)"
 
 
 def _in_gap(rule: RulingLine, above: Sequence[_Word], below: Sequence[_Word]) -> bool:
@@ -79,6 +82,30 @@ def _spanner(
     if occupied > 1 and not _is_single_centered_phrase(label, rule, cols, covered):
         return None
     return row, row, left, right, 0.0
+
+
+def include_names_below_numbers(
+    n_hdr: int, cells: Sequence[Sequence[str]], spans: Sequence[_Span]
+) -> int:
+    """The header's row count, with the row of names below a row that only numbers the columns.
+
+    Statistics programs print "(1) (2) (3)" over "VARIABLES N mean sd". The model often ends
+    the header at the first of the two. Every numbered column must have a name below, and
+    numbers must follow the names.
+    """
+    if not 0 < n_hdr < len(cells) - 1 or any(r0 <= n_hdr < r1 for r0, r1, *_ in spans):
+        return n_hdr
+    above, names, data = cells[n_hdr - 1 : n_hdr + 2]
+    numbered = [c for c, text in enumerate(above) if c and text.strip()]
+    if (
+        len(numbered) >= 2
+        and all(_COLUMN_NUMBER_RE.fullmatch(above[c].strip()) for c in numbered)
+        and all(names[c].strip() and not _is_numeric_cell(names[c]) for c in numbered)
+        and _is_concise_header_row(names)
+        and _is_numeric_data_row(data)
+    ):
+        return n_hdr + 1
+    return n_hdr
 
 
 def refine_header(

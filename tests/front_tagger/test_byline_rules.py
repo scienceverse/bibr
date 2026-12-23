@@ -1011,22 +1011,22 @@ def test_separatorless_all_caps_byline_splits_merged_tokens():
     assert _names(inp_h, tags_h) == [("JOSE MARIA", "GARCIA LOPEZ"), ("LENA", "SILVA")]
 
 
-def test_a_name_with_a_non_breaking_hyphen_comes_out_with_the_plain_one():
+def test_a_name_with_a_non_breaking_hyphen_is_one_name():
     inp = tagger_input(
-        ("doc_title", _TITLE),
+        ("doc_title", "Long\u2011term tides"),
         ("text", "Orla Venn\u2011Dray1 · Bo\u2011Ake Marn1"),
     )
     tags = label(
         inp,
-        ("TITLE", _TITLE),
+        ("TITLE", "Long\u2011term tides"),
         ("GIVEN", "Orla"),
-        ("FAMILY", "Venn-Dray"),
+        ("FAMILY", "Venn\u2011Dray"),
         ("AUTHOR_MARK", "1"),
-        ("GIVEN", "Bo-Ake"),
+        ("GIVEN", "Bo\u2011Ake"),
         ("FAMILY", "Marn"),
         ("AUTHOR_MARK", "1"),
     )
-    assert _names(inp, tags) == [("Orla", "Venn-Dray"), ("Bo-Ake", "Marn")]
+    assert _names(inp, tags) == [("Orla", "Venn\u2011Dray"), ("Bo\u2011Ake", "Marn")]
 
 
 # A byline stacked one name per region, with a label between or below the names.

@@ -96,15 +96,17 @@ _CONTINUED_CAPTION_RE = re.compile(
 # A label split into what precedes its last number and that number:
 # "S12" → ("S", "12"), "3.1" → ("3.", "1").
 _LABEL_NUMBER_RE = re.compile(r"(?P<head>.*?)(?P<number>\d+)")
+# A picture that covers less of its page, in a unit where the whole page is 1000 × 1000,
+# is a logo, an icon or a portrait unless it has a label or a caption.
+_MIN_FIGURE_AREA = 20_000
 _LETTER_PREFIX_RE = re.compile(r"[A-Za-z][.-]?")
 
 # How a figure or table xref was resolved, exported as
-# ``extraction.diagnostics.xref_tier``: by the float's printed label; by the
-# number an unlabelled float must have, because its labelled neighbours leave no
-# other; or — when no float of that kind has a label — by taking the printed
-# number as the float's position.
+# ``extraction.diagnostics.xref_tier``: by the float's printed label, or — for a
+# float without one — by its position. When no float of that kind has a label, the
+# printed number counts them; otherwise it is the only number that the labelled
+# neighbours leave open.
 LABEL_TIER = "label"
-INFERRED_TIER = "inferred"
 POSITION_TIER = "position"
 
 # ── Supplementary xref patterns ───────────────────────────────────────────
@@ -325,7 +327,8 @@ class _FloatIndex:
     ``by_label`` maps each normalized printed label to the ids of the floats
     printed with it. ``by_position`` lists the ids by page (a float without a
     page first), then in the order the parser produced them. ``inferred`` maps
-    the numbers found for floats without a label to their ids.
+    the numbers found for floats without a label to their ids; those in
+    ``unnumbered`` get none.
     """
 
     def __init__(
@@ -334,6 +337,7 @@ class _FloatIndex:
         sentences: list[PaperSentence],
         kind: FloatKind,
         pattern: re.Pattern[str],
+        unnumbered: frozenset[int] = frozenset(),
     ) -> None:
         self.by_label: dict[str, list[int]] = {}
         self._continued: set[int] = set()
@@ -347,7 +351,10 @@ class _FloatIndex:
         self.inferred: dict[str, int] = {}
         # Only then can labelled neighbours leave a number for the others.
         if self.by_label and not all(label for _float_id, label, _page, _caption in floats):
-            self.inferred = self._infer(ordered, _mentioned_numbers(sentences, kind, pattern))
+            self.inferred = self._infer(
+                [item for item in ordered if item[0] not in unnumbered],
+                _mentioned_numbers(sentences, kind, pattern),
+            )
 
     @staticmethod
     def _infer(
@@ -422,7 +429,7 @@ class _FloatIndex:
                 return kind, self._named(ids), LABEL_TIER
             for candidate in candidates:
                 if candidate in self.inferred:
-                    return kind, self.inferred[candidate], INFERRED_TIER
+                    return kind, self.inferred[candidate], POSITION_TIER
             if not supplementary:
                 return kind, 0, LABEL_TIER
         elif not supplementary:
@@ -434,6 +441,13 @@ class _FloatIndex:
                 return kind, self.by_position[number - 1], POSITION_TIER
             return kind, 0, POSITION_TIER
         return "supplementary", printed_number(label), None
+
+
+def _is_small_picture(figure: PaperFigure) -> bool:
+    """A picture without label and caption that is too small for a numbered figure."""
+    boxes = [source.bbox for source in figure.provenance if source.bbox]
+    area = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes)
+    return not (figure.label or figure.caption) and bool(boxes) and area < _MIN_FIGURE_AREA
 
 
 def _mentioned_numbers(
@@ -518,6 +532,7 @@ def detect_xrefs(
                 sentences,
                 "figure",
                 FIGURE_XREF_RE,
+                frozenset(f.figure_id for f in figures if _is_small_picture(f)),
             ),
         ),
     )

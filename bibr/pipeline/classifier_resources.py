@@ -108,6 +108,7 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
     status: ClassifierStatus = ClassifierStatus(ClassifierState.UNCONFIGURED)
     model: _BatchModel[_Item, _Prediction] | None = None
     batcher: InferenceBatcher[_Item, _Prediction] | None = None
+    on_cpu: bool = False
 
     async def load(
         self, model_id: str, device: str, executor: Callable[[], ThreadPoolExecutor]
@@ -115,8 +116,13 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
         model = await asyncio.to_thread(_locked_load, self.loader, model_id, self.revision, device)
         if model is None:
             raise RuntimeError(f"{self.name} classifier loader returned no model")
+        from bibr.utils.onnx_providers import enable_cuda_for
+
+        # The device the model got: without a CUDA library, or with the GPU's memory full,
+        # its session opens on the CPU, with the INT8 graph.
+        self.on_cpu = not enable_cuda_for(getattr(model, "device", None) or device)
         # CPU sessions do not gain throughput from idling to coalesce single items.
-        timeout_ms = 0.0 if device == "cpu" else self.batch_timeout_ms
+        timeout_ms = 0.0 if self.on_cpu else self.batch_timeout_ms
         self.batcher = InferenceBatcher(
             functools.partial(_locked_forward, model),
             self.batch_size,
@@ -132,7 +138,7 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
         On a CPU only: its INT8 models scale a batch by the values in it, and an answer could
         depend on the paper that is read at the same time.
         """
-        return object() if self.status.device == "cpu" else None
+        return object() if self.on_cpu else None
 
 
 if TYPE_CHECKING:

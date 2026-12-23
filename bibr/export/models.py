@@ -527,7 +527,6 @@ XrefTierLiteral = Literal[
     "author_year",
     "llm",
     "label",
-    "inferred",
     "position",
     "native",
 ]
@@ -1990,9 +1989,9 @@ class XrefTierExport(_ExportModel):
         description="How the link was made: 'native' when declared directly by input markup "
         "(such as JATS <xref>); for a detected bib reference, the citation detector that "
         "found it; for a detected figure or table reference, 'label' (matched against the "
-        "printed labels), 'inferred' (the target has no label, but it is the only one left "
-        "for the printed number) or 'position' (no float of that kind has a label, so the "
-        "printed number was taken as a position)."
+        "printed labels) or 'position' (no label was read for the target: it is the only one "
+        "that its labelled neighbours leave for the number or, when nothing of its kind has a "
+        "label, the one that the number counts to)."
     )
 
 
