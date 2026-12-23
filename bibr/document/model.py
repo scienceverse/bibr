@@ -76,7 +76,7 @@ GLYPH_HYPHEN = 1 << 1
 GLYPH_MAP_ERROR = 1 << 2
 # The char's text object draws in an invisible render mode (3 or 7).
 GLYPH_INVISIBLE_RENDER = 1 << 3
-# pdfium leaves the char out of the page text (text index -1).
+# pdfium leaves the char out of the page text (text index -1) and it is no math font's sign.
 GLYPH_EXCLUDED = 1 << 4
 # No tight box, loose box or origin could be read (the value is NaN).
 GLYPH_NO_BOX = 1 << 5
@@ -152,7 +152,8 @@ class Decided:
 class PageColumns:
     """One page's glyph, object, record, span and line columns.
 
-    Raw stream (row = pdfium char index): ``cp`` the FPDFText_GetUnicode code,
+    Raw stream (row = pdfium char index): ``cp`` the FPDFText_GetUnicode code
+    (or the sign a math font draws, see ``bibr.ocr.math_font_repair``),
     ``box`` the tight char box and ``loose`` the loose one (left, bottom,
     right, top), ``origin`` the glyph origin, ``obj`` the row of its text
     object (-1 for generated chars), ``gflags`` the ``GLYPH_*`` bits.

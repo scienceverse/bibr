@@ -29,7 +29,7 @@ import threading
 import unicodedata
 import weakref
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -236,8 +236,9 @@ _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
 # 3: "t(41) = −2.31" reads "t(41) = \x012.31", and the sign was lost with the
 # control char (stripped, or the region set aside for OCR). A control glyph
-# whose ink is a thin bar along its baseline is read as a minus. STX (a
-# soft-hyphen marker), NUL and the whitespace controls keep their meaning.
+# whose ink is a thin bar along its baseline is read as a minus. STX (pdfium's
+# line-end hyphen), NUL and the whitespace controls keep their meaning; an STX
+# with a map error is a glyph at code 2 and is read like one at code 1.
 _UNMAPPED_MINUS_CODES = frozenset({0x01, *range(0x03, 0x09), *range(0x0E, 0x20)})
 _MINUS_BAR_MIN_ASPECT = 6.0
 UNMAPPED_MINUS = "\u2212"
@@ -649,6 +650,7 @@ def _is_inner_whitespace(
     ligature_box: tuple[float, float, float, float],
     space_box: tuple[float, float, float, float],
     next_index: int,
+    math_signs: Mapping[int, int],
 ) -> bool:
     """True for a space drawn inside the ligature before it that adds no gap.
 
@@ -658,7 +660,8 @@ def _is_inner_whitespace(
     ligature the same space is a real word space and pushes the next glyph a
     space-width further ("Sofi Oksanen"). Only the advance (loose) boxes tell
     the two apart. Plain glyphs are never passed here: an italic "f" hangs
-    over the real space after it ("of pervasive").
+    over the real space after it ("of pervasive"). A sign in *math_signs* is
+    a glyph, also where its bare code is that of a space.
     """
     import pypdfium2 as pdfium
 
@@ -669,7 +672,9 @@ def _is_inner_whitespace(
         return False
     if next_index >= n_chars:
         return False
-    next_code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, next_index)
+    next_code = math_signs.get(next_index)
+    if next_code is None:
+        next_code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, next_index)
     # Past U+10FFFF chr() raises; the page records keep U+FFFD there, a glyph.
     if next_code <= 0x10FFFF and chr(next_code).isspace():
         return False
@@ -938,7 +943,7 @@ def _page_char_records(
     """
     import pypdfium2 as pdfium
 
-    from bibr.ocr.math_font_repair import REPAIRABLE_CODES, PageMathFontRepair
+    from bibr.ocr.math_font_repair import math_font_repairs
 
     pdfium_c = pdfium.raw
     raw_handle = textpage.raw
@@ -954,14 +959,8 @@ def _page_char_records(
         except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
             return -1.0
 
-    if has_legacy_math_font is False:
-        repair_at = None
-        repairable_codes: frozenset[int] = frozenset()
-    else:
-        math_repair = PageMathFontRepair(textpage, enabled=has_legacy_math_font)
-        repair_at = math_repair.repair_at if math_repair._enabled else None
-        repairable_codes = REPAIRABLE_CODES
-
+    has_map_error = pdfium_c.FPDFText_HasUnicodeMapError
+    math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font)
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     n_chars = textpage.count_chars()
     bulk = None
@@ -1048,10 +1047,12 @@ def _page_char_records(
     i = 0
     while i < n_chars:
         code_unit = codes[i] if bulk is not None else get_unicode(raw_handle, i)
-        if repair_at is not None and code_unit in repairable_codes:
-            code_unit = repair_at(i, code_unit)
+        if i in math_signs:
+            code_unit = math_signs[i]
         consumed = 1
         unmapped_minus = False
+        # pdfium's line-end hyphen is code 2 as well, but without a map error.
+        unmapped_stx = code_unit == 0x02 and is_real_tp and has_map_error(raw_handle, i) == 1
         if bulk is not None:
             box0 = char_boxes[i]
         elif is_real_tp:
@@ -1072,9 +1073,13 @@ def _page_char_records(
         # UTF-8 encoded and crash Hugging Face tokenizers downstream.
         if code_unit < 128:
             ch = ascii_chars[code_unit]
-            if code_unit < 0x20 and _is_unmapped_minus(code_unit, box0, _angle, i):
+            if code_unit < 0x20 and _is_unmapped_minus(
+                0x01 if unmapped_stx else code_unit, box0, _angle, i
+            ):
                 ch = UNMAPPED_MINUS
                 unmapped_minus = True
+            elif unmapped_stx:
+                ch = "\x01"  # in the text, code 2 stands for the hyphen
         elif 0xD800 <= code_unit <= 0xDBFF and i + 1 < n_chars:
             low = codes[i + 1] if bulk is not None else get_unicode(raw_handle, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
@@ -1198,7 +1203,8 @@ def _page_char_records(
             is_ligature = ch in ligature_chars or (line_glyph is not None and line_glyph[1] == box)
             if not flat_underscore:
                 line_glyph = (i, box, is_ligature)
-            if bulk is not None:
+            # The bulk read takes a sign at code 10, 13 or 32 for whitespace and skips its box.
+            if bulk is not None and i not in math_signs:
                 loose_box = loose_boxes[i]
             elif is_real_tp:
                 loose_box = (
@@ -1215,7 +1221,7 @@ def _page_char_records(
         elif line_glyph is not None:
             glyph_index, glyph_box, glyph_is_ligature = line_glyph
             if glyph_is_ligature and _is_inner_whitespace(
-                textpage, n_chars, glyph_index, glyph_box, box, i + consumed
+                textpage, n_chars, glyph_index, glyph_box, box, i + consumed, math_signs
             ):
                 i += consumed
                 continue
@@ -2133,7 +2139,6 @@ def _prepare_page_fill_cache(
         if "codes" in raw_records:
             page_cache.setdefault("codes", raw_records["codes"])
             page_cache.setdefault("boxes", raw_records["boxes"])
-            page_cache["codes_repaired"] = True
 
     active_labels = {
         region.get("label")
@@ -2195,7 +2200,11 @@ def _fill_page_regions_from_textpage(
     cache: PageTextCache = {} if page_cache is None else page_cache
     if records is None:
         raw_records: PageTextCache = {}
-        records = _build_page_char_records(textpage, raw_out=raw_records)
+        records = _build_page_char_records(
+            textpage,
+            raw_out=raw_records,
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
+        )
         if "codes" in raw_records:
             cache.setdefault("codes", raw_records["codes"])
             cache.setdefault("boxes", raw_records["boxes"])
@@ -2654,7 +2663,7 @@ class _PageObjectScan:
 
 def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     """Walk *page*'s object tree once, collecting everything needed by furniture, hidden-text, and scan checks."""
-    from bibr.ocr.math_font_repair import font_repair_map
+    from bibr.ocr.math_font_repair import is_math_font
 
     scan = _PageObjectScan()
     get_type = pdfium_c.FPDFPageObj_GetType
@@ -2698,12 +2707,8 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
                         if faddr and faddr not in seen_fonts:
                             seen_fonts.add(faddr)
                             nlen = get_base_font_name(font, font_name_buf, 256)
-                            if (
-                                0 < nlen <= 256
-                                and font_repair_map(
-                                    font_name_buf.value.decode("latin-1", "replace")
-                                )
-                                is not None
+                            if 0 < nlen <= 256 and is_math_font(
+                                font_name_buf.raw[: nlen - 1].decode("latin-1")
                             ):
                                 scan.has_legacy_math_font = True
                 if get_clip_path is not None:
