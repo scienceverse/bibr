@@ -82,6 +82,8 @@ bibr inspect paper.json
 ```
 
 The same command reads Word (`.docx`), JATS XML, HTML and ePub files directly.
+From a Word file, standard mode reads no author names and often misses the title:
+use `--llm`, or export a PDF from Word.
 [What you get](output.md#files-next-to-the-result) explains the extra
 `.core.json` and `.receipt.json` files.
 
