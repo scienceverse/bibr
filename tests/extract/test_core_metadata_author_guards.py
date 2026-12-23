@@ -197,6 +197,84 @@ def test_a_tagger_byline_printed_under_glued_letter_keys_is_no_fabrication(conte
     assert retained == (authors if keep else [])
 
 
+def _keyed_byline() -> PaperSentence:
+    """A row in which every name has a raised letter glued to it."""
+    return PaperSentence(
+        2,
+        "Nia Jonesa, Bo Yangb",
+        1,
+        1,
+        styled_source="Nia Jones<sup>a</sup>, Bo Yang<sup>b</sup>",
+    )
+
+
+@pytest.mark.parametrize(("second", "keep"), [("Yang", True), ("Yeats", True), (None, False)])
+def test_names_under_raised_keys_are_printed_names(second, keep):
+    # The row is no byline candidate, and in the plain text each name has a letter
+    # too many. One name that is printed is enough, as without keys.
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    ext = _extractor(resolution, None, contents=_contents(sentences=[_keyed_byline()]))
+    authors = (
+        [_author(1, "Nia", "Jones"), _author(2, "Bo", second)]
+        if second
+        else [_author(1, "Anika Q", "Vexler"), _author(2, "Thomas", "Henry")]
+    )
+
+    retained = ext._drop_fabricated_authors(
+        authors, "A study of tides\nNia Jonesa, Bo Yangb", resolution
+    )
+
+    assert retained == (authors if keep else [])
+
+
+def test_rows_outside_the_context_do_not_confirm_a_name():
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    ext = _extractor(resolution, None, contents=_contents(sentences=[_keyed_byline()]))
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+
+    assert ext._drop_fabricated_authors(authors, "A study of tides", resolution) == []
+
+
+async def test_an_llm_surname_ends_where_its_raised_key_begins():
+    title = _candidate("c1", "A Study Of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", _keyed_byline().text, roles=frozenset({"byline"}), text_ids=(2,))
+    ext = _extractor(
+        _resolution(title, byline),
+        CoreMetadataLLM(
+            title="A Study Of Tides",
+            authors=[
+                AuthorLLM(given="Nia", family="Jonesa"),
+                AuthorLLM(given="Bo", family="Yan"),
+            ],
+            keywords=[],
+        ),
+        contents=_contents(sentences=[_keyed_byline()]),
+    )
+
+    metadata = await ext.extract()
+
+    assert [author.family for author in metadata.authors] == ["Jones", "Yang"]
+    (issue,) = [i for i in ext.validation_issues if "raised_key" in " ".join(i.evidence_ids)]
+    assert issue.code == "VAL_AUTHOR_PARTITION_REPAIRED"
+    assert issue.count == 2
+
+
+async def test_the_words_of_the_front_matter_tagger_stay():
+    title = _candidate("c1", "A Study Of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", _keyed_byline().text, roles=frozenset({"byline"}), text_ids=(2,))
+    metadata = CoreMetadataLLM(
+        title="A Study Of Tides", authors=[AuthorLLM(given="Nia", family="Jonesa")], keywords=[]
+    )
+    metadata._front_tagger_parts = frozenset({"authors"})
+    ext = _extractor(
+        _resolution(title, byline), metadata, contents=_contents(sentences=[_keyed_byline()])
+    )
+
+    assert [author.family for author in (await ext.extract()).authors] == ["Jonesa"]
+
+
 def test_no_byline_and_no_authors_still_reports_a_code():
     from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
 
