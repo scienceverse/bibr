@@ -72,7 +72,8 @@ logger = logging.getLogger(__name__)
 # Version 26 preserves both regions' styles and geometry across dehyphenation.
 # Version 27 reads the signs of math fonts that number their glyphs, and no longer
 # drops a glyph with no character at code 2 as a hyphen.
-_CACHE_FORMAT_VERSION = 27
+# Version 28 keeps a caption's label line that its layout box cuts off.
+_CACHE_FORMAT_VERSION = 28
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -289,7 +290,6 @@ def _key(
         and getattr(effective.ocr, "table_specialist", "off") == "auto"
     ):
         from bibr.ocr.table_tsr import (
-            TATR_CROP_DPI,
             TATR_DEFAULT_MODEL_ID,
             TATR_DEFAULT_REVISION,
             TATR_NORMALIZER_VERSION,
@@ -299,7 +299,7 @@ def _key(
         tsr_rev = getattr(effective.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION)
         parts.append(
             f"table_specialist={effective.ocr.table_specialist}:"
-            f"{tsr_id}@{tsr_rev}:{TATR_NORMALIZER_VERSION}:dpi={min(layout.dpi, TATR_CROP_DPI)}"
+            f"{tsr_id}@{tsr_rev}:{TATR_NORMALIZER_VERSION}"
         )
     # Scan-path consensus rewrites scanned regions. Appended only when it is
     # on, so turning it on does not invalidate the entries of runs without it.

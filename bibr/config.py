@@ -2560,25 +2560,25 @@ class PipelineOptions(_BibrSettings):
     )
     # glibc keeps freed page images and model buffers in its per-thread malloc
     # arenas, so a long batch keeps every chunk's high-water mark unless the
-    # free pages are handed back (bibr.utils.heap). Batch drivers only:
-    # single-paper calls and serve requests never trim.
+    # free pages are handed back (bibr.utils.heap).
     heap_trim: Literal["off", "chunk", "window"] = Field(
         "chunk",
-        description='When a batch hands freed heap back to the OS (glibc malloc_trim): "chunk" '
-        'after each chunk, "window" also between the render/OCR windows inside a chunk (lower '
-        'footprint in large chunks, some throughput cost), "off" never. Single-paper calls and '
-        "serve requests never trim; no effect off glibc.",
+        description='When freed heap goes back to the OS (glibc malloc_trim): "chunk" after each '
+        "batch chunk, after each single paper, when bibr serve has no request left running and "
+        'when a pipeline closes, "window" also between the render/OCR windows inside a chunk '
+        '(lower footprint in large chunks, some throughput cost), "off" never. No effect on '
+        "Windows or musl.",
     )
     # glibc gives threads up to eight malloc arenas per CPU core, and each one
-    # keeps its own free memory (bibr.utils.heap). Batch drivers only, like
-    # heap_trim.
+    # keeps its own free memory (bibr.utils.heap). A single-paper library call
+    # leaves this alone: the cap holds for the whole process and cannot be undone.
     malloc_arenas: int = Field(
         2,
         ge=0,
-        description="malloc arenas a batch process may use (glibc's M_ARENA_MAX, set when the "
-        "batch starts). 0 leaves glibc's default of eight per CPU core. Ignored when "
-        "MALLOC_ARENA_MAX is set in the environment; single-paper calls and serve requests "
-        "keep glibc's default; no effect off glibc Linux.",
+        description="malloc arenas a process may use (glibc's M_ARENA_MAX), set when a batch, "
+        "the bibr serve worker, the demo or the MCP server starts. 0 leaves glibc's default of "
+        "eight per CPU core. Ignored when MALLOC_ARENA_MAX is set in the environment; a "
+        "single-paper library call keeps glibc's default; no effect off glibc Linux.",
     )
     # Max requests running the pipeline concurrently per worker (0 = unlimited).
     # The worker's async loop runs unbounded concurrent predicts; this
@@ -2940,8 +2940,8 @@ class GlobalSettings(_BibrSettings):
     )
     AFFILIATION_RULES: bool = Field(
         False,
-        description="With no LLM, read the city and country of each affiliation string with the "
-        "local rules (the institution and department are left to the LLM). Standard mode sets it.",
+        description="With no LLM, read the institution, department, city and country of each "
+        "affiliation string with the local rules. Standard mode sets it; an XL run asks the LLM.",
     )
     SELF_CITATION_METADATA: bool = Field(
         True,

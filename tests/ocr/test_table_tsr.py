@@ -228,6 +228,21 @@ class TestTatrDecodingAndGuards:
         pieces = _continuation_pieces(s_cols, c_df)
         assert pieces is not None and len(pieces) == 1 and len(pieces[0]) == 1
 
+    def test_a_page_can_repeat_only_the_first_row_of_the_header(self):
+        import pandas as pd
+
+        from bibr.structure.floats_normalize import _continuation_pieces
+
+        first = pd.Index(["VARIABLES", "(1) / y1", "(2) / y1", "(3) / y1"])
+        rows = [["", "(0.070)", "(0.066)", "(0.064)"]]
+        repeated = pd.DataFrame(rows, columns=["", "(1)", "(2)", "(3)"])
+        assert [len(p) for p in _continuation_pieces(first, repeated)] == [1]
+        # A page without a header starts with a row of data, which stays.
+        data = pd.DataFrame(rows, columns=["South", "-0.105", "-0.099", "-0.113*"])
+        assert [len(p) for p in _continuation_pieces(first, data)] == [1, 1]
+        blank = pd.DataFrame(rows, columns=["", "", "", ""])
+        assert [len(p) for p in _continuation_pieces(first, blank)] == [1, 1]
+
     def test_crop_and_word_normalization_aligns_upright_and_rotated(self):
         img = Image.new("RGB", (500, 1000), "white")
         crop, exact_norm = crop_table_image_with_norm_box(

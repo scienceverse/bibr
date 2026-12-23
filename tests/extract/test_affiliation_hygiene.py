@@ -14,6 +14,7 @@ from bibr.extract.core_metadata import (
     CoreMetadataExtractor,
     _clean_affiliation_value,
     _reconcile_affiliation_notes,
+    _reconcile_back_matter_affiliations,
 )
 from bibr.extract.research_integrity import affiliation_key, collect_affiliations
 from bibr.paper import PaperAuthor
@@ -76,6 +77,18 @@ def _frame(*rows: tuple[int, str]) -> pd.DataFrame:
             "School of Health Sciences, Example University, UK",
         ),
         ("Example Systems †", "Example Systems"),
+        # PLOS marks equal contribution with a yin-yang sign after the last affiliation.
+        ("Example University, Lagos, Nigeria ☯", "Example University, Lagos, Nigeria"),
+        (
+            "Example University, Lagos, Nigeria\n☯ These authors contributed equally to this "
+            "work.\n* name@example.com",
+            "Example University, Lagos, Nigeria",
+        ),
+        (
+            "Example University, Lagos, Nigeria. These authors contributed equally to this work.",
+            "Example University, Lagos, Nigeria",
+        ),
+        ("☯These authors contributed equally to this work.", ""),
         # Markers the LLM copied.
         (
             "1 Department of Radiology, Example Hospital",
@@ -88,7 +101,8 @@ def _frame(*rows: tuple[int, str]) -> pd.DataFrame:
         ("1Department of Physics, Example University", "Department of Physics, Example University"),
         ("a School of Chemistry, Example University", "School of Chemistry, Example University"),
         ("and", ""),
-        # Must survive as printed.
+        # Must survive as printed. The numbered lists recognise the bare note by its words.
+        ("These authors contributed equally", "These authors contributed equally"),
         (
             "Tel Aviv-Yaffo Academic College, Yaffo, Israel",
             "Tel Aviv-Yaffo Academic College, Yaffo, Israel",
@@ -1203,6 +1217,224 @@ def test_do_not_overwrite_existing_links_or_resolve_competing_addresses():
     authors[0].affiliation = "Existing"
     _reconcile_affiliation_notes(authors, frame.iloc[:1])
     assert [a.affiliation for a in authors] == ["Existing", ""]
+
+
+_BACK_MATTER_NOTE = "*Author affiliations can be found in the back matter of this article"
+_PAGE_1_ADDRESS = "Lake Institute, Lake University, 12 Main Street, York, UK"
+
+
+def _byline_with_one_address() -> list[PaperAuthor]:
+    """Every author with the corresponding author's address, as page 1 alone reads."""
+    names = [("NIA B.", "JONES"), ("ZOË K. L.", "MÜLLER"), ("BO", "YANG"), ("KIT", "LANE-POE")]
+    authors = [
+        _author(i, given, family, _PAGE_1_ADDRESS) for i, (given, family) in enumerate(names, 1)
+    ]
+    authors[0].corresponding = True
+    return authors
+
+
+def _back_matter_frame(*rows: tuple[int, str, str], note: str = _BACK_MATTER_NOTE) -> pd.DataFrame:
+    return _headed_frame(
+        (1, "unknown", "", note),
+        (1, "unknown", "CORRESPONDING AUTHOR:", f"Nia B. Jones {_PAGE_1_ADDRESS}"),
+        (8, "coi", "COMPETING INTERESTS", "The authors have no competing interests."),
+        *((page, "endnote", heading, text) for page, heading, text in rows),
+        (10, "references", "REFERENCES", "Yang, B. (2020). Hill College, London, UK."),
+    )
+
+
+def test_each_author_gets_the_address_the_back_matter_lists_under_their_name():
+    authors = _byline_with_one_address()
+    heading = "AUTHOR AFFILIATIONS"
+    frame = _back_matter_frame(
+        # Two affiliations; then a degree, unspaced initials and what the ORCID link leaves.
+        (
+            8,
+            heading,
+            "Nia B. Jones orcid.org/0000-0001-0000-0001 Lake University, York, UK; "
+            "Hill College, London, UK",
+        ),
+        (8, heading, "Zoë K.L. Müller, MD, PhD orcid.org/0000-0001-0000-0002"),
+        (8, heading, ".g"),
+        (8, heading, "uy urarorc.org--- City Hospital, Leeds, UK"),
+        # The list runs over the page: a running foot, and a name printed twice.
+        (8, heading, "Jones et al. Example Journal DOI: 10.9999/example.1"),
+        (9, heading, "Bo Yang orcid.org/0000-0001-0000-0003"),
+        (9, heading, "Bo Yang orcid.org/0000-0001-0000-0003 Moor Institute, Bath, UK"),
+        # A name without an ORCID was read as a heading.
+        (9, "Kit Lane-Poe", "Lake University, York, UK"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK; Hill College, London, UK",
+        "City Hospital, Leeds, UK",
+        "Moor Institute, Bath, UK",
+        "Lake University, York, UK",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("printed", "address"),
+    [
+        # A capital letter outside A to Z and À to Þ is one too.
+        ("Łódź University, Łódź, Poland", "Łódź University, Łódź, Poland"),
+        ("İzmir Hospital, İzmir, Turkey", "İzmir Hospital, İzmir, Turkey"),
+        (".g šorarc.org Žilina University, Slovakia", "Žilina University, Slovakia"),
+        # Better no address than one without its first word.
+        ("de Moor University, Leeds, UK", ""),
+    ],
+)
+def test_only_what_an_orcid_link_leaves_comes_off_a_back_matter_address(printed, address):
+    authors = _byline_with_one_address()[:2]
+    frame = _back_matter_frame(
+        (8, "Affiliations", "Nia B. Jones orcid.org/0000-0001-0000-0001 Hill College, York, UK"),
+        (8, "Affiliations", f"Zoë K.L. Müller orcid.org/0000-0001-0000-0002 {printed}"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == ["Hill College, York, UK", address]
+
+
+def test_the_back_matter_list_may_consist_of_headings_and_print_the_family_name_first():
+    authors = _byline_with_one_address()[:2]
+    frame = _back_matter_frame(
+        (8, "Jones Nia B. orcid.org/0000-0001-0000-0001", "Lake University, York, UK"),
+        (8, "Müller Zoë K. L. orcid.org/0000-0001-0000-0002", "City Hospital, Leeds, UK"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        "Lake University, York, UK",
+        "City Hospital, Leeds, UK",
+    ]
+
+
+def test_a_back_matter_name_without_an_orcid_may_share_the_row_with_its_address():
+    authors = _byline_with_one_address()
+    heading = "AUTHOR AFFILIATIONS"
+    frame = _back_matter_frame(
+        # The address under the first name was not read, and the next one is not theirs.
+        (8, heading, "Nia B. Jones orcid.org/0000-0001-0000-0001"),
+        (8, heading, "Zoë K.L. Müller City Hospital, Leeds, UK"),
+        (8, heading, "Bo Yang Brain and Cognition, KU Leuven, Leuven, Belgium"),
+        (8, heading, "Kit Lane-Poe thanks the Moor Institute, Bath, UK"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        _PAGE_1_ADDRESS,
+        "City Hospital, Leeds, UK",
+        "Brain and Cognition, KU Leuven, Leuven, Belgium",
+        "",
+    ]
+
+
+def test_an_author_missing_from_the_back_matter_list_keeps_no_foreign_address():
+    authors = _byline_with_one_address()
+    heading = "AUTHOR AFFILIATIONS"
+    frame = _back_matter_frame(
+        # Two names read into one row: the address belongs to the second.
+        (
+            8,
+            heading,
+            "Zoë K. L. Müller orcid.org/0000-0001-0000-0002 Bo Yang orcid.org/0000-0001-0000-0003",
+        ),
+        (8, heading, "Moor Institute, Bath, UK"),
+        # An address whose name is not in the byline, and one whose name was not read.
+        (8, heading, "Kit Lane-Poe orcid.org/0000-0001-0000-0004"),
+        (8, heading, "Ada Unlisted orcid.org/0000-0001-0000-0005"),
+        (8, heading, "Hill College, London, UK"),
+        (8, heading, "City Hospital, Leeds, UK"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    # The address on page 1 is the corresponding author's.
+    assert [a.affiliation for a in authors] == [_PAGE_1_ADDRESS, "", "Moor Institute, Bath, UK", ""]
+
+
+def test_a_back_matter_list_that_adds_a_job_title_leaves_the_address_as_it_is():
+    authors = _byline_with_one_address()[:2]
+    frame = _back_matter_frame(
+        (8, "Affiliations", "Nia B. Jones orcid.org/0000-0001-0000-0001"),
+        (8, "Affiliations", f"Professor and Director, {_PAGE_1_ADDRESS}"),
+        (8, "Affiliations", "Zoë K. L. Müller orcid.org/0000-0001-0000-0002"),
+        (8, "Affiliations", f"Sleep Clinic, City Hospital, {_PAGE_1_ADDRESS}"),
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert [a.affiliation for a in authors] == [
+        _PAGE_1_ADDRESS,
+        f"Sleep Clinic, City Hospital, {_PAGE_1_ADDRESS}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "heading", "name"),
+    [
+        # Page 1 does not refer to the list; its address may be everybody's.
+        ("*Correspondence to the first author", "AUTHOR AFFILIATIONS", "Bo Yang"),
+        # The names stand in another section, or are not in the byline.
+        (_BACK_MATTER_NOTE, "AUTHOR CONTRIBUTIONS", "Bo Yang"),
+        (_BACK_MATTER_NOTE, "AUTHOR AFFILIATIONS", "Ada Unlisted"),
+        # Two authors could be meant.
+        (_BACK_MATTER_NOTE, "AUTHOR AFFILIATIONS", "K. Lane-Poe"),
+    ],
+)
+def test_without_a_readable_back_matter_list_nothing_changes(note, heading, name):
+    authors = [*_byline_with_one_address(), _author(5, "KAY", "LANE-POE", _PAGE_1_ADDRESS)]
+    frame = _back_matter_frame(
+        (8, heading, f"{name} orcid.org/0000-0001-0000-0003 Moor Institute, Bath, UK"), note=note
+    )
+    _reconcile_back_matter_affiliations(authors, frame)
+    assert {a.affiliation for a in authors} == {_PAGE_1_ADDRESS}
+
+
+async def test_the_extractor_reads_the_back_matter_list():
+    from unittest import mock
+
+    from bibr.paper_contents import PaperContents
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+
+    heading = "AUTHOR AFFILIATIONS"
+    frame = _headed_frame(
+        (1, "title", "Title", "A Study of Things"),
+        (1, "title", "Title", f"Nia Jones and Bo Yang, {_PAGE_1_ADDRESS}. {_BACK_MATTER_NOTE}"),
+        (8, "endnote", heading, "Nia Jones orcid.org/0000-0001-0000-0001 Hill College, York, UK"),
+        (8, "endnote", heading, "Bo Yang orcid.org/0000-0001-0000-0002 Moor Institute, Bath, UK"),
+    )
+    contents = mock.Mock(spec=PaperContents)
+    contents.sentences_df = frame
+    contents.detected_headers = contents.detected_footers = contents.layout_hints = []
+    contents.sections = contents.sentences = []
+    contents.processing_warnings = []
+    locator = mock.MagicMock()
+    locator.get_cutoff_index.return_value = 2
+    locator.collect_core_metadata_rows.return_value = frame.iloc[:2].copy()
+    llm_client = mock.MagicMock()
+    llm_client.extract_core_metadata = mock.AsyncMock(
+        return_value=CoreMetadataLLM(
+            title="A Study of Things",
+            authors=[
+                AuthorLLM(given="Nia", family="Jones", affiliation=_PAGE_1_ADDRESS),
+                AuthorLLM(given="Bo", family="Yang", affiliation=_PAGE_1_ADDRESS),
+            ],
+            keywords=[],
+        )
+    )
+    extractor = CoreMetadataExtractor(
+        contents, llm_client=llm_client, locator=locator, email_harvester=mock.MagicMock()
+    )
+
+    metadata = await extractor.extract()
+
+    assert [author.affiliation for author in metadata.authors] == [
+        "Hill College, York, UK",
+        "Moor Institute, Bath, UK",
+    ]
+
+
+def test_a_single_author_keeps_the_address_on_page_1():
+    [author] = _byline_with_one_address()[:1]
+    frame = _back_matter_frame(
+        (8, "AUTHOR AFFILIATIONS", "Nia B. Jones orcid.org/0000-0001-0000-0001 Lake University, UK")
+    )
+    _reconcile_back_matter_affiliations([author], frame)
+    assert author.affiliation == _PAGE_1_ADDRESS
 
 
 def test_deferred_affiliation_footnote_requires_a_pointer_and_a_complete_list():

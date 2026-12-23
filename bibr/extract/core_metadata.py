@@ -23,11 +23,15 @@ from rapidfuzz.fuzz import partial_ratio
 from bibr.clients.skipped import is_skipped
 from bibr.config import snapshot_settings
 from bibr.exceptions import ModelOverrideError, ProcessingError, UpstreamServiceError
+from bibr.extract.affiliation_rules import _KNOWN_ORG
 from bibr.extract.archive_cover import reground_title_off_archive_cover
 from bibr.extract.author_email_harvester import (
     _CORRESPONDING_MARKER_RE,
     AuthorEmailHarvester,
     _author_initial_codes,
+    _authors_named,
+    _fold,
+    _index_authors_by_family,
     has_correspondence_cue,
 )
 from bibr.extract.author_orcid_harvester import AuthorOrcidHarvester, collect_printed_orcid_lines
@@ -197,6 +201,10 @@ _AUTHORS_HEADING_RE = re.compile(
     r"\s*(?:(?:corresponding\s+)?authors?|correspondence)\s*[:.]?\s*", re.IGNORECASE
 )
 _NOTES_ORCID_RE = re.compile(r"(?:https?://)?orcid\.org/(?:\d{4}-\s*){3}\d{3}[\dX]", re.IGNORECASE)
+# "*Author affiliations can be found in the back matter of this article" (Ubiquity Press).
+_BACK_MATTER_AFFILIATIONS_RE = re.compile(
+    r"\baffiliations?\s+can\s+be\s+found\s+in\s+the\s+back\s+matter\b", re.IGNORECASE
+)
 _AFFILIATION_INITIALS_RE = re.compile(
     r"\((?P<codes>[A-Z][A-Z.]{1,6}(?:,\s*[A-Z][A-Z.]{1,6})*)\)\s*(?P<end>[.;]|$)"
 )
@@ -2312,10 +2320,12 @@ _AFFILIATION_CONTACT_TAIL_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 # BMC and Springer print a pointer to the end-of-article list after the last
-# page-1 definition, and it is captured with it.
+# page-1 definition, and it is captured with it; PLOS prints "\u262f These authors
+# contributed equally to this work." there.
 _AFFILIATION_BOILERPLATE_TAIL_RE = re.compile(
     r"(?<![\s,;.])[\s,;.]*\b(?:full\s+list\s+of\s+author\s+information\s+is\s+available"
-    r"|extended\s+author\s+information\s+(?:is\s+)?available)\b.*$",
+    r"|extended\s+author\s+information\s+(?:is\s+)?available"
+    r"|(?<=.)(?:these|the|both)\s+authors\s+(?:also\s+)?contributed\s+equally)\b.*$",
     re.IGNORECASE | re.DOTALL,
 )
 # The connective a numbered list prints between two definitions ("...,
@@ -2336,7 +2346,7 @@ _AFFILIATION_LEADING_MARKER_RE = re.compile(
 # whole tail and starts only where it does, after neither a character nor a
 # connective it takes; stripping punctuation and connectives in turns took a
 # pass per ";e." of a long run.
-_AFFILIATION_TRAILING_CHAR = r"[\s,;:|*\u2217\u2020\u2021\u00a7\u00b6#%\u2709]|(?<!\b[A-Z])\."
+_AFFILIATION_TRAILING_CHAR = r"[\s,;:|*\u2217\u2020\u2021\u00a7\u00b6#%\u2709\u262f]|(?<!\b[A-Z])\."
 _AFFILIATION_TRAILING_RE = re.compile(
     rf"(?<!{_AFFILIATION_TRAILING_CHAR})(?<![\s,;][&ye])(?<![\s,;]et)(?<![\s,;](?:and|und))"
     rf"(?:{_AFFILIATION_TRAILING_CHAR}|(?<=[\s,;])(?:and|&|und|et|y|e))+$"
@@ -2545,13 +2555,24 @@ def _clean_affiliation_value(value: str) -> str:
     return text
 
 
+def _without_orcid_debris(text: str) -> str:
+    """``text`` without what an ORCID link leaves before the address: words without a capital
+    letter (".g Faculty of ...", "uy urarorc.org--- Centre ...")."""
+    words = text.split()
+    while words and not (
+        "," in words[0] or words[0] in _NAME_PARTICLES or any(char.isupper() for char in words[0])
+    ):
+        del words[0]
+    return " ".join(words)
+
+
 def _note_institution(text: str) -> str:
     """Keep postal institutions and exclude disclosure and contribution prose."""
     value = _clean_affiliation_value(text)
     if (
         not value[:1].isupper()
         or "," not in value
-        or not _AFFILIATION_ORG_EVIDENCE_RE.search(value)
+        or not (_AFFILIATION_ORG_EVIDENCE_RE.search(value) or _KNOWN_ORG.search(value))
         or re.search(r"\b(?:is|are|was|were|has|have)\b", value)
         or _DISCLOSURE_RE.search(value)
         or _NON_AFFILIATION_FOOTNOTE_RE.search(value)
@@ -2607,6 +2628,75 @@ def _orcid_note_owner(line: str, names: dict[str, int]) -> int | None:
         name = _normalize_affiliation_match_text(line[: match.start()])
         return names.get(unicodedata.normalize("NFC", name).casefold())
     return None
+
+
+def _reconcile_back_matter_affiliations(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
+    """Give each author the affiliation that the back matter lists under their name.
+
+    Where page 1 refers to that list, the one address it prints is the corresponding
+    author's, but every author had been given it. An author the list does not name keeps it
+    only when they are the corresponding one. Nothing changes when the list cannot be read.
+    """
+    if len(authors) < 2 or not {"text", "page_number", "section_name"} <= set(frame.columns):
+        return
+    front = _front_page(frame)
+    page_1 = frame.loc[frame["page_number"] == front, "text"]
+    if not any(isinstance(x, str) and _BACK_MATTER_AFFILIATIONS_RE.search(x) for x in page_1):
+        return
+    families = _index_authors_by_family(authors)
+    full_names = [(a, {_fold(a.given + a.family), _fold(a.family + a.given)}) for a in authors]
+
+    def printed_in_full(name: str) -> list[PaperAuthor]:
+        key = _fold(name)
+        return [a for a, names in full_names if key and key in names]
+
+    def named(text: str) -> PaperAuthor | None:
+        name = text.split(",")[0]  # "Ada Lee, MD"
+        fits = printed_in_full(name) or _authors_named(name, families)
+        return fits[0] if len(fits) == 1 else None
+
+    found: dict[int, str] = {}
+    heading = ""
+    owner: PaperAuthor | None = None
+    in_list = False
+    for row in frame.itertuples(index=False):
+        if not isinstance(row.text, str) or row.page_number == front:
+            continue
+        if row.section_name != heading:
+            heading = row.section_name if isinstance(row.section_name, str) else ""
+            # A name in the list may itself have been read as a heading.
+            owner = named(_NOTES_ORCID_RE.sub("", heading))
+            in_list = bool(owner or _LATE_AFFILIATION_HEADING_RE.fullmatch(heading))
+        if not in_list:
+            continue
+        *people, rest = _NOTES_ORCID_RE.split(_normalize_affiliation_match_text(row.text))
+        if not people:
+            # "Ada Lee Hill College, London, UK": a name without an ORCID before its address.
+            words = rest.split()
+            for n in range(2, min(len(words), 7)):
+                if words[n][0].isupper() and printed_in_full(" ".join(words[:n])):
+                    people, rest = [" ".join(words[:n])], " ".join(words[n:])
+                    break
+        for person in people:
+            owner = named(person)
+        if institution := _note_institution(_without_orcid_debris(rest)):
+            if owner:
+                found.setdefault(owner.author_id, institution)
+            owner = None  # the name above the next address was not read
+        elif not people and (_is_credit_name(rest) or named(rest)):
+            owner = named(rest)
+    if not found:
+        return
+    shared = len({author.affiliation for author in authors}) == 1
+    for author in authors:
+        page_1_address = _clean_affiliation_value(author.affiliation)
+        if listed := found.get(author.author_id):
+            # "Professor and Director, <the address on page 1>" adds a job title only.
+            title = listed.removesuffix(page_1_address)
+            if title == listed or _AFFILIATION_ORG_EVIDENCE_RE.search(title):
+                author.affiliation = listed
+        elif shared and not author.corresponding:
+            author.affiliation = ""
 
 
 def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
@@ -3036,6 +3126,7 @@ class CoreMetadataExtractor:
             affiliations_before = [author.affiliation for author in usable]
             self._reconcile_numbered_affiliations(usable, self.sentences_df)
             self._reconcile_repeated_name_affiliations(usable, self.sentences_df)
+            _reconcile_back_matter_affiliations(usable, self.sentences_df)
             _reconcile_affiliation_notes(usable, self.sentences_df)
             if [author.affiliation for author in usable] != affiliations_before:
                 author_trail[-1].transforms.append("affiliations_reconciled")

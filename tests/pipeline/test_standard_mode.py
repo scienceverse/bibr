@@ -982,10 +982,10 @@ async def test_declared_funders_are_not_reported_as_not_produced():
     )
 
     assert metadata.funding == declared
-    assert contents.llm_skipped == {"integrity_parts": 1, "integrity_institutions": 1}
+    assert contents.llm_skipped == {"integrity_parts": 1}
 
 
-async def test_the_affiliation_rules_read_the_city_and_country_of_each_row():
+async def test_the_affiliation_rules_read_the_parts_of_each_row():
     from bibr.extract.field_decisions import field_decisions_of
     from bibr.extract.research_integrity import extract_structured_integrity
     from bibr.models import Affiliation
@@ -1011,21 +1011,25 @@ async def test_the_affiliation_rules_read_the_city_and_country_of_each_row():
         contents, metadata, SkippedLlmClient(), "h", affiliation_rules=True
     )
 
-    rows = [(a.text, a.city, a.country, a.author_ids) for a in metadata.affiliations]
+    rows = [
+        (a.text, a.institution, a.department, a.city, a.country, a.author_ids)
+        for a in metadata.affiliations
+    ]
     assert rows == [
         (
             "Department of Psychology, Example University, Utrecht, The Netherlands",
+            "Example University",
+            "Department of Psychology",
             "Utrecht",
             "The Netherlands",
             [1],
         ),
-        ("Example University", None, None, [2]),
-        ("Example Agency, London UK", "London", "UK", []),
+        ("Example University", "Example University", None, None, None, [2]),
+        ("Example Agency, London UK", "Example Agency", None, "London", "UK", []),
     ]
-    assert all(a.institution is a.department is None for a in metadata.affiliations)
     assert field_decisions_of(metadata).sources()["affiliations"] == "rules"
     assert field_decisions_of(metadata).superseded == []
-    assert contents.llm_skipped == {"integrity_parts": 1, "integrity_institutions": 1}
+    assert contents.llm_skipped == {"integrity_parts": 1}
     assert contents.processing_warnings == []
 
 

@@ -40,6 +40,9 @@ _DASH_TRANS = str.maketrans(
         "\u00a0": " ",
     }
 )
+_COLUMN_NUMBER_RE = re.compile(r"\(\s*\d{1,2}\s*\)")  # "(1)"
+_CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d", re.IGNORECASE)
+_NAME_RE = re.compile(r"[^\W\d_]|^%$")  # a column's name has a letter, or it is "%"
 _UNNAMED_LEVEL_RE = re.compile(r"^Unnamed:\s*\d+(?:_level_\d+)?$")
 _MAX_HEADER_CELL_CHARS = 45
 _DEFAULT_MAX_HEADER_ROWS = 4
@@ -182,6 +185,76 @@ def detect_header_rows(
                 hdr -= 1
 
     return max(0, min(hdr, n_rows - 1))
+
+
+def _is_value(text: str) -> bool:
+    return bool(text) and not _NAME_RE.search(text)
+
+
+def _has_only_names(row: Sequence[str]) -> bool:
+    """True for a row of short names; numbers in sequence ("1 2 3", "2019 2020") are names, too."""
+    if not _is_concise_header_row(row):
+        return False
+    values = [text for text in row[1:] if _is_value(text)]
+    if not values:
+        return True
+    if len(values) == 1 or not all(re.fullmatch(r"\d{1,4}", text) for text in values):
+        return False
+    return [int(text) - int(values[0]) for text in values] == list(range(len(values)))
+
+
+def complete_header(
+    header_rows: int,
+    grid: Sequence[Sequence[str]],
+    spans: Sequence[tuple[int, int, int, int, float]],
+) -> int:
+    """The header's row count, with the rows below it that name columns it leaves without a name.
+
+    A header can seem to end too early: at a title over several columns, at column numbers
+    ("(1) (2) (3)"), or at the table's caption. The next rows belong to it when they write only
+    in the first column and in or next to columns without a name, when every column but the
+    first then has a name, and when numbers follow. *spans* holds the first and last row, the
+    first and last column, and the score of each merged cell.
+    """
+    titled = {
+        (r0, c) for r0, r1, c0, c1, _ in spans if r0 == r1 and c0 < c1 for c in range(c0, c1 + 1)
+    }
+    filled = [{c for c, text in enumerate(row) if text.strip()} for row in grid]
+    own = [
+        ["" if (r, c) in titled else text.strip() for c, text in enumerate(row)]
+        for r, row in enumerate(grid)
+    ]
+
+    def named_by(r: int) -> set[int]:
+        return {c for c, t in enumerate(own[r]) if t and not _COLUMN_NUMBER_RE.fullmatch(t)}
+
+    named = set[int]().union(*map(named_by, range(header_rows)))
+    if _CAPTION_ROW_RE.match(" ".join(filter(None, own[header_rows - 1]))):
+        named = set()
+    nameless = set(range(1, len(grid[0]))) - named
+    # A title that was not merged stands in one of the columns it is for.
+    may_fill = {0} | nameless | {c for c in named if {c - 1, c + 1} & nameless}
+    end = header_rows
+    while end < len(grid) and _has_only_names(own[end]):
+        # Once every column has a name, only further lines of these names can follow. Their
+        # first cell is empty.
+        if not filled[end] or not filled[end] <= may_fill or (not nameless and 0 in filled[end]):
+            break
+        nameless -= named_by(end)
+        end += 1
+    if (
+        nameless
+        or any(r0 < end <= r1 for r0, r1, *_ in spans)
+        # A cell that ends in a comma goes on in the next row.
+        or any(text.endswith(",") for text in own[end - 1])
+        or not any(
+            _is_value(text) and re.search(r"\d", text)
+            for row in own[end : end + 2]
+            for text in row[1:]
+        )
+    ):
+        return header_rows
+    return end
 
 
 def _flatten_column_levels(levels: Sequence[Any]) -> str:

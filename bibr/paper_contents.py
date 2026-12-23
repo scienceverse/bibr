@@ -568,6 +568,7 @@ del _section, _aliases
 # the extract layer need it, and structure must not import extract.
 FRONT_MATTER_FURNITURE_LABELS = frozenset(
     {
+        "article history",
         "article info",
         "article information",
         "check for updates",
@@ -632,12 +633,13 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 
 # Manuscript and preprint cover-sheet labels printed as headings ("Word count",
 # "Running title: ...", "Posted Date: September 29th, 2026", "Manuscript
-# Number: ...", "Disclaimer: The manuscript ..."). They name no section: the
-# classifier types them UNKNOWN instead of letting the model or the LLM guess a
-# title or an abstract.
+# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"). They
+# name no section: the classifier types them UNKNOWN instead of letting the model or the
+# LLM guess a title or an abstract.
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
     r"manuscript (?:number|no|id)|authors?|corresponding authors?|disclaimer)\s*(?::.*)?$"
+    r"|^responsible editor\b"
 )
 
 # Author-metadata labels printed as headings: where to write to an author, who
@@ -994,7 +996,8 @@ class PaperFigure:
     _in_paragraph: bool = field(default=False)
     parts: list[PaperFigurePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "A1"), from the
-    # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
+    # caption (``bibr.structure.float_labels``) or, for a PDF figure without
+    # one, from the page next to it; in-text mentions resolve by it.
     label: str | None = None
 
 
