@@ -621,8 +621,37 @@ class TestTextBoundaries:
     def test_structured_aff_fields_are_separated(self):
         m = _parse(BOUNDARY_JATS)._contents.preparsed_metadata
         assert m.authors[0].affiliation == (
-            "Department of Psychology Utrecht University Heidelberglaan 1 Utrecht Netherlands"
+            "Department of Psychology, Utrecht University, Heidelberglaan 1, Utrecht, Netherlands"
         )
+
+    @pytest.mark.parametrize(
+        ("fields", "text"),
+        [
+            (
+                b"<institution-wrap><institution-id institution-id-type='ROR'>"
+                b"https://ror.org/04pp8hn57</institution-id><institution-id "
+                b"institution-id-type='GRID'>grid.5477.1</institution-id><institution>"
+                b"Utrecht University, </institution></institution-wrap>Utrecht, Netherlands",
+                "Utrecht University, Utrecht, Netherlands",
+            ),
+            (
+                b"<institution>Utrecht University</institution> <!-- c --> <city>Utrecht</city> "
+                b"<ext-link>uu.nl</ext-link>",
+                "Utrecht University, Utrecht",
+            ),
+            # The XML may print the comma itself, inside a field or in one of its own.
+            (
+                b"<institution>Utrecht University,</institution><city>Utrecht</city><x>, </x>"
+                b"<country>Netherlands</country>",
+                "Utrecht University, Utrecht, Netherlands",
+            ),
+        ],
+    )
+    def test_registry_ids_and_web_addresses_are_not_aff_text(self, fields, text):
+        start = BOUNDARY_JATS.index(b"<institution>Department")
+        end = BOUNDARY_JATS.index(b"</aff>")
+        m = _parse(BOUNDARY_JATS[:start] + fields + BOUNDARY_JATS[end:])._contents
+        assert m.preparsed_metadata.authors[0].affiliation == text
 
     def test_existing_source_punctuation_is_not_doubled(self):
         p = _parse(BOUNDARY_JATS)

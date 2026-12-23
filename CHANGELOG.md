@@ -6,6 +6,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Standard mode fills the `institution` and `department` of each `affiliation`
+  row, which it left empty. Local rules split the printed string. The
+  institution is the top-level organisation: a university, hospital, company or
+  agency. It stays empty where the string prints only a department or a place,
+  or runs two names together. XL mode still asks the LLM.
+
+### Fixed
+
+- Standard mode reads small PDF tables from the ordinary page image again. In a
+  test on 94 papers, the sharper crop that 0.10.0 introduced led to slightly
+  fewer right cells and numbers.
+- A PDF table keeps its whole header when the first row leaves columns without a
+  name (Standard mode): titles over several columns, column numbers such as
+  "(1) (2) (3)", or the caption of the table. The row with the names was read as
+  data before.
+- References get the right type more often, and with it the right entry type in
+  BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
+  reference a thesis. An article with a volume and a page or article number
+  stays a journal article when its title says "conference", "workshop" or
+  "thesis". Journals called "Proceedings", such as PNAS, are no longer
+  conference papers. A chapter printed with the editors of its book is a book
+  chapter. With `--refs llm` the LLM names the type, as before.
+- The parts of an affiliation are read for Tel Aviv University and for addresses
+  in Fairfax, Halifax and Sfax. Their names were taken for a telephone or fax
+  number.
+- The country of an address is read for about 80 more countries and territories,
+  such as Guinea and Malawi, and where it is printed as "U.S.A.", "Kingdom of
+  Saudi Arabia" or "Hong Kong SAR". `city` held all or part of it. The city of an
+  address in Colorado ("Denver, CO") no longer ends with a comma.
+- Journal of Cognition and other Ubiquity Press journals print only the
+  corresponding author's address on page 1 and list everyone's affiliation at
+  the end. bibr gave the address on page 1 to every author. It now reads the
+  list. An author without a readable entry there gets no affiliation, except the
+  corresponding author, who keeps the address on page 1.
+- The yin-yang sign (☯) that PLOS prints for equal contribution, and the
+  sentence after it, no longer stay at the end of the last affiliation, where
+  they hid its country.
+- The text of an affiliation read from publisher XML no longer starts with
+  registry IDs (ROR, GRID, ISNI). Where the XML tags the institution, city and
+  country and prints nothing between them, bibr puts commas there.
+- Long table cells stay whole when several XML, Word or Markdown papers are read
+  at once. Some cells were cut to 50 characters in `table[].html`.
+- A caption of a figure or table keeps the line with its label when the layout
+  box cuts that line off, as in many Frontiers papers. (Standard mode; the
+  version of the OCR cache goes up, so papers in it are read again.)
+- A mention such as "Figure 3" points to the right figure or table in more
+  papers where bibr missed the printed label. In a PDF, a figure without a
+  caption takes the label printed next to it. A figure or table that still has
+  no label gets the links to a number when its labelled neighbours leave no
+  other choice. Its `label` then stays empty and
+  `extraction.diagnostics.xref_tier` says `position`.
+- Standard mode no longer takes the label "ARTICLE HISTORY" for a second author
+  list, which left a paper without title, authors and abstract. Labels in
+  capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
+  longer read as authors, and the numbers behind a code are linked as
+  affiliations.
+- A name printed with a non-breaking hyphen ("Pak-Hin") is no longer split into
+  two authors in Standard mode.
+- Affiliations are linked when their numbers follow a degree such as "FRCSEd",
+  and when their raised letters follow a symbol or stand together ("Ada Kell,†a",
+  "Bea Moss,cd").
+- The corresponding author is marked in more layouts: a note that reads "Author
+  to whom any correspondence should be addressed", a surname of two letters, a
+  name in the block below a lone "Correspondence", one starred name with two
+  e-mail addresses, and a star in the author list that the paper explains
+  nowhere.
+- On a CPU, a paper's subject field and section types no longer depend on the
+  papers `bibr batch` or `bibr serve` reads at the same time.
+- Award numbers go to the same funder in every run. When a statement named a
+  funder by its short name, by its full name and then by both together, the
+  numbers of the last mention went to one entry in some runs and to the other in
+  the rest.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

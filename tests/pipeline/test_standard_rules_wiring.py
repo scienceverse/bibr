@@ -159,10 +159,13 @@ async def test_a_standard_run_reads_the_page_with_the_rules(tmp_path, monkeypatc
     # The title's language, and the institution line the tagger left untagged.
     assert result["metadata"]["language"] == "en"
     assert [(a["text"], a["author_ids"]) for a in result["affiliation"]] == [(_INSTITUTION, [])]
-    # Its city and country, read by the affiliation rules; the rest is left to an LLM.
+    # Its parts, read by the affiliation rules.
     [row] = result["affiliation"]
+    assert (row["institution"], row["department"]) == (
+        "University of Example",
+        "Department of Psychology",
+    )
     assert (row["city"], row["country"]) == ("Utrecht", "The Netherlands")
-    assert row["institution"] is row["department"] is None
     assert result["metadata"]["title"] == _TITLE
     assert result["metadata"]["abstract"] == _ABSTRACT
 

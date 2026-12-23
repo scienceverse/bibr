@@ -542,15 +542,18 @@ def _award_target(sentence: str, award: Span, funders: list[Span]) -> int | None
     return after[0] if after else None
 
 
-def _name_keys(name: str) -> set[str]:
-    """Spellings one funder goes by: its name, without the brackets, and what the brackets hold."""
+def _name_keys(name: str) -> list[str]:
+    """Spellings one funder goes by: its name, without the brackets, and what the brackets hold.
+
+    In this order, so that a name whose spellings belong to two funders always joins the same one.
+    """
 
     def norm(x: str) -> str:
         return re.sub(r"[^a-z0-9]", "", x.lower())
 
-    keys = {norm(name), norm(re.sub(r"\s*\([^)]*\)", "", name))}
+    keys = [norm(name), norm(re.sub(r"\s*\([^)]*\)", "", name))]
     for inner in re.findall(r"\(([^)]*)\)", name):
         for part in [inner, *re.split(r"\s*[,;]\s*", inner)]:
             if _ACRONYM.match(part.replace(".", "").replace("-", "")) or len(part.split()) > 1:
-                keys.add(norm(part))
-    return {k for k in keys if len(k) >= 2}
+                keys.append(norm(part))
+    return [k for k in dict.fromkeys(keys) if len(k) >= 2]

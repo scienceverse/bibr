@@ -122,13 +122,14 @@ Each **`affiliation`** row lists the authors at that affiliation in `author_ids`
 ```json
 {"affiliation_id": 1,
  "text": "Department of Synthetic Studies, Institute for Fictional Research",
- "institution": null, "department": null, "city": null, "country": null,
+ "institution": "Institute for Fictional Research",
+ "department": "Department of Synthetic Studies", "city": null, "country": null,
  "author_ids": [1, 2], "ror": null}
 ```
 
-For a PDF, standard mode keeps the printed affiliation and uses local rules
-to identify the city and country. XL mode can also identify the institution
-and department.
+`text` is the affiliation as printed. Standard mode splits it into institution,
+department, city and country with local rules; XL mode asks the LLM. A part that is
+not printed, or that the rules cannot tell from the rest, is `null`.
 
 **`section`** gives each heading a `section_type` such as `intro`, `method`,
 `results` or `references`. A subsection points to its parent via `parent_section_id`.
@@ -194,6 +195,13 @@ given by `xref_type`. An unresolved target has `target_id: null`.
 Here sentence 13 mentions table 1. A mention with several targets produces
 a row for each. In the sample, `[1, 2]` in sentence 5 gives two rows with
 `xref_type` equal to `bib`, pointing to `bib_id` 1 and 2.
+
+A mention of a figure or table is matched to its printed `label`. If bibr
+could not read that label, the link can still be worked out from the labels
+around it: an unlabelled figure between Figures 2 and 4 is Figure 3. If no
+figure has a label, the third one is Figure 3.
+`extraction.diagnostics.xref_tier` says `position` for such links and `label`
+for the others.
 
 **`table`** gives the cells as a list of rows (`contents`) and as HTML.
 Its `text_id` points to the caption (row 32), while `section_id` identifies

@@ -1747,7 +1747,7 @@ def test_rules_read_the_rest_of_a_name_and_a_last_author_from_print():
 def test_rules_read_given_names_before_a_family_name_over_tight_hyphens():
     inp = tagger_input(
         ("doc_title", "A title here"),
-        ("text", "Haangik Park1, Myeong‑Ha Hwang1, Prof. Mark Shrime2"),
+        ("text", "Haangik Park1, Myeong\u2010Ha Hwang1, Prof. Mark Shrime2"),
     )
     tags = label(
         inp,
@@ -1759,7 +1759,7 @@ def test_rules_read_given_names_before_a_family_name_over_tight_hyphens():
     )
     assert _names(inp, tags) == [
         ("Haangik", "Park"),
-        ("Myeong‑Ha", "Hwang"),
+        ("Myeong\u2010Ha", "Hwang"),
         ("Mark", "Shrime"),
     ]
 

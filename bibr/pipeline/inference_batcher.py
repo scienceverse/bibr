@@ -18,6 +18,7 @@ R = TypeVar("R")
 class _Entry(Generic[T, R]):
     item: T
     future: asyncio.Future[R]
+    group: object | None = None
 
 
 class InferenceBatcher(Generic[T, R]):
@@ -78,14 +79,15 @@ class InferenceBatcher(Generic[T, R]):
             self._collect(), name=f"inference-batcher-{self._name}"
         )
 
-    async def submit(self, item: T) -> R:
+    async def submit(self, item: T, *, group: object | None = None) -> R:
+        """The result for *item*, from a forward shared only with items of the same *group*."""
         if self._closed:
             raise RuntimeError(f"inference batcher {self._name!r} is closed")
         await self.start()
         future: asyncio.Future[R] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         try:
-            await self._queue.put(_Entry(item=item, future=future))
+            await self._queue.put(_Entry(item=item, future=future, group=group))
             return await future
         finally:
             self._pending.discard(future)
@@ -103,8 +105,11 @@ class InferenceBatcher(Generic[T, R]):
 
     async def _collect(self) -> None:
         loop = asyncio.get_running_loop()
+        # An item of another group ends a batch and opens the next one.
+        held: _Entry[T, R] | None = None
         while True:
-            first = await self._queue.get()
+            first = held if held is not None else await self._queue.get()
+            held = None
             if first is None:
                 return
             batch = [first]
@@ -123,6 +128,9 @@ class InferenceBatcher(Generic[T, R]):
                         break
                 if next_item is None:
                     stop_after_batch = True
+                    break
+                if next_item.group is not first.group:
+                    held = next_item
                     break
                 batch.append(next_item)
             await self._run_batch(loop, batch)

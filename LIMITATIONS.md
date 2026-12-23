@@ -409,7 +409,10 @@ Pay extra attention to:
 - Author affiliations. They may be missed, merged, attached to the wrong author,
   or copied only partially when the source has dense, footnote-style, or
   publisher-specific affiliation blocks. We are actively looking into improving
-  affiliation extraction.
+  affiliation extraction. Standard mode splits an affiliation into institution,
+  department, city and country with rules. They can take a research institute for
+  the institution when they do not recognise the organisation above it, and they
+  leave the institution empty when names run together.
 - Crossref enrichment and consolidation. Enrichment is opt-in (off unless
   `CROSSREF_ENRICH=true`, `--crossref`, or the API's `crossref=true` turns it
   on), and when it runs the external metadata can be missing, rate-limited,

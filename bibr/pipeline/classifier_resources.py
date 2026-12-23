@@ -108,6 +108,7 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
     status: ClassifierStatus = ClassifierStatus(ClassifierState.UNCONFIGURED)
     model: _BatchModel[_Item, _Prediction] | None = None
     batcher: InferenceBatcher[_Item, _Prediction] | None = None
+    on_cpu: bool = False
 
     async def load(
         self, model_id: str, device: str, executor: Callable[[], ThreadPoolExecutor]
@@ -115,8 +116,13 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
         model = await asyncio.to_thread(_locked_load, self.loader, model_id, self.revision, device)
         if model is None:
             raise RuntimeError(f"{self.name} classifier loader returned no model")
+        from bibr.utils.onnx_providers import enable_cuda_for
+
+        # The device the model got: without a CUDA library, or with the GPU's memory full,
+        # its session opens on the CPU, with the INT8 graph.
+        self.on_cpu = not enable_cuda_for(getattr(model, "device", None) or device)
         # CPU sessions do not gain throughput from idling to coalesce single items.
-        timeout_ms = 0.0 if device == "cpu" else self.batch_timeout_ms
+        timeout_ms = 0.0 if self.on_cpu else self.batch_timeout_ms
         self.batcher = InferenceBatcher(
             functools.partial(_locked_forward, model),
             self.batch_size,
@@ -125,6 +131,14 @@ class _ManagedClassifier(Generic[_Item, _Prediction]):
             executor=executor(),
         )
         self.model = model
+
+    def batch_group(self) -> object | None:
+        """What the items of one call share, so that a batch holds no other caller's items.
+
+        On a CPU only: its INT8 models scale a batch by the values in it, and an answer could
+        depend on the paper that is read at the same time.
+        """
+        return object() if self.on_cpu else None
 
 
 if TYPE_CHECKING:
@@ -249,13 +263,13 @@ class ClassifierResources:
         await self.start()
         if self._paper.batcher is None:
             return None
-        return await self._paper.batcher.submit(item)
+        return await self._paper.batcher.submit(item, group=self._paper.batch_group())
 
     async def classify_section(self, item: HeaderContext) -> SectionPrediction | None:
         await self.start()
         if self._section.batcher is None:
             return None
-        return await self._section.batcher.submit(item)
+        return await self._section.batcher.submit(item, group=self._section.batch_group())
 
     async def _classify_many(
         self, resource: _ManagedClassifier[_Item, _Prediction], items: list[_Item]
@@ -266,7 +280,8 @@ class ClassifierResources:
         batcher = resource.batcher
         if batcher is None:
             return None
-        return await asyncio.gather(*(batcher.submit(item) for item in items))
+        group = resource.batch_group()
+        return await asyncio.gather(*(batcher.submit(item, group=group) for item in items))
 
     async def classify_papers(
         self, items: list[PaperClassifierItem]
