@@ -6,6 +6,8 @@ import re
 import sys
 from typing import NoReturn
 
+from bibr.batch import DEFAULT_SHARD_SIZE, PUBLISH_INTERVAL_S
+
 
 def normalize_ocr_backend(name: str | None) -> str:
     """Expand short OCR backend aliases to their full registry names.
@@ -697,8 +699,13 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument(
         "--shard-size",
         type=int,
-        default=1000,
-        help="Papers per Parquet or JSONL+Zstd shard (default: 1000)",
+        default=DEFAULT_SHARD_SIZE,
+        help=(
+            f"Maximum number of papers in one Parquet or JSONL+Zstd shard "
+            f"(default: {DEFAULT_SHARD_SIZE}). "
+            f"A shard is also published once {PUBLISH_INTERVAL_S // 60} minutes have passed "
+            "since the last one, so a crash loses little work"
+        ),
     )
     batch.add_argument(
         "--no-tables",

@@ -856,6 +856,29 @@ def test_overlapped_chunks_stay_sequential_when_the_chew_many_does_not_overlap(c
     assert [size for _, size in fake.calls] == [2, 2]
 
 
+@pytest.mark.parametrize("chew_many", [_FakeChewMany, _OverlappingChewMany])
+def test_chunk_done_follows_the_last_outcome_of_each_chunk(corpus, chew_many):
+    events = []
+
+    reason = LocalExecutor(
+        chew_many(raise_on_call=2, exc=RuntimeError("second chunk crashed")), batch_size=2
+    ).run(
+        _items(corpus),
+        on_outcome=lambda item, outcome: events.append((item.paper_id, outcome.status)),
+        on_chunk_done=lambda: events.append("done"),
+    )
+
+    assert reason == "completed"
+    assert events == [
+        ("bad1", "failed"),
+        ("good1", "ok"),
+        "done",
+        ("good2", "failed"),
+        ("good3", "failed"),
+        "done",
+    ]
+
+
 def test_a_model_override_failure_stops_the_run_and_the_chunk_beside_it(corpus):
     from bibr.batch.ledger import MODEL_OVERRIDE_FAILED
     from bibr.exceptions import ModelOverrideError
