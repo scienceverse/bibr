@@ -1,7 +1,7 @@
 """Typed export models and JSON serialization for Paper objects.
 
 The models come from :mod:`bibr.export.models` — the canonical home for the
-v12 schema types. :mod:`bibr.export.json_export` owns the *serialization*
+paper schema types. :mod:`bibr.export.json_export` owns the *serialization*
 (building a payload from a :class:`~bibr.paper.Paper`) and is imported lazily
 via :func:`__getattr__` so callers that only need the schema models (such as
 :class:`bibr.Result`) do not load the full serialization or dataframe stack.

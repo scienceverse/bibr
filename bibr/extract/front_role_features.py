@@ -224,7 +224,8 @@ def region_features(
             feats.append({})
             continue
         prev = regions[i - 1] if i > 0 else None
-        same_page = prev is not None and prev.page == r.page
+        if prev is not None and prev.page != r.page:
+            prev = None
         font = float(r.font_size) if r.font_size else 0.0
         prev_font = float(prev.font_size) if (prev and prev.font_size) else 0.0
         max_font = page_max_font.get(r.page, 0.0)
@@ -236,10 +237,10 @@ def region_features(
             "height_rel": r.y1 - r.y0,
             # Front matter is typeset centred far more often than body text.
             "center_offset": abs((r.x0 + r.x1) / 2 - 0.5),
-            "dy_prev": (r.y0 - prev.y1) if same_page else 0.0,
-            "dx_prev": (r.x0 - prev.x0) if same_page else 0.0,
+            "dy_prev": (r.y0 - prev.y1) if prev is not None else 0.0,
+            "dx_prev": (r.x0 - prev.x0) if prev is not None else 0.0,
             "font_size": font,
-            "dfont_prev": (font - prev_font) if same_page else 0.0,
+            "dfont_prev": (font - prev_font) if prev is not None else 0.0,
             # The title is the largest type on page 1; absolute sizes vary
             # per journal, the ratio does not.
             "font_rel_max": (font / max_font) if max_font else 0.0,

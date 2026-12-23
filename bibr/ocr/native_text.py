@@ -29,13 +29,20 @@ import threading
 import unicodedata
 import weakref
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
 from bibr.ocr.char_styles import page_char_styles, styled_text_in_box
 from bibr.ocr.utils import pdfium_lock
+
+if TYPE_CHECKING:
+    from PIL import Image
+
+    from bibr.ocr.types import PageTextCache
+    from bibr.utils.link_targets import LinkTargets
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +57,8 @@ REC_COMPOSED_ACCENT = 4
 REC_SURROGATE_PAIR = 8
 # A minus sign read from the shape of a glyph its font leaves unmapped.
 REC_UNMAPPED_MINUS = 16
+
+_Box = tuple[float, float, float, float]
 
 
 @dataclass(slots=True)
@@ -227,8 +236,9 @@ _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
 # 3: "t(41) = −2.31" reads "t(41) = \x012.31", and the sign was lost with the
 # control char (stripped, or the region set aside for OCR). A control glyph
-# whose ink is a thin bar along its baseline is read as a minus. STX (a
-# soft-hyphen marker), NUL and the whitespace controls keep their meaning.
+# whose ink is a thin bar along its baseline is read as a minus. STX (pdfium's
+# line-end hyphen), NUL and the whitespace controls keep their meaning; an STX
+# with a map error is a glyph at code 2 and is read like one at code 1.
 _UNMAPPED_MINUS_CODES = frozenset({0x01, *range(0x03, 0x09), *range(0x0E, 0x20)})
 _MINUS_BAR_MIN_ASPECT = 6.0
 UNMAPPED_MINUS = "\u2212"
@@ -302,14 +312,14 @@ def _generated_spaces_misplaced(misplaced: int, placed: int) -> bool:
     return misplaced >= _MISPLACED_SPACES_MIN and misplaced >= _MISPLACED_SPACES_MIN_SHARE * total
 
 
-def _loose_charbox(textpage, index: int) -> tuple[float, float, float, float] | None:
+def _charbox(textpage, index: int, *, loose: bool = False) -> _Box | None:
     try:
-        return textpage.get_charbox(index, loose=True)
+        box = textpage.get_charbox(index, loose=True) if loose else textpage.get_charbox(index)
+        left, bottom, right, top = box
+        return left, bottom, right, top
     except Exception:  # noqa: BLE001 - pdfium per-char failures are noisy and benign here
         return None
 
-
-_CharBox = tuple[float, float, float, float]
 
 # Word-boundary repair. Two glyphs are on one line when their loose
 # (font ascent/descent) boxes start and end within this fraction of the line
@@ -447,7 +457,7 @@ def _printable_glyph(ch: str) -> bool:
     return ch != "\ufffd" and unicodedata.category(ch)[0] in "LNPS"
 
 
-def _same_line_gap(a: _CharBox | None, b: _CharBox | None) -> float | None:
+def _same_line_gap(a: _Box | None, b: _Box | None) -> float | None:
     """The gap from glyph *a* to glyph *b* in line heights, or None when not on one line."""
     if a is None or b is None:
         return None
@@ -461,7 +471,7 @@ def _same_line_gap(a: _CharBox | None, b: _CharBox | None) -> float | None:
     return gap if _LINE_GAP_RANGE[0] <= gap <= _LINE_GAP_RANGE[1] else None
 
 
-def _rising_script(a: _CharBox, b: _CharBox) -> bool:
+def _rising_script(a: _Box, b: _Box) -> bool:
     ha = a[3] - a[1]
     hb = b[3] - b[1]
     height = max(ha, hb)
@@ -640,6 +650,7 @@ def _is_inner_whitespace(
     ligature_box: tuple[float, float, float, float],
     space_box: tuple[float, float, float, float],
     next_index: int,
+    math_signs: Mapping[int, int],
 ) -> bool:
     """True for a space drawn inside the ligature before it that adds no gap.
 
@@ -649,7 +660,8 @@ def _is_inner_whitespace(
     ligature the same space is a real word space and pushes the next glyph a
     space-width further ("Sofi Oksanen"). Only the advance (loose) boxes tell
     the two apart. Plain glyphs are never passed here: an italic "f" hangs
-    over the real space after it ("of pervasive").
+    over the real space after it ("of pervasive"). A sign in *math_signs* is
+    a glyph, also where its bare code is that of a space.
     """
     import pypdfium2 as pdfium
 
@@ -660,12 +672,14 @@ def _is_inner_whitespace(
         return False
     if next_index >= n_chars:
         return False
-    next_code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, next_index)
+    next_code = math_signs.get(next_index)
+    if next_code is None:
+        next_code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, next_index)
     # Past U+10FFFF chr() raises; the page records keep U+FFFD there, a glyph.
     if next_code <= 0x10FFFF and chr(next_code).isspace():
         return False
-    ligature_loose = _loose_charbox(textpage, ligature_index)
-    next_loose = _loose_charbox(textpage, next_index)
+    ligature_loose = _charbox(textpage, ligature_index, loose=True)
+    next_loose = _charbox(textpage, next_index, loose=True)
     if ligature_loose is None or next_loose is None:
         return False
     return next_loose[0] - ligature_loose[2] < _INNER_WHITESPACE_MAX_GAP * width
@@ -705,7 +719,7 @@ _DOTLESS = {"\u0131": "i", "\u0237": "j"}
 _ACCENT_MIN_OVERLAP = 0.5
 
 
-def _spacing_accent_targets(glyphs: list[tuple[str, _CharBox | None]]) -> dict[int, int]:
+def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[int, int]:
     """Map the index of each spacing accent set on a neighbouring letter to that letter."""
     targets: dict[int, int] = {}
     for index, (ch, box) in enumerate(glyphs):
@@ -748,8 +762,8 @@ def _with_accent(letter: str, accent: str) -> str:
 
 
 def compose_spacing_accents(
-    chars: list[tuple[str, _CharBox]],
-) -> list[tuple[str, _CharBox]]:
+    chars: list[tuple[str, _Box]],
+) -> list[tuple[str, _Box]]:
     """Merge spacing accents into the letters they are set on, for ``(char, box)`` lists."""
     positions = [index for index, (ch, _box) in enumerate(chars) if not ch.isspace()]
     targets = _spacing_accent_targets([chars[index] for index in positions])
@@ -848,7 +862,7 @@ def _build_page_char_records(
     textpage,
     trace: PageCharTrace | None = None,
     *,
-    raw_out: dict[str, object] | None = None,
+    raw_out: PageTextCache | None = None,
     has_legacy_math_font: bool | None = None,
 ) -> list[tuple[str, float, float, bool]]:
     """Precompute ``(char, center_x, center_y, is_newline)`` for every char on the page.
@@ -918,7 +932,7 @@ def _page_char_records(
     trace: PageCharTrace | None,
     *,
     spaces_at_glyph_end: bool,
-    raw_out: dict[str, object] | None = None,
+    raw_out: PageTextCache | None = None,
     has_legacy_math_font: bool | None = None,
 ) -> tuple[list[tuple[str, float, float, bool]], bool]:
     """The page's char records and whether its generated spaces lie out of place.
@@ -929,7 +943,7 @@ def _page_char_records(
     """
     import pypdfium2 as pdfium
 
-    from bibr.ocr.math_font_repair import REPAIRABLE_CODES, PageMathFontRepair
+    from bibr.ocr.math_font_repair import math_font_repairs
 
     pdfium_c = pdfium.raw
     raw_handle = textpage.raw
@@ -945,14 +959,8 @@ def _page_char_records(
         except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
             return -1.0
 
-    if has_legacy_math_font is False:
-        repair_at = None
-        repairable_codes: frozenset[int] = frozenset()
-    else:
-        math_repair = PageMathFontRepair(textpage, enabled=has_legacy_math_font)
-        repair_at = math_repair.repair_at if math_repair._enabled else None
-        repairable_codes = REPAIRABLE_CODES
-
+    has_map_error = pdfium_c.FPDFText_HasUnicodeMapError
+    math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font)
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     n_chars = textpage.count_chars()
     bulk = None
@@ -971,16 +979,6 @@ def _page_char_records(
         _loose_rect = pdfium_c.FS_RECTF()
         _b_loose = ctypes.byref(_loose_rect)
         _get_loose_box = pdfium_c.FPDFText_GetLooseCharBox
-    else:
-
-        def _charbox(index: int) -> tuple[float, float, float, float] | None:
-            try:
-                return textpage.get_charbox(index)
-            except Exception:  # noqa: BLE001 - pdfium per-char failures are noisy and benign here
-                return None
-
-        def _loose(index: int) -> tuple[float, float, float, float] | None:
-            return _loose_charbox(textpage, index)
 
     records: list[tuple[str, float, float, bool]] = []
     # (pdfium index, REC_* flags) of each record, parallel to *records*, when
@@ -1019,7 +1017,7 @@ def _page_char_records(
     # Generated spaces after a glyph of their line, waiting for the glyph after
     # them: (the space's box, the box of the glyph before it). Each is counted
     # out of place or in place once that glyph comes.
-    spaces_waiting: list[tuple[_CharBox, _CharBox]] = []
+    spaces_waiting: list[tuple[_Box, _Box]] = []
     spaces_misplaced = spaces_placed = 0
     # The tight box of each entry of *glyphs*, for the spacing-accent merge.
     glyph_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
@@ -1049,10 +1047,12 @@ def _page_char_records(
     i = 0
     while i < n_chars:
         code_unit = codes[i] if bulk is not None else get_unicode(raw_handle, i)
-        if repair_at is not None and code_unit in repairable_codes:
-            code_unit = repair_at(i, code_unit)
+        if i in math_signs:
+            code_unit = math_signs[i]
         consumed = 1
         unmapped_minus = False
+        # pdfium's line-end hyphen is code 2 as well, but without a map error.
+        unmapped_stx = code_unit == 0x02 and is_real_tp and has_map_error(raw_handle, i) == 1
         if bulk is not None:
             box0 = char_boxes[i]
         elif is_real_tp:
@@ -1062,7 +1062,7 @@ def _page_char_records(
                 else None
             )
         else:
-            box0 = _charbox(i)
+            box0 = _charbox(textpage, i)
         box1: tuple[float, float, float, float] | None = None
         if record_raw:
             codes[i] = code_unit
@@ -1073,9 +1073,13 @@ def _page_char_records(
         # UTF-8 encoded and crash Hugging Face tokenizers downstream.
         if code_unit < 128:
             ch = ascii_chars[code_unit]
-            if code_unit < 0x20 and _is_unmapped_minus(code_unit, box0, _angle, i):
+            if code_unit < 0x20 and _is_unmapped_minus(
+                0x01 if unmapped_stx else code_unit, box0, _angle, i
+            ):
                 ch = UNMAPPED_MINUS
                 unmapped_minus = True
+            elif unmapped_stx:
+                ch = "\x01"  # in the text, code 2 stands for the hyphen
         elif 0xD800 <= code_unit <= 0xDBFF and i + 1 < n_chars:
             low = codes[i + 1] if bulk is not None else get_unicode(raw_handle, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
@@ -1091,7 +1095,7 @@ def _page_char_records(
                         else None
                     )
                 else:
-                    box1 = _charbox(i + 1)
+                    box1 = _charbox(textpage, i + 1)
                 if record_raw:
                     codes[i + 1] = low
                     char_boxes[i + 1] = box1
@@ -1199,7 +1203,8 @@ def _page_char_records(
             is_ligature = ch in ligature_chars or (line_glyph is not None and line_glyph[1] == box)
             if not flat_underscore:
                 line_glyph = (i, box, is_ligature)
-            if bulk is not None:
+            # The bulk read takes a sign at code 10, 13 or 32 for whitespace and skips its box.
+            if bulk is not None and i not in math_signs:
                 loose_box = loose_boxes[i]
             elif is_real_tp:
                 loose_box = (
@@ -1208,7 +1213,7 @@ def _page_char_records(
                     else None
                 )
             else:
-                loose_box = _loose(i)
+                loose_box = _charbox(textpage, i, loose=True)
             glyphs_append((len(records), ch, loose_box))
             glyph_boxes_append((ch, box))
             if ch in spacing_accents:
@@ -1216,7 +1221,7 @@ def _page_char_records(
         elif line_glyph is not None:
             glyph_index, glyph_box, glyph_is_ligature = line_glyph
             if glyph_is_ligature and _is_inner_whitespace(
-                textpage, n_chars, glyph_index, glyph_box, box, i + consumed
+                textpage, n_chars, glyph_index, glyph_box, box, i + consumed, math_signs
             ):
                 i += consumed
                 continue
@@ -1295,6 +1300,29 @@ def _printed_capitals(
         if prefix := re.search(r"[\w.-]{2,}/$", page[max(0, match.start() - 64) : match.start()]):
             words.add(prefix.group() + word)
     return frozenset(words)
+
+
+def _resolve_region_hyphens(
+    text: str,
+    label: str | None,
+    records: list[tuple[str, float, float, bool]] | None = None,
+    links: LinkTargets | None = None,
+) -> str:
+    """Resolve PDFium's line-end hyphens before the control-character gate.
+
+    Internal STX marks have both word fragments available. At a text region's
+    end, keep the hyphen for the join with the next region ("ro-" / "bust").
+    """
+    if label == "text":
+        end = text.rstrip()
+        if end.endswith("\x02") and end[-2:-1].isalpha():
+            text = end[:-1] + "-"
+    return fix_ocr_artifacts(
+        text,
+        reference=label in _REFERENCE_LABELS,
+        links=links,
+        printed_capitals=_printed_capitals(text, records),
+    )
 
 
 _ADDRESS_START = re.compile(r"https?://|www\.|(?<!\d)10\.\d{4,9}/", re.I)
@@ -1681,8 +1709,10 @@ def _sample_font_metadata_in_bbox(
     char_weights: list[int] = []
     char_italics: list[bool] = []
 
-    use_codes = codes is not None and len(codes) == n_chars
-    use_boxes = boxes is not None and len(boxes) == n_chars
+    if codes is not None and len(codes) != n_chars:
+        codes = None
+    if boxes is not None and len(boxes) != n_chars:
+        boxes = None
     is_real_tp = (
         isinstance(textpage, pdfium.PdfTextPage) and _char_is_italic is _DEFAULT_CHAR_IS_ITALIC
     )
@@ -1706,10 +1736,10 @@ def _sample_font_metadata_in_bbox(
     scan_end = min(n_chars, start_idx + 40)
     for i in range(scan_start, scan_end):
         # Compared as a code: past U+10FFFF (a broken ToUnicode map) chr() raises.
-        code = codes[i] if use_codes else get_unicode(tp_raw, i)
+        code = codes[i] if codes is not None else get_unicode(tp_raw, i)
         if code in unsampled:
             continue
-        if use_boxes:
+        if boxes is not None:
             box = boxes[i]
             if box is None:
                 continue
@@ -1834,7 +1864,7 @@ def _sample_page_font_metadata(
     regions: list[dict],
     rotation: int = 0,
     *,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
 ) -> None:
     """Attach per-region font metadata sampled from an already-open textpage.
 
@@ -1860,8 +1890,8 @@ def _sample_page_font_metadata(
             bottom,
             right,
             top,
-            codes=codes,  # type: ignore[arg-type]
-            boxes=boxes,  # type: ignore[arg-type]
+            codes=codes,
+            boxes=boxes,
             font_obj_cache=font_obj_cache,
             font_buf=font_buf,
             flags_c=flags_c,
@@ -1917,24 +1947,24 @@ def _has_rtl(text: str) -> bool:
 
 def _covered_length(spans: list[tuple[float, float]]) -> float:
     """Total length of the union of the 1-D *spans*."""
+    if not spans:
+        return 0.0
+    ordered = iter(sorted(spans))
+    run_start, run_end = next(ordered)
     total = 0.0
-    run_start = run_end = None
-    for start, end in sorted(spans):
-        if run_end is None or start > run_end:
-            if run_end is not None:
-                total += run_end - run_start
+    for start, end in ordered:
+        if start > run_end:
+            total += run_end - run_start
             run_start, run_end = start, end
         elif end > run_end:
             run_end = end
-    if run_end is not None:
-        total += run_end - run_start
-    return total
+    return total + (run_end - run_start)
 
 
 def _masthead_needs_ocr(
     textpage,
     box_pts: tuple[float, float, float, float],
-    image_boxes: list,
+    image_boxes: list[_Box],
     *,
     boxes: list[tuple[float, float, float, float] | None] | None = None,
 ) -> bool:
@@ -1952,9 +1982,10 @@ def _masthead_needs_ocr(
         return True
     spans = []
     n_chars = len(boxes) if (textpage is None and boxes is not None) else textpage.count_chars()
-    use_boxes = boxes is not None and len(boxes) == n_chars
+    if boxes is not None and len(boxes) != n_chars:
+        boxes = None
     for index in range(n_chars):
-        if use_boxes:
+        if boxes is not None:
             box = boxes[index]
             if box is None:
                 continue
@@ -1986,16 +2017,16 @@ def _char_geometry(
     """``(left, bottom, right, top, blank)`` of every char of *textpage*."""
     if textpage is None and codes is not None and boxes is not None:
         n_chars = min(len(codes), len(boxes))
-        use_codes = True
-        use_boxes = True
         get_unicode = None
         tp_raw = None
     else:
         import pypdfium2.raw as pdfium_c
 
         n_chars = textpage.count_chars()
-        use_codes = codes is not None and len(codes) == n_chars
-        use_boxes = boxes is not None and len(boxes) == n_chars
+        if codes is not None and len(codes) != n_chars:
+            codes = None
+        if boxes is not None and len(boxes) != n_chars:
+            boxes = None
         get_unicode = pdfium_c.FPDFText_GetUnicode
         tp_raw = textpage.raw
     uncounted = _UNCOUNTED_CHAR_CODES
@@ -2003,7 +2034,7 @@ def _char_geometry(
     out: list[tuple[float, float, float, float, bool]] = []
     append = out.append
     for index in range(n_chars):
-        if use_boxes:
+        if boxes is not None:
             box = boxes[index]
             if box is None:
                 left = bottom = right = top = 0.0
@@ -2011,7 +2042,7 @@ def _char_geometry(
                 left, bottom, right, top = box
         else:
             left, bottom, right, top = textpage.get_charbox(index)
-        if use_codes and codes is not None:
+        if codes is not None:
             code = codes[index]
         else:
             assert get_unicode is not None  # noqa: S101
@@ -2056,14 +2087,14 @@ def _box_cuts_a_line(
     return False
 
 
-def _page_image_boxes(page) -> list:
+def _page_image_boxes(page) -> list[_Box]:
     import pypdfium2.raw as pdfium_c
 
-    boxes: list = []
-    top_level = [
+    boxes: list[_Box] = []
+    top_level = (
         pdfium_c.FPDFPage_GetObject(page.raw, index)
         for index in range(pdfium_c.FPDFPage_CountObjects(page.raw))
-    ]
+    )
     _collect_image_boxes(pdfium_c, top_level, None, 0, boxes)
     return boxes
 
@@ -2085,7 +2116,7 @@ def _prepare_page_fill_cache(
     *,
     eligible_labels: frozenset[str],
     page_idx: int,
-    page_cache: dict[str, object],
+    page_cache: PageTextCache,
     records: list[tuple[str, float, float, bool]] | None = None,
     include_page_furniture: bool = True,
     include_styles: bool = True,
@@ -2096,29 +2127,18 @@ def _prepare_page_fill_cache(
     ``_fill_page_regions_from_textpage(None, ..., records=records, page=None,
     page_cache=page_cache)`` executes 100% pure-Python work outside the lock.
     """
-    has_legacy = page_cache.get("has_legacy_math_font")
-    if records is None:
-        raw_records: dict[str, object] = {}
-        records = _build_page_char_records(
+    if records is None or "codes" not in page_cache or "boxes" not in page_cache:
+        raw_records: PageTextCache = {}
+        built = _build_page_char_records(
             textpage,
             raw_out=raw_records,
-            has_legacy_math_font=has_legacy if isinstance(has_legacy, bool) else None,
+            has_legacy_math_font=page_cache.get("has_legacy_math_font"),
         )
+        if records is None:
+            records = built
         if "codes" in raw_records:
             page_cache.setdefault("codes", raw_records["codes"])
             page_cache.setdefault("boxes", raw_records["boxes"])
-            page_cache["codes_repaired"] = True
-    elif "codes" not in page_cache or "boxes" not in page_cache:
-        raw_records = {}
-        _build_page_char_records(
-            textpage,
-            raw_out=raw_records,
-            has_legacy_math_font=has_legacy if isinstance(has_legacy, bool) else None,
-        )
-        if "codes" in raw_records:
-            page_cache.setdefault("codes", raw_records["codes"])
-            page_cache.setdefault("boxes", raw_records["boxes"])
-            page_cache["codes_repaired"] = True
 
     active_labels = {
         region.get("label")
@@ -2126,22 +2146,15 @@ def _prepare_page_fill_cache(
         if region.get("bbox_2d") and region.get("label") in eligible_labels
     }
     if active_labels & HEADER_FOOTER_LABELS:
-        if "invisible_share" not in page_cache:
-            try:
-                page_cache["invisible_share"] = _invisible_text_share(
-                    textpage,
-                    codes=page_cache.get("codes"),  # type: ignore[arg-type]
-                    page=page,
-                    page_cache=page_cache,
-                )
-            except Exception:  # noqa: BLE001 - without the rule the page reads as visible
-                page_cache["invisible_share"] = None
+        try:
+            _cached_invisible_share(page, textpage, page_cache)
+        except Exception:  # noqa: BLE001 - without the rule the page reads as visible
+            page_cache["invisible_share"] = None
         if include_page_furniture and page is not None:
-            if "image_coverage" not in page_cache:
-                try:
-                    page_cache["image_coverage"] = _page_image_coverage(page, crop_box)
-                except Exception:  # noqa: BLE001 - without the rule the page reads as born-digital
-                    page_cache["image_coverage"] = 0.0
+            try:
+                _cached_image_coverage(page, crop_box, page_cache)
+            except Exception:  # noqa: BLE001 - without the rule the page reads as born-digital
+                page_cache["image_coverage"] = 0.0
             if page_idx == 0 and "image_boxes" not in page_cache:
                 page_cache["image_boxes"] = _page_image_boxes(page)
     if include_styles and (active_labels & STYLED_LABELS) and "char_styles" not in page_cache:
@@ -2150,9 +2163,9 @@ def _prepare_page_fill_cache(
         else:
             page_cache["char_styles"] = page_char_styles(
                 textpage,
-                codes=page_cache.get("codes"),  # type: ignore[arg-type]
-                boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
-                parent_scales=page_cache.get("text_parent_scales"),  # type: ignore[arg-type]
+                codes=page_cache.get("codes"),
+                boxes=page_cache.get("boxes"),
+                parent_scales=page_cache.get("text_parent_scales"),
             )
     return records
 
@@ -2169,7 +2182,7 @@ def _fill_page_regions_from_textpage(
     rotation: int = 0,
     records: list[tuple[str, float, float, bool]] | None = None,
     page=None,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
     links=None,
 ) -> None:
     """Pre-fill eligible regions' ``content`` from an already-open textpage.
@@ -2184,67 +2197,45 @@ def _fill_page_regions_from_textpage(
     O(regions × chars) pdfium calls. A caller that already built them from
     *textpage* (the document layer does) passes them as *records*.
     """
+    cache: PageTextCache = {} if page_cache is None else page_cache
     if records is None:
-        raw_records: dict[str, object] = {}
-        records = _build_page_char_records(textpage, raw_out=raw_records)
-        if page_cache is None:
-            page_cache = raw_records
-        else:
-            page_cache.setdefault("codes", raw_records.get("codes"))
-            page_cache.setdefault("boxes", raw_records.get("boxes"))
-    furniture_state: dict[str, object] = {}
+        raw_records: PageTextCache = {}
+        records = _build_page_char_records(
+            textpage,
+            raw_out=raw_records,
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
+        )
+        if "codes" in raw_records:
+            cache.setdefault("codes", raw_records["codes"])
+            cache.setdefault("boxes", raw_records["boxes"])
+    chars = None
 
     def furniture_to_ocr(region: dict, text: str) -> bool:
         if _has_rtl(text):
             return True
-        if "invisible" not in furniture_state:
-            if page_cache is not None and "invisible_share" in page_cache:
-                share = page_cache["invisible_share"]
-            else:
-                try:
-                    codes = page_cache.get("codes") if page_cache is not None else None
-                    share = _invisible_text_share(
-                        textpage, codes=codes, page=page, page_cache=page_cache
-                    )
-                    if page_cache is not None:
-                        page_cache["invisible_share"] = share
-                except Exception:  # noqa: BLE001 - without the rule the page reads as visible
-                    share = None
-            furniture_state["invisible"] = share is not None and share >= (
-                _SCAN_PAGE_MIN_INVISIBLE_SHARE
-            )
-        if furniture_state["invisible"]:
+        try:
+            share = _cached_invisible_share(page, textpage, cache)
+        except Exception:  # noqa: BLE001 - without the rule the page reads as visible
+            share = cache["invisible_share"] = None
+        if _share_qualifies(share):
             return True
-        if "scan_like" not in furniture_state:
-            if page_cache is not None and "image_coverage" in page_cache:
-                coverage = page_cache["image_coverage"]
-            elif page is None:
-                return False
-            else:
-                try:
-                    coverage = _page_image_coverage(page, crop_box)
-                    if page_cache is not None:
-                        page_cache["image_coverage"] = coverage
-                except Exception:  # noqa: BLE001 - without the rule the page reads as born-digital
-                    coverage = 0.0
-            furniture_state["scan_like"] = _coverage_qualifies(coverage)
-        if furniture_state["scan_like"]:
+        if page is None and "image_coverage" not in cache:
+            return False
+        try:
+            coverage = _cached_image_coverage(page, crop_box, cache)
+        except Exception:  # noqa: BLE001 - without the rule the page reads as born-digital
+            coverage = cache["image_coverage"] = 0.0
+        if _coverage_qualifies(coverage):
             return True
         if page_idx != 0:
             return False
-        if "images" not in furniture_state:
-            if page_cache is not None and "image_boxes" in page_cache:
-                furniture_state["images"] = page_cache["image_boxes"]
-            elif page is None:
+        if "image_boxes" not in cache:
+            if page is None:
                 return False
-            else:
-                furniture_state["images"] = _page_image_boxes(page)
+            cache["image_boxes"] = _page_image_boxes(page)
         box_pts = _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
         return _masthead_needs_ocr(
-            textpage,
-            box_pts,
-            furniture_state["images"],
-            boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
+            textpage, box_pts, cache["image_boxes"], boxes=cache.get("boxes")
         )
 
     for region in regions:
@@ -2259,19 +2250,8 @@ def _fill_page_regions_from_textpage(
         )
         if not native_text:
             continue
-        # Some born-digital PDFs expose a line-end hyphen as STX (U+0002),
-        # the same marker GLM-OCR uses.  It is not a corrupt CMap byte: the
-        # artifact normalizer can distinguish a wrapped word (``con\x02ducted``)
-        # from a literal compound (``self\x02proclaimed``).  Resolve it before
-        # the control-character corruption gate, otherwise one benign marker
-        # sends an entire, otherwise clean region through the vision model.
         if "\x02" in native_text:
-            native_text = fix_ocr_artifacts(
-                native_text,
-                reference=label in _REFERENCE_LABELS,
-                links=links,
-                printed_capitals=_printed_capitals(native_text, records),
-            )
+            native_text = _resolve_region_hyphens(native_text, label, records, links)
         if label in _CITATION_CRITICAL_NATIVE_LABELS and _PRIVATE_USE_RE.search(native_text):
             region["_native_text_candidate"] = native_text
             region["_native_text_rejection_reason"] = _PRIVATE_USE_REJECTION_REASON
@@ -2300,15 +2280,10 @@ def _fill_page_regions_from_textpage(
             continue
         edge_cut = False
         if label in HEADER_FOOTER_LABELS:
-            if "chars" not in furniture_state:
-                furniture_state["chars"] = _char_geometry(
-                    textpage,
-                    codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
-                    boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
-                )
+            if chars is None:
+                chars = _char_geometry(textpage, codes=cache.get("codes"), boxes=cache.get("boxes"))
             edge_cut = _box_cuts_a_line(
-                furniture_state["chars"],
-                _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation),
+                chars, _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
             )
         if len(native_text.strip()) < effective_min_chars:
             continue
@@ -2326,23 +2301,16 @@ def _fill_page_regions_from_textpage(
         region["_native_text_used"] = True
         region.pop("_styled", None)
         if label in STYLED_LABELS:
-            if "styles" not in furniture_state:
-                cached_styles = page_cache.get("char_styles") if page_cache is not None else None
-                if cached_styles is None:
-                    cached_styles = page_char_styles(
-                        textpage,
-                        codes=page_cache.get("codes") if page_cache is not None else None,  # type: ignore[arg-type]
-                        boxes=page_cache.get("boxes") if page_cache is not None else None,  # type: ignore[arg-type]
-                        parent_scales=(
-                            page_cache.get("text_parent_scales") if page_cache is not None else None
-                        ),  # type: ignore[arg-type]
-                    )
-                    if page_cache is not None:
-                        page_cache["char_styles"] = cached_styles
-                furniture_state["styles"] = cached_styles
+            if "char_styles" not in cache:
+                cache["char_styles"] = page_char_styles(
+                    textpage,
+                    codes=cache.get("codes"),
+                    boxes=cache.get("boxes"),
+                    parent_scales=cache.get("text_parent_scales"),
+                )
             styled = styled_text_in_box(
                 records,
-                furniture_state["styles"],
+                cache["char_styles"],
                 *_normalized_bbox_to_pdf_points(bbox, crop_box, rotation),
             )
             if styled is not None:
@@ -2601,7 +2569,7 @@ def _transform_box(
     return (min(x0, x1, x2, x3), min(y0, y1, y2, y3), max(x0, x1, x2, x3), max(y0, y1, y2, y3))
 
 
-def _collect_image_boxes(pdfium_c, objects, matrix, depth: int, boxes: list) -> None:
+def _collect_image_boxes(pdfium_c, objects, matrix, depth: int, boxes: list[_Box]) -> None:
     """Append the page-space box of every image object, descending into forms.
 
     PDFium reports an object inside a Form XObject in the form's own space, so
@@ -2684,7 +2652,7 @@ class _PageObjectScan:
 
     text_objects: list = field(default_factory=list)
     paint_order: list = field(default_factory=list)
-    image_boxes: list = field(default_factory=list)
+    image_boxes: list[_Box] = field(default_factory=list)
     clips: dict = field(default_factory=dict)
     invisible_text_addrs: list[int] = field(default_factory=list)
     has_deep_form: bool = False
@@ -2695,7 +2663,7 @@ class _PageObjectScan:
 
 def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     """Walk *page*'s object tree once, collecting everything needed by furniture, hidden-text, and scan checks."""
-    from bibr.ocr.math_font_repair import font_repair_map
+    from bibr.ocr.math_font_repair import is_math_font
 
     scan = _PageObjectScan()
     get_type = pdfium_c.FPDFPageObj_GetType
@@ -2708,9 +2676,8 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     get_clip_path = getattr(pdfium_c, "FPDFPageObj_GetClipPath", None)
     get_obj_font = getattr(pdfium_c, "FPDFTextObj_GetFont", None)
     get_base_font_name = getattr(pdfium_c, "FPDFFont_GetBaseFontName", None)
-    check_legacy_fonts = get_obj_font is not None and get_base_font_name is not None
     scan.render_mode_checked = get_render_mode is not None
-    scan.legacy_math_font_checked = check_legacy_fonts
+    scan.legacy_math_font_checked = get_obj_font is not None and get_base_font_name is not None
     invisible_modes = _INVISIBLE_TEXT_RENDER_MODES
     max_depth = _SCAN_PAGE_MAX_FORM_DEPTH
 
@@ -2721,7 +2688,7 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
     inv_addrs = scan.invisible_text_addrs
     clip_budget = [_HIDDEN_TEXT_MAX_CLIP_POINTS]
     seen_fonts: set[int] = set()
-    font_name_buf = ctypes.create_string_buffer(256) if check_legacy_fonts else None
+    font_name_buf = ctypes.create_string_buffer(256)
 
     def _visit(objects, parent, matrix, inherited_clip, depth: int) -> None:
         for obj in objects:
@@ -2729,19 +2696,19 @@ def _walk_page_tree(pdfium_c, page) -> _PageObjectScan:
             if kind == type_text:
                 text_objects.append((parent, obj, matrix))
                 paint_order.append((obj, kind, None, None))
-                if check_legacy_fonts and not scan.has_legacy_math_font:
+                if (
+                    not scan.has_legacy_math_font
+                    and get_obj_font is not None
+                    and get_base_font_name is not None
+                ):
                     font = get_obj_font(obj)
                     if font:
                         faddr = _object_address(font)
                         if faddr and faddr not in seen_fonts:
                             seen_fonts.add(faddr)
                             nlen = get_base_font_name(font, font_name_buf, 256)
-                            if (
-                                0 < nlen <= 256
-                                and font_repair_map(
-                                    font_name_buf.value.decode("latin-1", "replace")
-                                )
-                                is not None
+                            if 0 < nlen <= 256 and is_math_font(
+                                font_name_buf.raw[: nlen - 1].decode("latin-1")
                             ):
                                 scan.has_legacy_math_font = True
                 if get_clip_path is not None:
@@ -2917,8 +2884,6 @@ _LINE_NUMBER_MIN_GAP_PT = 6.0
 _LINE_NUMBER_MAX_TOUCHING = 0.2
 _LINE_NUMBER_MAX_OUTER = 0.2
 _LINE_NUMBER_RE = re.compile(r"\d{1,4}")
-
-_Box = tuple[float, float, float, float]
 
 
 def _line_number_candidate(box: _Box, page_left: float, page_right: float) -> bool:
@@ -3419,7 +3384,7 @@ def _kept_invisible_share(pdfium_c, page, dropped: list) -> float | None:
             obj = text_object_of(handle, index)
             if not obj or _object_address(obj) in gone:
                 return None
-            return pdfium_c.FPDFTextObj_GetTextRenderMode(obj)
+            return int(pdfium_c.FPDFTextObj_GetTextRenderMode(obj))
 
         return _invisible_share(
             textpage.count_chars(),
@@ -4299,7 +4264,7 @@ def _without_printed_shape(
 
 def _shape_render_scale(page) -> float:
     """The glyph-shape render scale, lowered so the page's long side stays under the pixel cap."""
-    width, height = page.get_size()
+    width, height = map(float, page.get_size())
     return min(
         _HIDDEN_TEXT_SHAPE_RENDER_SCALE, _HIDDEN_TEXT_MAX_SHAPE_RENDER_PX / max(width, height, 1.0)
     )
@@ -4307,7 +4272,7 @@ def _shape_render_scale(page) -> float:
 
 def _render_scale(page) -> float:
     """The hidden-text render scale, lowered so the page's long side stays under the pixel cap."""
-    width, height = page.get_size()
+    width, height = map(float, page.get_size())
     return min(_HIDDEN_TEXT_RENDER_SCALE, _HIDDEN_TEXT_MAX_RENDER_PX / max(width, height, 1.0))
 
 
@@ -4315,7 +4280,7 @@ def _render_rgb(page):
     return page.render(scale=_render_scale(page)).to_pil().convert("RGB")
 
 
-def _changed_pixels(image, base, tolerance: int = _HIDDEN_TEXT_BACKGROUND_TOLERANCE):
+def _changed_pixels(image, base, tolerance: int = _HIDDEN_TEXT_BACKGROUND_TOLERANCE) -> Image.Image:
     """An 8-bit mask: 255 where *image* differs from *base* beyond *tolerance* on a channel."""
     from PIL import ImageChops
 
@@ -4413,7 +4378,7 @@ def _find_furniture(
         if text_boxes_out is not None:
             text_boxes_out[id(entry)] = box
         if numbered and box is not None and _line_number_candidate(box, page_left, page_right):
-            candidates.append(len(boxes) - 1)
+            candidates.append((len(boxes) - 1, box))
     read_watermarks = watermark_text and bool(watermarks)
     if not read_watermarks and len(candidates) < _LINE_NUMBER_MIN_COUNT:
         _extend_details(
@@ -4436,10 +4401,10 @@ def _find_furniture(
                 if text:
                     texts.append(text)
         if len(candidates) >= _LINE_NUMBER_MIN_COUNT:
-            for index in candidates:
+            for index, candidate_box in candidates:
                 text = _text_object_text(pdfium_c, objects[index][1], textpage).strip()
                 if _LINE_NUMBER_RE.fullmatch(text):
-                    numbers.append((int(text), boxes[index]))
+                    numbers.append((int(text), candidate_box))
                     number_entries.append(index)
                     number_texts.append(text)
     finally:
@@ -4514,7 +4479,7 @@ def _removed_furniture(entries: list, outcomes: list[bool], details: list) -> li
 
 # Documents already checked for line-numbered pages. Callers hold
 # ``pdfium_lock``.
-_LINE_NUMBERED_DOCUMENTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_LINE_NUMBERED_DOCUMENTS: weakref.WeakKeyDictionary[object, bool] = weakref.WeakKeyDictionary()
 
 
 def _document_is_line_numbered(pdf) -> bool:
@@ -4557,7 +4522,7 @@ def strip_furniture_objects(
     furniture: list | None = None,
     walk: list | None = None,
     *,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
 ) -> tuple[list[str], int]:
     """Remove watermark text, manuscript line numbers and hidden text from *page* in memory.
 
@@ -4672,7 +4637,7 @@ def open_text_page(
     furniture: list | None = None,
     walk: list | None = None,
     *,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
 ):
     """Build *page*'s pdfium text page without its watermark text, line numbers and hidden text.
 
@@ -4710,48 +4675,25 @@ def _union_area(boxes: list[tuple[float, float, float, float]]) -> float:
     xs = sorted({x for left, _, right, _ in boxes for x in (left, right)})
     total = 0.0
     for x0, x1 in zip(xs, xs[1:], strict=False):
-        spans = sorted(
-            (bottom, top) for left, bottom, right, top in boxes if left <= x0 and right >= x1
-        )
-        covered = 0.0
-        run_bottom = run_top = None
-        for bottom, top in spans:
-            if run_top is None or bottom > run_top:
-                if run_top is not None:
-                    covered += run_top - run_bottom
-                run_bottom, run_top = bottom, top
-            elif top > run_top:
-                run_top = top
-        if run_top is not None:
-            covered += run_top - run_bottom
-        total += covered * (x1 - x0)
+        spans = [(bottom, top) for left, bottom, right, top in boxes if left <= x0 and right >= x1]
+        total += _covered_length(spans) * (x1 - x0)
     return total
 
 
-def _page_image_coverage(page, crop_box: tuple[float, float, float, float]) -> float:
+def _page_image_coverage(page, crop_box: _Box) -> float:
     """Fraction of the CropBox covered by the page's image objects (0..1)."""
-    import pypdfium2.raw as pdfium_c
+    return _cached_image_coverage(page, crop_box, {})
 
-    cx0, cy0, cx1, cy1 = crop_box
-    area = (cx1 - cx0) * (cy1 - cy0)
-    if area <= 0:
-        return 0.0
-    boxes: list[tuple[float, float, float, float]] = []
-    top_level = (
-        pdfium_c.FPDFPage_GetObject(page.raw, index)
-        for index in range(pdfium_c.FPDFPage_CountObjects(page.raw))
-    )
-    _collect_image_boxes(pdfium_c, top_level, None, 0, boxes)
-    clipped = []
-    for left, bottom, right, top in boxes:
-        left, bottom = max(left, cx0), max(bottom, cy0)
-        right, top = min(right, cx1), min(top, cy1)
-        if right > left and top > bottom:
-            clipped.append((left, bottom, right, top))
-    if not clipped:
-        return 0.0
-    clipped.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
-    return min(1.0, _union_area(clipped[:_SCAN_PAGE_MAX_IMAGE_BOXES]) / area)
+
+def _cached_image_coverage(page, crop_box: _Box, cache: PageTextCache) -> float:
+    if "image_coverage" not in cache:
+        cx0, cy0, cx1, cy1 = crop_box
+        if (cx1 - cx0) * (cy1 - cy0) <= 0:
+            return 0.0
+        if "image_boxes" not in cache:
+            cache["image_boxes"] = _page_image_boxes(page)
+        cache["image_coverage"] = _image_coverage_from_boxes(cache["image_boxes"], crop_box)
+    return cache["image_coverage"]
 
 
 # The invisible-layer rule has one implementation, shared with the document
@@ -4850,7 +4792,7 @@ def _invisible_text_share(
     *,
     codes: list[int] | None = None,
     page=None,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
 ) -> float | None:
     """:func:`_invisible_share` of a text page, read through PDFium.
 
@@ -4885,7 +4827,8 @@ def _invisible_text_share(
     )
     handle = textpage.raw
     n_chars = textpage.count_chars()
-    use_codes = codes is not None and len(codes) == n_chars
+    if codes is not None and len(codes) != n_chars:
+        codes = None
     uncounted = _UNCOUNTED_CHAR_CODES
     ascii_ws = _ASCII_WHITESPACE_CODES
     invisible_modes = _INVISIBLE_TEXT_RENDER_MODES
@@ -4893,7 +4836,7 @@ def _invisible_text_share(
 
     counted = invisible = 0
     for index in range(n_chars):
-        code = codes[index] if use_codes else get_unicode(handle, index)
+        code = codes[index] if codes is not None else get_unicode(handle, index)
         if code < 128:
             if code in ascii_ws or code in uncounted:
                 continue
@@ -4923,28 +4866,24 @@ def _invisible_text_share(
     return invisible / counted if counted else None
 
 
+def _cached_invisible_share(page, textpage, cache: PageTextCache) -> float | None:
+    if "invisible_share" not in cache:
+        cache["invisible_share"] = _invisible_text_share(
+            textpage, codes=cache.get("codes"), page=page, page_cache=cache
+        )
+    return cache["invisible_share"]
+
+
 def _is_invisible_text_layer_page_cached(
     page,
     textpage,
-    crop_box: tuple[float, float, float, float],
-    page_cache: dict[str, object] | None,
+    crop_box: _Box,
+    page_cache: PageTextCache | None,
 ) -> bool:
-    if page_cache is not None and "image_coverage" in page_cache:
-        coverage = page_cache["image_coverage"]
-    else:
-        coverage = _page_image_coverage(page, crop_box)
-        if page_cache is not None:
-            page_cache["image_coverage"] = coverage
-    if not _coverage_qualifies(coverage):
+    cache: PageTextCache = {} if page_cache is None else page_cache
+    if not _coverage_qualifies(_cached_image_coverage(page, crop_box, cache)):
         return False
-    if page_cache is not None and "invisible_share" in page_cache:
-        share = page_cache["invisible_share"]
-    else:
-        codes = page_cache.get("codes") if page_cache is not None else None
-        share = _invisible_text_share(textpage, codes=codes, page=page, page_cache=page_cache)
-        if page_cache is not None:
-            page_cache["invisible_share"] = share
-    return _share_qualifies(share)
+    return _share_qualifies(_cached_invisible_share(page, textpage, cache))
 
 
 def _is_invisible_text_layer_page(

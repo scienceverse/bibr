@@ -188,7 +188,7 @@ class _NoInterpolationDotEnvSource(DotEnvSettingsSource):
 _SECRET_NAME_MARKERS = ("api_key", "password", "token", "secret", "api_email")
 
 
-def _is_secret_name(name: str) -> bool:
+def _is_secret_name(name: str | None) -> bool:
     return str(name).lower().endswith(_SECRET_NAME_MARKERS)
 
 
@@ -955,6 +955,13 @@ class LlmOptions(_BibrSettings):
             self.model_fields_set.discard("model")
 
 
+_ConsensusPageKind = Literal["scan", "broken_text_layer", "born_digital"]
+
+
+def _default_consensus_page_kinds() -> list[_ConsensusPageKind]:
+    return ["scan"]
+
+
 class OcrOptions(_BibrSettings):
     """OCR service settings. Env: ``OCR_BACKEND``, ``OCR_BASE_URL``, ..."""
 
@@ -1009,14 +1016,14 @@ class OcrOptions(_BibrSettings):
         None, description="OCR generation temperature override for the resolved model profile."
     )
     paddle_model: str = Field(
-        "PaddlePaddle/PaddleOCR-VL-1.6", description="PaddleOCR-VL HuggingFace model id."
+        "PaddlePaddle/PaddleOCR-VL-1.8", description="PaddleOCR-VL HuggingFace model id."
     )
     paddle_revision: str = Field(
-        "66317acc4c9fc17bd154591ce650735cd2855f3e",
+        "7ce6ff8e4aac449e61f6086641912161b09216ae",
         description="Pinned revision for the PaddleOCR-VL HuggingFace model.",
     )
     paddle_served_model: str = Field(
-        "paddle-ocr-vl-1.6", description="Served model name expected from Paddle OCR HTTP servers."
+        "paddle-ocr-vl-1.8", description="Served model name expected from Paddle OCR HTTP servers."
     )
     paddle_vllm_port: int = Field(8774, description="Port for the managed Paddle vLLM OCR server.")
     paddle_vllm_startup_timeout: int = Field(
@@ -1026,7 +1033,7 @@ class OcrOptions(_BibrSettings):
         "", description="Extra CLI args appended to the managed Paddle vLLM OCR server command."
     )
     paddle_mlx_model: str = Field(
-        "olragon/PaddleOCR-VL-1.6-8bit",
+        "mlx-community/PaddleOCR-VL-1.8-8bit",
         description="Model id for the managed Paddle MLX OCR server.",
     )
     paddle_mlx_port: int = Field(
@@ -1044,7 +1051,7 @@ class OcrOptions(_BibrSettings):
         "never runs them at the same time.",
     )
     paddle_rapid_mlx_model: str = Field(
-        "olragon/PaddleOCR-VL-1.6-8bit",
+        "mlx-community/PaddleOCR-VL-1.8-8bit",
         description="Model id for the managed Paddle Rapid-MLX OCR server.",
     )
     paddle_rapid_mlx_extra_args: str = Field(
@@ -1205,10 +1212,8 @@ class OcrOptions(_BibrSettings):
         description="Largest share of a paper's compared regions that is escalated, worst "
         "disagreement first (at least one region when any disagrees).",
     )
-    consensus_page_kinds: Annotated[
-        list[Literal["scan", "broken_text_layer", "born_digital"]], NoDecode
-    ] = Field(
-        default_factory=lambda: ["scan"],
+    consensus_page_kinds: Annotated[list[_ConsensusPageKind], NoDecode] = Field(
+        default_factory=_default_consensus_page_kinds,
         description="Page classes whose OCR'd text regions are compared (comma-separated).",
     )
     escalation_backend: (
@@ -1804,7 +1809,7 @@ class ResolverOptions(_BibrSettings):
     # Assert the resolver is backed by the same corpus as CrossRef. When True, a
     # *clean* resolver miss (queried OK, no accepted match) skips the redundant
     # CrossRef fallback — it would only re-query the same data. A resolver *error*
-    # (transient transport failure) still falls through to CrossRef.
+    # (including an invalid response) still falls through to CrossRef.
     authoritative: bool = Field(
         False,
         description="Treat a clean resolver miss (queried OK, no accepted match) as final, skipping "
@@ -1865,6 +1870,12 @@ class ResolverOptions(_BibrSettings):
         # working alongside the comma-separated form the field descriptions
         # prescribe; ``lower=True`` keeps the previous lowercasing.
         return _split_csv_env(v, lower=True)
+
+    @property
+    def effective_fallback_sources(self) -> list[str]:
+        """Corpora the fallback pass queries, in order, excluding primary searches."""
+        primary = set(self.sources)
+        return [s for s in dict.fromkeys(self.fallback_sources) if s not in primary]
 
 
 class CacheOptions(_BibrSettings):
@@ -1930,17 +1941,17 @@ class CacheOptions(_BibrSettings):
         description="Directory for the OCR disk cache. Null = $XDG_CACHE_HOME/bibr/ocr "
         "(else ~/.cache/bibr/ocr).",
     )
-    # Opt-in disk cache for structured LLM responses, keyed on model + schema +
-    # system + user text. A hit costs no tokens and no rate-limit slot. This is
+    # Opt-in disk cache for structured LLM responses, keyed on model, options,
+    # schema and messages. A hit costs no tokens and no rate-limit slot. This is
     # not written by the offline Message Batches path (bibr/clients/batch.py
     # has no CLI or pipeline caller), so nothing prefills it today.
     # Off by default — like the OCR cache, it never silently changes
     # results unless opted in. Env: CACHE_LLM.
     llm: bool = Field(
         False,
-        description="Opt-in disk cache for structured LLM responses, keyed on model, schema, "
-        "system prompt and user text. Not written by the offline batch layer. Off by "
-        "default.",
+        description="Opt-in disk cache for structured LLM responses, keyed on provider, model, "
+        "options, schema, system prompt and ordered messages. Not written by the offline batch "
+        "layer. Off by default.",
     )
     # Directory for the LLM response cache. None → $XDG_CACHE_HOME/bibr/llm
     # (else ~/.cache/bibr/llm). Env: CACHE_LLM_DIR.
@@ -2944,7 +2955,7 @@ class GlobalSettings(_BibrSettings):
     )
     FIGURE_IMAGES: bool = Field(False, description="Extract figure images from PDFs.")
     # Reference extraction strategy — DECOUPLED segmentation + parsing axes
-    # (resolved in bibr.extract.ref_extractor._resolve_ref_strategies; per-run
+    # (resolved in bibr.run_mode.resolve_ref_strategies; per-run
     # overrides ride RunConfig via chew(refs=...) / CLI --refs/--ref-seg).
     # The local encoder-CRF parser ("ner") is the default: reference parsing
     # is the bulk of bibr's LLM tokens, so doing it locally cuts most of the
@@ -3705,7 +3716,7 @@ def validate_env_overrides(overrides: Mapping[str, str]) -> "GlobalSettings":
                 str_overrides[key] = str(value)
     with _overlaid_environ(str_overrides):
         try:
-            return GlobalSettings()  # type: ignore[call-arg]
+            return GlobalSettings()
         except ValidationError as exc:
             raise _configuration_error(exc) from exc
         except SettingsError as exc:
@@ -3760,7 +3771,7 @@ class _SettingsProxy:
         inst = cast(GlobalSettings | None, object.__getattribute__(self, "_instance"))
         if inst is None:
             try:
-                inst = GlobalSettings()  # type: ignore[call-arg]
+                inst = GlobalSettings()
             except ValidationError as exc:
                 raise _configuration_error(exc) from exc
             except SettingsError as exc:
@@ -3783,7 +3794,9 @@ class _SettingsProxy:
 
 # Lazy singleton used throughout the application. Attribute access constructs
 # and validates the real settings on first use — see ``_SettingsProxy``.
-Settings = _SettingsProxy()
+# The proxy forwards attribute reads and writes to GlobalSettings. Expose that
+# interface at this boundary so every consumer gets typed sections and fields.
+Settings = cast(GlobalSettings, _SettingsProxy())
 
 
 def snapshot_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
@@ -3795,4 +3808,4 @@ def snapshot_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     change a running pipeline or leak between pipeline instances.
     """
     source = settings if settings is not None else Settings
-    return cast(GlobalSettings, source.model_copy(deep=True))
+    return source.model_copy(deep=True)

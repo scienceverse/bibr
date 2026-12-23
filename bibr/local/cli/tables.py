@@ -7,35 +7,15 @@ from typing import Any
 
 from rich.markup import escape
 
+from bibr.local.artifacts import chew_export_of
 from bibr.local.cli import ui
 
-# What ``bibr chew -o`` writes beside each export x.json (``bibr.local.artifacts``):
-# its receipt, its enrichment sidecar, its core x.core.json and the quarantined
-# exports.
-_SIDECAR_SUFFIXES = (".json.receipt.json", ".json.enrichment.json")
 _QUARANTINE_DIR = "_quarantine"
-_CORE_SUFFIX = ".core.json"
 # JSON that bibr writes into a batch output directory beside the exports:
 # ``bibr batch``'s run_info.json and the evaluation's validation_report.json.
 # Skipped without a warning when they are not exports.
 _OWN_NON_EXPORTS = frozenset({"run_info.json", "validation_report.json"})
 _OWN_NON_EXPORT_JSONL = frozenset({"outcomes.jsonl", "runs.jsonl"})
-
-
-def _chew_export_of(path: Path) -> Path | None:
-    """The export ``bibr chew -o`` wrote *path* beside as one of its sidecars,
-    or None when *path* is not such a sidecar."""
-    name = path.name
-    for suffix in _SIDECAR_SUFFIXES:
-        if name.endswith(suffix):
-            return path.with_name(name[: -len(suffix)] + ".json")
-    # x.core.json is the core of x.json and repeats its paper_id. The receipt
-    # beside x.json tells it from bibr batch's export of a paper named x.core.
-    if name.endswith(_CORE_SUFFIX):
-        export = path.with_name(name[: -len(_CORE_SUFFIX)] + ".json")
-        if export.is_file() and export.with_name(export.name + ".receipt.json").is_file():
-            return export
-    return None
 
 
 def export_files(
@@ -67,7 +47,7 @@ def export_files(
                     for p in path.rglob(pattern)
                     if not p.name.startswith(".")
                     and _QUARANTINE_DIR not in p.relative_to(path).parts[:-1]
-                    and _chew_export_of(p) is None
+                    and chew_export_of(p) is None
                     and p.name not in _OWN_NON_EXPORT_JSONL
                 )
             if (
@@ -85,7 +65,7 @@ def export_files(
             missing.append(raw)
     files = list(dict.fromkeys(files))
     found = set(files)
-    return [f for f in files if _chew_export_of(f) not in found], missing
+    return [f for f in files if chew_export_of(f) not in found], missing
 
 
 def papers_given(files: list[Path]) -> tuple[list[Path], list[Path]]:

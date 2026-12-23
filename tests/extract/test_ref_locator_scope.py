@@ -148,6 +148,16 @@ def test_previous_articles_list_above_the_title_is_dropped():
     assert contents.reference_boundary_reason_flags == ["preceding_article_rows_dropped"]
 
 
+def test_title_opening_uses_text_order_even_with_duplicate_frame_labels():
+    contents = _contents(
+        [("A Title", CanonicalSection.TITLE)],
+        [(1, 1, "Author"), (1, 2, "Continuation")],
+    )
+    contents.sentences_df.sort_values("text_id", ascending=False, inplace=True)
+    contents.sentences_df.index = [9, 9]
+    assert RefLocator(contents)._article_opening() == (1, 1)
+
+
 def test_list_only_above_the_title_gives_way_to_the_papers_own_list():
     """The second scan: the paper's single entry sits under a singular "Reference" heading."""
     contents = _contents(
@@ -577,6 +587,16 @@ def test_numbered_list_of_an_appendix_is_cut_from_the_references():
 
     assert _texts(ref_df) == [row[2] for row in [*_own_list(), tail]]
     assert "appended_numbered_list_trimmed" in contents.reference_boundary_reason_flags
+
+
+@pytest.mark.parametrize("unknown_page", [None, float("nan"), float("inf")])
+def test_restart_on_an_unknown_page_cannot_prove_an_appendix_boundary(unknown_page):
+    own, appendix = _own_list(), _appended_list()
+    rows = [*own, *appendix]
+    contents = _appended_contents(rows)
+    contents.sentences_df["page_number"] = [4] * len(own) + [unknown_page] * len(appendix)
+
+    assert _texts(RefLocator(contents).collect_reference_rows()) == [row[2] for row in rows]
 
 
 def test_supplement_reference_list_is_cut_by_its_heading():

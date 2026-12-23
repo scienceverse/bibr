@@ -24,6 +24,22 @@ class _Recorder:
         self.calls.append(("fail", msg, hint))
 
 
+@pytest.mark.parametrize(
+    ("version", "status"),
+    [((3, 11, 4), "fail"), ((3, 11, 5), "ok"), ((3, 14, 1), "ok"), ((3, 15, 0), "fail")],
+)
+def test_doctor_checks_python_patch_and_upper_bound(monkeypatch, version, status):
+    from bibr.local.cli.doctor import _check_python
+
+    rec = _Recorder()
+    monkeypatch.setattr(sys, "version_info", version)
+    _check_python(rec.ok, rec.fail)
+
+    assert rec.calls[0][0] == status
+    if status == "fail":
+        assert "3.11.5 through 3.14" in rec.calls[0][2]
+
+
 @pytest.mark.parametrize("endpoint,model", [("http://reference.test/v1", None), (None, "trained")])
 def test_reference_model_doctor_rejects_partial_configuration(monkeypatch, endpoint, model):
     from bibr.config import Settings
@@ -169,6 +185,7 @@ def test_check_llm_local_backend_vllm_uv_runner_is_honest_about_python_314(monke
     assert "several GB" in rec.calls[0][1]
     assert "Python 3.13" in rec.calls[0][1]
     assert "installs nothing" in rec.calls[0][1]
+    assert "uv sync --extra vllm" not in rec.calls[0][1]
 
 
 def test_check_llm_local_backend_vllm_missing_launcher():
@@ -190,8 +207,7 @@ def test_check_llm_local_backend_vllm_missing_launcher():
             "fail",
             "LLM backend: vllm — cannot start here",
             "vllm backend selected but neither the 'vllm' package nor 'uv' is available. "
-            "Install with: uv sync --extra vllm, or install uv "
-            "(curl -LsSf https://astral.sh/uv/install.sh | sh).",
+            "Install uv (https://astral.sh/uv) to run vLLM in an isolated environment.",
         )
     ]
 

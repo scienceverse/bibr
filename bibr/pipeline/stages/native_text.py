@@ -26,13 +26,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 from bibr.ocr.pdf_inspection import inspect_pdf
+from bibr.ocr.types import InspectionOptions
 
 _DEFAULT_INSPECT_PDF = inspect_pdf
 
 if TYPE_CHECKING:
+    from bibr.document.harvest import RenderBudget
+    from bibr.ocr.text_layer import TextLayerStream
     from bibr.pipeline.context import PipelineContext
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,12 @@ def _log_invisible_layer_errors(name: str, component_errors: dict[str, str]) -> 
             name,
             errors[0],
         )
+
+
+class _LocalInspectionOptions(TypedDict, total=False):
+    include_doc_layer: bool
+    render_budget: RenderBudget
+    text_layer: TextLayerStream
 
 
 class NativeTextStage:
@@ -102,7 +111,7 @@ class NativeTextStage:
         # The document layer's arguments are passed only when it is on, so the
         # default call is unchanged. "is True", not truthiness: tests run
         # stages with Mock settings, whose attributes are all truthy.
-        layer_kwargs: dict[str, Any] = {}
+        layer_kwargs: _LocalInspectionOptions = {}
         if settings.pipeline.document_layer is True:
             from bibr.document.rebuild import render_budget
             from bibr.pipeline.stages.layout import effective_render_dpi
@@ -131,26 +140,27 @@ class NativeTextStage:
             pooled_read = None
             used_pool = False
             try:
-                inspect_kwargs = {
-                    "page_indices": getattr(fs, "page_indices", None),
-                    "first_page_text": _first_page_native_text(fs.layout_results),
-                    "fill_native_text": settings.ocr.native_text_enabled,
-                    "include_outline": settings.pipeline.outline_headings,
-                    "include_ref_geometry": effective_seg == "geom",
-                    "min_chars": settings.ocr.native_text_min_chars,
-                    "min_printable_ratio": settings.ocr.native_text_min_printable_ratio,
-                    "eligible_labels": eligible_labels,
-                    "reject_invisible_text_layer": settings.ocr.native_text_reject_invisible_layer,
-                }
+                page_indices = getattr(fs, "page_indices", None)
+                # Bind the same inspection options for both routes. A worker
+                # reconstructs its own stream from serializable settings.
+                inspect_kwargs = InspectionOptions(
+                    page_indices=page_indices,
+                    first_page_text=_first_page_native_text(fs.layout_results),
+                    fill_native_text=settings.ocr.native_text_enabled,
+                    include_outline=settings.pipeline.outline_headings,
+                    include_ref_geometry=effective_seg == "geom",
+                    min_chars=settings.ocr.native_text_min_chars,
+                    min_printable_ratio=settings.ocr.native_text_min_printable_ratio,
+                    eligible_labels=eligible_labels,
+                    reject_invisible_text_layer=settings.ocr.native_text_reject_invisible_layer,
+                )
                 if not layer_kwargs and inspect_pdf is _DEFAULT_INSPECT_PDF:
                     from bibr.ocr.pdfium_pool import inspect_pdf_in_pool, pdfium_pool_active
 
                     if pdfium_pool_active():
                         tl_cfg = (
                             (
-                                list(getattr(fs, "page_indices", None))
-                                if getattr(fs, "page_indices", None) is not None
-                                else None,
+                                list(page_indices) if page_indices is not None else None,
                                 settings.ocr.native_text_min_printable_ratio,
                                 settings.ocr.text_layer_read_ocr_layer is True,
                             )
@@ -167,13 +177,15 @@ class NativeTextStage:
                             inspection, pooled_read = pooled
                             used_pool = True
                 if not used_pool:
+                    local_kwargs = layer_kwargs.copy()
+                    if stream is not None:
+                        local_kwargs["text_layer"] = stream
                     inspection = await asyncio.to_thread(
                         inspect_pdf,
                         fs.pdf_bytes,
                         fs.layout_results,
                         **inspect_kwargs,
-                        **layer_kwargs,
-                        **({"text_layer": stream} if stream is not None else {}),
+                        **local_kwargs,
                     )
             except Exception:  # noqa: BLE001 — complete open failure falls back to OCR
                 for page in fs.layout_results or []:

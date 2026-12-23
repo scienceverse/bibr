@@ -19,6 +19,10 @@ result.references        # list of dicts (alias for the schema's "bib" table)
 result.save("paper.json")
 ```
 
+For a JATS XML file with a companion PDF, supply both paths explicitly
+with `bibr.chew_file("paper.xml", pdf="paper.pdf")`. Automatic pairing
+applies to [batches](#batch).
+
 ## Standard mode and bibr XL
 
 By default, `chew()` runs in **standard mode**: local models only, no LLM call
@@ -29,75 +33,159 @@ scanned PDF has no usable text layer and fails with the error code
 `scan_needs_ocr` until you pass `mode="xl"` or choose an OCR backend with `ocr=`
 or `ocr_url=` (see [Errors](#errors)).
 
-Pass `mode="xl"` (or configure `PIPELINE_MODE=xl` via `bibr setup`) to run
-**bibr XL** (OCR + LLM). Even if an API key such as `GOOGLE_API_KEY` is in your
-environment, `chew()` stays in standard mode unless `mode="xl"` (or
-`PIPELINE_MODE=xl`/`auto`) or an LLM option like `llm="local"` is given. Pass
-`mode="standard"` to force local-only mode whatever `.env` sets;
-`ocr="text-layer"` reads the text layer in either mode.
+Choose the PDF reader and LLM checks independently. Run the example that
+matches your setup. OCR and LLM options require the corresponding models
+or services. The same options work with `achew()` and `Chewer`.
 
 ```python
-result = bibr.chew("paper.pdf")                # standard mode (default)
-result.extraction["ocr"]["backend"]            # "text-layer"
-xl_result = bibr.chew("scan.pdf", mode="xl")   # bibr XL (OCR + LLM)
+result = bibr.chew("paper.pdf")                  # local models and PDF text
+scan = bibr.chew("scan.pdf", ocr=True)           # --ocr
+checked = bibr.chew("paper.pdf", llm="local")   # --llm local
+xl = bibr.chew("scan.pdf", ocr=True, llm=True)  # --xl or mode="xl"
+```
+
+- `ocr=True` selects `OCR_BACKEND` or automatic `paddle` if the setting is
+  absent or `text-layer`. An explicit OCR backend, model, profile or server
+  also opts into that route. A configured cloud OCR backend can send page
+  images to its provider. Use `ocr=False` or `ocr="text-layer"` to force
+  the text layer, even with XL.
+- `llm=True` selects `LLM_BACKEND` (default `cloud`). A key by itself leaves
+  the default run unchanged. `llm=False` keeps local metadata and reference
+  extraction. The older `no_llm=True` requests structure only.
+- `PIPELINE_MODE=xl` enables both by default. `auto` retains the historical
+  choice of XL when an LLM is configured. An explicit LLM request can
+  override a saved standard preset and does not by itself start OCR.
+  `mode="standard"` refuses conflicting LLM requests. Pass `ocr=False,
+  llm=False` to disable both regardless of saved routes. Add `crossref=False`
+  to disable [enrichment](privacy.md#crossref-enrichment) as well.
+
+In schema 13, `extraction.settings.mode` is `standard` when you opt into
+OCR alone. LLM checks use `xl` even with the text layer. A structure-only
+run records `xl` with `extraction.llm` set to null. The reader and model
+are recorded separately. Engine details and token counts can be absent,
+so check for them before reading their fields.
+
+```python
+extraction = result.extraction
+reader = extraction.get("ocr") or {}
+llm = extraction.get("llm") or {}
+usage = extraction.get("usage") or {}
+print(reader.get("backend"), llm.get("model"), usage.get("totals"))
 ```
 
 ## What a Result holds
 
-`chew()` returns a `Result`, an attribute-based view over the export dict
-with a validated v12 `PaperExport` model available as `result.model`.
-Table-shaped keys (`author`, `affiliation`, `funding`, `text`, `section`,
-`url`, `bib`, `xref`, `figure`, `table`, `footnote`, `eq`, `metadata_match`,
-`affiliation_match`, `funding_match`, `bib_match`, plus the optional 12.6
-publisher-XML tables `supplement`, `subject`, `contributor`, `review`, and
-`review_text`, which default to empty `Records` when absent) come back as
-`Records`, a `list` of row dicts with a `.df` convenience property for pandas. Its
-`repr()` is one line (the row count and the column names), and Jupyter shows
-the rows as a table:
+For a single file, `chew()` returns a `Result`. You can access every top-level
+key as an attribute, including `result.paper_id` and `result.extraction`.
+The fields of `metadata` and `source` also work as attributes, including
+`result.title`, `result.doi`, `result.file_name`, `result.sha256` and
+`result.input_format`.
+
+Each table is a `Records` object, a list of row dictionaries. Its `repr()`
+shows the row count and column names, and Jupyter displays the rows as a
+table. Use `.df` to get a pandas DataFrame.
 
 ```python
-result.references.df    # bib rows as a pandas DataFrame
-result.authors.df       # alias for the "author" table
-result.data              # the raw export dict backing the Result
-result.model.metadata.title  # typed Pydantic model access
+result.references.df         # bibliography as a pandas DataFrame
+result.bib_authors.df        # authors of the works in the bibliography
+result.authors.df            # authors of the paper itself
+result.data                  # the raw export dict backing the Result
+result.model.metadata.title  # validated Pydantic model access
 ```
 
-The friendly aliases are `references` (`bib`), `authors` (`author`),
-`affiliations` (`affiliation`), `sections` (`section`), `footnotes`
-(`footnote`), `figures` (`figure`), `tables` (`table`), `urls` (`url`),
-`equations` (`eq`), `supplements` (`supplement`), `subjects` (`subject`),
-`contributors` (`contributor`), `reviews` (`review`), and `review_texts`
-(`review_text`). `result.text` is the sentence table, one row per sentence
-of the body, not the paper as one string. `metadata` fields (`title`, `doi`,
-…), `source` fields (`file_name`, `sha256`, `input_format`), and remaining
-top-level keys (`paper_id`, `extraction`, …) resolve as attributes too.
+You can use the schema names directly, such as `result.bib`, `result.funding`
+and `result.bib_match`. These aliases also work.
 
-`result.paper_id` is the input file's name without its extension
-(`paper.pdf` gives `paper`), as in `bibr chew` and `bibr batch`, unless you
-pass `paper_id=`. bibr serve gives a paper the first 16 characters of its
-SHA-256 instead (see the [REST API](../reference/rest-api.md#post-papersextract)), so
-join results from the two by `source.sha256`, not by `paper_id`.
+| Schema keys | Result aliases, in the same order |
+|---|---|
+| `author`, `affiliation`, `section` | `authors`, `affiliations`, `sections` |
+| `bib`, `bib_author`, `url` | `references`, `bib_authors`, `urls` |
+| `figure`, `table`, `footnote` | `figures`, `tables`, `footnotes` |
+| `equation`, `stat` | `equations`, `stats` |
+| `supplement`, `subject`, `contributor` | `supplements`, `subjects`, `contributors` |
+| `review`, `review_text` | `reviews`, `review_texts` |
 
-`bibr.Result(data)` also wraps a saved export dict, such as
-`json.loads(Path("paper.json").read_text())`. It accepts an export from any
-12.x release, including a newer one that adds fields or bumps the minor
-`schema_version` or adds enum values. Unknown keys are kept in `result.data`
-and in the model's `model_extra`. A `schema_version` with a different major version (`11.x`,
-`13.x`) raises a validation error.
+All v13 tables are present, including empty ones. Each `result.text` row
+has a `kind`. Select `body` for the main text or `abstract`, `reference`,
+`caption` and `footnote` for other content. Captions and notes can hold
+multiple sentences in one row.
+
+`result.equations` holds display equations from PDF, JATS and DOCX.
+Use `paragraph_id` when available to place them among the paragraphs,
+keeping each paragraph's sentences in `text_id` order. Inline math stays
+in `result.text`. The `latex` field can contain plain text, including Word
+equations and flattened MathML.
+
+`result.stats` holds reported comparisons such as `t(28) = 2.10`.
+Setting `equations=False` skips this statistical extraction and still
+exports display equations. The [output guide](../getting-started/output.md#following-the-links)
+shows how to follow a statistic to its sentence and an equation reference
+to its expression.
+
+`result.paper_id` defaults to the input file's name without its extension
+(`paper.pdf` gives `paper`). Pass `paper_id=` to override it for one file.
+Batch calls disambiguate duplicate stems. The [REST API](../reference/rest-api.md#post-papersextract)
+uses the first 16 characters of the file's SHA-256. Match a local result
+to a served result for the same file using `source.sha256`.
+
+To reopen the JSON saved in [One file](#one-file), wrap the dictionary in
+`bibr.Result`.
+
+```python
+import json
+from pathlib import Path
+
+import bibr
+
+result = bibr.Result(json.loads(Path("paper.json").read_text(encoding="utf-8")))
+print(result.paper_id, result.title, len(result.stats), len(result.equations))
+```
+
+The reader accepts 13.x exports, including later minor versions with new
+fields and enum values. Unknown keys are kept in `result.data` and in the
+model's `model_extra`. A different major version raises a validation error.
 
 ## Batch
 
-Directories and lists of paths run as a batch on a single pipeline,
-reusing resources according to the selected memory mode:
+Directories and lists of paths run on a single pipeline. A batch returns
+`bibr.BatchResults`, a list with **one outcome per paper**. Each paper
+gets a `Result` on success or a `ChewFailure` on failure.
+
+By default (`pair_pdf=True`), a JATS XML file and a PDF with the same
+stem in the same directory form one paper. Both must be in the input.
+The list keeps the order of the primary files, with each pair in the XML
+file's position. For example, when `a.xml` is JATS, this batch has two
+outcomes and three input paths.
 
 ```python
-results = bibr.chew(["a.pdf", "b.pdf"])   # list of paths -> order-aligned list
-results = bibr.chew("papers/")          # sorted supported files, non-recursive
+paths = ["a.xml", "a.pdf", "b.pdf"]
+results = bibr.chew_many(paths)
+for path, outcome in results.by_input:
+    print(path, outcome.ok)
+
+bibr.write_tables(results, "tables/")  # the pair appears once
 ```
 
-A failure in one file doesn't abort the batch — its slot holds a
-`ChewFailure` instead of a `Result`, in place, so the output list always
-lines up with the input:
+`results.by_input` is a tuple of `(Path, outcome)` pairs in the original
+input order, including repeated paths. Both files of a pair point to the
+same outcome, even on failure. In that case `ChewFailure.path` names the
+XML. A successful outcome can still carry a warning if the PDF could
+not be used. Editing the list leaves the original mapping intact.
+The mapping belongs to this run and stays out of saved paper exports.
+
+For **one independent outcome per path**, pass `pair_pdf=False`. Use this
+option when zipping an input list with the results.
+
+```python
+results = bibr.chew_many(paths, pair_pdf=False)
+for path, outcome in zip(paths, results, strict=True):
+    print(path, outcome.ok)
+```
+
+`bibr.chew("papers/")` discovers {{ supported_extensions }} files in sorted
+order, skips subdirectories and uses the same [pairing rules](batch.md#inputs).
+A directory with no supported files raises `ValueError`. An empty list returns an empty
+batch. Single-file failures [raise an exception](#errors).
 
 ```python
 good = [r for r in results if r.ok]   # ChewFailure.ok is False
@@ -107,60 +195,93 @@ for r in results:
         print(r.path, r.error, r.failed_stage)
 ```
 
-`ChewFailure.outage` is `True` when an OCR or LLM service was down or
-unreachable, or a model or server could not start: the failure most likely
-says nothing about the file, which may well succeed later. If the pipeline crashes on a
-chunk of files, the files it left unfinished run again one by one, and only a
-file that crashes it on its own fails, with `error_code="chunk_error"`. Files
-that share a stem (`a/paper.pdf`, `b/paper.pdf`, `paper.xml`) get the ids
-`bibr batch` gives them, `<stem>-<sha256[:8]>`, so a batch's results can be
-joined and passed to `bibr.write_tables()`.
+`ChewFailure.outage` is `True` when an OCR or LLM service was unreachable
+or a model or server could not start. Retry the file when the service
+recovers. If the pipeline crashes on a chunk of files, bibr retries the
+unfinished files one by one. A file that crashes the pipeline on its own
+gets `error_code="chunk_error"`.
 
-For a list input, results keep the input order. For a directory input,
-files are processed in sorted order and anything that isn't
-{{ supported_extensions }} is skipped. An empty list returns `[]`; a directory
-with no supported files raises `ValueError`. Single-file failures
-raise an exception instead of returning `ChewFailure` (see [Errors](#errors)).
+Files that share a stem (`a/paper.pdf`, `b/paper.pdf`, `paper.xml`) get IDs such
+as `<stem>-<sha256[:8]>`. Identical bytes under one stem can also receive
+a numeric suffix. This keeps `paper_id` unique for joins and for
+`bibr.write_tables()`.
 
-For a fixed return type, use `chew_file()` and `chew_many()`:
+Use `chew_file()` and `chew_many()` for a fixed return type.
 
 ```python
 result = bibr.chew_file("paper.pdf")          # Result
-results = bibr.chew_many(["a.pdf", "b.pdf"])  # list[Result | ChewFailure]
+results = bibr.chew_many(["a.pdf", "b.pdf"])  # BatchResults
 ```
 
 Their async equivalents are `achew_file()` and `achew_many()`. The same
 four methods are available on `Chewer`. File-specific methods reject
-directories; batch-specific methods take an explicit sequence of paths.
+directories. Batch-specific methods take an explicit sequence of paths.
 
 ## Corpus tables (Parquet)
 
-`bibr.write_tables()` writes any number of results, export dicts or export
-JSON files as one Parquet file per table: `paper.parquet` (one row per paper),
-one file per record and match table (`author`, `bib`, `text`, `bib_match`, …)
-and `extraction_*` files for the processing lists. Every row starts with
-`paper_id`, and the column types come from the schema, so every file has the
-same columns however many papers it holds. Failed slots of a batch are skipped,
-and so are JSON files that are not 12.x exports (a receipt, an export of
-another major version); the report lists them in `skipped`.
+`bibr.write_tables()` takes an iterable of results, export dictionaries or
+paths to export files and writes a flat directory of Parquet files. Each
+table has a fixed set of columns from the schema. `paper.parquet` holds
+one row per paper, and `extraction_*.parquet` files hold processing details.
+The report lists failed batch slots and skipped files, such as a receipt
+or an export from another schema major, in `report.skipped`.
 
 ```python
-report = bibr.write_tables(bibr.chew("papers/"), "tables/")
-
+import bibr
 import pandas as pd
-refs = pd.read_parquet("tables/bib.parquet")        # every paper's references
-papers = pd.read_parquet("tables/paper.parquet")    # titles, DOIs, file hashes, …
+
+report = bibr.write_tables(bibr.chew("papers/"), "tables/")
+papers = pd.read_parquet("tables/paper.parquet")
+refs = pd.read_parquet("tables/bib.parquet")
 ```
 
-In R: `arrow::read_parquet("tables/bib.parquet")`. The CLI equivalent is
-`bibr tables results/ --out tables/`, which leaves out what `bibr chew -o`
-writes beside each export `x.json` (`x.core.json`, `x.json.receipt.json`,
-`x.json.enrichment.json`, `_quarantine/`), and `bibr batch` writes the same
-files to `<out>/tables/` after every run. `paper_id` joins the tables, so it
-must be unique across the corpus. It defaults to the input file's name without
-its extension, so `a/paper.pdf` and `b/paper.pdf` clash: chew them in one batch
-call (or with `bibr batch`), which gives such files `<stem>-<sha256[:8]>` ids,
-or pass `paper_id=` to a single-file call.
+Content IDs start at 1 in each paper. To find the sentence containing each
+reported statistic across the corpus, join on **both** `paper_id` and
+`text_id`. Likewise, join `bib_author` to `bib` on `paper_id` and `bib_id`.
+
+```python
+stats = pd.read_parquet("tables/stat.parquet")
+text = pd.read_parquet("tables/text.parquet")
+reported = stats.merge(
+    text[["paper_id", "text_id", "page_number", "text"]],
+    on=["paper_id", "text_id"],
+    validate="many_to_one",
+)
+print(reported[["paper_id", "verbatim", "page_number", "text"]].head())
+```
+
+Each paper needs a unique `paper_id`. For files with the same stem, process
+them in one batch or give each single-file call its own `paper_id=`.
+The CLI equivalent for a folder of JSON exports is
+`bibr tables results/ --out tables/`. It skips the core, receipt,
+enrichment and quarantine files that `bibr chew -o` writes beside the results.
+
+### Read a batch or convert it to flat tables
+
+`bibr batch papers/ --out batch/` writes numbered parts such as
+`batch/tables/bib/part-00001.parquet`. After a rerun, multiple parts may
+contain the same paper. Use `bibr.iter_papers_from_tables()` to read the
+latest committed version of each paper. It selects all that paper's rows
+from the same part. To convert those results to flat files for pandas
+or [R](r.md), write them to a separate directory.
+
+```python
+import bibr
+
+exports = bibr.iter_papers_from_tables("batch/tables/")
+report = bibr.write_tables(exports, "flat/")
+print(report.papers, report.skipped)
+```
+
+For one paper, use `bibr.Result.from_tables("batch/tables/", paper_id)`
+or `bibr.read_paper_from_tables("batch/tables/", paper_id)` for the raw dict.
+These readers also accept flat table directories.
+
+To request one JSON file per paper and derived flat tables from the CLI,
+use `bibr batch papers/ --format json --out json-batch/`. To reconstruct
+JSON from an existing Parquet batch, use
+`bibr export-json batch/ -o papers-json/`. See the
+[batch output layout](batch.md#output-layout) for details.
 
 ## Options
 
@@ -169,24 +290,27 @@ chew` CLI flags:
 
 | Option | CLI equivalent | Description |
 |---|---|---|
-| `mode` | `--standard` / `--xl` | `"standard"` (default): local models only, no LLM call and no key; `"xl"`: adds OCR and the configured LLM (raises when none is configured); `"auto"`: `"xl"` when an LLM is configured, else `"standard"`; omitted follows `PIPELINE_MODE` |
-| `ocr` | `--ocr` | OCR backend: `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
-| `llm` | `--llm` | LLM backend: `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
+| `mode` | `--standard` / `--xl` | `"standard"` uses local metadata extraction. Choose OCR and enrichment separately. `"xl"` requests OCR and the configured LLM. `"auto"` requests XL when an LLM is configured. Omit to follow `PIPELINE_MODE` |
+| `ocr` | `--ocr` / `--no-ocr` | `True` selects configured OCR or `paddle`, `False` reads PDF text. Backend names include `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
+| `llm` | `--llm` | `True` selects the configured backend, `False` keeps local metadata extraction. Backend names include `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
 | `refs` | `--refs` | Reference parser: `"ner"` (default), `"llm"` (batched LLM), `"llm-chunked"` (region-aligned chunk parsing), `"ref-llm"` (dedicated fine-tuned parser), or `"off"` / `False` to skip references |
 | `ref_seg` | `--ref-seg` | Reference segmentation strategy: `"geom"` (default), `"region"`, `"llm"`, `"crf"` |
-| `no_llm` | `--no-llm` | Structure only: no LLM call, and no authors or references for a PDF or DOCX; equation extraction, citation linking and Crossref are off too. A PDF still needs an OCR backend. To avoid the LLM and keep the metadata, use `mode="standard"` |
+| `no_llm` | `--no-llm` | Structure only. Skips LLM calls, inline statistics, bibliography linking and Crossref, plus authors and references for PDF or DOCX. For a born-digital PDF, add `ocr=False` to read the text layer. Use `mode="standard"` to keep local metadata extraction |
 | `device` | `--device` | Force compute device: `"cuda"`, `"mps"`, `"cpu"` |
 | `crossref` | `--crossref` / `--no-crossref` | Tri-state: `True` runs Crossref/resolver reference enrichment for this call, `False` skips it, omitted/`None` follows `CROSSREF_ENRICH` (off by default) |
-| `equations` | `--no-equations` (inverted) | Enable/disable equation extraction |
+| `equations` | `--no-equations` (inverted) | Control extraction of inline statistics into `stat` |
 | `pages` | `--pages` | Page range to process, 1-based (e.g. `"1-5"`) |
 | `figure_images` | `--figure-images` | Include figure images in the output, as `data:` URIs |
+| `include_diagnostics` | `--diagnostics` | Include candidate details for citations, captions, reference yield and identity checks |
 | `include_regions` | `--regions` | Include the `extraction.regions` debug payload (per-region bbox/font/content) |
 | `include_region_meta` | `--region-meta` | Include `extraction.text_regions`: per-sentence layout features (`bbox`, `font_size`, `region_type`, …) keyed by `text_id` (opt-in v4-training metadata, distinct from `extraction.regions`) |
 | `ocr_url` | `--ocr-url` | URL for an external OCR server: Paddle (`paddle-http`) unless `ocr` (or, without `ocr`, `OCR_BACKEND`) names a GLM backend, then `glm-http`; an explicit cloud vision `ocr` ignores it |
 | `ocr_model` | `--ocr-model` | OCR model path or served model alias |
 | `ocr_profile` | `--ocr-profile` | `"paddle"` or `"glm"`; required when a custom model alias does not identify its family |
 | `start_page`, `end_page` | `--pages` | Lower-level zero-based, inclusive page indices; use these or `pages`, not both (both raise `TypeError`) |
+| `pdf` | `--pdf` | Companion PDF for one JATS XML file |
+| `pair_pdf` | `--no-pair-pdf` (inverted) | Pair same-stem JATS XML and PDF inputs in batches (default `True`) |
 | `paper_id` | `--paper-id` | Paper ID override (single-file calls only) |
 | `batch_size` | `--batch-size` | Files per chunk in batch processing (batch calls only) |
 | `consolidate` | `--consolidate` | Merge accepted Crossref matches into `bib` before export: `True` / `"fill"` fills only missing fields, `"replace"` also overwrites disagreeing ones, but only from a match carrying the reference's printed DOI (a match's catch-all `bib_type` `other` fills a missing type but never replaces a printed one); `False` forces it off |
@@ -202,7 +326,7 @@ result = bibr.chew("paper.pdf", refs="off", pages="1-5")
 ```
 
 `refs="off"` is equivalent to `bibr chew paper.pdf --refs off`. It keeps
-core metadata and equations while skipping reference segmentation, parsing,
+core metadata, display equations and statistics while skipping reference segmentation, parsing,
 bibliographic citation linking, and inline Crossref enrichment.
 
 Backend and processing defaults also come from `.env` or environment
@@ -225,16 +349,23 @@ result = bibr.chew_file("paper.pdf", settings=settings)
 is built on the first call. Later changes to the source settings do not
 change an existing session.
 
-To merge Crossref matches after the fact instead of at extraction time, call
-`.consolidate()` on a `Result` — it returns a new `Result` and leaves the
-original extracted fields untouched. This only merges matches already
-present in `bib_match`; it does not query Crossref:
+Calling `.consolidate()` on a `Result` merges matches already in `bib_match`
+without querying Crossref. It returns a new `Result` and leaves the original
+untouched.
 
 ```python
-result = bibr.chew("paper.pdf")
+result = bibr.chew("paper.pdf", crossref=True)
 enriched = result.consolidate()          # mode="fill" by default
-enriched = result.consolidate("replace")
+updated = enriched.consolidate("replace")
 ```
+
+Only a match with the reference's printed DOI can replace printed values.
+If `fill` supplied the DOI, the second call can still fill gaps. The
+receipt at `extraction.diagnostics.consolidation` records which fields came
+from matches and survives JSON and Parquet round trips. Keep it with the
+bibliography. Older receipts that list `doi` count as registry-supplied even
+when the earlier version only changed its spelling. A partial input with
+no `extraction` block supports filling gaps only.
 
 ## Reference lists
 
@@ -286,10 +417,12 @@ The export itself is never changed. Which values are written:
   reference's authors.
 - **Pages.** An abbreviated last page is written in full ("1267–89" as
   1267–1289); an article number ("e0123456") is the first page only.
-- **Notes.** When a reference and its record disagree, a note names the
-  fields that differ, after any note the reference printed. `check_note=False`
-  leaves it out. In CSL-JSON the note is `note`, which Zotero keeps in the
-  Extra field.
+- **Notes.** When the title, first author, year or DOI clearly differs from
+  the matched record, or two smaller details do, a note names the fields that
+  differ. It comes after any note the reference printed. A single small
+  difference gets no note, and bibr does not check for retractions.
+  `check_note=False` leaves the note out. In CSL-JSON the note is `note`, which
+  Zotero keeps in the Extra field.
 
 | `bib_type` | CSL-JSON | BibTeX | RIS |
 |---|---|---|---|
@@ -332,12 +465,14 @@ with bibr.Chewer() as chewer:
     r2 = chewer.chew("b.pdf")   # reuses the pipeline and retained models
 ```
 
-`Chewer` takes the same options as `chew()`, but fixes them when you create it:
-every call uses them, `pages` included (`chewer.chew("a.pdf", pages="1-2")`
-raises `TypeError`). The only per-call arguments are `paper_id` and
-`batch_size` (and `progress`). Create another `Chewer` for other options. The
-pipeline is built lazily on the first call and released on `close()` /
-context exit; you can also manage it explicitly:
+Choose pipeline options such as `pages` when you create the `Chewer`.
+Every call uses them, and `chewer.chew("a.pdf", pages="1-2")` raises
+`TypeError`. Pass `paper_id` and `pdf` per file, or `pair_pdf` and
+`batch_size` per batch. The session's `chew()` and `achew()` also accept
+`progress` per call.
+
+`Chewer` builds the pipeline on the first call and releases it when the
+`with` block ends. You can also call `close()` explicitly.
 
 ```python
 chewer = bibr.Chewer(refs="off")
@@ -414,7 +549,7 @@ except FileNotFoundError as e:
     print("no such file:", e.filename)
 except bibr.ProcessingError as e:
     if e.error_code == "scan_needs_ocr":
-        print("a scanned PDF: pass an OCR backend, e.g. ocr='anthropic'")
+        print("This scan needs OCR. Try ocr='paddle' for local OCR.")
     else:
         print(f"failed at {e.failed_stage}: {e}")
 ```
@@ -441,7 +576,7 @@ The normal external-Paddle configuration uses the served alias and profile:
 
 ```bash
 OCR_BACKEND=paddle-http
-OCR_MODEL=paddle-ocr-vl-1.6
+OCR_MODEL=paddle-ocr-vl-1.8
 OCR_PROFILE=paddle
 ```
 

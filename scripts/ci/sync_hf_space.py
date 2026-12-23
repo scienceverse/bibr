@@ -21,7 +21,7 @@ _STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # Space with (DEMO_PUBLIC_NOTICE, DEMO_MAX_PAGES, DEMO_QUEUE_MAX_SIZE) and the
 # one that loads its models at start (DEMO_WARMUP). An older bibr ignores them
 # all: no confidentiality notice, file names in the log, no page limit.
-_MIN_STABLE_VERSION = (0, 9, 6)
+_MIN_STABLE_VERSION = (0, 10, 0)
 _SPACE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UNSAFE_SPEC_CHARS = ('"', "\n", "\r", "$", "`")
 

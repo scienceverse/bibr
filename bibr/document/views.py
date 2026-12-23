@@ -28,12 +28,14 @@ from bibr.document import destinations, ids
 from bibr.document.model import (
     GLYPH_EXCLUDED,
     GLYPH_HYPHEN,
+    GLYPH_MAP_ERROR,
     GLYPH_NO_BOX,
     Block,
     Box,
     DocumentLayer,
     Link,
     Page,
+    PageColumns,
     StructElem,
     as_box,
 )
@@ -117,6 +119,18 @@ def block_for_region(layer: DocumentLayer, *, page_no: int, region_index: int) -
     return page.blocks[region_index]
 
 
+def _record_mask(cols: PageColumns, box: Box) -> np.ndarray:
+    """Non-newline records with centres inside a box in PDF points."""
+    left, bottom, right, top = box
+    return (
+        ~cols.rec_newline
+        & (cols.rec_cx >= left)
+        & (cols.rec_cx <= right)
+        & (cols.rec_cy >= bottom)
+        & (cols.rec_cy <= top)
+    )
+
+
 def text_in_box(page: Page, box: Box) -> str:
     """Text of the records whose centre lies in *box* (PDF points).
 
@@ -127,19 +141,10 @@ def text_in_box(page: Page, box: Box) -> str:
     cols = page.cols
     if cols is None:
         return ""
-    left, bottom, right, top = box
-    newline = cols.rec_newline
-    inside = (
-        ~newline
-        & (cols.rec_cx >= left)
-        & (cols.rec_cx <= right)
-        & (cols.rec_cy >= bottom)
-        & (cols.rec_cy <= top)
-    )
-    kept = np.flatnonzero(inside).tolist()
+    kept = np.flatnonzero(_record_mask(cols, box)).tolist()
     if not kept:
         return ""
-    breaks = np.cumsum(newline).tolist()
+    breaks = np.cumsum(cols.rec_newline).tolist()
     parts: list[str] = []
     previous: int | None = None
     for index in kept:
@@ -154,16 +159,16 @@ def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> s
     """A block's text from *source*.
 
     ``native`` reads the text layer in the block's box as the native-text
-    fill does (centre containment, then the fill's line-end hyphen repair), so
-    for a region the fill took it equals the region's content. It reads only
-    born-digital text layers: None unless ``Page.text_source`` is ``native``.
+    fill does (centre containment, then the fill's line-end hyphen repair).
+    It returns None unless ``Page.text_source`` is ``native``.
     ``invisible_layer`` is the same read, only on pages whose text layer is a
     hidden OCR layer. ``ocr`` is the region's OCR text, which exists only when
     OCR was the region's chosen source. None when the block or the source is
     absent.
 
-    ``Block.text`` keeps only the chosen source's text; this is how the text
-    layer under any block is read.
+    A text-layer read covers the full rectangle, even for blocks merged
+    across columns. For the postprocessed text use ``Block.text[Block.chosen]``
+    when the block has a chosen source.
     """
     if source not in TEXT_SOURCES:
         raise ValueError(f"unknown text source {source!r}")
@@ -177,9 +182,9 @@ def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> s
         return None
     text = text_in_box(page, block.bbox_pdf)
     if "\x02" in text:
-        from bibr.input.consolidate_text import fix_ocr_artifacts
+        from bibr.ocr.native_text import _resolve_region_hyphens
 
-        text = fix_ocr_artifacts(text)
+        text = _resolve_region_hyphens(text, block.label)
     return text
 
 
@@ -204,10 +209,11 @@ def page_chars(page: Page) -> list[tuple[str, Box]]:
     """The ``(char, tight box)`` stream ``ref_geometry._extract_page_chars`` reads.
 
     Nothing for a char pdfium leaves out of the page text and for an unpaired
-    UTF-16 surrogate or a code past U+10FFFF; a char beyond the BMP, held as
-    one code or as a surrogate pair (with the union of the pair's boxes);
-    U+FFFE for pdfium's line-end hyphen; otherwise the char itself. Raises
-    where that read raises (a missing box).
+    UTF-16 surrogate or a code past U+10FFFF; U+0001 for a glyph with no
+    character that pdfium leaves out; a char beyond the BMP, held as one code
+    or as a surrogate pair (with the union of the pair's boxes); U+FFFE for
+    pdfium's line-end hyphen; otherwise the char itself. Raises where that
+    read raises (a missing box).
 
     [] for a page without columns, including a failed page: check
     ``page.error`` and ``DocumentLayer.columns_freed``.
@@ -232,8 +238,10 @@ def page_chars(page: Page) -> list[tuple[str, Box]]:
                 rows.append(index + 1)
         index += len(rows)
         if flags & GLYPH_EXCLUDED:
-            continue
-        if code == 0x2 and flags & GLYPH_HYPHEN:
+            if not flags & GLYPH_MAP_ERROR:
+                continue
+            ch = "\x01"
+        elif code == 0x2 and flags & GLYPH_HYPHEN:
             ch = "\ufffe"
         elif 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
             continue
@@ -300,8 +308,8 @@ def block_at(
     point (``destinations.BAND_ABOVE`` points above it to ``BAND_BELOW`` below)
     and whose box reaches the point's x: a destination sits a little above
     what it points at. An open x matches any block; an open y, which is a
-    whole page or its left margin, lands in none. A block without a box (a
-    region the layout gave none) is never the one it lands in.
+    whole page or its left margin, lands in none. Ignore blocks whose box
+    is missing or has non-finite coordinates.
     """
     target = layer.page(page)
     if target is None or xy is None:
@@ -314,16 +322,22 @@ def block_at(
     def reaches(box: Box, slack: float) -> bool:
         return x is None or box[0] - slack <= x <= box[2] + slack
 
-    boxed = [b for b in target.blocks if b.bbox_pdf is not None]
-    holding = [b for b in boxed if b.bbox_pdf[1] <= y <= b.bbox_pdf[3] and reaches(b.bbox_pdf, 0.0)]
-    if holding:
-        return min(
-            holding, key=lambda b: (b.bbox_pdf[2] - b.bbox_pdf[0]) * (b.bbox_pdf[3] - b.bbox_pdf[1])
-        )
-    under = [
-        b for b in boxed if y - below <= b.bbox_pdf[3] <= y + above and reaches(b.bbox_pdf, above)
-    ]
-    return min(under, key=lambda b: (-b.bbox_pdf[3], b.bbox_pdf[0])) if under else None
+    best: Block | None = None
+    best_key: tuple[int, float, float] | None = None
+    for block in target.blocks:
+        box = block.bbox_pdf
+        if box is None or not all(map(math.isfinite, box)):
+            continue
+        left, bottom, right, top = box
+        if bottom <= y <= top and reaches(box, 0.0):
+            key = (0, (right - left) * (top - bottom), 0.0)
+        elif y - below <= top <= y + above and reaches(box, above):
+            key = (1, -top, left)
+        else:
+            continue
+        if best_key is None or key < best_key:
+            best, best_key = block, key
+    return best
 
 
 class StructIndex:

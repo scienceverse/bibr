@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -110,13 +110,35 @@ class RunConfig:
     """Per-run reference segmentation strategy ("geom"/"llm"/"crf").
     ``None`` defers to ``Settings.REF_SEG_STRATEGY``."""
     ref_parse_strategy: RefParseStrategy | None = None
-    """Per-run reference parse strategy ("ner"/"llm"). ``None`` defers to
-    ``Settings.REF_PARSE_STRATEGY`` / the legacy alias."""
+    """Per-run reference parse strategy. ``None`` defers to ``REF_PARSE_STRATEGY``."""
 
     @property
     def skips_llm(self) -> bool:
         """True when this run makes no LLM call: standard mode, or ``no_llm``."""
         return self.no_llm or self.mode == "standard"
+
+    def effective_settings(self, settings: GlobalSettings) -> GlobalSettings:
+        """Apply the run's mode before selecting models or resolving request defaults.
+
+        A structure-only run skips the standard overlay, including its front tagger.
+        The base settings can be shared by standard and XL requests on one worker.
+        """
+        if self.mode != "standard" or self.no_llm:
+            return settings
+        from bibr.run_mode import standard_settings
+
+        return standard_settings(settings)
+
+    def reference_strategies(self, settings: GlobalSettings) -> tuple[str, str]:
+        """Resolve this run's overrides against its mode-specific settings."""
+        from bibr.run_mode import resolve_ref_strategies
+
+        return resolve_ref_strategies(
+            self.ref_seg_strategy,
+            self.ref_parse_strategy,
+            settings=settings,
+            llm_skipped=self.skips_llm,
+        )
 
     def enrichment_enabled(self, settings: GlobalSettings) -> bool:
         """Whether Crossref/resolver reference enrichment runs for this chunk.
@@ -143,8 +165,8 @@ class RunConfig:
         """
         tier = self.figure_extract if self.figure_extract is not None else settings.fig.extract
         if tier != "off":
-            _warn_figure_tier_inert(cast("FigureExtractTier", tier))
-        return cast("FigureExtractTier", tier)
+            _warn_figure_tier_inert(tier)
+        return tier
 
     def emit_figures(self, settings: GlobalSettings) -> bool:
         """Whether OCR must retain figure crops for output or analysis.

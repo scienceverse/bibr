@@ -103,3 +103,62 @@ def test_mixed_oom_retries_drop_padding_and_keep_order():
     items = [_GpuU8Page(None, np.zeros((h, w, 3), dtype=np.uint8)) for h, w in sizes]
     assert detector._run_u8_gpu(items) == sizes
     assert calls == [(3, 4), (1, 0), (2, 0)]
+
+
+@pytest.mark.parametrize("separate_pages", [False, True])
+def test_failed_gpu_resize_keeps_fixed_detector_batch(monkeypatch, separate_pages):
+    """CPU resize fallback must preserve padding and emit just the real detections."""
+    import threading
+
+    from bibr.layout_onnx import PP_DOCLAYOUT_V4
+    from bibr.utils import onnx_providers
+
+    initializations = []
+
+    def fail_resize(name):
+        initializations.append(name)
+        raise RuntimeError("CUDA preprocessor unavailable")
+
+    monkeypatch.setattr(onnx_providers, "import_onnxruntime", fail_resize)
+    model = object.__new__(OnnxLayoutBackend)
+    model.architecture = PP_DOCLAYOUT_V4
+    model.device = "cuda"
+    model._gpu_pre_session = None
+    model._gpu_pre_lock = threading.Lock()
+    model.size = (6, 8)
+    model.rescale_factor = 1 / 255
+    model.image_mean = [0.0] * 3
+    model.image_std = [1.0] * 3
+    model.rescale_before_resize = True
+    model.manifest = {}
+    model.threshold = 0.5
+    model.rescue_threshold = None
+    model._input_name = "pixel_values"
+    model.output_names = ("logits", "pred_boxes", "relative_order_logits", "successor_order_logits")
+
+    def detect(names, feed):
+        pixels = feed["pixel_values"]
+        assert pixels.shape == (4, 3, 6, 8)
+        np.testing.assert_array_equal(pixels[0], 0.0)
+        np.testing.assert_array_equal(pixels[1:], 1.0)
+        return [
+            np.ones((4, 1, 1), dtype=np.float32),
+            np.full((4, 1, 10), 0.5, dtype=np.float32),
+            np.zeros((4, 1, 1), dtype=np.float32),
+            np.zeros((4, 1, 1), dtype=np.float32),
+        ]
+
+    model.session = SimpleNamespace(run=detect)
+    pages = [np.zeros((9, 7, 3), dtype=np.uint8), np.full((9, 7, 3), 255, dtype=np.uint8)]
+    if separate_pages:
+        pages[1] = pages[1][:5]
+        results = model.run_u8_pages(pages, fixed_batch=4)
+    else:
+        results = model.run_u8_batch(np.stack(pages), [(9, 7)] * 2, fixed_batch=4)
+
+    assert len(results) == 2
+    for result, page in zip(results, pages, strict=True):
+        height, width = page.shape[:2]
+        np.testing.assert_array_equal(result["boxes"], [[width / 2, height / 2] * 2])
+    assert not model._get_gpu_preprocessor()
+    assert initializations == ["GPU layout preprocessor"]

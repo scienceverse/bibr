@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass
 from typing import Generic, TypeVar
+
+from bibr.utils.async_tasks import await_owned
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -20,30 +23,33 @@ class _Entry(Generic[T, R]):
 class InferenceBatcher(Generic[T, R]):
     """Coalesce concurrent submissions and run one synchronous batch forward."""
 
-    _STOP = object()
-
     def __init__(
         self,
-        fn,
+        fn: Callable[[list[T]], Sequence[R]],
         max_batch_size: int,
         timeout_ms: float,
         name: str,
         *,
         executor: Executor | None = None,
     ) -> None:
-        if max_batch_size < 1:
-            raise ValueError("max_batch_size must be >= 1")
-        if timeout_ms < 0:
-            raise ValueError("timeout_ms must be >= 0")
+        self.validate_options(max_batch_size, timeout_ms)
         self._fn = fn
         self._max_batch_size = max_batch_size
         self._timeout_seconds = timeout_ms / 1000.0
         self._name = name
         self._executor = executor
-        self._queue: asyncio.Queue[_Entry[T, R] | object] = asyncio.Queue()
+        self._queue: asyncio.Queue[_Entry[T, R] | None] = asyncio.Queue()
         self._collector: asyncio.Task[None] | None = None
         self._pending: set[asyncio.Future[R]] = set()
         self._closed = False
+
+    @staticmethod
+    def validate_options(max_batch_size: int, timeout_ms: float) -> None:
+        """Allow resource owners to validate before loading any models."""
+        if max_batch_size < 1:
+            raise ValueError("max_batch_size must be >= 1")
+        if timeout_ms < 0:
+            raise ValueError("timeout_ms must be >= 0")
 
     async def start(self) -> None:
         if self._closed:
@@ -76,7 +82,7 @@ class InferenceBatcher(Generic[T, R]):
         if self._closed:
             raise RuntimeError(f"inference batcher {self._name!r} is closed")
         await self.start()
-        future = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[R] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         try:
             await self._queue.put(_Entry(item=item, future=future))
@@ -85,22 +91,21 @@ class InferenceBatcher(Generic[T, R]):
             self._pending.discard(future)
 
     async def close(self) -> None:
-        if self._closed:
-            if self._collector is not None:
-                await self._collector
-            return
-        self._closed = True
         collector = self._collector
-        if collector is None:
-            return
-        await self._queue.put(self._STOP)
-        await collector
+        if not self._closed:
+            self._closed = True
+            if collector is not None:
+                self._queue.put_nowait(None)
+        if collector is not None:
+            # Cancelling close must not kill the collector and strand submissions
+            # that it accepted before the stop marker.
+            await await_owned(collector)
 
     async def _collect(self) -> None:
         loop = asyncio.get_running_loop()
         while True:
             first = await self._queue.get()
-            if first is self._STOP:
+            if first is None:
                 return
             batch = [first]
             stop_after_batch = False
@@ -116,7 +121,7 @@ class InferenceBatcher(Generic[T, R]):
                         next_item = await asyncio.wait_for(self._queue.get(), timeout=remaining)
                     except TimeoutError:
                         break
-                if next_item is self._STOP:
+                if next_item is None:
                     stop_after_batch = True
                     break
                 batch.append(next_item)
@@ -124,10 +129,8 @@ class InferenceBatcher(Generic[T, R]):
             if stop_after_batch:
                 return
 
-    async def _run_batch(
-        self, loop: asyncio.AbstractEventLoop, batch: list[_Entry[T, R] | object]
-    ) -> None:
-        active = [entry for entry in batch if isinstance(entry, _Entry) and not entry.future.done()]
+    async def _run_batch(self, loop: asyncio.AbstractEventLoop, batch: list[_Entry[T, R]]) -> None:
+        active = [entry for entry in batch if not entry.future.done()]
         if not active:
             return
         try:

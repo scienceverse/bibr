@@ -15,7 +15,6 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -73,6 +72,8 @@ if TYPE_CHECKING:
     from bibr.config import GlobalSettings
     from bibr.extract.front_matter import FrontMatterCandidate, FrontMatterResolution
     from bibr.pipeline.classifier_resources import ClassifierResources
+    from bibr.structure.paper_classifier_common import PaperClassifierOptions
+
 
 logger = logging.getLogger(__name__)
 
@@ -1128,7 +1129,7 @@ def _bounded_byline_text(value: str, roles: frozenset[str]) -> str | None:
     if roles.issubset({"byline", "heading"}):
         return value
 
-    boundary_matches = []
+    boundary_matches: list[re.Match[str]] = []
     if "abstract" in roles:
         boundary_matches.extend(_ABSTRACT_BYLINE_BOUNDARY_RE.finditer(value))
     if "affiliation" in roles:
@@ -1178,7 +1179,7 @@ def _composite_recovery_text(value: str, roles: frozenset[str]) -> str | None:
 def _author_token_variants(author: PaperAuthor) -> tuple[tuple[str, ...], ...]:
     given = (author.given or "").strip()
     family = (author.family or "").strip()
-    values = []
+    values: list[str] = []
     if given and family:
         values.extend((f"{given} {family}", f"{family} {given}"))
         joined_given, joined_family = "".join(given.split()), "".join(family.split())
@@ -1976,9 +1977,9 @@ def assess_author_grounding(
     title_candidate_indices = frozenset(byline.title_candidate_indices)
     grounding_texts = tuple(
         (
-            byline.title_bounded_raw_texts[index]
+            bounded
             if index in title_candidate_indices
-            and byline.title_bounded_raw_texts[index] is not None
+            and (bounded := byline.title_bounded_raw_texts[index]) is not None
             else text
         )
         for index, text in enumerate(byline.raw_texts)
@@ -2792,13 +2793,16 @@ class CoreMetadataExtractor:
                 )
             ]
             scoped_section_ids = selected_section_ids | extra_footnote_section_ids
-            scoped_contents = SimpleNamespace(
+            scoped_contents = PaperContents(
                 sentences=scoped_sentences,
                 sections=[
                     section
                     for section in contents.sections
                     if section.section_id in scoped_section_ids
                 ],
+                tables=[],
+                links=[],
+                sections_text={},
             )
             self._email_harvester = AuthorEmailHarvester(scoped_contents, document=contents)
 
@@ -2953,7 +2957,7 @@ class CoreMetadataExtractor:
 
             # Only an empty list can be replaced by recovery or CRediT.
             # Contributions can also confirm the tagger's own printed words.
-            tagger_parts = getattr(llm_metadata, "_front_tagger_parts", frozenset())
+            tagger_parts: frozenset[str] = getattr(llm_metadata, "_front_tagger_parts", frozenset())
             # The tagger labels printed tokens and cannot loop: its byline is
             # not trimmed like a model's.
             cap = None if "authors" in tagger_parts else _MAX_LLM_AUTHORS
@@ -3159,7 +3163,7 @@ class CoreMetadataExtractor:
                         _AuthorProposal(
                             "deferred_authors",
                             deferred,
-                            ("deferred_authors_recovered",),
+                            ["deferred_authors_recovered"],
                             None,
                         )
                     )
@@ -3469,8 +3473,8 @@ class CoreMetadataExtractor:
         # page are printed there in that script: no one romanised them, and the
         # selected block is the record presented again in another language.
         if tagged:
-            printed, missing = grounded_authors_in_context(authors, self._front_page_text())
-            if printed and not missing:
+            on_page, missing = grounded_authors_in_context(authors, self._front_page_text())
+            if on_page and not missing:
                 return authors
         self.validation_issues.append(
             ValidationIssue(
@@ -4316,9 +4320,9 @@ class CoreMetadataExtractor:
                 if not separator or not affiliation or not _AFFILIATION_ORG_RE.search(affiliation):
                     continue
                 normalized_name = _normalize_affiliation_match_text(name_text).casefold()
-                author = authors_by_name.get(normalized_name)
-                if author is not None:
-                    resolved[author.author_id] = (author, affiliation)
+                matched_author = authors_by_name.get(normalized_name)
+                if matched_author is not None:
+                    resolved[matched_author.author_id] = (matched_author, affiliation)
 
             if len(resolved) < 2:
                 continue
@@ -4560,18 +4564,13 @@ class CoreMetadataExtractor:
                 accepts_paper_input = False
 
             try:
+                options: PaperClassifierOptions = {}
                 if self._explicit_classifier_runtime:
-                    kwargs: dict[str, object] = {
-                        "classifier_resources": self._classifier_resources,
-                        "settings": self._settings,
-                    }
-                    if accepts_paper_input:
-                        kwargs["paper_input"] = paper_input
-                    result = await fn(title, abstract, **kwargs)
-                elif accepts_paper_input:
-                    result = await fn(title, abstract, paper_input=paper_input)
-                else:
-                    result = await fn(title, abstract)
+                    options["classifier_resources"] = self._classifier_resources
+                    options["settings"] = self._settings
+                if accepts_paper_input:
+                    options["paper_input"] = paper_input
+                result = await fn(title, abstract, **options)
             except (ProcessingError, ModelOverrideError):
                 raise
             except Exception as exc:

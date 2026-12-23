@@ -1,6 +1,8 @@
 """Tests for the two-tier cache wiring in CrossrefClient._cached."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from bibr.clients.crossref import CrossrefClient
 from bibr.config import Settings
@@ -22,6 +24,21 @@ async def test_cached_skips_redis_when_disabled(monkeypatch):
     fetch.assert_awaited_once()
     # Backend is never created when disabled.
     assert client._response_cache_backend is None
+
+
+@pytest.mark.parametrize("error", [ImportError("redis"), ValueError("private-url")])
+async def test_unavailable_cache_setup_bypasses_redis(monkeypatch, caplog, error):
+    monkeypatch.setattr(Settings.crossref, "redis_cache", True)
+    monkeypatch.setattr(Settings.crossref, "cache_redis_url", "redis://private-url")
+    constructor = Mock(side_effect=error)
+    monkeypatch.setattr("bibr.clients.response_cache.RedisResponseCache", constructor)
+    client = _client()
+    fetch = AsyncMock(return_value={"message": "fresh"})
+    assert await client._cached("works:10.1/x", fetch) == {"message": "fresh"}
+    assert await client._ensure_response_cache() is None
+    fetch.assert_awaited_once()
+    constructor.assert_called_once()
+    assert "private-url" not in caplog.text
 
 
 async def test_cached_returns_redis_hit_without_fetch(monkeypatch):

@@ -37,7 +37,7 @@ BUNDLES = Path(__file__).parent / "fixtures" / "onnx"
 
 
 @pytest.fixture(autouse=True)
-def _fresh_records():
+def _fresh_records(fresh_ref_models):
     reset_loaded_model_overrides()
     yield
     reset_loaded_model_overrides()
@@ -401,14 +401,12 @@ def test_preflight_skips_a_front_tagger_the_run_leaves_off(tmp_path):
 def test_a_crf_override_without_torch_is_a_problem(tmp_path, monkeypatch):
     import sys
 
-    from bibr.extract import ref_extractor
     from bibr.utils.ml_extra import ml_import_error
 
     def no_torch(*args, **kwargs):
         raise ml_import_error("The CRF segmenter")
 
     monkeypatch.setitem(sys.modules, "bibr.ner.segmenter", SimpleNamespace(RefSegmenter=no_torch))
-    monkeypatch.setattr(ref_extractor, "_NER_SEGMENTER", None)
     checkpoint = tmp_path / "seg.pt"
     checkpoint.write_bytes(b"weights")
     settings = snapshot_settings()
@@ -646,10 +644,7 @@ async def test_an_overridden_crf_that_does_not_exist_stops(monkeypatch):
     def missing(*args, **kwargs):
         raise FileNotFoundError("no checkpoint there")
 
-    from bibr.extract import ref_extractor
-
     monkeypatch.setitem(sys.modules, "bibr.ner.segmenter", SimpleNamespace(RefSegmenter=missing))
-    monkeypatch.setattr(ref_extractor, "_NER_SEGMENTER", None)
     settings = snapshot_settings()
     settings.NER_SEG_CKPT = "/nonexistent/seg.pt"
     ex = _metadata_extractor(settings, seg="crf", parse="off")
@@ -661,14 +656,12 @@ async def test_an_overridden_crf_that_does_not_exist_stops(monkeypatch):
 async def test_an_overridden_crf_without_torch_stops(monkeypatch):
     import sys
 
-    from bibr.extract import ref_extractor
     from bibr.utils.ml_extra import ml_import_error
 
     def no_torch(*args, **kwargs):
         raise ml_import_error("The CRF segmenter")
 
     monkeypatch.setitem(sys.modules, "bibr.ner.segmenter", SimpleNamespace(RefSegmenter=no_torch))
-    monkeypatch.setattr(ref_extractor, "_NER_SEGMENTER", None)
     settings = snapshot_settings()
     settings.NER_SEG_CKPT = "/elsewhere/seg.pt"
     begin_run(settings)
@@ -883,8 +876,6 @@ def test_an_uncached_hub_override_offline_stops_the_preflight_and_the_run(tmp_pa
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub-cache"))
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER", None)
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER_KEY", None)
     settings = snapshot_settings()
     settings.REF_TEXT_SEG_MODEL_ID = "no-such-org-for-tests/never-cached-text-segmenter"
     settings.REF_SEG_STRATEGY = "crf"

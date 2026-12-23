@@ -6,6 +6,7 @@ InputFile validation flags. Content types come from the pure-Python rules in
 :mod:`bibr.input.sniff`, so validation needs no system library.
 """
 
+import codecs
 import hashlib
 import logging
 import zipfile
@@ -268,6 +269,11 @@ def _check_docx_corruption(file_content: bytes) -> bool:
     return corrupted
 
 
+def _xml_localname(el) -> str:
+    tag = el.tag
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
 def _inspect_jats_root_with_tree(file_content: bytes) -> tuple[bool, str, int, object | None]:
     """Return ``(is_corrupted, effective_root, article_children, parsed_root)`` for XML input."""
     from lxml import etree
@@ -278,16 +284,10 @@ def _inspect_jats_root_with_tree(file_content: bytes) -> tuple[bool, str, int, o
     except Exception:
         return True, "", 0, None
 
-    def _localname(el) -> str:
-        tag = el.tag
-        return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
-
-    localname = _localname(root)
+    localname = _xml_localname(root)
     if localname != "pmc-articleset":
         return False, localname, 0, root
-    articles = [
-        child for child in root if isinstance(child.tag, str) and _localname(child) == "article"
-    ]
+    articles = [child for child in root if _xml_localname(child) == "article"]
     if len(articles) == 1:
         return False, "article", 1, articles[0]
     return False, "pmc-articleset", len(articles), None
@@ -323,6 +323,39 @@ def _check_jats_article(file_content: bytes) -> tuple[bool, bool]:
     """
     corrupted, root_localname, _ = _inspect_jats_root(file_content)
     return corrupted, root_localname == "article"
+
+
+def is_jats_xml_head(head: bytes, *, complete: bool) -> bool:
+    """Check a bounded XML sample before pairing a PDF with its sibling.
+
+    Validate short documents in full. For longer ones the first start event
+    must establish a direct article root. A partial PMC wrapper can't tell us
+    how many articles it contains, so leave the PDF independent.
+    """
+    from lxml import etree
+
+    if not head or detect_mime_type(head) in _STRICT_MISMATCH_MIMES | EXECUTABLE_MIMES:
+        return False
+    if complete:
+        return _check_jats_article(head)[1]
+
+    # libxml2's push parser needs an explicit hint for a UTF-32 BOM,
+    # unlike the whole-document parser used during validation.
+    encoding = "UTF-32" if head.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)) else None
+    try:
+        parser = etree.XMLPullParser(
+            events=("start",),
+            encoding=encoding,
+            resolve_entities=False,
+            no_network=True,
+            huge_tree=False,
+        )
+        # Don't close a partial document. It can end mid-tag or mid-character.
+        parser.feed(head)
+        first = next(parser.read_events(), None)
+    except (etree.LxmlError, LookupError, ValueError):
+        return False
+    return first is not None and _xml_localname(first[1]) == "article"
 
 
 def _check_docx_encryption(file_content: bytes) -> bool:

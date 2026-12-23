@@ -485,3 +485,152 @@ def test_managed_gpu_fraction(llm_backend, llm_fraction, ocr_backend, expected):
     settings = GlobalSettings()
     settings.llm.local_mem_fraction = llm_fraction
     assert _managed_gpu_fraction(llm_backend, ocr_backend, settings) == pytest.approx(expected)
+
+
+async def test_batch_requests_keep_order_and_skip_empty_batches():
+    from bibr.pipeline.classifier_resources import ClassifierResources
+
+    paper = _Model("paper")
+    section = _Model("section")
+    resources = ClassifierResources(
+        _settings(),
+        memory_mode="balanced",
+        managed_vllm_fraction=0.0,
+        cuda_available=False,
+        paper_loader=lambda *_: paper,
+        section_loader=lambda *_: section,
+    )
+    try:
+        assert await resources.classify_sections([]) is None
+        assert await resources.classify_papers([]) is None
+        assert not resources.started
+        items = list(range(17))
+        assert await resources.classify_sections(items) == [f"section:{i}" for i in items]
+        assert await resources.classify_papers(items) == [f"paper:{i}" for i in items]
+        assert [len(batch) for batch in section.calls] == [8, 8, 1]
+        assert [len(batch) for batch in paper.calls] == [8, 8, 1]
+    finally:
+        await resources.close()
+
+
+async def test_missing_model_from_loader_never_reports_ready():
+    from bibr.pipeline.classifier_resources import ClassifierResources, ClassifierState
+
+    resources = ClassifierResources(
+        _settings(section_id=None, required=True),
+        memory_mode="balanced",
+        managed_vllm_fraction=0.0,
+        cuda_available=False,
+        paper_loader=lambda *_: None,
+    )
+    try:
+        assert await resources.classify_papers([("title", "abstract")]) is None
+        assert await resources.classify_sections(["heading"]) is None
+        assert resources.status()["paper"].state == ClassifierState.FAILED_REQUIRED
+    finally:
+        await resources.close()
+
+
+async def test_cancelled_close_waits_for_both_classifiers_and_releases_executor(monkeypatch):
+    import asyncio
+
+    from bibr.pipeline.classifier_resources import ClassifierResources, ClassifierState
+
+    resources = ClassifierResources(
+        _settings(),
+        memory_mode="balanced",
+        managed_vllm_fraction=0.0,
+        cuda_available=False,
+        paper_loader=lambda *_: _Model("paper"),
+        section_loader=lambda *_: _Model("section"),
+    )
+    await resources.start()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    paper_close = resources._paper.batcher.close
+
+    async def delayed_close():
+        entered.set()
+        await release.wait()
+        await paper_close()
+
+    monkeypatch.setattr(resources._paper.batcher, "close", delayed_close)
+    closing = asyncio.create_task(resources.close())
+    await asyncio.wait_for(entered.wait(), 2)
+    closing.cancel()
+    await asyncio.sleep(0)
+    retry = asyncio.create_task(resources.close())
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    await retry
+    assert {s.state for s in resources.status().values()} == {ClassifierState.CLOSED}
+    assert resources._executor is None
+
+
+@pytest.mark.parametrize("option,value", [("batch_size", 0), ("batch_timeout_ms", -1)])
+async def test_invalid_batch_configuration_raises_before_model_load(option, value):
+    from unittest.mock import Mock
+
+    from bibr.pipeline.classifier_resources import ClassifierResources
+
+    settings = _settings()
+    setattr(settings.ml, f"paper_classifier_{option}", value)
+    settings.ml.paper_classifier_device = "cuda"
+    loader = Mock(return_value=_Model("paper"))
+    resources = ClassifierResources(
+        settings,
+        memory_mode="balanced",
+        managed_vllm_fraction=0.0,
+        cuda_available=True,
+        paper_loader=loader,
+        section_loader=loader,
+    )
+    try:
+        with pytest.raises(ValueError, match="batch_size|timeout_ms"):
+            await resources.start()
+        loader.assert_not_called()
+        assert resources._executor is None
+    finally:
+        await resources.close()
+
+
+async def test_cancelled_start_settles_active_loader_and_retry_reuses_its_result():
+    import asyncio
+    import threading
+    from unittest.mock import Mock
+
+    from bibr.pipeline.classifier_resources import ClassifierResources
+
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def slow_loader(*_args):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return _Model("paper")
+
+    load = Mock(side_effect=slow_loader)
+    resources = ClassifierResources(
+        _settings(section_id=None),
+        memory_mode="balanced",
+        managed_vllm_fraction=0.0,
+        cuda_available=False,
+        paper_loader=load,
+    )
+    starting = asyncio.create_task(resources.start())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        starting.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+        await resources.start()
+        load.assert_called_once()
+        assert await resources.classify_paper("x") == "paper:x"
+    finally:
+        release.set()
+        await resources.close()

@@ -1078,7 +1078,9 @@ def _rule_title_closing_quote(fields: dict[str, Any], _text: str) -> bool:
     (and the comma or period before or after it) of a quoted title when the
     tagged title holds no opening quote of its own."""
     title = fields.get("title")
-    cut_quote = _cut_closing_quote(title) if isinstance(title, str) else None
+    if not isinstance(title, str):
+        return False
+    cut_quote = _cut_closing_quote(title)
     if cut_quote is None:
         return False
     cut, quote = cut_quote

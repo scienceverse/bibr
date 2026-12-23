@@ -12,6 +12,7 @@ PUBLIC_ASSETS = frozenset(
     {
         "robots.txt",
         "assets/logo.svg",
+        "assets/bibr.css",
         "assets/readme-banner.png",
         "assets/demo.png",
         "reference/paper.schema.json",

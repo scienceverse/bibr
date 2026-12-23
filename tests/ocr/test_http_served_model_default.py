@@ -77,7 +77,7 @@ def test_explicit_ocr_model_still_wins(settings):
     [
         ("glm-rapid-mlx", "mlx-community/GLM-OCR-8bit"),
         ("glm-llama", "ggml-org/GLM-OCR-GGUF:Q8_0"),
-        ("paddle-http", "paddle-ocr-vl-1.6"),
+        ("paddle-http", "paddle-ocr-vl-1.8"),
     ],
 )
 def test_local_and_paddle_backends_are_unchanged(backend, expected, settings):

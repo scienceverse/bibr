@@ -25,11 +25,18 @@ from bibr.utils.async_tasks import await_owned
 if TYPE_CHECKING:
     from bibr.clients.llm import LLMClient
     from bibr.config import GlobalSettings
+    from bibr.extract.front_role import FrontRoleClassifier
+    from bibr.front_tagger.runtime import OnnxFrontTagger
     from bibr.local.layout import LayoutDetector
     from bibr.local.llm import VllmMlxLlmServer
     from bibr.local.segmenter import SentenceSegmenter
     from bibr.local.vllm_share import ManagedLlmVramError
     from bibr.ocr.backend import OcrBackend
+    from bibr.ocr.formula_mfr import Pix2TextMfrRecognizer
+    from bibr.ocr.profiles import OcrRuntimeIdentity
+    from bibr.ocr.registry import OcrBackendCandidate
+    from bibr.ocr.table_tsr import TatrTableRecognizer
+    from bibr.pipeline.context import RunConfig
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +138,7 @@ class ResourceManager:
         self.ocr_url = ocr_url
         self.ocr_model = ocr_model
         self.ocr_profile = ocr_profile
-        self.ocr_runtime_identity = None
+        self.ocr_runtime_identity: OcrRuntimeIdentity | None = None
         self.ocr_fallback_reason: str | None = None
         # Why no candidate of the automatic OCR chain can start on this
         # machine, when OCR_FALLBACK_TO_TEXT_LAYER=auto switched the run to
@@ -163,15 +170,15 @@ class ResourceManager:
 
         self._layout: LayoutDetector | None = layout
         self._segmenter: SentenceSegmenter | None = segmenter
-        self._front_role = None
+        self._front_role: FrontRoleClassifier | None = None
         self._front_role_resolved = False
         self._front_role_lock = threading.Lock()
-        self._front_tagger = None
+        self._front_tagger: OnnxFrontTagger | None = None
         self._front_tagger_resolved = False
-        self._formula_mfr = None
+        self._formula_mfr: Pix2TextMfrRecognizer | None = None
         self._formula_mfr_resolved = False
         self._formula_mfr_lock = threading.Lock()
-        self._table_tsr = None
+        self._table_tsr: TatrTableRecognizer | None = None
         self._table_tsr_resolved = False
         self._table_tsr_lock = threading.Lock()
         self._ocr: OcrBackend | None = None
@@ -426,8 +433,9 @@ class ResourceManager:
         )
         return self.ocr_text_layer_fallback
 
-    def _resolve_ocr_candidates(self):
+    def _resolve_ocr_candidates(self) -> tuple[OcrBackendCandidate, ...]:
         """Resolve startup candidates, retaining explicit request overrides."""
+        from bibr.ocr.profiles import resolve_ocr_profile
         from bibr.ocr.registry import resolve_backend_candidates, resolve_url_backend, url_request
 
         requested = self._requested_ocr_backend
@@ -449,6 +457,11 @@ class ResourceManager:
             # No model runs: a configured model or profile names nothing here.
             return candidates
         candidate = candidates[0]
+        if candidate.backend == "serve-http":
+            # The registry only knows the configured defaults. Resolve per-run
+            # overrides before those defaults can force the wrong server family.
+            identity = self._ocr_identity()
+            return (replace(candidate, model=identity.model, profile=identity.profile),)
         # A concrete backend is an explicit user choice: preserve its model
         # and profile through construction, identity, cache, and export. The
         # vLLM Paddle endpoint is intentionally addressed by its served alias;
@@ -458,10 +471,35 @@ class ResourceManager:
             if candidate.backend == "paddle-vllm"
             else self._requested_ocr_model or candidate.model
         )
-        profile = self._requested_ocr_profile or self._settings.ocr.profile or candidate.profile
+        profile = self._settings.ocr.profile or candidate.profile
+        if self._requested_ocr_profile:
+            profile = resolve_ocr_profile(
+                explicit=self._requested_ocr_profile, backend=candidate.backend, model=model
+            ).name
         return (replace(candidate, model=model, profile=profile),)
 
-    def _ocr_kwargs(self, backend_name: str | None = None, candidate=None) -> dict:
+    def _ocr_identity(self, candidate: OcrBackendCandidate | None = None) -> OcrRuntimeIdentity:
+        """Resolve the request or the selected candidate using the cache identity rules."""
+        from bibr.ocr.profiles import resolve_ocr_runtime_identity
+        from bibr.pipeline.context import RunConfig
+
+        return resolve_ocr_runtime_identity(
+            RunConfig(
+                ocr_backend=candidate.backend
+                if candidate is not None
+                else self._requested_ocr_backend,
+                ocr_url=self.ocr_url,
+                ocr_model=candidate.model if candidate is not None else self._requested_ocr_model,
+                ocr_profile=candidate.profile
+                if candidate is not None
+                else self._requested_ocr_profile,
+            ),
+            self._settings,
+        )
+
+    def _ocr_kwargs(
+        self, backend_name: str | None = None, candidate: OcrBackendCandidate | None = None
+    ) -> dict:
         """Pack constructor kwargs shared across OCR backends.
 
         Each backend consumes only the subset it cares about (the rest land
@@ -486,24 +524,9 @@ class ResourceManager:
             "paddle-mlx-vlm",
             "serve-http",
         }:
-            from bibr.ocr.profiles import resolve_ocr_profile, resolve_ocr_runtime_identity
-            from bibr.pipeline.context import RunConfig
+            from bibr.ocr.profiles import resolve_ocr_profile
 
-            identity = resolve_ocr_runtime_identity(
-                RunConfig(
-                    ocr_backend=(
-                        candidate.backend if candidate is not None else self._requested_ocr_backend
-                    ),
-                    ocr_url=self.ocr_url,
-                    ocr_model=(
-                        candidate.model if candidate is not None else self._requested_ocr_model
-                    ),
-                    ocr_profile=(
-                        candidate.profile if candidate is not None else self._requested_ocr_profile
-                    ),
-                ),
-                self._settings,
-            )
+            identity = self._ocr_identity(candidate)
             kwargs["model"] = identity.model
             kwargs["profile"] = resolve_ocr_profile(
                 explicit=identity.profile,
@@ -1047,38 +1070,43 @@ class ResourceManager:
     def table_tsr(self):
         return self._table_tsr
 
-    def preload_standard_models(self, *, text_layer_route: bool = False) -> None:
-        """Best-effort eager load of standard-mode ONNX models during ``bibr serve`` setup.
+    def preload_standard_models(
+        self, *, config: RunConfig | None = None, text_layer_route: bool = False
+    ) -> None:
+        """Warm the local models used by the deployment's default request.
 
-        Moves cold model loading, ONNX graph optimization/caching, and CUDA
-        context/arena warmup out of the first HTTP request. Never raises: any
-        unavailable optional model degrades identically to lazy first-use load.
+        Optional models remain lazy when they are only used by a request override
+        or as a fallback. A failed preload leaves first-use error handling intact.
         """
         if self.memory_mode == "aggressive":
             return
-        loaders: list[tuple[str, Callable[[], object]]] = [
-            ("front_tagger", self.ensure_front_tagger),
-        ]
-        try:
+        from bibr.pipeline.context import RunConfig
+        from bibr.run_mode import resolve_mode
+
+        if config is None:
+            config = RunConfig(mode=resolve_mode(self._settings, backend=self._llm_backend))
+        if config.no_llm:
+            return
+
+        settings = config.effective_settings(self._settings)
+        _, parser = config.reference_strategies(settings)
+
+        def load_statement_tagger():
             from bibr.statement_tagger.pipeline import get_statement_tagger
 
-            loaders.append(("statement_tagger", lambda: get_statement_tagger(self._settings)))
-        except Exception:  # noqa: BLE001
-            logger.debug("Serve preload: statement_tagger unavailable", exc_info=True)
-        if getattr(self._settings.pipeline, "ref_parse_strategy", "ner") != "off":
-            try:
-                from bibr.extract.ref_extractor import _get_ner_parser
+            return get_statement_tagger(settings)
 
-                loaders.append(
-                    (
-                        "ner_ref_parser",
-                        lambda: _get_ner_parser(
-                            settings=self._settings, memory_mode=self.memory_mode
-                        ),
-                    )
-                )
-            except Exception:  # noqa: BLE001
-                logger.debug("Serve preload: ner_ref_parser unavailable", exc_info=True)
+        def load_ner_parser():
+            from bibr.extract.ref_extractor import _get_ner_parser
+
+            return _get_ner_parser(settings=settings, memory_mode=self.memory_mode)
+
+        loaders: list[tuple[str, Callable[[], object]]] = []
+        if settings.ml.front_tagger_mode != "off":
+            loaders.append(("front_tagger", lambda: self.ensure_front_tagger(settings)))
+        loaders.append(("statement_tagger", load_statement_tagger))
+        if parser == "ner":
+            loaders.append(("ner_ref_parser", load_ner_parser))
         if text_layer_route:
             loaders.append(("formula_mfr", self.ensure_formula_mfr))
             loaders.append(("table_tsr", self.ensure_table_tsr))

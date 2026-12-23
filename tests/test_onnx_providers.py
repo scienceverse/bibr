@@ -6,7 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from bibr.utils import onnx_providers
+# Load OpenVINO's adapter and NumPy before any patch.dict restores sys.modules.
+# Otherwise a later test can use a stale adapter or try to load NumPy twice.
+from bibr.utils import onnx_providers, openvino_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -539,6 +541,45 @@ def test_create_session_opens_on_cpu_when_the_cuda_session_is_out_of_memory(
         "opening it on the CPU"
     ) in caplog.text
     assert "requested CUDA" not in caplog.text
+
+
+@pytest.mark.parametrize("fail_on", ["CUDAExecutionProvider", "none"])
+def test_explicit_cpu_options_survive_cuda_oom_or_provider_drop(monkeypatch, fail_on):
+    monkeypatch.setenv("ML_ONNX_THREADS", "7")
+    cpu = onnx_providers.OnnxCpuSettings(threads=2, spinning=True, arena=False, shrink=False)
+    mock_ort, opened, cpu_session = _ort_whose_sessions_fail(_SESSION_ARENA_OOM, fail_on=fail_on)
+    with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
+        session, device = onnx_providers.create_session(
+            "model.onnx", device="cuda", cpu_settings=cpu
+        )
+    assert device == "cpu"
+    assert session is cpu_session
+    assert len(opened) == 2
+    assert "intra_op_num_threads" not in opened[0]["options"]
+    assert opened[1]["options"]["intra_op_num_threads"] == 2
+    assert opened[1]["options"]["enable_cpu_mem_arena"] is False
+    assert "config:session.intra_op.allow_spinning" not in opened[1]["options"]
+
+
+def test_explicit_threads_reach_openvino_compilation(monkeypatch, tmp_path):
+    monkeypatch.setenv("ML_ONNX_THREADS", "3")
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 4)
+    monkeypatch.setattr(openvino_runtime, "should_use_openvino_cpu", lambda *a, **k: True)
+    monkeypatch.setattr(openvino_runtime, "openvino_int8_enabled", lambda: False)
+    monkeypatch.setattr(openvino_runtime, "_ov_cache_root", lambda: tmp_path)
+    core = MagicMock()
+    monkeypatch.setattr(openvino_runtime, "_get_ov_core", lambda: core)
+    cpu = onnx_providers.OnnxCpuSettings(threads=2, spinning=False, arena=False, shrink=False)
+    with patch.dict("sys.modules", {"onnxruntime": _cuda_build_ort(), "openvino": MagicMock()}):
+        session, _ = onnx_providers.create_session(
+            "model.onnx",
+            model_name="NER reference parser (ONNX)",
+            device="cpu",
+            allow_mlx=False,
+            cpu_settings=cpu,
+        )
+    assert isinstance(session, openvino_runtime.OpenVinoSession)
+    assert core.compile_model.call_args.args[2]["INFERENCE_NUM_THREADS"] == "2"
 
 
 def test_create_session_raises_other_cuda_session_failures():

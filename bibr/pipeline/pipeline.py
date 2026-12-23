@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 from bibr.pipeline.progress import NullProgress
 
@@ -104,20 +104,8 @@ class Pipeline:
         return self._settings
 
     def _settings_for(self, config: RunConfig) -> GlobalSettings:
-        """The settings one chunk runs under.
-
-        A standard-mode run gets the pipeline's settings with the LLM paths turned
-        off (:func:`bibr.run_mode.standard_settings`); every other run gets the
-        pipeline's own. Deciding it here, from the chunk's ``RunConfig``, lets a
-        long-lived pipeline (serve) run standard and XL requests side by side.
-        ``no_llm`` is structure only and wins over standard: it never turns the
-        front-matter tagger on, so it never loads or downloads it.
-        """
-        if config.mode != "standard" or config.no_llm:
-            return self._settings
-        from bibr.run_mode import standard_settings
-
-        return standard_settings(self._settings)
+        """The settings one chunk runs under."""
+        return config.effective_settings(self._settings)
 
     async def process_file(
         self,
@@ -192,7 +180,7 @@ class Pipeline:
                 outage=outage,
             ) from fs.original_error
         assert fs.result_json is not None  # noqa: S101 — set by export stage on the success path
-        return cast(dict[str, Any], fs.result_json)
+        return fs.result_json
 
     async def process_chunk(
         self,

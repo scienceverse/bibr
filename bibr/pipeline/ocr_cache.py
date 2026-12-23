@@ -69,7 +69,10 @@ logger = logging.getLogger(__name__)
 # Version 24 keeps inline styles on composed accents and fills the
 # remaining regions on pages where those styles previously raised.
 # Version 25 stores visible labels and nearby text on PDF URI annotations.
-_CACHE_FORMAT_VERSION = 25
+# Version 26 preserves both regions' styles and geometry across dehyphenation.
+# Version 27 reads the signs of math fonts that number their glyphs, and no longer
+# drops a glyph with no character at code 2 as a hyphen.
+_CACHE_FORMAT_VERSION = 27
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -244,7 +247,7 @@ def _key(
         # every region in the bundle.
         #
         # ``identity.model`` does not cover this. For every served backend it
-        # is the *alias* ("paddle-ocr-vl-1.6"), which is what the vLLM server
+        # is the *alias* ("paddle-ocr-vl-1.8"), which is what the vLLM server
         # is launched with under `--served-model-name` while `--revision` takes
         # the pin below; the alias is unchanged by a re-pin.
         f"layout_model_id={layout.model_id}",
@@ -286,6 +289,7 @@ def _key(
         and getattr(effective.ocr, "table_specialist", "off") == "auto"
     ):
         from bibr.ocr.table_tsr import (
+            TATR_CROP_DPI,
             TATR_DEFAULT_MODEL_ID,
             TATR_DEFAULT_REVISION,
             TATR_NORMALIZER_VERSION,
@@ -295,7 +299,7 @@ def _key(
         tsr_rev = getattr(effective.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION)
         parts.append(
             f"table_specialist={effective.ocr.table_specialist}:"
-            f"{tsr_id}@{tsr_rev}:{TATR_NORMALIZER_VERSION}"
+            f"{tsr_id}@{tsr_rev}:{TATR_NORMALIZER_VERSION}:dpi={min(layout.dpi, TATR_CROP_DPI)}"
         )
     # Scan-path consensus rewrites scanned regions. Appended only when it is
     # on, so turning it on does not invalidate the entries of runs without it.
@@ -330,7 +334,7 @@ def _read_payload(
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("version") != _CACHE_FORMAT_VERSION:
+        if not isinstance(payload, dict) or payload.get("version") != _CACHE_FORMAT_VERSION:
             raise ValueError("cache format version mismatch")
         return payload
     except Exception as e:  # noqa: BLE001 — any bad entry is a miss, not an error

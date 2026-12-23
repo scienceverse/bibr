@@ -123,7 +123,7 @@ class ResolverClient:
     def _backoff(self, attempt: int, retry_after: float | None) -> float:
         # Jittered so the requests a busy spell turned away don't all come back
         # in the same instant and make it busy again.
-        delay = self._retry_backoff * (2**attempt) * random.uniform(0.5, 1.0)  # noqa: S311
+        delay: float = self._retry_backoff * (2**attempt) * random.uniform(0.5, 1.0)  # noqa: S311
         if retry_after is not None:
             delay = max(delay, retry_after)
         return min(delay, _MAX_RETRY_DELAY)
@@ -211,9 +211,9 @@ class ResolverClient:
         ``["crossref", "openalex"]``); omit it (or pass an empty list) to let the resolver
         use its own default tier. The resolver ranks CrossRef first when it has the record.
 
-        With ``raise_on_error=True`` a transport/parse error propagates instead of
-        degrading to [], so an authoritative caller can tell a real error apart from a
-        genuinely empty result (and still fall through to CrossRef on the former)."""
+        With ``raise_on_error=True`` transport and parse errors propagate, including
+        replies without a ``candidates`` array of objects. An empty array is a
+        genuine miss even in strict mode."""
         body: dict = {"title": title, "year": year, "limit": limit}
         if sources:
             body["sources"] = list(sources)
@@ -221,15 +221,13 @@ class ResolverClient:
             resp = await self._request("POST", "/search", json=body)
             resp.raise_for_status()
             payload = resp.json()
-            # A body of ``{"candidates": null}`` makes ``.get(..., [])`` return
-            # None, not the default — and this method is documented to return a
-            # list. One such response used to poison the whole fallback batch
-            # downstream. Anything that isn't a list is treated as no results,
-            # and an entry that isn't an object is no candidate.
             candidates = payload.get("candidates") if isinstance(payload, dict) else None
             if not isinstance(candidates, list):
-                return []
-            return [c for c in candidates if isinstance(c, dict)]
+                raise ValueError("resolver /search requires a candidates array")
+            valid = [c for c in candidates if isinstance(c, dict)]
+            if raise_on_error and len(valid) != len(candidates):
+                raise ValueError("resolver /search candidates must be objects")
+            return valid
         except (httpx.HTTPError, ValueError) as e:
             if raise_on_error:
                 raise
@@ -267,10 +265,12 @@ class ResolverClient:
                     raise_on_error=raise_on_error,
                 )
 
-        results = list(await asyncio.gather(*(one(q) for q in queries), return_exceptions=True))
-        for res in results:
-            if isinstance(res, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
-                raise res
+        results: list[list[dict] | Exception] = []
+        for reply in await asyncio.gather(*(one(q) for q in queries), return_exceptions=True):
+            if not isinstance(reply, (list, Exception)):
+                # Cancellation and process exits must never become fallback queries.
+                raise reply
+            results.append(reply)
         return results
 
     async def lookup_doi(self, doi: str, *, raise_on_error: bool = False) -> dict | None:

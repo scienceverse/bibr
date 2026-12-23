@@ -219,8 +219,8 @@ def audit_jats_pdf_discrepancies(
                 warnings.append(
                     ProcessingWarning(
                         WarningCode.JATS_PDF_DISCREPANCY,
-                        f"Statistical mismatch ({kind}) at text_id={sent.text_id} "
-                        f"(page {match.page}): JATS has {jverbatim!r} vs PDF {pdf_repr!r}.",
+                        f"Statistical mismatch ({kind}) on page {match.page}. "
+                        f"JATS has {jverbatim!r} vs PDF {pdf_repr!r}.",
                     )
                 )
 

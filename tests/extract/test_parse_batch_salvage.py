@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from bibr.exceptions import UpstreamServiceError
 from bibr.extract.ref_extractor import (
     IncompleteOutputException,
@@ -159,6 +161,33 @@ async def test_full_salvage_skips_fallback_entirely(monkeypatch):
     assert any(
         w.code == WarningCode.REF_PARSE_SALVAGE_RECOVERY for w in ext.contents.processing_warnings
     )
+
+
+@pytest.mark.parametrize("require_trusted", [False, True], ids=["ordinary", "native"])
+async def test_salvage_cannot_claim_a_missing_entry_in_the_next_batch(require_trusted):
+    ext = _extractor()
+    ext._settings.REF_PARSE_BATCH_SIZE = 2
+    ext.llm_client.extract_references = AsyncMock(side_effect=[_degenerate(1, 2, 3), [_llm_ref(4)]])
+    third = PaperReference(
+        bib_id=1,
+        title="Replication in the wild",
+        first_page=None,
+        volume=None,
+        authors="Nguyen, T. H.",
+        year=2021,
+        container="Meta Science",
+    )
+    with patch.object(ext, "_parse_references_ner_aligned", return_value=[third]) as ner:
+        refs = await ext._parse_references_llm_positioned(
+            REF_TEXT, _REFS, require_trusted=require_trusted
+        )
+    ner.assert_called_once_with([_REFS[2]])
+    assert sorted((pos, ref.title) for pos, ref in refs) == [
+        (1, "Salv 1"),
+        (2, "Salv 2"),
+        (3, "Replication in the wild"),
+        (4, "Title 4"),
+    ]
 
 
 async def test_misaligned_indices_decline_salvage(monkeypatch):

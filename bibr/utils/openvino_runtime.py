@@ -585,6 +585,7 @@ def create_openvino_session(
     *,
     model_name: str = "",
     weight_compress: bool | None = None,
+    requested_threads: int | None = None,
 ) -> OpenVinoSession:
     """Open an :class:`OpenVinoSession` for *model_path* on CPU.
 
@@ -640,7 +641,7 @@ def create_openvino_session(
         pass
 
     cores = available_cpu_count()
-    req_threads, _spinning = _onnx_thread_settings()
+    req_threads = _onnx_thread_settings()[0] if requested_threads is None else requested_threads
     if profile.force_f32:
         # Pin FP32 activation precision for mmBERT models across all CPU arches:
         # ARM64 defaults to FP16 (drops NER agreement to ~82.7%) and x86 servers

@@ -24,6 +24,7 @@ from bibr.paper_contents import (
     PaperSentence,
     PaperXref,
 )
+from bibr.structure import native_citations
 from bibr.structure.implicit_sections import title_prose_ids
 from bibr.structure.xref_utils import expand_int_range
 from bibr.utils.inline_markup import SUB, SUP, StyleAligner
@@ -598,6 +599,10 @@ def _expand_numeric_range(text: str) -> list[int]:
     Reversed ranges (e.g. '5-3' from OCR errors) are interpreted in
     ascending order \u2014 citations should be recoverable even from typos.
     """
+    # A run of hundreds of digits is never a citation number and int()
+    # can reject it outright. Discard the whole group before conversion.
+    if len(text) > 18 and re.search(r"\d{19}", text):
+        return []
     result: list[int] = []
     # Split on comma or semicolon
     parts = re.split(r"[,;]", text)
@@ -609,7 +614,7 @@ def _expand_numeric_range(text: str) -> list[int]:
             a, b = int(range_match.group(1)), int(range_match.group(2))
             lo, hi = (a, b) if a <= b else (b, a)
             result.extend(expand_int_range(lo, hi))
-        elif part.isdigit():
+        elif part.isdecimal():
             result.append(int(part))
     return result
 
@@ -689,9 +694,8 @@ def _get_body_sentences(sentences, sections) -> list[PaperSentence]:
     Excludes references, title metadata (including affiliation superscripts),
     figure/table captions, and footnotes.
     Abstract sentences remain eligible because scientific abstracts can cite
-    bibliography entries. Display-formula sentences are excluded: they export
-    as "[equation]" placeholders, and in a numbered bibliography their equation
-    tags ("(2)") pass every numeric-citation filter.
+    bibliography entries. Display formulas live in equation[] and their
+    tags ("(2)") can look like numeric citations.
     """
     _EXCLUDE_TYPES = {
         CanonicalSection.REFERENCES,
@@ -780,6 +784,9 @@ def _collect_equation_tags(sentences) -> set[int]:
     tags: set[int] = set()
     for s in sentences:
         if not s.is_display_formula or not s.text:
+            continue
+        if s.formula_label and re.fullmatch(r"\d{1,3}", s.formula_label):
+            tags.add(int(s.formula_label))
             continue
         m = _EQ_TRAILING_TAG_RE.search(s.text)
         if m:
@@ -1597,6 +1604,12 @@ def _reference_rows(sentences, references) -> dict[int, str]:
     return rows
 
 
+def _reference_number(source: str) -> int | None:
+    from bibr.extract.ref_locator import _printed_entry_number
+
+    return _delimited_ref_marker(source) or _printed_entry_number(source)
+
+
 def _citation_number_to_bib_id(rows: dict[int, str]) -> dict[int, int]:
     """Resolve printed numbers after reference filtering has changed internal IDs.
 
@@ -1606,13 +1619,11 @@ def _citation_number_to_bib_id(rows: dict[int, str]) -> dict[int, int]:
     References without readable labels retain their identity fallback when that
     number is not already claimed or ambiguous.
     """
-    from bibr.extract.ref_locator import _printed_entry_number
-
     mapping: dict[int, int] = {}
     ambiguous: set[int] = set()
     unnumbered: set[int] = set()
     for bib_id, source in rows.items():
-        number = _delimited_ref_marker(source) or _printed_entry_number(source)
+        number = _reference_number(source)
         if number is None or number <= 0:
             unnumbered.add(bib_id)
         elif number in mapping or number in ambiguous:
@@ -2784,18 +2795,26 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
         reference_sources: dict[int, str] = {}
     else:
         rows = _reference_rows(sentences, references)
-        citation_to_bib = _citation_number_to_bib_id(rows)
-        valid_citation_numbers = set(citation_to_bib) or valid_bib_ids
-        reference_sources = _printed_reference_sources(
-            sentences, sections, references, citation_to_bib, rows=rows
+        native_ids = native_citations.source_bib_ids(references)
+        if native_ids:
+            # Even an empty mapping is authoritative when all labels are
+            # ambiguous. A positional fallback would undo that decision.
+            citation_to_bib = native_citations.citation_numbers(
+                sentences, native_ids, _reference_number
+            )
+        else:
+            citation_to_bib = _citation_number_to_bib_id(rows) or {i: i for i in valid_bib_ids}
+        valid_citation_numbers = set(citation_to_bib)
+        reference_sources = (
+            _printed_reference_sources(sentences, sections, references, citation_to_bib, rows=rows)
+            if valid_citation_numbers
+            else {}
         )
     printed_numeric_ids = set(reference_sources)
     references_by_id = {reference.bib_id: reference for reference in references}
-    references_by_number = (
-        {number: references_by_id[bib_id] for number, bib_id in citation_to_bib.items()}
-        if citation_to_bib
-        else references_by_id
-    )
+    references_by_number = {
+        number: references_by_id[bib_id] for number, bib_id in citation_to_bib.items()
+    }
     styles_by_id = _numeric_styles(body_sents) if len(printed_numeric_ids) >= 3 else {}
 
     numeric = _numeric_candidates(body_sents, valid_citation_numbers, printed_numeric_ids)
@@ -2910,7 +2929,7 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     candidates = _dedupe_candidates(numeric_candidates + author_year)
     return (
         body_sents,
-        valid_bib_ids,
+        citation_to_bib,
         numeric_score,
         parenthetical_score,
         flattened_score,
@@ -2950,7 +2969,7 @@ async def detect_bib_xrefs_with_receipt(
     # parse_segment stage already offloads work of exactly this shape.
     (
         body_sents,
-        valid_bib_ids,
+        citation_to_bib,
         numeric_score,
         parenthetical_score,
         flattened_score,
@@ -2959,6 +2978,7 @@ async def detect_bib_xrefs_with_receipt(
         _detect_candidates, sentences, sections, references, references_from_notes, use_rules
     )
 
+    valid_bib_ids = {reference.bib_id for reference in references}
     all_xrefs: list[PaperXref] = []
     seen: set[tuple[int, int]] = set()
 
@@ -2978,6 +2998,14 @@ async def detect_bib_xrefs_with_receipt(
     native_spans_by_text: dict[int, list[tuple[int, int, int]]] = {}
     native_candidates: list[CitationCandidate] = []
     if existing_bib_xrefs:
+        # Native IDs name source positions even when a printed label differs.
+        # Preserve unresolved spans so another tier cannot reassign them.
+        native_ids = native_citations.source_bib_ids(references)
+        if native_ids or references_from_notes:
+            existing_bib_xrefs = [
+                replace(xref, xref_id=native_ids.get(xref.xref_id, 0))
+                for xref in existing_bib_xrefs
+            ]
         valid_native = [
             xref
             for xref in existing_bib_xrefs
@@ -2985,11 +3013,17 @@ async def detect_bib_xrefs_with_receipt(
         ]
         _add_xrefs(valid_native)
         grouped_native: dict[tuple[int, int, int, str], list[int]] = {}
-        for xref in valid_native:
+        for xref in existing_bib_xrefs:
+            if xref.xref_type != "bib":
+                continue
             if xref.start is not None and xref.end is not None and xref.start < xref.end:
                 native_spans_by_text.setdefault(xref.text_id, []).append(
                     (xref.start, xref.end, xref.xref_id)
                 )
+                # Even a dropped target reserves its span. Numeric fallback
+                # could otherwise attach the citation to a different work.
+                if xref.xref_id not in valid_bib_ids:
+                    continue
                 key = (xref.text_id, xref.start, xref.end, _normalize_citation_text(xref.contents))
                 grouped_native.setdefault(key, []).append(xref.xref_id)
         for (text_id, start, end, raw), bib_ids in grouped_native.items():
@@ -3016,6 +3050,7 @@ async def detect_bib_xrefs_with_receipt(
         ]
 
     if native_spans_by_text:
+        range_targets = None
         filtered_candidates: list[CitationCandidate] = []
         for candidate in candidates:
             hits = _native_overlaps(candidate.text_id, candidate.start, candidate.end)
@@ -3029,24 +3064,15 @@ async def detect_bib_xrefs_with_receipt(
                 candidate.accepted
                 and candidate.style in ("numeric", "paren-numeric")
                 and len(hits) >= 2
+                and ("-" in candidate.raw or "–" in candidate.raw)
             ):
-                native_ids = {hit[2] for hit in hits}
-                extra_ids = tuple(b for b in candidate.bib_ids if b not in native_ids)
-                if extra_ids:
-                    _add_xrefs(
-                        [
-                            PaperXref(
-                                xref_id=bib_id,
-                                xref_type="bib",
-                                contents=_normalize_citation_text(candidate.raw),
-                                text_id=candidate.text_id,
-                                tier=candidate.style,
-                                start=candidate.start,
-                                end=candidate.end,
-                            )
-                            for bib_id in extra_ids
-                        ]
+                if range_targets is None:
+                    range_targets = native_citations.range_targets(
+                        sentences, references, citation_to_bib
                     )
+                extra_ids = native_citations.range_interiors(candidate, hits, range_targets)
+                if extra_ids:
+                    filtered_candidates.append(replace(candidate, bib_ids=extra_ids))
         candidates = filtered_candidates
 
     _add_xrefs(

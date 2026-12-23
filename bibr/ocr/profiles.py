@@ -282,7 +282,7 @@ def resolve_served_family(
     automatic selector and the managed-local Paddle runtimes do not count:
     they name no concrete server family.
     """
-    if (explicit_profile or "") == "paddle" or requested_backend == "paddle-http":
+    if (explicit_profile or "").lower() == "paddle" or requested_backend == "paddle-http":
         return "paddle"
     return "glm"
 

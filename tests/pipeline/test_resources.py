@@ -113,7 +113,7 @@ def test_create_ocr_client_paddle_http_url_keeps_concrete_backend():
         rm._create_ocr_client()
 
     assert mk.call_args[0][0] == "paddle-http"
-    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.6"
+    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.8"
     assert mk.call_args[1]["profile"].name == "paddle"
 
 
@@ -125,7 +125,7 @@ def test_create_ocr_client_paddle_vllm_uses_served_alias_and_paddle_profile():
         rm._create_ocr_client()
 
     assert mk.call_args[0][0] == "paddle-vllm"
-    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.6"
+    assert mk.call_args[1]["model"] == "paddle-ocr-vl-1.8"
     assert mk.call_args[1]["model_path"] == "some/source-model"
     assert mk.call_args[1]["profile"].name == "paddle"
 
@@ -684,6 +684,77 @@ def _tagger_manager(mode="off", **kwargs):
     )
 
 
+@pytest.mark.parametrize("mode", ["standard", "xl"])
+@pytest.mark.parametrize("strategy", [None, "off", "ner", "llm", "llm-chunked", "ref-llm"])
+def test_preload_uses_the_deployment_mode_and_reference_strategy(mode, strategy):
+    rm = _tagger_manager(memory_mode="keep_all")
+    settings = rm._settings
+    settings.pipeline.mode = mode
+    settings.REF_PARSE_STRATEGY = strategy
+    with (
+        patch("bibr.front_tagger.runtime.load_front_tagger") as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger") as statement,
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+        patch.object(rm, "ensure_formula_mfr") as formula,
+        patch.object(rm, "ensure_table_tsr") as table,
+    ):
+        rm.preload_standard_models()
+    statement.assert_called_once()
+    effective = statement.call_args.args[0]
+    if mode == "standard":
+        assert effective.ml.front_tagger_mode == "only"
+        front.assert_called_once_with(effective, device="cpu")
+    else:
+        front.assert_not_called()
+    if strategy in (None, "ner") or (mode == "standard" and strategy != "off"):
+        ner.assert_called_once_with(settings=effective, memory_mode="keep_all")
+    else:
+        ner.assert_not_called()
+    formula.assert_not_called()
+    table.assert_not_called()
+    assert settings.ml.front_tagger_mode == "off"
+    assert strategy == settings.REF_PARSE_STRATEGY
+
+
+def test_preload_honors_pipeline_overrides_and_keeps_going_on_failure():
+    from bibr.pipeline.context import RunConfig
+
+    rm = _tagger_manager("primary")
+    rm._settings.pipeline.mode = "standard"
+    rm._settings.REF_PARSE_STRATEGY = "off"
+    config = RunConfig(mode="xl", ref_parse_strategy="ner")
+    with (
+        patch("bibr.front_tagger.runtime.load_front_tagger", side_effect=RuntimeError) as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger"),
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+        patch.object(rm, "ensure_formula_mfr") as formula,
+        patch.object(rm, "ensure_table_tsr") as table,
+    ):
+        rm.preload_standard_models(config=config, text_layer_route=True)
+    front.assert_called_once_with(rm._settings, device="cpu")
+    ner.assert_called_once_with(settings=rm._settings, memory_mode="balanced")
+    formula.assert_called_once_with()
+    table.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("memory_mode", "no_llm"), [("aggressive", False), ("balanced", True)])
+def test_preload_skips_aggressive_and_structure_only_runs(memory_mode, no_llm):
+    from bibr.pipeline.context import RunConfig
+
+    rm = _tagger_manager(memory_mode=memory_mode)
+    config = RunConfig(mode="standard", memory_mode=memory_mode, no_llm=no_llm)
+    with (
+        patch.object(rm, "ensure_front_tagger") as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger") as statement,
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+        patch.object(rm, "ensure_formula_mfr") as formula,
+        patch.object(rm, "ensure_table_tsr") as table,
+    ):
+        rm.preload_standard_models(config=config, text_layer_route=True)
+    for loader in (front, statement, ner, formula, table):
+        loader.assert_not_called()
+
+
 def test_ensure_front_tagger_loads_nothing_while_the_mode_is_off():
     rm = _tagger_manager("off")
     with patch("bibr.front_tagger.runtime.load_front_tagger") as load:
@@ -761,3 +832,62 @@ async def test_closing_a_manager_that_never_loaded_the_tagger_releases_nothing()
     with patch("bibr.front_tagger.runtime.release_front_tagger") as release:
         await rm.close_models()
     release.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "configured,requested", [("glm", "paddle"), ("paddle", "glm"), ("glm", "PADDLE")]
+)
+def test_serve_http_profile_override_keeps_startup_and_cache_identity_in_sync(
+    configured, requested
+):
+    from bibr.config import GlobalSettings
+    from bibr.ocr.profiles import resolve_ocr_runtime_identity
+    from bibr.pipeline.context import RunConfig
+
+    settings = GlobalSettings()
+    settings.ocr.profile = configured
+    settings.ocr.model = None
+    rm = ResourceManager(ocr_backend="serve-http", ocr_profile=requested, settings=settings)
+    identity = resolve_ocr_runtime_identity(
+        RunConfig(ocr_backend="serve-http", ocr_profile=requested), settings
+    )
+    (candidate,) = rm._resolve_ocr_candidates()
+    assert candidate.profile == identity.profile == requested.lower()
+    assert candidate.model == identity.model
+    if requested.lower() == "paddle":
+        assert identity.model == settings.ocr.paddle_served_model
+    assert rm._ocr_kwargs(candidate.backend, candidate)["model"] == identity.model
+
+
+def test_explicit_ocr_profile_is_validated_and_normalized_before_startup():
+    rm = ResourceManager(ocr_backend="glm-http", ocr_profile="GLM")
+    assert rm._resolve_ocr_candidates()[0].profile == "glm"
+    invalid = ResourceManager(ocr_backend="glm-http", ocr_profile="other")
+    with pytest.raises(ValueError, match="OCR_PROFILE"):
+        invalid._resolve_ocr_candidates()
+
+
+@pytest.mark.parametrize(
+    ("configured", "requested", "expected"),
+    [
+        (None, "custom-paddle-ocr", "paddle"),
+        (None, "PaddleOCR-VL-1.5", "paddle"),
+        ("PaddleOCR-VL-1.5", "glm-ocr", "glm"),
+    ],
+)
+def test_serve_http_model_overrides_preserve_inferred_profile(configured, requested, expected):
+    from bibr.config import GlobalSettings
+    from bibr.ocr.profiles import resolve_ocr_runtime_identity
+    from bibr.pipeline.context import RunConfig
+
+    settings = GlobalSettings()
+    settings.ocr.profile = None
+    settings.ocr.model = configured
+    rm = ResourceManager(ocr_backend="serve-http", ocr_model=requested, settings=settings)
+    identity = resolve_ocr_runtime_identity(
+        RunConfig(ocr_backend="serve-http", ocr_model=requested), settings
+    )
+    (candidate,) = rm._resolve_ocr_candidates()
+    assert candidate.model == identity.model == requested
+    assert candidate.profile == identity.profile == expected
+    assert rm._ocr_kwargs(candidate.backend, candidate)["profile"].name == expected

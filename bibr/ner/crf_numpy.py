@@ -1,7 +1,7 @@
 """Viterbi decoding for a linear-chain CRF in numpy.
 
 Mirrors ``torchcrf.CRF._viterbi_decode`` (batch-first emissions, a boolean
-mask whose first column is all True, ``start_transitions`` added to the first
+mask with right padding, ``start_transitions`` added to the first
 emission, ``end_transitions`` to the last valid step, first-maximum tie
 breaking) so the ONNX reference parser decodes exactly like the torch one.
 """
@@ -14,6 +14,20 @@ try:
     from _bibr_crf import decode as _native_decode  # type: ignore[import-not-found]
 except ImportError:
     _native_decode = None
+
+
+def _check_shapes(num_tags: int, start: np.ndarray, end: np.ndarray, trans: np.ndarray) -> None:
+    # NumPy would silently broadcast a single tag's scores over all tags.
+    if (
+        num_tags == 0
+        or start.shape != (num_tags,)
+        or end.shape != (num_tags,)
+        or trans.shape != (num_tags, num_tags)
+    ):
+        raise ValueError(
+            f"CRF parameters for {num_tags} tags have incompatible shapes: "
+            f"start {start.shape}, end {end.shape}, transitions {trans.shape}"
+        )
 
 
 def viterbi_decode(
@@ -38,28 +52,22 @@ def viterbi_decode(
     Returns one list of tag ids per row, trimmed to the row's mask length.
     """
     emissions = np.asarray(emissions, dtype=np.float32)
-    mask = np.asarray(mask).astype(bool)
+    mask = np.asarray(mask, dtype=bool)
     start = np.asarray(start_transitions, dtype=np.float32)
     end = np.asarray(end_transitions, dtype=np.float32)
     trans = np.asarray(transitions, dtype=np.float32)
     if emissions.ndim != 3 or mask.ndim != 2 or emissions.shape[:2] != mask.shape:
         raise ValueError("emissions must be (B, L, T) and mask (B, L)")
-    if mask.shape[1] == 0:
-        return [[] for _ in range(mask.shape[0])]
-    # A text the tokenizer reduces to no tokens (a BERT normalizer drops
-    # zero-width characters) is an all-off row in a padded batch.
-    empty = ~mask.any(axis=1)
-    if not (mask[:, 0] | empty).all():
-        raise ValueError("mask of the first timestep must all be on")
-
     batch, length, num_tags = emissions.shape
-    if (
-        _native_decode is not None
-        and num_tags > 0
-        and start.shape == end.shape == (num_tags,)
-        and trans.shape == (num_tags, num_tags)
-        and not np.any(mask[:, 1:] & ~mask[:, :-1])
-    ):
+    _check_shapes(num_tags, start, end, trans)
+    if length == 0:
+        return [[] for _ in range(batch)]
+    # Both decoders backtrack from the prefix length, so a gap would
+    # silently align tags with the wrong tokens.
+    if np.any(mask[:, 1:] & ~mask[:, :-1]):
+        raise ValueError("mask must begin at the first timestep and use only right padding")
+
+    if _native_decode is not None:
         paths: list[list[int]] = _native_decode(
             np.ascontiguousarray(emissions),
             mask.sum(axis=1, dtype=np.intp),
@@ -92,7 +100,7 @@ def viterbi_decode(
     history = np.empty((length - 1, batch, num_tags), dtype=np.intp)
     batch_idx = np.arange(batch)[:, None]
     tag_idx = np.arange(num_tags)[None, :]
-    all_on = mask.all(axis=0)
+    all_on = np.asarray(mask.all(axis=0))
     trans_3d = trans[None, :, :]
     for i in range(1, length):
         # Hoist emissions[:, i] out of the (B, T, T) broadcast: adding a constant
@@ -111,7 +119,8 @@ def viterbi_decode(
 
     best_tags_list: list[list[int]] = []
     for idx in range(batch):
-        if empty[idx]:
+        # A text the tokenizer reduces to no tokens is an all-off row.
+        if not mask[idx, 0]:
             best_tags_list.append([])
             continue
         best_last = int(score[idx].argmax())
@@ -127,7 +136,7 @@ def viterbi_decode(
 def _logsumexp(values: np.ndarray, axis: int) -> np.ndarray:
     peak = values.max(axis=axis, keepdims=True)
     peak = np.where(np.isfinite(peak), peak, 0.0)
-    return np.log(np.exp(values - peak).sum(axis=axis)) + np.squeeze(peak, axis=axis)
+    return np.asarray(np.log(np.exp(values - peak).sum(axis=axis)) + np.squeeze(peak, axis=axis))
 
 
 def marginals(
@@ -146,12 +155,13 @@ def marginals(
     emissions = np.asarray(emissions, dtype=np.float64)
     if emissions.ndim != 2:
         raise ValueError("emissions must be (L, T)")
-    length = emissions.shape[0]
-    if length == 0:
-        return np.zeros_like(emissions)
+    length, num_tags = emissions.shape
     start = np.asarray(start_transitions, dtype=np.float64)
     end = np.asarray(end_transitions, dtype=np.float64)
     trans = np.asarray(transitions, dtype=np.float64)
+    _check_shapes(num_tags, start, end, trans)
+    if length == 0:
+        return np.zeros_like(emissions)
 
     # Precompute shifted transition exponentials so each forward/backward step
     # does T scalar exps + a (T, T) BLAS gemv instead of T*T exps. Any entry
@@ -204,4 +214,4 @@ def marginals(
             beta[i] = _logsumexp(trans + nxt[None, :], axis=1)
 
     log_z = _logsumexp(alpha[-1] + end, axis=0)
-    return np.exp(alpha + beta - log_z)
+    return np.asarray(np.exp(alpha + beta - log_z))

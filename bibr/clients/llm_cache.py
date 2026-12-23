@@ -1,11 +1,8 @@
 """Content-addressed disk cache for structured LLM responses.
 
-The key covers everything that determines the answer — provider, endpoint,
-model, the resolved call parameters, response schema, system prompt, and the
-flattened user text — so an entry can only ever serve a request that would have
-produced it. Nothing about the paper, the run, or the call site enters the
-key, which is what lets one entry serve an identical prompt across papers,
-runs, and machines.
+Requests share an entry across runs when their provider, call settings,
+schema, system prompt and ordered messages agree. Only the digest is used
+as a filename. Entries contain the response and its provenance.
 
 That property would make this a safe *prefill* target, but no offline path
 writes here today: the Anthropic Message Batches layer
@@ -37,13 +34,17 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
-    from bibr.config import GlobalSettings
+    from bibr.config import GlobalSettings, LlmOptions
 
 logger = logging.getLogger(__name__)
 
 # Bump when the stored payload shape changes. Entries carrying a different
 # version are ignored (and rewritten on the next put) rather than migrated.
 _CACHE_FORMAT_VERSION = 1
+
+# Version the lookup separately. A v1 key discarded roles, message boundaries
+# and native blocks, so even a well-formed entry under it cannot be trusted.
+_KEY_VERSION = 2
 
 # Owner-only (see the module docstring); the umask can only narrow these.
 _DIR_MODE = 0o700
@@ -55,31 +56,58 @@ _FILE_MODE = 0o600
 _KEY_CHARS = 32
 
 
-# Prompts fence document data behind a 32-hex boundary as an injection guard
-# (bibr.clients.prompts.fence). The boundary is now derived from the request's
-# own data (bibr.clients.prompts.fence_boundary), but releases before that
-# minted a random `uuid4().hex` per call, and a fan-out shares one boundary
-# across calls that a standalone call derives differently. Canonicalising the
-# boundary out of the key keeps those entries reachable, and it merges nothing
-# new: the rest of the canonical text holds the data the boundary derives from.
-# Marker lines look like `--- <hex32> START ---` or
-# `--- <hex32> BEGIN REFERENCES ---`; matching the marker *line* rather than
-# any bare 32-hex token keeps an MD5 that happens to appear in a paper's text
-# from being canonicalised away and merging two genuinely different documents.
+# A fan-out may use a shared boundary while a standalone call derives
+# its own. Only the outer bibr fence can vary without changing the request.
 _FENCE_MARKER_RE = re.compile(r"^--- ([0-9a-f]{32}) [A-Z][A-Z ]*---$", re.MULTILINE)
 _BOUNDARY_PLACEHOLDER = "<bibr:boundary>"
 
 
 def canonical_user_text(text: str) -> str:
-    """Replace fence boundaries so the same request hashes the same.
+    """Normalise the outer boundary, retaining marker-like lines inside the paper."""
+    # A literal placeholder must never stand in for a generated token.
+    if _BOUNDARY_PLACEHOLDER in text:
+        raise ValueError("Ambiguous prompt boundary")
+    markers = _FENCE_MARKER_RE.finditer(text)
+    first = next(markers, None)
+    if first is None or not any(marker[1] == first[1] for marker in markers):
+        return text
+    return _FENCE_MARKER_RE.sub(
+        lambda m: m[0].replace(first[1], _BOUNDARY_PLACEHOLDER),
+        text,
+    )
 
-    Entries written by releases that minted a random boundary per call, and the
-    same prompt fenced under a fan-out's shared boundary, key the same as a
-    request fenced under its own derived boundary.
-    """
-    for boundary in set(_FENCE_MARKER_RE.findall(text)):
-        text = text.replace(boundary, _BOUNDARY_PLACEHOLDER)
-    return text
+
+def _message_identity(message: dict) -> dict:
+    """Normalise document parts made by bibr, leaving provider blocks intact."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    parts = []
+    for part in content:
+        if (
+            isinstance(part, dict)
+            and "cache" in part
+            and part.get("nuextract_role") == "document"
+            and isinstance(part.get("text"), str)
+            and part["text"].startswith("\n--- ")
+        ):
+            part = {**part, "text": canonical_user_text(part["text"])}
+        parts.append(part)
+    return {**message, "content": parts}
+
+
+def _require_json(value: object) -> None:
+    """Reject silent JSON coercions such as tuple to list or 1 to "1" as a key."""
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise TypeError("Cache identity requires string keys")
+            _require_json(item)
+    elif type(value) is list:
+        for item in value:
+            _require_json(item)
+    elif value is not None and type(value) not in (str, bool, int, float):
+        raise TypeError("Cache identity requires JSON values")
 
 
 def endpoint_identity(url: str | None) -> str:
@@ -95,12 +123,35 @@ def endpoint_identity(url: str | None) -> str:
     return f"{parts.scheme.lower()}://{host}{parts.path.rstrip('/')}"
 
 
+def provider_identity(llm: LlmOptions, params: dict) -> str:
+    """Identify the server, weights and resolved provider options without credentials."""
+    provider = llm.provider.strip().lower()
+    identity = {
+        "provider": provider,
+        "endpoint": endpoint_identity(
+            llm.ollama_base_url if provider == "ollama" else llm.base_url
+        ),
+        "instructor_mode": llm.instructor_mode,
+        "temperature": llm.temperature,
+        "revision": llm.model_revision,
+        "template_sha256": llm.jinja_sha256,
+        "params": params,
+        "chat_template": llm.chat_template_kwargs,
+    }
+    if llm.model == llm.llmster_model_id:
+        # Managed llmster can load different weights under one alias and URL.
+        identity["weights"] = llm.llmster_model
+    _require_json(identity)
+    return json.dumps(identity, sort_keys=True, allow_nan=False, ensure_ascii=False)
+
+
 def request_key(
     *,
     model: str,
     schema_name: str,
     system: str,
-    user_text: str,
+    messages: list[dict] | None = None,
+    user_text: str | None = None,
     max_tokens: int | None = None,
     reasoning_effort: str | None = None,
     mode: str | None = None,
@@ -110,38 +161,34 @@ def request_key(
 ) -> str:
     """Stable identity for one structured request.
 
-    Everything that can change the answer is in the key. ``max_tokens`` and
-    ``reasoning_effort`` vary per task, and ``mode`` separates transports that
-    are handed byte-identical text but are expected to answer differently — the
-    JSON-mode re-roll resends the classification prompt verbatim precisely
-    because the default transport returned something unusable. ``call_json``
-    names who answers and how: the provider, its endpoint, and the call
-    parameters as resolved from the settings (temperature, the effective
-    output cap and reasoning effort, thinking budget). A model name alone does
-    not: two servers can serve different weights as ``default``.
-
-    Fields are length-prefixed rather than concatenated so no rearrangement of
-    adjacent fields can collide.
+    Supply the original messages before any backend-specific projection.
+    The single-text form is retained for callers with a flat bibr prompt.
+    The client treats encoding errors as cache misses and skips the write.
     """
-    digest = hashlib.sha256()
-    fields = (
-        model,
-        schema_name,
-        system,
-        canonical_user_text(user_text),
-        "" if max_tokens is None else str(max_tokens),
-        reasoning_effort or "",
-        mode or "",
-        schema_json or "",
-        chat_template_json or "",
-        call_json or "",
-    )
-    for field in fields:
-        encoded = field.encode("utf-8")
-        digest.update(str(len(encoded)).encode("ascii"))
-        digest.update(b"\x00")
-        digest.update(encoded)
-    return digest.hexdigest()[:_KEY_CHARS]
+    if messages is None:
+        if user_text is None:
+            raise ValueError("A prompt is required")
+        messages = [{"role": "user", "content": canonical_user_text(user_text)}]
+    elif user_text is not None:
+        raise ValueError("Supply messages or user_text, never both")
+    if type(messages) is not list or any(type(m) is not dict for m in messages):
+        raise TypeError("Expected a list of message objects")
+    _require_json(messages)
+    fields = {
+        "version": _KEY_VERSION,
+        "model": model,
+        "schema_name": schema_name,
+        "system": system,
+        "messages": [_message_identity(message) for message in messages],
+        "max_tokens": max_tokens,
+        "reasoning_effort": reasoning_effort,
+        "mode": mode,
+        "schema": schema_json,
+        "chat_template": chat_template_json,
+        "call": call_json,
+    }
+    encoded = json.dumps(fields, sort_keys=True, allow_nan=False, ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:_KEY_CHARS]
 
 
 def _effective_settings(settings: GlobalSettings | None) -> GlobalSettings:

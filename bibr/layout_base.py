@@ -21,8 +21,9 @@ rectangle becomes ``bbox_2d``) and decodes reading order from two order heads
 
 import logging
 import time
+from collections.abc import Mapping
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
@@ -36,6 +37,9 @@ from bibr.layout_utils import (
     _nms,
     _resolve_overlaps_rulebook,
 )
+
+if TYPE_CHECKING:
+    import torch
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +162,16 @@ def resolve_layout_runtime(settings: GlobalSettings):
     )
 
 
+class _LayoutImageProcessor(Protocol):
+    """The Transformers operations used by eager inference and warmup."""
+
+    def __call__(self, *, images: list, return_tensors: str) -> Mapping[str, Any]: ...
+
+    def post_process_object_detection(
+        self, outputs: object, *, threshold: float, target_sizes: object
+    ) -> list[dict]: ...
+
+
 class BaseLayoutDetector:
     """PP-DocLayout wrapper: loading, inference, and postprocessing.
 
@@ -199,7 +213,8 @@ class BaseLayoutDetector:
         # The ORT backend (``OnnxLayoutBackend``) or the torch module, set by
         # ``_install_model``.
         self._model: Any = None
-        self._image_processor = None
+        self._device: SimpleNamespace | torch.device
+        self._image_processor: _LayoutImageProcessor | None = None
 
         # Pre-allocate a dummy image for batch padding (avoids per-call PIL
         # allocation).
@@ -283,7 +298,7 @@ class BaseLayoutDetector:
         self._image_processor = AutoImageProcessor.from_pretrained(model_id, revision=revision)
         model = AutoModelForObjectDetection.from_pretrained(model_id, revision=revision)
         config = getattr(model, "config", None)
-        if getattr(config, "model_type", None) == "pp_doclayout_v4":
+        if config is not None and getattr(config, "model_type", None) == "pp_doclayout_v4":
             # V3's hub config collapses five labels (see _CORRECT_ID2LABEL), so
             # only V4, whose converter writes the real list, can be checked.
             _check_label_map(config.id2label, f"{model_id}@{revision}")
@@ -423,7 +438,10 @@ class BaseLayoutDetector:
             if pad_count > 0:
                 pil_images = pil_images + [self._pad_image] * pad_count
 
-        inputs = self._image_processor(images=pil_images, return_tensors="pt")
+        processor = self._image_processor
+        if processor is None:
+            raise RuntimeError("Layout image processor unavailable for PyTorch inference")
+        inputs = processor(images=pil_images, return_tensors="pt")
         inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
         with (
@@ -473,7 +491,7 @@ class BaseLayoutDetector:
             del outputs
 
             target_sizes = torch.tensor(orig_sizes[:real_count], dtype=torch.float32)
-            results = self._image_processor.post_process_object_detection(
+            results = processor.post_process_object_detection(
                 real_outputs, threshold=self.threshold, target_sizes=target_sizes
             )
             del real_outputs, target_sizes

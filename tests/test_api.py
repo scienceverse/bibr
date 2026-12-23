@@ -878,6 +878,91 @@ def test_chew_list_returns_ordered_results(stub_pipeline, tmp_path):
     assert stub_pipeline.instances[0].closed
 
 
+def _paired_paths(tmp_path, stem="a"):
+    pdf, other = _touch_pdfs(tmp_path, f"{stem}.pdf", "bad.pdf")
+    xml = pdf.with_suffix(".xml")
+    xml.write_bytes(b'<?xml version="1.0"?><article><body/></article>')
+    return xml, pdf, other
+
+
+@pytest.mark.parametrize("pair_pdf", [True, False])
+def test_batch_maps_each_input_to_its_outcome(stub_pipeline, tmp_path, pair_pdf):
+    xml, pdf, bad = _paired_paths(tmp_path)
+    paths = [xml, pdf, bad]
+    batch = bibr.chew_many(paths, pair_pdf=pair_pdf, batch_size=1)
+
+    assert isinstance(batch, bibr.BatchResults)
+    assert isinstance(batch, list)
+    assert [path for path, _ in batch.by_input] == paths
+    assert [outcome.ok for _, outcome in batch.by_input] == [True, True, False]
+    assert batch.by_input[-1] == (bad, batch[-1])
+    assert batch[-1].path == bad
+    if pair_pdf:
+        assert [outcome.ok for outcome in batch] == [True, False]
+        assert batch.by_input[:2] == ((xml, batch[0]), (pdf, batch[0]))
+        assert stub_pipeline.instances[0].chunks == [[xml], [bad]]
+        assert bibr.write_tables(batch, tmp_path / "tables").papers == 1
+    else:
+        assert batch.by_input == tuple(zip(paths, batch, strict=True))
+        assert stub_pipeline.instances[0].chunks == [[xml], [pdf], [bad]]
+
+
+def test_paired_batch_keeps_primary_order_and_repeated_inputs(stub_pipeline, tmp_path):
+    xml, pdf, bad = _paired_paths(tmp_path)
+    paths = (str(pdf), bad, xml, bad)
+    batch = bibr.chew(paths)
+    first, paired, last = batch
+    assert first is not last
+    assert [outcome.ok for outcome in batch] == [False, True, False]
+    assert batch.by_input == ((pdf, paired), (bad, first), (xml, paired), (bad, last))
+    # The mapping records the original run even if a caller reorders the list.
+    batch.reverse()
+    assert batch.by_input[1] == (bad, first)
+
+
+async def test_failed_pair_maps_both_inputs_to_the_same_failure(stub_pipeline, tmp_path):
+    xml, pdf, _ = _paired_paths(tmp_path, stem="bad-pair")
+    batch = await bibr.achew_many([pdf, xml])
+    (failure,) = batch
+    assert isinstance(failure, bibr.ChewFailure)
+    assert failure.path == xml
+    assert batch.by_input == ((pdf, failure), (xml, failure))
+
+
+def test_chewer_directory_and_explicit_inputs_share_pairing_rules(stub_pipeline, tmp_path):
+    xml, pdf, bad = _paired_paths(tmp_path)
+    (tmp_path / "notes.txt").touch()
+    with bibr.Chewer() as session:
+        batch = session.chew(tmp_path)
+        assert batch.by_input == ((pdf, batch[0]), (xml, batch[0]), (bad, batch[1]))
+        separate = session.chew_many([xml, pdf, bad], pair_pdf=False)
+        assert separate.by_input == tuple(zip([xml, pdf, bad], separate, strict=True))
+
+
+async def test_async_chewer_and_directory_keep_input_mapping(stub_pipeline, tmp_path):
+    xml, pdf, bad = _paired_paths(tmp_path)
+    batch = await bibr.achew(tmp_path)
+    assert batch.by_input == ((pdf, batch[0]), (xml, batch[0]), (bad, batch[1]))
+    async with bibr.Chewer() as session:
+        batch = await session.achew_many([pdf, bad, xml])
+        assert batch.by_input == ((pdf, batch[1]), (bad, batch[0]), (xml, batch[1]))
+        assert (await session.achew([])).by_input == ()
+
+
+def test_directory_input_snapshot_precedes_model_startup(stub_pipeline, tmp_path, monkeypatch):
+    xml, pdf, bad = _paired_paths(tmp_path)
+    original = stub_pipeline.__init__
+
+    def load(pipeline, **kwargs):
+        original(pipeline, **kwargs)
+        (tmp_path / "late.pdf").touch()
+
+    monkeypatch.setattr(stub_pipeline, "__init__", load)
+    batch = bibr.chew(tmp_path)
+    assert [path for path, _ in batch.by_input] == [pdf, xml, bad]
+    assert stub_pipeline.instances[0].chunks == [[xml, bad]]
+
+
 def test_chew_directory_sorted_supported_only(stub_pipeline, tmp_path):
     _touch_pdfs(tmp_path, "z.pdf", "a.pdf")
     (tmp_path / "notes.txt").write_text("skip me")
@@ -937,6 +1022,7 @@ def test_chew_empty_dir_raises(stub_pipeline, tmp_path):
 
 def test_chew_empty_list_returns_empty(stub_pipeline):
     assert bibr.chew([]) == []
+    assert bibr.chew_many([]).by_input == ()
     assert stub_pipeline.instances == []  # no pipeline constructed
 
 
@@ -970,6 +1056,69 @@ class _ScriptedPipeline:
                 data["paper_id"] = fs.paper_id or fs.path.stem
                 data["source"]["file_name"] = fs.path.name
                 fs.result_json = data
+
+
+@pytest.mark.parametrize("case", ["missing", "directory", "catalog", "late_corruption"])
+async def test_batch_input_mapping_includes_validation_failures(tmp_path, case):
+    from unittest.mock import MagicMock
+
+    from bibr.api import _process_batch
+    from bibr.pipeline.context import PipelineContext, RunConfig
+    from bibr.pipeline.progress import NullProgress
+    from bibr.pipeline.stages.validate import ValidateStage
+
+    class ValidatingPipeline(_ScriptedPipeline):
+        async def process_chunk(self, file_states, progress=None):
+            context = PipelineContext(
+                file_states=file_states,
+                progress=NullProgress(),
+                resources=MagicMock(),
+                config=RunConfig(),
+            )
+            await ValidateStage().run(context)
+            await super().process_chunk(file_states, progress)
+
+    xml = tmp_path / "paper.xml"
+    pdf = tmp_path / "paper.pdf"
+    xml.write_bytes(b"<article/>")
+    if case == "directory":
+        pdf.mkdir()
+    elif case in {"catalog", "late_corruption"}:
+        pdf.write_bytes((Path(__file__).parent / "fixtures/native_text_sample.pdf").read_bytes())
+        if case == "catalog":
+            xml.write_bytes(b"<?xml version='1.0'?><catalog><article/></catalog>")
+        else:
+            xml.write_bytes(b"<article><p>" + b"x" * 9000)
+
+    batch = await _process_batch(ValidatingPipeline(), [pdf, xml], batch_size=2)
+    if case == "late_corruption":
+        (failure,) = batch
+        assert failure.error_code == "corrupted_file"
+        assert batch.by_input == ((pdf, failure), (xml, failure))
+    else:
+        pdf_result, xml_result = batch
+        assert batch.by_input == ((pdf, pdf_result), (xml, xml_result))
+        assert pdf_result.ok is (case == "catalog")
+        assert xml_result.ok is (case != "catalog")
+
+
+async def test_retry_keeps_mapping_to_the_final_paired_outcome(tmp_path):
+    from bibr.api import _process_batch
+
+    xml, pdf, bad = _paired_paths(tmp_path)
+    companions = []
+
+    def script(stems, states):
+        companions.extend(fs.companion_pdf_path for fs in states if fs.path == xml)
+        if "bad" in stems:
+            raise RuntimeError("chunk failed")
+
+    batch = await _process_batch(_ScriptedPipeline(script), [pdf, bad, xml], batch_size=2)
+    failure, paired = batch
+    assert failure.error_code == "chunk_error"
+    assert paired.ok
+    assert companions == [pdf, pdf]
+    assert batch.by_input == ((pdf, paired), (bad, failure), (xml, paired))
 
 
 def test_batch_stem_collisions_get_ids_the_tables_can_join(tmp_path):
@@ -1184,6 +1333,28 @@ def test_result_consolidate_returns_new_result():
     ]
     assert "container" not in result.bib[0]  # original untouched
     assert "consolidation" not in (result.extraction.get("diagnostics") or {})
+
+
+@pytest.mark.parametrize("storage", ["json", "parquet"])
+def test_result_consolidation_keeps_doi_provenance_after_reload(storage, tmp_path):
+    data = _export_fixture()
+    data["bib"][0].update(doi=None, title="The enduring legacy of power posing in marketing")
+    data["bib_match"] = [
+        {"bib_id": 1, "service": "crossref", "doi": "10.1234/near", "title": "Power posing"}
+    ]
+    first = Result(data).consolidate("replace")
+    if storage == "json":
+        saved = first.save(tmp_path / "paper.json")
+        restored = Result(json.loads(saved.read_bytes()))
+    else:
+        bibr.write_tables([first], tmp_path)
+        restored = Result.from_tables(tmp_path, first.paper_id)
+
+    second = restored.consolidate("replace")
+    assert second.bib[0]["doi"] == "10.1234/near"
+    assert second.bib[0]["title"] == data["bib"][0]["title"]
+    assert second.extraction["diagnostics"]["consolidation"] == [{"bib_id": 1, "fields": ["doi"]}]
+    assert "differs from the Crossref record (title)" in second.to_bibtex()
 
 
 def test_chew_consolidate_false_forces_off(stub_pipeline, tmp_path):

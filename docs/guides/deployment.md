@@ -35,7 +35,7 @@ choose the run mode and the OCR route:
 |---|---|---|
 | `--host` | Host to bind to | `127.0.0.1` |
 | `--port` | Port to bind to | `8000` |
-| `--standard` | Serve in standard mode (default): local models only, no LLM call and no API key (`PIPELINE_MODE=standard`) | follow `PIPELINE_MODE` (default: `standard`) |
+| `--standard` | Use local metadata extraction with no LLM checks. Check OCR and enrichment settings separately (`PIPELINE_MODE=standard`) | follow `PIPELINE_MODE` (default: `standard`) |
 | `--xl` | Serve in XL mode, with OCR and the configured LLM; refuses to start with none (`PIPELINE_MODE=xl`) | follow `PIPELINE_MODE` (default: `standard`) |
 | `--ocr text-layer` | Read each PDF's own text layer and contact no OCR server (`OCR_BACKEND=text-layer`); a scanned PDF is refused | text layer for a standard server with no OCR setting, else the server at `OCR_BASE_URL` |
 
@@ -44,6 +44,12 @@ to serve XL by default, or `PIPELINE_MODE=auto` to follow whether an LLM is
 configured). A request can name its own `mode` form field (`standard` or `xl`);
 `mode=xl` on a server with no LLM is refused with a 400 before any job is created, and
 `/ready` names the server's mode to authenticated callers only.
+
+The worker warms local models for its default request. Standard mode
+loads the front-matter tagger and maps LLM reference settings to the
+local parser. With `REF_PARSE_STRATEGY=off`, the worker skips the NER
+parser. A request that overrides the defaults can still load a model
+on first use. Set `BIBR_SERVE_PRELOAD_STANDARD=0` to skip this warmup.
 
 ```bash
 bibr serve --host 127.0.0.1 --port 9000
@@ -147,6 +153,7 @@ Scale concurrency with these settings:
 | `LAYOUT_MAX_RENDER_PIXELS` | `25000000` | Pixel budget for one rasterized PDF page. A page over it (or over `LAYOUT_MAX_RENDER_DIMENSION` on a side) at the configured DPI renders at the largest DPI that fits, down to 24, with a `PAGE_DPI_REDUCED` warning; a page that does not fit even at 24 DPI is rejected before rasterization. |
 | `LAYOUT_MAX_RENDER_DIMENSION` | `10000` | Largest rasterized width or height for one PDF page, handled like `LAYOUT_MAX_RENDER_PIXELS`. |
 | `LAYOUT_BATCH_TIMEOUT_MS` | `5` | Coalescing window for the layout `GpuBatcher` — how long it waits for more concurrent pages before flushing a partial batch. |
+| `BIBR_GPU_LAYOUT_PREPROCESS` | `1` | Use GPU resizing for compatible PP-DocLayoutV4 ONNX models on CUDA. Set to `0` for CPU resizing. The server selects a single queue format when the detector starts. Restart the worker after changing this setting. |
 | `SEGMENTER_BATCH_TIMEOUT_MS` | `5` | Same coalescing window for the sentence segmenter's `GpuBatcher`. |
 | `LLM_MAX_CONCURRENCY` | `6` in serve | Shared limit for concurrent LLM calls. An explicit setting overrides the server default. |
 | `JOBS_MAX_RUNNING` | `8` | Maximum async jobs dispatched to inference at once. |
@@ -224,15 +231,18 @@ the bearer token, and `/papers/extract` are unchanged. Replicas that share a Red
 but must not see each other's jobs (staging next to production, say) get distinct
 `JOBS_KEY_PREFIX` values.
 
-A Redis blip as a job finishes does not lose its result: the replica retries
-recording the outcome with backoff for up to a minute.
+If Redis is temporarily unreachable as a job finishes, the replica retries
+recording the outcome with backoff for up to a minute. Only the replica
+holding the job's lease can record a worker result. Any replica can cancel
+a queued job. Once a job finishes, a delayed worker or duplicate write
+cannot change its verdict, replace the result or extend its retention time.
 
 Two consequences of keeping execution on the receiving replica:
 
 - Each queued/running job carries a one-minute lease in Redis that the replica
   executing it keeps renewing. A replica that *crashes* mid-job (or cannot reach
   Redis for longer than that minute) stops renewing; once the lease runs out, the
-  next upload to any replica marks the job `failed` with `503` and
+  next poll for the job or upload to any replica marks the job `failed` with `503` and
   `{"detail": "replica lost the job before it finished", "error_code": "job_lost"}`
   and frees its cap slot, so clients know to resubmit. Jobs accepted by a replica
   running a bibr release without job leases still wait for the 24-hour safety TTL
@@ -358,8 +368,8 @@ bibr serve --ocr text-layer   # the text layer, whatever else is configured
 
 On this route `/ready` reports `ocr: not_used (text layer)` and probes no OCR
 server, and `OCR_BASE_URL` is neither validated nor contacted. Born-digital
-PDFs only: tables are rebuilt from glyph positions and display formulas are
-read as plain text (see `LIMITATIONS.md`), and a scanned PDF is answered with
+PDFs only: a local table model and a local formula model read tables and display
+formulas (see `LIMITATIONS.md`), and a scanned PDF is answered with
 `422` and `error_code: scan_needs_ocr`. A request's `mode` field does not
 change the route.
 
@@ -385,14 +395,14 @@ or it reads the text layer.
 `OCR_BASE_URL` is the server **root**: bibr appends `/v1/models` and
 `/v1/chat/completions` itself and probes `/health` at the root, so do not
 include a `/v1` suffix (a trailing `/v1` is stripped with a warning). For a
-PaddleOCR-VL-1.6 service behind an OpenAI-compatible endpoint, name the server
+PaddleOCR-VL-1.8 service behind an OpenAI-compatible endpoint, name the server
 family with `OCR_BACKEND=paddle-http`; that alone selects the Paddle served-model
 alias and profile, and `OCR_MODEL` / `OCR_PROFILE` override them:
 
 ```bash
 OCR_BACKEND=paddle-http
 OCR_BASE_URL=https://ocr.example.internal
-OCR_MODEL=paddle-ocr-vl-1.6   # optional under paddle-http
+OCR_MODEL=paddle-ocr-vl-1.8   # optional under paddle-http
 OCR_PROFILE=paddle            # optional under paddle-http
 ```
 
@@ -553,6 +563,16 @@ it below 5.20), so build it with PP-DocLayoutV3:
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
 
+The image holds most of the models. It does not hold the table and formula models,
+which a new container downloads when it first needs them, or the optimised copies
+of the model graphs (several GB on a CPU). A new container writes those copies
+again, in the `bibr` user's `~/.cache/bibr/ort_opt`, as it first loads each model.
+To keep them between containers, mount a named volume at `/app/.onnx_models` (the
+folder exists in the image and belongs to the `bibr` user) and set
+`BIBR_ORT_CACHE_DIR=/app/.onnx_models/ort_opt`. Use a separate volume for each type
+of processor. The copies are made for the processor that wrote them, and on
+another one they can fail or give wrong results.
+
 ### Environment variables
 
 Set these in `.env` (run `bibr config example --full` or see the
@@ -560,7 +580,7 @@ Set these in `.env` (run `bibr config example --full` or see the
 
 | Variable | Description | Default |
 |---|---|---|
-| `PIPELINE_MODE` | Run mode: `standard` (local models only, no LLM), `xl` (OCR + LLM), or `auto` | `standard` |
+| `PIPELINE_MODE` | Run mode: `standard` (local metadata extraction), `xl` (OCR + LLM) or `auto` | `standard` |
 | `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq`, or `ollama` | `google` |
 | `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
 | `GOOGLE_API_KEY` | Google AI API key (`google` provider) | — |
@@ -569,7 +589,7 @@ Set these in `.env` (run `bibr config example --full` or see the
 | `GROQ_API_KEY` | Groq API key (`groq` provider) | — |
 | `OCR_BACKEND` | Which family of server sits at `OCR_BASE_URL`: `paddle-http` (Paddle alias + profile defaults) or `glm-http` (GLM defaults); or `text-layer` for no OCR server at all. `bibr serve` otherwise proxies over HTTP; the local `paddle-*`/`glm-*` runtimes are `bibr chew` only | `paddle` (GLM defaults for `bibr serve`; set `paddle-http` for a Paddle endpoint) |
 | `OCR_BASE_URL` | External OCR server root URL, without a `/v1` suffix | `http://localhost:8080` (Compose: private `bibr-ocr`) |
-| `OCR_MODEL` | Served model name | `glm-ocr`; `paddle-ocr-vl-1.6` under `OCR_BACKEND=paddle-http` |
+| `OCR_MODEL` | Served model name | `glm-ocr`; `paddle-ocr-vl-1.8` under `OCR_BACKEND=paddle-http` |
 | `OCR_PROFILE` | `paddle` or `glm`; required for custom aliases | inferred for known names |
 | `OCR_API_KEY` | Bearer credential sent to a protected OCR server; Compose's `bibr-ocr` requires it when set | — |
 | `OCR_ALLOW_INSECURE_HTTP` | Permit non-loopback plain HTTP (private networks only) | `false` (Compose: `true`) |
@@ -721,11 +741,17 @@ enrichment is on (`--crossref` or `CROSSREF_ENRICH=true`).
 | `BIBR_RESOLVER_MAX_CONCURRENCY` | `8` | Max resolver requests in flight across all papers in one bibr process. `0` = no cap. |
 | `BIBR_RESOLVER_LIMIT` | `20` | Max candidates requested from `/search`. |
 | `BIBR_RESOLVER_SEARCH_CONCURRENCY` | `4` | Max concurrent `/search` calls when prefetching one paper's title searches. |
+| `BIBR_RESOLVER_SOURCES` | `crossref` | Comma-separated primary search sources. An empty list selects the resolver's default. |
+| `BIBR_RESOLVER_FALLBACK_SOURCES` | _(empty)_ | Extra sources for unmatched references, in order. Duplicates and primary sources are skipped. |
+| `BIBR_RESOLVER_FALLBACK_SEARCH_CONCURRENCY` | `4` | Concurrent searches per paper during each fallback pass. |
+| `BIBR_RESOLVER_FALLBACK_TIMEOUT` | `30.0` | Seconds allowed per paper for each fallback pass. |
 | `BIBR_RESOLVER_RAW_SEARCH` | `true` | Search again with the whole reference string for references the title searches left unmatched, accepting a candidate only when its title, year and first author (or volume and first page) are printed in it, and never a work another reference of the paper already holds. |
 
-A resolver error falls through to Crossref. Misses also fall through by
-default; `BIBR_RESOLVER_AUTHORITATIVE=true` makes a clean resolver miss
-authoritative and skips the Crossref fallback.
+By default, resolver misses and errors fall through to Crossref. With
+`BIBR_RESOLVER_AUTHORITATIVE=true`, a successful query with no accepted
+match skips Crossref. An empty `candidates` array qualifies. A missing
+or null array, a non-object entry or a transport error still triggers
+the Crossref fallback for that reference.
 
 `BIBR_RESOLVER_SEARCH_CONCURRENCY` applies per paper, so a batch with many
 papers open at once multiplies it; `BIBR_RESOLVER_MAX_CONCURRENCY` is the cap

@@ -288,7 +288,8 @@ def ci_cache_contexts(environment: str, ref: str) -> dict[str, object]:
         ("self-hosted", "refs/pull/7/merge", ""),
         ("self-hosted", "refs/heads/unreviewed", ""),
         ("self-hosted", "refs/heads/main", "type=local,dest=/cache.job-1/export,mode=max"),
-        ("github-hosted", "refs/pull/7/merge", "type=gha,mode=max"),
+        ("github-hosted", "refs/pull/7/merge", ""),
+        ("github-hosted", "refs/heads/main", ""),
     ],
 )
 def test_pull_requests_never_export_into_the_shared_fleet_cache(
@@ -298,10 +299,9 @@ def test_pull_requests_never_export_into_the_shared_fleet_cache(
     contexts = ci_cache_contexts(environment, ref)
 
     assert evaluate(build["with"]["cache-to"], **contexts) == expected
-    if environment == "self-hosted":
-        assert evaluate(build["with"]["cache-from"], **contexts) == (
-            "type=local,src=/cache.job-1/read"
-        )
+    assert evaluate(build["with"]["cache-from"], **contexts) == (
+        "type=local,src=/cache.job-1/read" if environment == "self-hosted" else ""
+    )
 
 
 @pytest.mark.parametrize(
@@ -310,7 +310,7 @@ def test_pull_requests_never_export_into_the_shared_fleet_cache(
         ("release", "self-hosted", ""),
         ("release", "github-hosted", ""),
         ("edge", "self-hosted", "type=local,src=/cache.job-1/read"),
-        ("edge", "github-hosted", "type=gha"),
+        ("edge", "github-hosted", ""),
     ],
 )
 def test_release_images_build_without_any_cache(

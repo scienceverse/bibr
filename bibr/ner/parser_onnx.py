@@ -13,12 +13,14 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from bibr.utils.gpu_oom import split_on_gpu_oom
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
+from bibr.utils.onnx_providers import OnnxCpuSettings
 from bibr.utils.onnx_tokenizer import encode_batch, load_tokenizer
 from bibr.utils.text import strip_lone_surrogates
 
@@ -53,14 +55,21 @@ class OnnxRefParser:
     runtime = "onnx"
     #: References the last ``parse_batch`` cut off at ``max_seq_len`` tokens.
     last_truncated_count = 0
+    _intra_threads: int | None = None
 
     def __init__(
         self,
         bundle_dir: str | Path,
         device: str | None = None,
         max_seq_len: int | None = None,
+        *,
+        cpu_settings: OnnxCpuSettings | None = None,
     ) -> None:
-        from bibr.utils.onnx_providers import create_session
+        from bibr.utils.onnx_providers import (
+            _read_onnx_ml_settings,
+            cpu_session_threads,
+            create_session,
+        )
 
         self.bundle_dir = Path(bundle_dir)
         self.manifest = read_onnx_manifest(self.bundle_dir)
@@ -77,10 +86,13 @@ class OnnxRefParser:
             )
         self.tokenizer = load_tokenizer(self.bundle_dir, self.manifest)
         self._model_path = self.bundle_dir / self.manifest.get("model_file", ONNX_MODEL)
+        self._cpu_settings = cpu_settings if cpu_settings is not None else _read_onnx_ml_settings()
+        self._intra_threads = cpu_session_threads(self._cpu_settings.threads)
         self.session, self.device = create_session(
             self._model_path,
             device=device,
             model_name="NER reference parser (ONNX)",
+            cpu_settings=self._cpu_settings,
         )
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._cpu_session = None
@@ -130,9 +142,7 @@ class OnnxRefParser:
             emissions = check_output(
                 self._model_path,
                 "emissions",
-                run_probe(
-                    self._model_path, shape, lambda ids=ids, mask=mask: self._emissions(ids, mask)
-                ),
+                run_probe(self._model_path, shape, partial(self._emissions, ids, mask)),
                 (len(texts), ids.shape[1], len(self.tags)),
                 shape,
                 f"one score per tag of the manifest's {len(self.tags)} bio_tags",
@@ -182,7 +192,9 @@ class OnnxRefParser:
             # save the shortest chunk (chunks[0]) for the final single-threaded
             # call so ORT shrinks cleanly; without shrinkage, every chunk joins.
             parallel_chunks = list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
-            workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=4))
+            workers = min(
+                len(parallel_chunks), cpu_data_parallel_workers(self._intra_threads, cap=4)
+            )
             if workers > 1:
 
                 def _run_chunk_deferred(
@@ -286,6 +298,7 @@ class OnnxRefParser:
                     self._model_path,
                     device="cpu",
                     model_name="NER reference parser (ONNX, CPU)",
+                    cpu_settings=self._cpu_settings,
                     disable_cpu_arena=True,
                     allow_openvino=False,
                     allow_mlx=False,

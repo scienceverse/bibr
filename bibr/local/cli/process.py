@@ -5,6 +5,7 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,7 +36,9 @@ from bibr.processing_warnings import WarningCode
 from bibr.validation import payload_validation
 
 if TYPE_CHECKING:
+    from bibr.local.manifest import ManifestRecord
     from bibr.local.pipeline import LocalPipeline
+    from bibr.pipeline.state import FileState
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +89,8 @@ _VALIDATION_SUBJECTS = (
 )
 
 # Processing notes every run of a mode carries: saying so on each paper is noise.
-_ROUTINE_NOTES = frozenset({WarningCode.LLM_SKIPPED})
+# A malformed export may supply a list or object as a code. Do not hash it.
+_ROUTINE_NOTES = (WarningCode.LLM_SKIPPED,)
 
 
 def validation_subject(code: object) -> str | None:
@@ -107,8 +111,16 @@ def validation_issues(result_json: dict | None) -> list[dict]:
     validation = payload_validation(result_json) or {}
     raw_issues = validation.get("issues")
     issues = [i for i in raw_issues if isinstance(i, dict)] if isinstance(raw_issues, list) else []
-    severity_rank = {"error": 0, "warning": 1}
-    return sorted(issues, key=lambda i: severity_rank.get(i.get("severity"), 2))
+
+    def severity_rank(issue: dict) -> int:
+        severity = issue.get("severity")
+        if severity == "error":
+            return 0
+        if severity == "warning":
+            return 1
+        return 2
+
+    return sorted(issues, key=severity_rank)
 
 
 def processing_notes(result_json: dict | None, *, routine: bool = True) -> list[dict]:
@@ -204,15 +216,14 @@ def _format_mode_line(config: ResolvedRunConfig) -> str:
     """One line: the run mode, the OCR route and what the mode leaves out."""
     sep = f" [dim]{ui.SEP}[/dim] "
     route = f"[dim]OCR[/dim] {escape(_ocr_route(config))}"
+    head = f"[dim]mode[/dim] {config.mode_label}"
     if config.no_llm:
-        head = "[dim]mode[/dim] structure only (--no-llm)"
         tail = "skips authors, references, equations and Crossref"
     elif config.mode == "standard":
-        head = "[dim]mode[/dim] standard"
-        tail = "local models"
+        tail = "local models" if config.ocr_backend == "text-layer" else "local metadata extraction"
     else:
         return (
-            f"  [dim]mode[/dim] xl{sep}{route}{sep}[dim]llm[/dim] "
+            f"  {head}{sep}{route}{sep}[dim]llm[/dim] "
             f"{escape(str(config.llm_backend))}{sep}[dim]memory[/dim] "
             f"{escape(str(config.memory_mode))}"
         )
@@ -434,12 +445,12 @@ class ChunkProcessor:
 
     async def run(
         self,
-        chunk_files: list,
+        chunk_files: Sequence["Path | ManifestRecord"],
         *,
         chunk_index: int,  # noqa: ARG002 — present for caller-side logging symmetry
         total_chunks: int,
         console,
-    ) -> list:
+    ) -> list["FileState"]:
         """Build FileStates, run the pipeline, return the resulting states."""
         from bibr.local.artifacts import LocalArtifactSink
         from bibr.local.manifest import ManifestRecord
@@ -549,7 +560,12 @@ async def _run_process(args) -> None:
 
     console = Console(stderr=True)
 
-    from bibr.local.manifest import ManifestError, load_manifest, resolve_cli_source_mode
+    from bibr.local.manifest import (
+        ManifestError,
+        ManifestRecord,
+        load_manifest,
+        resolve_cli_source_mode,
+    )
 
     if getattr(args, "sample", False):
         if args.input or args.manifest:
@@ -586,11 +602,9 @@ async def _run_process(args) -> None:
     # the whole story, not a footnote under the mode line.
     if source_mode == "manifest":
         files = [record.input_path for record in manifest_records]
-        work_items = list(manifest_records)
         missing_count = 0
     else:
         files, missing_count = _collect_files(args.input)
-        work_items = list(files)
 
     # The dry-run plan carries the same facts in full.
     if not args.dry_run:
@@ -628,12 +642,16 @@ async def _run_process(args) -> None:
         from bibr.fusion.pairing import pair_companion_pdfs
 
         files, companion_pdfs = pair_companion_pdfs(files, auto_pair=True)
-        work_items = list(files)
         if companion_pdfs and not args.dry_run:
             console.print(
                 f"  [dim]paired {len(companion_pdfs)} JATS XML "
                 f"file{'s' if len(companion_pdfs) != 1 else ''} with sibling PDFs[/dim]"
             )
+
+    # Pairing can remove companion PDFs from the inputs.
+    work_items: Sequence[Path | ManifestRecord] = (
+        manifest_records if source_mode == "manifest" else files
+    )
 
     if is_batch:
         # PIPELINE_MALLOC_ARENAS, before the pipeline starts any thread.
@@ -876,7 +894,7 @@ async def _run_process(args) -> None:
                 console.print(f"\n[bold]Chunk {chunk_num}/{total_chunks}[/bold]")
 
             for i, item in enumerate(chunk_items):
-                fp = item.input_path if source_mode == "manifest" else item
+                fp = item.input_path if isinstance(item, ManifestRecord) else item
                 file_num = chunk_start + i + 1
                 console.print(f"  [dim]\\[{file_num}/{len(files)}][/dim] {escape(fp.name)}")
 

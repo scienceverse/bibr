@@ -191,7 +191,10 @@ class Job:
         raw = self.raw_json_bytes()
         if raw is None:
             return None
-        return json.loads(raw)
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("Stored job result must be a JSON object")
+        return payload
 
     @property
     def result_size(self) -> int:
@@ -264,6 +267,8 @@ class JobStore(Protocol):
 
     Implementations: :class:`MemoryJobStore` (one process) and
     :class:`bibr.serve.jobs_redis.RedisJobStore` (shared between replicas).
+    Only queued or running jobs can finish. A second completion leaves the
+    first verdict, result and retention window intact.
     Every method reads the retention knobs from ``Settings.jobs`` at call time.
     ``create`` raises :class:`JobCapacityError` past ``max_active``; shared
     stores raise :class:`JobStoreUnavailableError` from ``create``/``get`` when
@@ -314,6 +319,14 @@ class JobStore(Protocol):
         ...
 
     async def close(self) -> None: ...
+
+
+class _BulkJobReader(Protocol):
+    """Optional bound ``get_many`` method for polling in one lock or Redis round trip."""
+
+    async def __call__(
+        self, job_ids: Sequence[str], /, *, include_result: bool
+    ) -> dict[str, Job]: ...
 
 
 class MemoryJobStore:
@@ -522,7 +535,7 @@ class MemoryJobStore:
 
         async with self._lock:
             job = self._jobs.get(job_id)
-            if job is None:
+            if job is None or job.status not in _ACTIVE_STATUSES:
                 return
             job.status = "succeeded"
             job.result_json = result_json
@@ -537,7 +550,11 @@ class MemoryJobStore:
     ) -> None:
         async with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or (required and job.status != required):
+            if (
+                job is None
+                or job.status not in _ACTIVE_STATUSES
+                or (required and job.status != required)
+            ):
                 return
             job.status = "failed"
             job.http_status = http_status
@@ -833,17 +850,16 @@ class JobDispatcher:
         unreachable store cannot stall shutdown (or a worker).
         """
 
-        async def fail(job_id: str, statuses: tuple[str, ...]) -> None:
-            # Only from these states: a held job's last transition may have landed
-            # before its worker was cancelled, and another replica may have cancelled
-            # a waiting one.
-            for status in statuses:
-                await self._store.set_failed(
-                    job_id, http_status=http_status, error=error, required=status
-                )
-
-        calls = [fail(job_id, ("running", "queued")) for job_id in held]
-        calls += [fail(job_id, ("queued",)) for job_id in waiting]
+        # A heartbeat can confirm a held job's claim during shutdown. Fail it
+        # from either active state in one transition, preserving any verdict
+        # that already landed. Waiting jobs may only be failed from queued.
+        calls = [
+            self._store.set_failed(job_id, http_status=http_status, error=error) for job_id in held
+        ]
+        calls.extend(
+            self._store.set_failed(job_id, http_status=http_status, error=error, required="queued")
+            for job_id in waiting
+        )
         if not calls:
             return
 
@@ -1066,8 +1082,10 @@ def register_job_routes(
         )
 
     async def _fetch_many(job_ids: list[str], *, include_result: bool) -> dict[str, Job]:
-        get_many = getattr(store, "get_many", None)
-        if callable(get_many):
+        # Proxies may delegate get_many via __getattr__ or disable it with a flag.
+        reader = getattr(store, "get_many", None)
+        if callable(reader):
+            get_many: _BulkJobReader = reader
             return await get_many(job_ids, include_result=include_result)
         found: dict[str, Job] = {}
         for jid in job_ids:

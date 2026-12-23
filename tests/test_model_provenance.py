@@ -88,6 +88,35 @@ def test_a_full_run_without_the_front_tagger_does_not_list_it():
     assert "ML_FRONT_TAGGER_MODEL_ID" not in _by_setting(export_models(settings))
 
 
+def test_an_explicit_pin_on_the_default_splitter_marks_only_that_run_as_overridden():
+    settings = _shipped()
+
+    def splitter():
+        return _by_setting(export_models(settings, layout=False, extraction=False))[
+            "WTPSPLIT_MODEL"
+        ]
+
+    default = splitter()
+    assert default["revision"] and default["override"] is False
+    settings.WTPSPLIT_MODEL_REVISION = default["revision"]
+    assert splitter() == {**default, "override": True}
+    settings.WTPSPLIT_MODEL_REVISION = None
+    assert splitter() == default
+
+
+def test_editing_exported_file_rows_does_not_change_subsequent_exports(tmp_path):
+    settings = _shipped()
+    weights = tmp_path / "weights.bin"
+    weights.write_bytes(b"weights")
+    settings.layout.onnx_model_id = str(tmp_path)
+    files = export_models(settings, extraction=False)[0]["files"]
+    files[0]["name"] = "changed"
+    files.clear()
+    assert export_models(settings, extraction=False)[0]["files"] == [
+        {"name": weights.name, "sha256": hashlib.sha256(b"weights").hexdigest()}
+    ]
+
+
 def test_a_local_model_is_a_short_name_and_file_checksums_never_a_path(tmp_path):
     bundle = tmp_path / "machine" / "layout" / "section-candidate"
     shutil.copytree(BUNDLES / "section" / "onnx", bundle / "onnx")

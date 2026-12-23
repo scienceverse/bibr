@@ -17,7 +17,7 @@ import re
 from bibr.paper_contents import CANONICAL_SECTION_ALIASES, FRONT_MATTER_FURNITURE_LABELS
 
 
-def bbox_to_tuple(bbox: list | None) -> tuple[float, float, float, float] | None:
+def bbox_to_tuple(bbox: list | tuple | None) -> tuple[float, float, float, float] | None:
     """Coerce glmocr ``bbox_2d`` (list[float]) to the 4-tuple Provenance expects."""
     if bbox is None or len(bbox) < 4:
         return None

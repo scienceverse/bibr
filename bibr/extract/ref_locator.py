@@ -11,6 +11,7 @@ belong to ``bibr.extract.core_metadata`` and ``bibr.extract.ref_extractor``.
 import logging
 import re
 import unicodedata
+from typing import SupportsIndex, SupportsInt
 
 import pandas as pd
 
@@ -186,10 +187,8 @@ _APPENDED_PART_HEADING_RE = re.compile(
 
 def _later_page(page: object, than: object) -> bool:
     """Whether *page* is a later page than *than* (False when either is unknown)."""
-    try:
-        return int(page) > int(than)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
-        return False
+    current, previous = _page_index(page), _page_index(than)
+    return current is not None and previous is not None and current > previous
 
 
 # The head of a list filed outside the reference section. Between two entry
@@ -248,9 +247,11 @@ def _number_shape(text: str) -> str | None:
 
 
 def _page_index(page: object) -> int | None:
+    if not isinstance(page, (str, bytes, bytearray, SupportsInt, SupportsIndex)):
+        return None
     try:
-        return int(page)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+        return int(page)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -839,7 +840,7 @@ class RefLocator:
         title_rows = df[df["section_id"].isin(title_ids) & df["page_number"].notna()]
         if title_rows.empty:
             return None
-        first = title_rows.loc[title_rows["text_id"].idxmin()]
+        first = title_rows.iloc[title_rows["text_id"].argmin()]
         if first["page_number"] != df["page_number"].dropna().min():
             return None
         return first["page_number"], int(first["text_id"])
@@ -905,7 +906,7 @@ class RefLocator:
             if dated < 3:
                 continue
             ref_df = df.iloc[rows].copy()
-            ref_df.iloc[0, ref_df.columns.get_loc("text")] = rest
+            ref_df.iat[0, list(ref_df.columns).index("text")] = rest
             if not rest:
                 ref_df = ref_df.iloc[1:]
             logger.info(
@@ -976,7 +977,10 @@ class RefLocator:
         next_id = int(df["text_id"].max()) + 1 if "text_id" in df.columns and len(df) else 1
         records: list[dict] = []
         for table in sorted(tables, key=lambda t: (t.page_number or 0, t.table_id)):
-            section = ref_sections.get(getattr(table, "_body_section_id", None))
+            section_id = getattr(table, "_body_section_id", None)
+            if section_id is None:
+                continue
+            section = ref_sections.get(section_id)
             if section is None:
                 continue
             for cells in table.contents:
@@ -1242,7 +1246,7 @@ class RefLocator:
             return ref_df
 
         # Take only the last row — the one immediately preceding references.
-        orphan = preceding.iloc[[-1]]
+        orphan: pd.DataFrame = preceding.iloc[[-1]]
         if opens_on_a_bare_name and not _AUTHOR_DATE_COMMA_LEAD.match(
             str(orphan.iloc[0]["text"]).strip()
         ):
@@ -1364,7 +1368,7 @@ class RefLocator:
             return None
         styles = {style for _, style in sample}
 
-        above = frame[frame["text_id"] < ref_df.iloc[0]["text_id"]]
+        above: pd.DataFrame = frame[frame["text_id"] < ref_df.iloc[0]["text_id"]]
         if "section_type" in above.columns:
             above = above[
                 ~above["section_type"].isin(

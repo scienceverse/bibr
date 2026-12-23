@@ -148,8 +148,9 @@ nrow_safe <- function(x) {
   nrow(as.data.frame(x))
 }
 
-table_names <- c("author", "text", "section", "url", "bib", "xref", "figure", "table", "footnote",
-                 "eq")
+table_names <- c("author", "text", "section", "url", "bib", "bib_author", "xref",
+                 "figure", "table", "footnote", "stat", "equation", "eq")
+table_names <- intersect(table_names, names(data))
 for (tbl_name in table_names) {
   n <- nrow_safe(data[[tbl_name]])
   cat(sprintf("  %-10s %d rows\n", paste0(tbl_name, ":"), n))

@@ -465,7 +465,9 @@ class TestLlmScopeContext:
     def _disable_trained_model(self, monkeypatch):
         from bibr.structure import section_classifier
 
-        monkeypatch.setattr(section_classifier, "_model_cache", False)
+        monkeypatch.setattr(
+            section_classifier, "_get_trained_model_async", AsyncMock(return_value=None)
+        )
 
     async def test_scope_context_lines_prepended(self, monkeypatch):
         self._disable_trained_model(monkeypatch)

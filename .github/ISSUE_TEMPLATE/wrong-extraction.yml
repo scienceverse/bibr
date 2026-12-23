@@ -24,7 +24,8 @@ body:
     attributes:
       label: Where did you run bibr?
       options:
-        - The online demo (try.bibr.org)
+        - The Hugging Face Space
+        - The Google Colab notebook
         - bibr on my own computer
         - The bibr API, Pytacheck or Metacheck
         - Somewhere else

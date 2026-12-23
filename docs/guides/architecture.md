@@ -62,11 +62,32 @@ measured as rendered: escaped text and cell markup in every grid cell, at the
 bytes per character its widest character needs. Pictures past the first 1,000
 are dropped (`DOCX_FIGURES_DROPPED`). Figures carry at most 128 MiB of image data in
 total, an image counting once per figure that shows it; the figures past that
-keep their caption without an image (`DOCX_FIGURE_IMAGES_OMITTED`). A footnote
-or endnote referenced more than once is read once, with one `foot` reference
-from each paragraph that cites it. A note, hyperlink, text box or equation
-nested inside another of its kind is read as part of the outermost one, and a
-picture inside nested drawings is one figure.
+keep their caption without an image (`DOCX_FIGURE_IMAGES_OMITTED`). A note,
+hyperlink, text box or equation nested inside another of its kind is read as
+part of the outermost one, and a picture inside nested drawings is one figure.
+
+**Sentence positions.** DOCX, JATS, HTML and ePub use the character position
+of a hyperlink to find its sentence after segmentation. DOCX footnotes and
+endnotes have one body per note and one reference per citing sentence within
+a paragraph. A mark at a sentence boundary belongs to the preceding sentence.
+Word fields occupy no characters in the exported text, so their `start` and
+`end` stay null. If the paragraph yields no prose, bibr uses the preceding
+prose sentence or the first available one. A document without prose retains
+the note body without a source reference.
+
+**Display math.** PDF, JATS and DOCX displays appear in `equation`. Use
+`paragraph_id` to place them between `text` rows. Inline math stays in its
+sentence. For a JATS display, bibr prefers a supplied TeX alternative or
+a TeX annotation for the full expression. It can also read plain text or
+flatten MathML. DOCX uses the text of the Word equation. Flattening can
+lose layout such as the distinction between a fraction and adjacent symbols.
+A separate printed label stays out of the expression. A JATS display with
+only a label and an image has no expression to export.
+
+JATS section, equation and supplement links follow the declared XML ID
+through renumbering. A missing or ambiguous target leaves `target_id` null.
+For mentions without an ID, the exporter can use printed labels. An equation
+number can stand for its position when the paper has no equation labels.
 
 **HTML and ePub limits.** An HTML file over 48 MiB is rejected at validation
 as invalid input, before the pure-Python html5lib parser reads it. HTML is
@@ -96,6 +117,14 @@ list ends it, and goes back to the section open before the references
 heading. HTML text outside any paragraph element (`<div>text</div>`, a
 `<dd>`) is read as a paragraph of its own, as a browser lays it out.
 
+**Table structure.** HTML and ePub readers extract tables inside a
+`<figure>`. For a table wrapper, the first visible table can use the
+`<figcaption>` when it lacks a caption of its own. A separate image or
+an explicit figure label keeps the figure and its caption alongside the
+table. HTML, PDF table markup and JATS use the same span placement.
+A row-spanning value stays in its original column even when a short row
+leaves gaps before it. Those gaps count toward the table limits.
+
 **HTML table limits** (HTML and ePub tables, and the table HTML OCR returns).
 A `rowspan` ends at the table's last row, as a browser draws it, and more
 than 100 header rows are read as data rows. A table may be at most twice as
@@ -115,8 +144,8 @@ an HTML table then keeps its caption and markup when the caption labels it
 warning counts these tables. An OCR table that cannot be read is dropped with
 `OCR_TABLE_DROPPED`.
 
-**JATS table limits.** JATS cells are read without their spans, and each row
-is padded to the widest. The HTML table limits apply: at most 20 slots for
+**JATS table limits.** Each JATS table or CALS group tracks its own open
+rowspans. The HTML table limits allow at most 20 slots for
 each cell and row plus 1,000, 16 MiB per table measured as rendered, and
 64 MiB and 4,000,000 cells for the document's tables together. A `<table>`
 nested in another is read once: its rows follow the row holding it, and its
@@ -139,24 +168,44 @@ region whose OCR request failed; the page then carries an
 Remaining regions use the selected OCR runtime.
 Disabling the bypass leaves metadata, outline, and geometry inspection available.
 
-**Text-layer backend.** `bibr/ocr/text_layer.py` is an OCR backend that runs no
-model: it fills every text, table and formula region from the PDF text layer.
-A standard run that names no OCR route uses it (the route is chosen by
-`bibr.ocr.registry.ocr_route_chosen`, which `bibr chew`, `bibr doctor`,
-`--dry-run`, `LocalPipeline` and the demo share), and `--ocr text-layer` or
-`OCR_BACKEND=text-layer` selects it on any run. A page is read only when its
-text layer passes the coverage, corrupt-text and lexical gates
-(`bibr/ocr/text_layer_quality.py`); any other page gets a
-`TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Tables are
-rebuilt from glyph positions (`bibr/ocr/text_layer_tables.py`), display formulas
-are read as plain text, private-use code points are always dropped and counted,
-and rare glyphs with no character mapping are shown as U+FFFD and counted
-(`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr itself fails to read stays empty
-and is reported (`TEXT_LAYER_READ_ERROR`); the rest of the paper is read. `extraction.regions[].read_as` says which of these read each region
-(`text`, `table_rebuilt`, `formula_plain` or `unread`). A file with fewer than
-`OCR_MIN_SUCCESS_RATE` (0.5) of its text regions readable stops with
-`scan_needs_ocr`, which is not retryable. `OCR_FALLBACK_TO_TEXT_LAYER=auto` also
-swaps this backend in for an automatic chain that cannot start on the machine.
+When a hyphenated word joins two regions on a page, bibr combines their
+formatting and exports one enclosing region. It keeps both original boxes
+for matching PDF annotations so that a link between columns cannot attach
+to the joined text.
+
+**Text-layer backend.** `bibr/ocr/text_layer.py` reads embedded PDF text
+without starting an OCR server. This is the default for `bibr chew`, even
+when `--llm` alone adds metadata checks. `--no-ocr` and `--ocr text-layer`
+force this reader for a run. See [PDF reader selection](configuration.md#pick-a-mode)
+for the interaction with saved settings.
+
+A page must pass the coverage, corrupt-text and lexical checks in
+`bibr/ocr/text_layer_quality.py`. Otherwise it receives a
+`TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Private-use
+code points are dropped and counted. The signs that some publishers' math
+fonts draw without a character mapping, such as `=`, `<` and `−` in APA's
+journals, are read from the PDF's own glyph names
+(`bibr/ocr/math_font_repair.py`). Other glyphs with no character mapping are
+shown as U+FFFD and counted (`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr
+itself fails to read stays empty (`TEXT_LAYER_READ_ERROR`). A file with
+fewer than `OCR_MIN_SUCCESS_RATE` (default 0.5) of its text regions readable
+stops with `scan_needs_ocr`. `OCR_FALLBACK_TO_TEXT_LAYER=auto` also selects
+this backend if the automatic OCR chain cannot start.
+
+The optional `extraction.regions[].read_as` field records how each region
+was read. The initial text-layer pass uses `text`, `table_rebuilt` (glyph
+positions), `formula_plain` or `unread`. The specialist pass can change the
+table and formula values to `table_tsr` and `formula_latex`.
+
+**Formula and table recognition.** On eligible text-layer pages,
+`bibr/pipeline/ocr_specialists.py` can upgrade display formulas to LaTeX
+and refine table structure. A failed batch gets a second attempt one
+region at a time. If a specialist is unavailable or a crop or prediction
+still fails, bibr keeps the affected region's text-layer reading and
+adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
+the serving cache skip the affected paper. Other papers in the batch
+remain eligible. A prediction rejected by the quality checks is a
+completed decision and can be cached.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the
@@ -203,6 +252,23 @@ Post-parse pipeline runs after structure parsing:
 - **Source ownership** -- abstract spans, author grounding, and integrity-statement evidence are resolved against the selected article block. Ambiguous front matter can yield validation issues instead of metadata taken from another article in the file
 - **Field decisions** -- the title, authors, abstract, keywords, publication date, journal, publisher, paper type, integrity statements, structured funding and affiliations are each decided once, by one rule in `bibr/extract/field_decisions.py`, from the candidates their producers propose: the model's answer and its grounding repairs, the printed-row title fallbacks (`title_candidates.py`), the Abstract and Keywords sections, the PDF doc-info, the empty-author recovery and CRediT statement, the paper classifier, the integrity-statement resolver. The rule is the field's only writer; its receipt (the candidates considered, the one used, the rule) stays on `Paper.field_decisions` and gives `extraction.fields` its `source` and `rule`. The DOI is the identity stage's; the fields a record is built with (volume, issue, pages, ISSN, licence, language, identifiers) have one producer each; the JATS and HTML readers build the record they hand over; a run without an LLM decides no structured affiliations or funding, except what the standard-mode rules read: funders and award numbers (`bibr/extract/funding_rules.py`) and the city and country of each affiliation (`bibr/extract/affiliation_rules.py`). The structured-integrity call adds contribution roles to the decided authors afterwards, in place; the author receipt records it as a `contribution_roles` transform
 
+**Reference model reuse.** `bibr/extract/ref_models.py` keeps one successful
+load per model setting. A missing default geometry model lets the next
+segmentation method try. An unusable explicit override raises an error.
+The NER parser also checks the requested runtime, device, encoder and
+ONNX CPU options before reuse. A CPU fallback keeps the request's
+thread and spin-wait settings. If a running parser exhausts GPU memory,
+its fallback session also disables the CPU memory arena.
+
+For JATS, each `<ref>` keeps its position, list and printed label through
+parsing. A structured reference bypasses the parser. If a plain-text entry
+cannot be recovered, `REF_PARSE_LOST` records the loss. The remaining entries
+receive consecutive `bib_id` values. [Citation linking](../getting-started/output.md)
+uses the original XML positions to resolve tagged mentions and the printed
+labels to resolve untagged numbers. In a partially tagged group, bibr infers
+an intermediate number only for a range whose two separately tagged endpoints
+agree with the numbering of the same list.
+
 Identity validation and a core checkpoint run before enrichment. The identity
 stage alone sets the paper's DOI: it chooses among the DOIs the paper prints
 (sentences, page furniture, the input's structured metadata and, for a PDF,
@@ -227,13 +293,20 @@ the fields filled and where the two agree in
 `extraction.diagnostics.self_citation`. `SELF_CITATION_METADATA=false` turns
 it off; it runs only with the `ner` parse strategy.
 
-Extraction
-and enrichment have separate completion evidence, so a failed or delayed
+Extraction and enrichment have separate completion evidence, so a failed or delayed
 external lookup need not force OCR and extraction to run again. The
 integrity-statement resolver defaults to `PIPELINE_INTEGRITY_STATEMENT_MODE=shadow`:
 it records typed evidence while preserving the compatibility scalar fields.
 
 ### 5. Enrich (`bibr/enrich/references.py`)
+
+Replaying an enrichment sidecar requires a matching core hash, schema
+and settings digest. The `crossref-v2` digest covers the ordered primary
+and fallback resolver sources, lookup strategy, timeouts and cache limits.
+The fallback list excludes duplicates and sources already queried in the
+primary pass. Older digests lack source information, so regenerate those
+sidecars before replaying them against current settings. The core schema
+and sidecar format are unchanged.
 
 Opt-in Crossref (and optional bibr-resolver) enrichment of extracted references:
 
@@ -255,24 +328,24 @@ Opt-in Crossref (and optional bibr-resolver) enrichment of extracted references:
 - JSON-serializable dict matching the bibr v{{ schema_version }} paper schema
 - Top-level keys, grouped by role: the paper and its input file — `paper_id`, `schema_version`, `source`; what the paper says — `metadata`, `author`, `affiliation`, `funding`, `text`, `section`, `url`, `bib`, `bib_author`, `xref`, `figure`, `table`, `footnote`, `equation`, `stat`; what a publisher's XML declares beyond the text — `supplement`, `subject`, `contributor`, `review`, `review_text`; what external registries returned — `metadata_match`, `affiliation_match`, `funding_match`, `bib_match`; how bibr produced the output — `extraction`. Every top-level key is always present (empty tables as `[]`).
 - Content rows carry no processing fields. Engines, settings, timings, LLM usage, enrichment, warnings (each a stable `code` and a `message`), qualification provenance, the output-validation result, diagnostics receipts (section classification, citation-detector tiers, paper-classification confidences, consolidation), the page and bbox of every figure/table piece (`float_parts`) and the opt-in layout payloads all live under `extraction`, keyed by the content rows' IDs. A Paper exported outside the pipeline gets a minimal `extraction` block.
-- Every record table has an integer primary key named after it (`text_id`, `xref_id`, `url_id`, …); other `*_id` columns are foreign keys. Absent values are `null`, never an empty string. Closed vocabularies (`section_type`, `bib_type`, `paper_type`, OECD labels, …) are enums in the schema, and every field carries a description.
-- `xref`, `url` and `eq` rows carry `start`/`end` character spans within their sentence's `text`. Printed values keep normalized companions where one is unambiguous: `metadata.published_date` (ISO 8601), `license_url`/`license_spdx`, `author.credit_roles` (CRediT URIs), and declared `language`/`pmid`/`pmcid`/`arxiv`.
+- Join content rows by ID within a paper. For example, `stat.text_id` points to `text.text_id`. Match rows refer to the paper or the content they enrich. In a corpus, include `paper_id` in the join.
+- `xref`, `url` and `stat` rows carry `start`/`end` character spans within their sentence's `text` when available. Printed values can have normalized companions including `metadata.published_date` (ISO 8601), `license_url`/`license_spdx`, `author.credit_roles` (CRediT URIs), and declared `language`/`pmid`/`pmcid`/`arxiv`.
 - Every bounding box is `[x0, y0, x1, y1]` in PDF points on the page as displayed, measured from its top-left corner; `extraction.pages` gives each page's width and height.
 - Figure and table rows describe the whole object: a figure assembled from several panel crops gets a composited `image`, and a table continued across pages keeps each printed piece's HTML in `html` and all rows in `contents`.
-- Schema version: `{{ schema_version }}`
-- `metadata` is scalar-only (no nested objects or lists of objects) so R consumers can `as.data.frame(metadata)`. Pipeline telemetry lives under `extraction`; the input file's identity under `source`.
-- Every id is a 1-based position in document order; sections, figures and tables are renumbered at export, so no id has gaps or depends on how the input was parsed
-- Captions and footnotes are not sections. Their sentences are `text` rows after the body, with a null `section_id`; `figure` and `table` rows point at their caption row with `text_id`, and their `section_id` is the section they are printed in; `footnote` has one row per footnote or endnote (printed `label`, `text_id`), which `foot` references target
+- `metadata` includes scalar fields such as `title` and arrays such as `keywords`. Missing scalar values can be `null`.
+- IDs identify records within one export. Use the actual ID fields for lookups. A display formula in `equation` uses `paragraph_id` to indicate its position among the text paragraphs and has a null `text_id`.
+- Caption and footnote sentences appear after the body in `text` with a null `section_id`. Each `figure` and `table` points to its caption with `text_id` and to its containing section with `section_id`. A `footnote` reference targets one `footnote` row per footnote or endnote.
 - Enrichment matches are in a separate top-level `bib_match` array (flat, keyed by `bib_id` + `service`)
-- `paper_id` is required: the `--paper-id`, else the input file's stem (its name without the extension); `bibr batch` sets it to the corpus-unique id its JSON file is named after.
+- `bibr chew` uses `--paper-id` or the input file stem as `paper_id`. `bibr batch` resolves name collisions across the corpus and uses the resulting ID in every format.
 - Optional `extraction.regions` debug payload (per-region bbox/font/content) is opt-in via `include_regions=True` on `Paper.export_to_json()` / `export_paper_to_json()` / the `include_regions` form field on `POST /papers/extract` / the `--regions` CLI flag. It also carries `raw_ocr_content`, the unmodified model response of each OCR'd region, so diagnostics can compare the original model output with canonical content (they differ where Paddle normalization decoded a table or formula).
 
-**Parquet** (`bibr/export/tables.py`): `bibr tables <exports> --out DIR`,
-`bibr.write_tables()`, and `bibr batch` (into `<out>/tables/`, after every run)
-write a corpus as one Parquet file per table: `paper` (one row per paper), each
-record and match table, and the `extraction_*` processing lists. Every row starts
-with `paper_id`; column types come from the export models, so all files share one
-schema whatever papers they hold.
+**Parquet** (`bibr/export/tables.py`). `bibr tables <exports> --out DIR`,
+`bibr.write_tables()` and `bibr batch --format json` write one Parquet file
+per table. By default, [batch](batch.md#output-layout) publishes numbered
+parts under `<out>/tables/<table>/`. The `paper` part commits the shard.
+Readers select its latest version for each `paper_id` and use the same part
+number for the content, match and `extraction_*` tables. Every row starts
+with `paper_id` and column types come from the export models.
 
 **Reference lists** (`bibr/export/citations.py`): `Result.to_csl_json()`,
 `to_bibtex()` and `to_ris()`, `bibr.write_references()`, `bibr references`, the
@@ -281,26 +354,32 @@ serve route `GET /papers/jobs/{id}/references` and the MCP tools
 CSL-JSON, BibTeX or RIS for reference managers. They read the export and never
 change it; see the [Python guide](library.md#reference-lists).
 
-Within major version 12, the schema is additive-only: new optional fields and
-new enum values may appear in any `12.x` release, and readers must ignore keys
-they don't recognize and accept enum values they don't know.
-Dispatch on the *presence* of a root `schema_version` key, never on parsing its
-value — pre-v11 payloads have no such key at all. See `CHANGELOG.md` for the
-v12 break and forward-versioning policy.
+### Schema compatibility
 
-Two JSON Schema documents are generated from the export models.
-[`bibr-export-v12.schema.json`](../schema/bibr-export-v12.schema.json) is exact
-to what the current release writes: unknown keys are rejected and
-`schema_version` is `{{ schema_version }}`.
-[`bibr-export-v12-reader.schema.json`](../schema/bibr-export-v12-reader.schema.json)
-is the reader contract: every object allows unknown keys, every enum accepts
-values it does not know yet (the known ones are listed as `examples`), and
-`schema_version` may be any `12.x`. The `PaperExport` and `PaperExportReader` models in
-`bibr.export` apply the same two rules in Python. Both documents carry a stable
-`$id` under `https://bibr.org/schema/`, so downstream readers can reference them
-instead of copying them. The superseded
-[`v11`](../schema/bibr-export-v11.schema.json) and
-[`v10`](../schema/bibr-export-v10.schema.json) schemas stay published, frozen.
+A root `schema_version` identifies v11 and later exports. Check its major
+version before reading the tables. In v13, `stat` holds reported comparisons
+formerly in `eq`, `equation` holds mathematical expressions, and `bib_author`
+adds structured names for printed references. A later minor version may add
+fields and enum values. Readers should tolerate both.
+
+- [Producer schema](../schema/bibr-export-v13.schema.json) and `PaperExport`
+  describe exactly what this release writes, including `schema_version`
+  `{{ schema_version }}`. Unknown keys fail validation.
+- [Reader schema](../schema/bibr-export-v13-reader.schema.json) and
+  `PaperExportReader` accept `13.x`, additional keys and new vocabulary values.
+- [Core schema](../schema/bibr-export-v13-core.schema.json) and
+  `CorePaperExport` describe the portable paper content and external matches
+  with a minimal, extensible `extraction` header.
+
+To test a program that reads bibr's JSON, compare what it finds in this
+[example export](https://github.com/scienceverse/bibr/blob/main/tests/fixtures/schema_conformance/valid/reader_contract.json)
+with the
+[expected values](https://github.com/scienceverse/bibr/blob/main/tests/fixtures/schema_conformance/expected/reader_contract.json).
+
+Each schema has a stable `$id` under `https://bibr.org/schema/`. The older
+[v12](../schema/bibr-export-v12.schema.json),
+[v11](../schema/bibr-export-v11.schema.json) and
+[v10](../schema/bibr-export-v10.schema.json) schemas remain available.
 
 ### OCR selection and evidence
 
@@ -308,7 +387,7 @@ PDF OCR starts with PP-DocLayoutV4 regions. A standard run that names no OCR rou
 reads them from the text layer and starts no OCR runtime. In XL mode (or when an
 OCR route is chosen), `OCR_BACKEND=paddle` selects a
 concrete runtime transactionally at startup: Linux x86_64 tries
-`paddle-vllm` (PaddleOCR-VL-1.6) when an NVIDIA GPU with at least 8 GB VRAM
+`paddle-vllm` (PaddleOCR-VL-1.8) when an NVIDIA GPU with at least 8 GB VRAM
 is detected, then `glm-llama`; without that GPU it uses `glm-llama` directly.
 Apple Silicon tries
 `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`.
@@ -495,7 +574,7 @@ Key settings:
 | `OCR_BACKEND` | OCR runtime selector/backend | `paddle` (a standard run with no OCR setting uses `text-layer`) |
 | `OCR_BASE_URL` | Base URL for an external HTTP OCR server | `http://localhost:8080` |
 | `CROSSREF_ENRICH` | Enable Crossref/resolver reference enrichment (per-run override: `--crossref`/`--no-crossref`, `chew(crossref=...)`, serve `crossref` field) | `false` |
-| `EQUATION_EXTRACTION` | Enable equation extraction | `true` |
+| `EQUATION_EXTRACTION` | Extract inline statistical expressions into `stat` | `true` |
 | `FIGURE_IMAGES` | Include figure images in output, as `data:` URIs | `false` |
 | `REF_SEG_STRATEGY` | Reference segmentation strategy (`geom`, `region`, `llm`, or `crf`) | `geom` |
 | `REF_PARSE_STRATEGY` | Reference parsing strategy (`ner`, `llm`, `llm-chunked`, `ref-llm`, or `off`) | `ner` |

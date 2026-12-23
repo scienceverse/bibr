@@ -7,7 +7,7 @@ exports a class satisfying this Protocol and calls
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     import instructor
@@ -29,7 +29,9 @@ def sdk_timeout_seconds(settings: GlobalSettings) -> float:
     return 2.0 * float(settings.llm.timeout_seconds)
 
 
-def bound_sdk_client(client: Any, settings: GlobalSettings) -> Any:
+def bound_sdk_client(
+    client: instructor.AsyncInstructor, settings: GlobalSettings
+) -> instructor.AsyncInstructor:
     """Make the SDK client under an Instructor client send each request once.
 
     The OpenAI, Anthropic and Groq SDKs retry 408/409/429/5xx and dropped

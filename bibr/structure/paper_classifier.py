@@ -14,24 +14,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import threading
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
-from bibr.config import GlobalSettings, snapshot_settings
+from bibr.config import GlobalSettings
+from bibr.structure import paper_classifier_common
+from bibr.structure._classifier_cache import ClassifierCache
 from bibr.structure.paper_classifier_common import (
     INPUT_TEMPLATE_V1,
     PaperClassificationInput,
+    PaperClassificationPrediction,
     PaperClassifierItem,
     _build_input_text,
     _clean_str,
     format_classifier_item,
 )
-from bibr.utils.locks import LOCAL_INFERENCE_LOCK, inference_lock_for
+from bibr.utils.locks import inference_lock_for
 
 if TYPE_CHECKING:
     from bibr.pipeline.classifier_resources import ClassifierResources
-    from bibr.structure.paper_classifier_model import PaperClassifierModel
+    from bibr.structure.paper_classifier_common import PaperClassifier
 
 logger = logging.getLogger(__name__)
 
@@ -382,96 +384,25 @@ def canonicalize_oecd_l2_any(raw: str | None) -> str:
     return _match_l2_label(raw, ALL_OECD_L2_LABELS)
 
 
-# ---------------------------------------------------------------------------
-# Trained multitask classifier — lazy, thread-safe loader + orchestration.
-# Mirrors bibr.structure.section_classifier._get_trained_model(_async).
-# ---------------------------------------------------------------------------
-
-# Process-wide cache of the loaded trained classifier. Sentinel ``False`` means
-# we've checked and there's no configured model id (skip the lookup again).
-_paper_model_cache: PaperClassifierModel | None | bool = None
-# Single-flight guard for the first load: without it, concurrent first callers
-# (asyncio.gather across files → to_thread) each download and load the model.
-# A threading.Lock (not asyncio.Lock) because callers reach here from worker
-# threads.
-_paper_model_load_lock = threading.Lock()
+_paper_model_cache: ClassifierCache[PaperClassifier] = ClassifierCache("paper")
 
 
-def _get_paper_model(settings: GlobalSettings | None = None) -> PaperClassifierModel | None:
-    """Lazy-load the trained multitask paper classifier (thread-safe).
-
-    Returns None when ``Settings.ml.paper_classifier_model_id`` is unset (the
-    dark default) or the ``ml`` extra is absent. Loaded once per process.
-    Blocking: downloads + loads weights on first call — async callers must use
-    :func:`_get_paper_model_async` to keep the event loop free.
-    """
-    global _paper_model_cache
-    effective = settings if settings is not None else snapshot_settings()
-    cached = _paper_model_cache
-    if cached is not None:
-        return None if cached is False else cached  # type: ignore[return-value]
-    with _paper_model_load_lock:
-        if _paper_model_cache is not None:
-            return None if _paper_model_cache is False else _paper_model_cache  # type: ignore[return-value]
-        model_id = effective.ml.paper_classifier_model_id
-        if not model_id:
-            _paper_model_cache = False
-            return None
-        from bibr.exceptions import ConfigurationError
-        from bibr.structure.paper_classifier_common import load_paper_classifier
-
-        revision = effective.ml.paper_classifier_revision
-        device = effective.ml.paper_classifier_device
-        logger.info(
-            "Loading trained paper classifier %s@%s (device=%s)", model_id, revision, device
-        )
-        try:
-            _paper_model_cache = load_paper_classifier(
-                model_id, revision=revision, device=device, settings=effective
-            )
-        except Exception as e:
-            # An overridden classifier that cannot be loaded stops the run, whatever
-            # the reason (bibr.utils.model_overrides); nothing is cached for it.
-            from bibr.utils.model_overrides import override_load_error
-
-            if (strict := override_load_error(effective, _PAPER_SETTING, e)) is not None:
-                raise strict from e
-            if not isinstance(e, (ImportError, ConfigurationError)):
-                raise
-            # No usable runtime (core install without a published ONNX bundle,
-            # or the torch extra missing). Fall back to the LLM classifier
-            # rather than aborting extraction.
-            logger.warning("Trained paper classifier unavailable (%s); using LLM fallback", e)
-            _paper_model_cache = False
-            return None
-        return _paper_model_cache  # type: ignore[return-value]
-
-
-_PAPER_SETTING = "ML_PAPER_CLASSIFIER_MODEL_ID"
+def _get_paper_model(settings: GlobalSettings | None = None) -> PaperClassifier | None:
+    """Load the configured classifier. Async callers must use _get_paper_model_async."""
+    return _paper_model_cache.get(paper_classifier_common.load_paper_classifier, settings)
 
 
 async def _get_paper_model_async(
     settings: GlobalSettings | None = None,
-) -> PaperClassifierModel | None:
-    """Async wrapper for :func:`_get_paper_model` — the first load (download +
-    weights) runs off-loop under the shared inference lock; cached calls only
-    pay a thread hop. Lock order mirrors the section classifier (inference lock
-    OUTSIDE the load lock)."""
-
-    cached = _paper_model_cache
-    if cached is not None:
-        return None if cached is False else cached  # type: ignore[return-value]
-
-    def _locked_load() -> PaperClassifierModel | None:
-        with LOCAL_INFERENCE_LOCK:
-            if settings is None:
-                return _get_paper_model()
-            return _get_paper_model(settings)
-
-    return await asyncio.to_thread(_locked_load)
+) -> PaperClassifier | None:
+    return await _paper_model_cache.get_async(
+        paper_classifier_common.load_paper_classifier, settings
+    )
 
 
-def _paper_prediction_tuple(prediction) -> tuple[str, float, str, float, str, float]:
+def _paper_prediction_tuple(
+    prediction: PaperClassificationPrediction,
+) -> tuple[str, float, str, float, str, float]:
     return (
         prediction.oecd_l1,
         float(prediction.oecd_l1_score),
@@ -483,10 +414,10 @@ def _paper_prediction_tuple(prediction) -> tuple[str, float, str, float, str, fl
 
 
 def _classify_paper_locked(
-    model,
+    model: PaperClassifier,
     title_or_item: str | PaperClassifierItem,
     abstract: str | None = None,
-):
+) -> list[PaperClassificationPrediction]:
     item: PaperClassifierItem = (
         title_or_item
         if isinstance(title_or_item, (PaperClassificationInput, tuple))

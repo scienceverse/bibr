@@ -13,11 +13,7 @@ import pytest
 from bibr.config import GlobalSettings
 from bibr.extract import ref_extractor as ex
 
-
-@pytest.fixture(autouse=True)
-def _empty_singleton(monkeypatch):
-    monkeypatch.setattr(ex, "_NER_PARSER", None)
-    monkeypatch.setattr(ex, "_NER_PARSER_KEY", None)
+pytestmark = pytest.mark.usefixtures("fresh_ref_models")
 
 
 class _FakeParser:
@@ -36,7 +32,7 @@ class _FakeParser:
 def _load_with(monkeypatch, parser):
     seen = {}
 
-    def fake_load(ckpt, device=None, revision=None, settings=None):
+    def fake_load(ckpt, device=None, **options):
         seen["device"] = device
         parser.device = device
         return parser
@@ -57,8 +53,7 @@ def test_unload_drops_reference_without_closing_parser(monkeypatch):
 
     ex.unload_ner_parser()
 
-    assert ex._NER_PARSER is None
-    assert ex._NER_PARSER_KEY is None
+    assert not ex.ner_parser_loaded()
     assert parser.closed is False
     assert parser.session is not None
     assert parser.parse_batch(["a", "b"]) == [{}, {}]
@@ -67,7 +62,7 @@ def test_unload_drops_reference_without_closing_parser(monkeypatch):
 def test_unload_without_parser_is_noop():
     ex.unload_ner_parser()
 
-    assert ex._NER_PARSER is None
+    assert not ex.ner_parser_loaded()
 
 
 def test_unload_keeps_held_parser_usable(monkeypatch):
@@ -78,7 +73,7 @@ def test_unload_keeps_held_parser_usable(monkeypatch):
 
     ex.unload_ner_parser()
 
-    assert ex._NER_PARSER is None
+    assert not ex.ner_parser_loaded()
     assert held is parser
     assert held.parse_batch(["x"]) == [{}]
     assert parser.closed is False
@@ -121,8 +116,9 @@ def test_unload_during_parse_does_not_break_in_flight_caller(monkeypatch):
     parser.end_transitions = z
     parser.transitions = np.zeros((3, 3), np.float32)
 
-    monkeypatch.setattr(ex, "_NER_PARSER", parser)
-    monkeypatch.setattr(ex, "_NER_PARSER_KEY", ("ckpt", None, "rev"))
+    _load_with(monkeypatch, parser)
+    settings = GlobalSettings()
+    assert ex._get_ner_parser(settings) is parser
     monkeypatch.setattr(
         po,
         "encode_batch",
@@ -144,7 +140,7 @@ def test_unload_during_parse_does_not_break_in_flight_caller(monkeypatch):
 
     def pipeline_a():
         try:
-            held = ex._NER_PARSER
+            held = ex._get_ner_parser(settings)
             assert held is parser
             held.parse_batch(["ref one", "ref two"], batch_size=1)
             out["err"] = None
@@ -156,7 +152,7 @@ def test_unload_during_parse_does_not_break_in_flight_caller(monkeypatch):
     assert started.wait(5)
     time.sleep(0.05)
     ex.unload_ner_parser()
-    assert ex._NER_PARSER is None
+    assert not ex.ner_parser_loaded()
     release.set()
     thread.join(5)
     assert out.get("err") is None, out
@@ -204,7 +200,7 @@ def test_parser_cache_key_includes_device(monkeypatch):
     parser = _FakeParser()
     loads = []
 
-    def fake_load(ckpt, device=None, revision=None, settings=None):
+    def fake_load(ckpt, device=None, **options):
         loads.append(device)
         return parser
 
@@ -390,7 +386,7 @@ def test_resource_manager_unloads_ner_parser(monkeypatch):
 
     manager.unload_ner_parser()
 
-    assert ex._NER_PARSER is None
+    assert not ex.ner_parser_loaded()
     assert parser.closed is False
 
 
@@ -406,7 +402,7 @@ async def test_resource_manager_close_models_releases_ner_parser_in_aggressive(
 
     await manager.close_models()
 
-    assert ex._NER_PARSER is None
+    assert not ex.ner_parser_loaded()
     assert parser.closed is False
 
 
@@ -422,7 +418,8 @@ async def test_resource_manager_close_models_keeps_ner_parser_in_balanced(monkey
 
     await manager.close_models()
 
-    assert ex._NER_PARSER is parser
+    assert ex.ner_parser_loaded()
+    assert ex._get_ner_parser(GlobalSettings()) is parser
     assert parser.closed is False
 
 
@@ -438,7 +435,8 @@ async def test_resource_manager_close_models_without_ownership_keeps_parser(monk
 
     await manager.close_models()
 
-    assert ex._NER_PARSER is parser
+    assert ex.ner_parser_loaded()
+    assert ex._get_ner_parser(GlobalSettings()) is parser
     assert parser.closed is False
 
 

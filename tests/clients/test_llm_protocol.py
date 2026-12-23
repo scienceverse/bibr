@@ -18,6 +18,7 @@ def test_llm_client_protocol_declares_public_surface():
         "extract_core_metadata",
         "extract_references",
         "extract_equations",
+        "extract_research_integrity",
         "resolve_citations",
         "invoke_structured",
         "close",
@@ -35,6 +36,7 @@ def test_llm_client_protocol_methods_are_coroutines():
         "extract_core_metadata",
         "extract_references",
         "extract_equations",
+        "extract_research_integrity",
         "resolve_citations",
         "invoke_structured",
         "close",
@@ -67,6 +69,7 @@ def test_real_llm_client_satisfies_protocol():
         "extract_references",
         "segment_references",
         "extract_equations",
+        "extract_research_integrity",
         "resolve_citations",
         "invoke_structured",
         "close",
@@ -81,7 +84,7 @@ def test_real_llm_client_satisfies_protocol():
         assert isinstance(instance, LlmClient)
 
 
-def test_extract_core_metadata_protocol_signature_matches_production():
+def test_metadata_protocol_signatures_match_production():
     from bibr.clients.llm import LLMClient
     from bibr.clients.llm_protocol import LlmClient
 
@@ -91,9 +94,10 @@ def test_extract_core_metadata_protocol_signature_matches_production():
             for parameter in inspect.signature(method).parameters.values()
         ]
 
-    assert parameter_contract(LlmClient.extract_core_metadata) == parameter_contract(
-        LLMClient.extract_core_metadata
-    )
+    for name in ("extract_core_metadata", "extract_research_integrity"):
+        assert parameter_contract(getattr(LlmClient, name)) == parameter_contract(
+            getattr(LLMClient, name)
+        )
 
 
 def test_llm_provider_protocol_exists():

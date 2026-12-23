@@ -118,6 +118,11 @@ def _scrub_str_placeholder(v: object) -> object:
     return "" if _is_placeholder_token(v) else v
 
 
+def _nullable_author_contact(v: object) -> object:
+    """Keep LLM spellings of null out of email and ORCID harvesting."""
+    return None if v in ("None", "null") else v
+
+
 def _stringify_numeric_locator(v: object) -> object:
     """Render a JSON number in a short-numeric field as its string form.
 
@@ -327,18 +332,9 @@ class AuthorLLM(PaperAuthor):
         _scrub_str_placeholder
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _null_strings_to_none(cls, data):
-        """Coerce literal ``"None"`` / ``"null"`` strings to ``None`` for
-        nullable fields. Mirrors :class:`PaperReferenceLLM` — LLMs occasionally
-        emit Python's ``str(None)`` instead of JSON null, which would otherwise
-        flow into corresponding-author email harvesting downstream."""
-        if isinstance(data, dict):
-            for key in ("email", "orcid"):
-                if data.get(key) in ("None", "null"):
-                    data[key] = None
-        return data
+    _null_strings_to_none = field_validator("email", "orcid", mode="before")(
+        _nullable_author_contact
+    )
 
 
 class TitleKeywordsLLM(AbstractResponse):
@@ -623,10 +619,9 @@ class AuthorPointerLLM(BaseModel):
     def ids_none_to_empty(cls, v: object) -> object:
         return [] if v is None else v
 
-    @model_validator(mode="before")
-    @classmethod
-    def _null_strings_to_none(cls, data):
-        return AuthorLLM._null_strings_to_none(data)
+    _null_strings_to_none = field_validator("email", "orcid", mode="before")(
+        _nullable_author_contact
+    )
 
 
 class AuthorsPointerLLM(LLMResponse):

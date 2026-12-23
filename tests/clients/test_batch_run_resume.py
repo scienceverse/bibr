@@ -2,6 +2,8 @@ import hashlib
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from bibr.clients.batch import AnthropicBatchAdapter, BatchRequest
 from bibr.schemas import PaperTypeLabel
 
@@ -90,3 +92,44 @@ def test_run_reconnects_to_existing_batch_without_resubmitting(tmp_path):
 
     assert client.batches.create_calls == 0  # reconnected, did not resubmit
     assert isinstance(out["p1"], PaperTypeLabel)
+
+
+def test_generator_requests_survive_manifest_and_retrieval(tmp_path):
+    client = _FakeClient([_succeeded("p1", {"paper_type": "review", "confidence": 0.8})])
+    adapter = AnthropicBatchAdapter(client=client)
+    state = tmp_path / "state.json"
+    for _ in range(2):
+        out = adapter.run(iter(_reqs()), state_path=state, poll_interval=0)
+        assert isinstance(out["p1"], PaperTypeLabel)
+        assert json.loads(state.read_text())["manifest"] == _manifest(_reqs())
+    assert client.batches.create_calls == 1
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        [],
+        {},
+        {"batch_id": None},
+        {"batch_id": " "},
+        {"batch_id": 10},
+        {"batch_id": "b", "manifest": []},
+    ],
+)
+def test_invalid_state_does_not_submit_or_resume(tmp_path, state):
+    client = _FakeClient([])
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(state))
+    with pytest.raises(ValueError, match="state"):
+        AnthropicBatchAdapter(client=client).run(_reqs(), state_path=path)
+    assert client.batches.create_calls == 0
+    assert json.loads(path.read_text()) == state
+
+
+def test_submit_rejects_missing_batch_id(tmp_path):
+    client = _FakeClient([])
+    client.batches.create = lambda requests: SimpleNamespace(id=None)
+    path = tmp_path / "state.json"
+    with pytest.raises(ValueError, match="batch ID"):
+        AnthropicBatchAdapter(client=client).run(_reqs(), state_path=path)
+    assert not path.exists()

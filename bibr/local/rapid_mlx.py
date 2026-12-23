@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import IO, ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
@@ -35,6 +35,7 @@ from bibr.local.http_runtime import (
     request_bytes,
 )
 from bibr.local.ocr import HttpOcrClient, PaddleHttpOcrClient
+from bibr.local.ocr_transport import BaseHttpOcrClient
 from bibr.ocr.registry import register
 from bibr.utils.async_tasks import await_owned
 
@@ -112,6 +113,12 @@ def _checkpoint_lacks_mtp(
         return True
 
 
+class _RapidMlxStartupError(RuntimeError):
+    """Keep enough stderr to identify unsupported MTP even with noisy log output."""
+
+    stderr_tail: str
+
+
 def _is_mtp_unsupported_error(exc: BaseException) -> bool:
     # The message excerpt is truncated for readability; match against the full
     # captured stderr tail when present so the marker survives INFO-log noise.
@@ -186,7 +193,7 @@ class RapidMlxServer:
         self._multimodal = multimodal
         self._strict_ocr_smoke = strict_ocr_smoke
         self._process: subprocess.Popen | None = None
-        self._stderr_fh = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         # *reuse_refusal* says why the caller cannot use a listener that
         # already serves the model; the guard then refuses it by name.
@@ -368,13 +375,13 @@ class RapidMlxServer:
         health_url = f"{self.base_url}/health"
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "Rapid-MLX")
-            if self._process.poll() is not None:
-                rc = self._process.returncode
+            rc = self._process.poll()
+            if rc is not None:
                 tail = self._read_stderr_tail()
                 kill_process_group(self._process.pid)
                 self._close_stderr_fh()
                 self._process = None
-                err = RuntimeError(
+                err = _RapidMlxStartupError(
                     f"Rapid-MLX process exited during startup (code {rc}): {tail[-500:]}"
                 )
                 err.stderr_tail = tail
@@ -538,6 +545,9 @@ class RapidMlxServer:
         logger.info("Rapid-MLX server shut down (port=%d)", self._port)
 
 
+_OcrGeneration = tuple[RapidMlxServer, BaseHttpOcrClient]
+
+
 class _ManagedRapidMlxOcrClient:
     """Reusable lifecycle for managed multimodal Rapid-MLX OCR clients."""
 
@@ -569,7 +579,7 @@ class _ManagedRapidMlxOcrClient:
         self._model = model_path or model or getattr(self._settings.ocr, self._model_option)
         self._profile = profile
         self._server: RapidMlxServer | None
-        self._http_client: HttpOcrClient | None
+        self._http_client: BaseHttpOcrClient | None
         # rapid-mlx's MLLM vision-embedding cache (vllm_mlx MLLMBatchGenerator ->
         # VisionEmbeddingCache) retains full float32 pixel tensors for up to 100
         # requests, evicted by entry COUNT only — no byte cap. bibr sends a unique
@@ -625,7 +635,7 @@ class _ManagedRapidMlxOcrClient:
             "OCR_RAPID_MLX_RECYCLE_AFTER=0 to reuse that server without restarts."
         )
 
-    def _spawn_http_client(self, server: RapidMlxServer) -> HttpOcrClient:
+    def _spawn_http_client(self, server: RapidMlxServer) -> BaseHttpOcrClient:
         # Rapid-MLX runs without a key; OCR_API_KEY belongs to the user's own
         # OCR endpoint and never goes to a local listener.
         if self._strict_ocr_smoke:
@@ -644,9 +654,7 @@ class _ManagedRapidMlxOcrClient:
             api_key="",
         )
 
-    def _start_generation(
-        self, stop_event: threading.Event | None = None
-    ) -> tuple[RapidMlxServer, HttpOcrClient]:
+    def _start_generation(self, stop_event: threading.Event | None = None) -> _OcrGeneration:
         """Construct one complete server/client generation transactionally."""
         server = self._spawn_server(stop_event)
         try:
@@ -659,7 +667,7 @@ class _ManagedRapidMlxOcrClient:
     def loaded(self) -> bool:
         return self._server is not None and self._server.loaded and self._http_client is not None
 
-    async def _restart_generation(self) -> tuple[RapidMlxServer, HttpOcrClient]:
+    async def _restart_generation(self) -> _OcrGeneration:
         """Start a replacement generation that cancellation or shutdown() cannot orphan.
 
         The executor thread keeps starting the server after its awaiter is
@@ -685,7 +693,7 @@ class _ManagedRapidMlxOcrClient:
             raise RuntimeError("the Rapid-MLX OCR client was shut down during a restart")
         return generation
 
-    async def _discard_generation(self, generation) -> None:
+    async def _discard_generation(self, generation: _OcrGeneration) -> None:
         await self._close_generation(*generation)
 
     async def _ensure_generation(self) -> None:
@@ -720,7 +728,9 @@ class _ManagedRapidMlxOcrClient:
             await await_owned(self._close_generation(old_server, old_http))
 
     @staticmethod
-    async def _close_generation(old_server, old_http) -> None:
+    async def _close_generation(
+        old_server: RapidMlxServer | None, old_http: BaseHttpOcrClient | None
+    ) -> None:
         """Best-effort shutdown of a superseded generation; never masks the new one."""
         if old_http is not None:
             try:
@@ -894,9 +904,13 @@ class RapidMlxLlmServer:
             stop_event=stop_event,
         )
 
+    @property
+    def base_url(self) -> str:
+        return self._server.base_url
+
     def configure_llm_client(self) -> None:
         self._settings.llm.provider = "openai"
-        self._settings.llm.base_url = self._server.base_url + "/v1"
+        self._settings.llm.base_url = self.base_url + "/v1"
         self._settings.llm.api_key = "not-needed"
         self._settings.llm.model = self._model
         if "max_tokens" not in self._settings.llm.model_fields_set:

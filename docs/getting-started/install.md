@@ -1,19 +1,25 @@
 # Installation
 
+Use the [command-line tool](#install-from-pypi) to run bibr from a terminal,
+or install the library in your Python project. To try the sample before
+installing anything, [open the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+For Google Drive batches, [open the Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
+Use non-confidential files on hosted services.
+
 ## Requirements
 
 | What | Needed? | Notes |
 |---|---|---|
-| Python 3.11, 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
-| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11–3.14 environment installs the same package. |
-| Disk space | Yes | About 0.7 GB for the Python environment, plus about 1.5 GB of models that bibr downloads from Hugging Face on first use. |
+| Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
+| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 2.5 GB of models to download. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
+| Memory | Yes | 8 GB recommended. In tests, a run on the sample peaked at about 3 GB (4.7 GB on the first run, which writes the graph copies), and a batch of 60 papers ran in 4.7 GB under an 8 GB limit. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
-!!! note "Python 3.15 is not supported yet"
-    onnxruntime, which bibr's models run on, publishes no Python 3.15 wheels. On 3.15
-    (or 3.10), `pip install bibr` cannot install a current release: it fails, or picks
-    the empty early placeholder 0.0.2, after which `bibr` is not a command. The uv
-    commands below avoid this, because they pin Python 3.13.
+!!! note "Check the Python version before installing with pip"
+    On Python versions earlier than 3.11.5 or on 3.15 and later, pip may fail
+    or select an older release. The early placeholder 0.0.2 has no `bibr`
+    command. The uv commands below avoid this by pinning Python 3.13.
 
 ## Install from PyPI
 
@@ -38,7 +44,7 @@ uv run bibr doctor
 ```
 
 For an existing uv project, run `uv add bibr` in that project (and run CLI commands with
-`uv run bibr ...`). In an existing Python 3.11–3.14 environment, `python -m pip install
+`uv run bibr ...`). In an existing Python 3.11.5–3.14 environment, `python -m pip install
 bibr` installs the same package; then run `bibr` directly.
 
 This installs core bibr: the `bibr` command, the Python library, native DOCX, JATS,
@@ -84,7 +90,7 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 | `openvino` | `openvino`, `nncf` | Optional [CPU layout acceleration](../guides/model-runtime.md#cpu-layout-inference). |
 | `serve` | `fastapi`, `uvicorn[standard]`, `python-multipart` | The `bibr serve` HTTP API. Without it, `bibr serve` exits with an install hint. |
 | `cache` | `redis>=5.0.0` | Redis-backed response caching for `bibr serve`; set `REDIS_URL` to enable it. |
-| `demo` | `gradio>=6.15.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
+| `demo` | `gradio>=6.34.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
 | `google` | `google-genai>=1.0.0`, `jsonref>=1.1.0` | Google Gemini: `LLM_PROVIDER=google` (the provider an XL run without a `.env` uses) and `OCR_BACKEND=gemini`. |
 | `anthropic` | `anthropic>=0.40.0,<1` | Anthropic Claude: `LLM_PROVIDER=anthropic` and `OCR_BACKEND=anthropic`, the hosted route `bibr setup` recommends. |
 | `batch` | `bibr[anthropic]` | Offline processing via the Anthropic Message Batches API. The same SDK as `anthropic`, under the name existing installs ask for. |
@@ -216,7 +222,7 @@ leaves three things behind, each safe to delete:
 |---|---|---|
 | Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `uv run hf cache ls` lists the cache and `uv run hf cache rm model/<repo>` removes one repository (run them before removing bibr), or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
-| Optional caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
+| Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): optimised copies of the model graphs in `ort_opt/` (several GB; or the folder in `BIBR_ORT_CACHE_DIR`), and the OCR and LLM response caches if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. bibr writes the graph copies again when it needs them. An update can leave old copies behind. |
 
 Tools you installed separately for a local LLM or OCR, such as llama.cpp, are not part
 of bibr; uninstall them the way you installed them.

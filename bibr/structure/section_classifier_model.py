@@ -20,7 +20,7 @@ except ImportError as e:  # pragma: no cover
     raise ml_import_error("ML section classification") from e
 
 from bibr.paper_contents import CanonicalSection
-from bibr.structure._section_minilm_arch import SectionMiniLMModel
+from bibr.structure._section_minilm_arch import ENCODER, SectionMiniLMModel
 from bibr.structure.section_classifier_common import (
     _MAX_INFERENCE_BATCH,
     _POSITION_BUCKETS,
@@ -97,10 +97,9 @@ class SectionClassifierModel:
             with inference_config_path.open() as fh:
                 cfg = json.load(fh)
             encoder_name = cfg.get("encoder") or cfg.get("encoder_name")
-        kwargs: dict[str, object] = {"num_types": len(self.label_classes)}
-        if encoder_name:
-            kwargs["encoder_name"] = encoder_name
-        self.model = SectionMiniLMModel(**kwargs)
+        self.model = SectionMiniLMModel(
+            num_types=len(self.label_classes), encoder_name=encoder_name or ENCODER
+        )
         state = load_file(str(model_dir / "model.safetensors"))
         self.model.load_state_dict(state)
         self.model.to(self.device).eval()

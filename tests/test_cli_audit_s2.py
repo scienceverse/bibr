@@ -410,9 +410,9 @@ async def test_dry_run_automatic_paddle_checks_weight_repo_not_served_alias(
     tmp_path, capsys, monkeypatch
 ):
     """On the Linux/CUDA automatic chain the first candidate is paddle-vllm,
-    whose display model is the served alias ``paddle-ocr-vl-1.6`` — but the
+    whose display model is the served alias ``paddle-ocr-vl-1.8`` — but the
     weights line must cache-check the real repo
-    ``PaddlePaddle/PaddleOCR-VL-1.6`` (cached here), not the alias."""
+    ``PaddlePaddle/PaddleOCR-VL-1.8`` (cached here), not the alias."""
     import pytest as _pytest
 
     hf_hub = _pytest.importorskip("huggingface_hub")
@@ -430,7 +430,7 @@ async def test_dry_run_automatic_paddle_checks_weight_repo_not_served_alias(
             self.repo_id = repo_id
 
     class _FakeCacheInfo:
-        repos = [_FakeRepo("PaddlePaddle/PaddleOCR-VL-1.6")]
+        repos = [_FakeRepo("PaddlePaddle/PaddleOCR-VL-1.8")]
 
     monkeypatch.setattr(hf_hub, "scan_cache_dir", lambda *a, **k: _FakeCacheInfo())
     # Neutralize the dry-run OCR-runtime blocker (see above): this test
@@ -443,7 +443,7 @@ async def test_dry_run_automatic_paddle_checks_weight_repo_not_served_alias(
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "OCR weights: PaddlePaddle/PaddleOCR-VL-1.6 — cached" in out
+    assert "OCR weights: PaddlePaddle/PaddleOCR-VL-1.8 — cached" in out
 
 
 def test_dry_run_ocr_model_separates_served_identity_from_weights(monkeypatch):

@@ -151,6 +151,7 @@ def _printed_char_records(
     if not count:
         return records
     from bibr.ocr.char_styles import text_obj_addr_fn
+    from bibr.ocr.math_font_repair import math_font_repairs
 
     raw = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
@@ -164,10 +165,11 @@ def _printed_char_records(
     unpainted = _UNPAINTED_RENDER_MODES
     check_unpainted = has_invisible_text is not False
     obj_unpainted: dict[int, bool] = {}
-    use_codes = codes is not None and len(codes) == count
-    use_boxes = char_boxes is not None and len(char_boxes) == count
+    if codes is not None and len(codes) != count:
+        codes = None
+    math_signs = math_font_repairs(textpage) if codes is None else {}
 
-    if use_boxes:
+    if char_boxes is not None and len(char_boxes) == count:
 
         def _box(idx: int) -> tuple[float, float, float, float] | None:
             return char_boxes[idx]
@@ -190,18 +192,20 @@ def _printed_char_records(
 
         def _box(idx: int) -> tuple[float, float, float, float] | None:
             try:
-                return textpage.get_charbox(idx)
+                left, bottom, right, top = textpage.get_charbox(idx)
+                return left, bottom, right, top
             except Exception:  # noqa: BLE001 - a char without a box is not placed
                 return None
 
     append = records.append
     index = 0
     while index < count:
-        code = codes[index] if use_codes else get_unicode(raw, index)
+        code = codes[index] if codes is not None else get_unicode(raw, index)
+        code = math_signs.get(index, code)
         width = 1
         # Non-BMP text arrives as a UTF-16 surrogate pair.
         if 0xD800 <= code <= 0xDBFF and index + 1 < count:
-            low = codes[index + 1] if use_codes else get_unicode(raw, index + 1)
+            low = codes[index + 1] if codes is not None else get_unicode(raw, index + 1)
             if 0xDC00 <= low <= 0xDFFF:
                 code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
                 width = 2

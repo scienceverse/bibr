@@ -278,7 +278,7 @@ def _score_edge(
         + 0.3
         - 0.75 * intervening
     )
-    reasons = (
+    reasons: tuple[str, ...] = (
         "same_page" if page_delta == 0 else "adjacent_page",
         "vertical_overlap" if side_caption else "horizontal_overlap",
         direction,
@@ -333,11 +333,11 @@ def _maximum_weight_assignment(rows: list[dict[int, float]], column_count: int) 
         claimed_best: set[int] = set()
         fast_selected: list[int] = []
         uncontested = True
-        for row in rows:
+        for weights in rows:
             best_col = -1
             best_val = 0.0
             tied = False
-            for col, val in row.items():
+            for col, val in weights.items():
                 if val > best_val:
                     best_val = val
                     best_col = col
@@ -407,8 +407,8 @@ def _maximum_weight_assignment(rows: list[dict[int, float]], column_count: int) 
             if column == 0:
                 break
     selected = [-1] * row_count
-    for column in np.flatnonzero(matched_row[1:]) + 1:
-        selected[int(matched_row[column]) - 1] = int(column) - 1
+    for matched_column in np.flatnonzero(matched_row[1:]) + 1:
+        selected[int(matched_row[matched_column]) - 1] = int(matched_column) - 1
     return selected
 
 
@@ -625,7 +625,7 @@ def assign_captions(
     # regardless of which dummy column Hungarian assigns them, so if every
     # non-empty row has a strictly unique positive best target and no two
     # claim the same target, the optimal caption assignment is unique.
-    fast_selected: list[int] | None = [-1] * len(edges)
+    selected = [-1] * len(edges)
     claimed_targets: set[int] = set()
     for row_idx, row in enumerate(edges):
         if not row:
@@ -642,18 +642,14 @@ def assign_captions(
             elif val == best_val and best_col >= 0:
                 tied = True
         if best_col < 0 or tied or best_col in claimed_targets:
-            fast_selected = None
+            selected = _maximum_weight_assignment(
+                [{column: edge.score for column, edge in row.items()} for row in edges],
+                len(ordered_targets) + len(ordered_captions),
+            )
             break
         claimed_targets.add(best_col)
-        fast_selected[row_idx] = best_col
+        selected[row_idx] = best_col
 
-    if fast_selected is not None:
-        selected = fast_selected
-    else:
-        selected = _maximum_weight_assignment(
-            [{column: edge.score for column, edge in row.items()} for row in edges],
-            len(ordered_targets) + len(ordered_captions),
-        )
     assignments: list[CaptionAssignment] = []
     for caption_index, caption in enumerate(ordered_captions):
         column = selected[caption_index]

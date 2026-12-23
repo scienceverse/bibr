@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from bibr.utils.onnx_providers import OnnxCpuSettings
+
 logger = logging.getLogger(__name__)
 
 
@@ -13,6 +15,8 @@ def load_ref_parser(
     device: str | None = None,
     revision: str | None = None,
     settings=None,
+    *,
+    cpu_settings: OnnxCpuSettings | None = None,
 ):
     """Return an ``OnnxRefParser`` or a torch ``RefParser`` for ``ckpt``.
 
@@ -59,9 +63,12 @@ def load_ref_parser(
     if runtime == "onnx":
         from bibr.ner.parser_onnx import OnnxRefParser
 
+        assert bundle is not None  # resolve_runtime requires a bundle for ONNX
         logger.info("NER parser runtime: onnx")
         logger.debug("NER parser bundle: %s", bundle)
-        parser = OnnxRefParser(bundle, device=device)
+        if cpu_settings is None and (ml := getattr(settings, "ml", None)) is not None:
+            cpu_settings = OnnxCpuSettings.from_ml(ml)
+        parser = OnnxRefParser(bundle, device=device, cpu_settings=cpu_settings)
         if is_model_override(settings, "NER_PARSER_CKPT"):
             parser.check_graph()  # a candidate's graph is probed at load; the default is not
         return parser

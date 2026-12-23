@@ -347,6 +347,36 @@ def test_malformed_validation_and_llm_usage_do_not_crash(tmp_path, capsys):
     capsys.readouterr()
 
 
+def test_inspect_keeps_findings_with_unhashable_severity_and_note_code(tmp_path, capsys):
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    payload = {
+        "metadata": {"title": "x"},
+        "validation": {
+            "errors": 1,
+            "warnings": 1,
+            "issues": [
+                {"severity": [], "message": "unknown severity"},
+                {"severity": "warning", "message": "warn second"},
+                {"severity": "error", "message": "error first"},
+            ],
+        },
+        "extraction": {"warnings": [{"code": {}, "message": "unknown note"}]},
+    }
+    path = tmp_path / "findings.json"
+    path.write_text(json.dumps(payload))
+
+    assert run_inspect(str(path)) == 0
+    report = capsys.readouterr().out
+    assert (
+        report.index("error first") < report.index("warn second") < report.index("unknown severity")
+    )
+    assert "1 processing note" in report
+    assert "unknown note" in report
+
+
 # --- CLI wiring ---------------------------------------------------------------
 
 

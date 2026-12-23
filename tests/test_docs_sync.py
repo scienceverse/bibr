@@ -197,7 +197,7 @@ def test_install_doc_version_pins_match_pyproject():
     cited = {
         "vllm": "vllm==0.35.0",
         "cache": "redis>=5.0.0",
-        "demo": "gradio>=6.15.0",
+        "demo": "gradio>=6.34.0",
         "anthropic": "anthropic>=0.40.0,<1",
         "google": "google-genai>=1.0.0",
     }
@@ -276,3 +276,35 @@ def test_env_example_starts_with_the_config_example_template():
     # Nothing is active: every assignment in the whole file is commented out.
     for line in text.splitlines():
         assert not re.match(r"^[A-Z][A-Z0-9_]*=", line), f"active setting in .env.example: {line}"
+
+
+def test_public_entry_points_link_directly_to_both_hosted_options():
+    for path in (
+        "README.md",
+        "docs/index.md",
+        "docs/getting-started/quickstart.md",
+        "docs/guides/demo.md",
+        "docs/guides/privacy.md",
+        ".github/ISSUE_TEMPLATE/config.yml",
+    ):
+        text = _read(path)
+        assert "https://huggingface.co/spaces/thesanogoeffect/bibr" in text, path
+        assert (
+            "https://colab.research.google.com/github/scienceverse/bibr/blob/main/"
+            "notebooks/colab_quickstart.ipynb" in text
+        ), path
+
+
+def test_public_instructions_do_not_send_readers_to_the_invite_only_demo():
+    paths = [
+        *DOCS.rglob("*.md"),
+        *(REPO_ROOT / ".github/ISSUE_TEMPLATE").glob("*.yml"),
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "LIMITATIONS.md",
+        REPO_ROOT / "spaces/huggingface/README.md",
+        REPO_ROOT / "notebooks/colab_quickstart.ipynb",
+        REPO_ROOT / "bibr/demo/local_app.py",
+        REPO_ROOT / "bibr/ocr/registry.py",
+    ]
+    for path in paths:
+        assert "try.bibr.org" not in path.read_text(encoding="utf-8"), path

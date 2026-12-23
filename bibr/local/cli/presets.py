@@ -55,19 +55,6 @@ def _run_preset(args, parser: argparse.ArgumentParser | None = None) -> None:
             parser.print_help()
         sys.exit(1)
 
-    if env_path is None and cmd in ("save", "use", "deactivate", "diff"):
-        # These read or write the .env in effect, and none is read now.
-        from bibr.config import ENV_FILE_OVERRIDE_VAR, dotenv_disabled_by, dotenv_enable_hint
-
-        variable = dotenv_disabled_by() or ENV_FILE_OVERRIDE_VAR
-        ui.error(
-            console,
-            f"Dotenv loading is disabled by {variable}.",
-            hint=f"{dotenv_enable_hint(variable)}, or apply a preset for one run with "
-            "[cyan]bibr chew --preset NAME[/cyan].",
-        )
-        sys.exit(1)
-
     def _suggest_available(missing: str) -> None:
         names = manager.list_presets()
         ui.error(console, f"Preset [cyan]{missing}[/cyan] not found.")
@@ -94,6 +81,47 @@ def _run_preset(args, parser: argparse.ArgumentParser | None = None) -> None:
             table.add_row(escape(name), marker)
         console.print(table)
         console.print(f"[dim]Stored in {manager.directory}[/dim]")
+
+    elif cmd == "rm":
+        if not args.yes and not _confirm(
+            console, f"Delete preset [cyan]{args.name}[/cyan]?", flag="--yes"
+        ):
+            console.print("[dim]Aborted.[/dim]")
+            sys.exit(1)
+        try:
+            manager.delete(args.name)
+            ui.ok(console, f"Deleted preset [cyan]{args.name}[/cyan]")
+        except FileNotFoundError:
+            _suggest_available(args.name)
+            sys.exit(1)
+        except InvalidPresetError as e:
+            ui.error(console, str(e))
+            sys.exit(1)
+
+    elif cmd == "show":
+        try:
+            data = manager.load(args.name)
+            console.print(f"[dim]{manager._path(args.name)}[/dim]")  # noqa: SLF001
+            _print_settings(data)
+        except FileNotFoundError:
+            _suggest_available(args.name)
+            sys.exit(1)
+        except InvalidPresetError as e:
+            ui.error(console, str(e))
+            sys.exit(1)
+
+    elif env_path is None:
+        # These read or write the .env in effect, and none is read now.
+        from bibr.config import ENV_FILE_OVERRIDE_VAR, dotenv_disabled_by, dotenv_enable_hint
+
+        variable = dotenv_disabled_by() or ENV_FILE_OVERRIDE_VAR
+        ui.error(
+            console,
+            f"Dotenv loading is disabled by {variable}.",
+            hint=f"{dotenv_enable_hint(variable)}, or apply a preset for one run with "
+            "[cyan]bibr chew --preset NAME[/cyan].",
+        )
+        sys.exit(1)
 
     elif cmd == "save":
         if not env_path.exists():
@@ -172,34 +200,6 @@ def _run_preset(args, parser: argparse.ArgumentParser | None = None) -> None:
             )
         else:
             console.print(f"[dim]No active preset marker in {env_path} — nothing to do.[/dim]")
-
-    elif cmd == "rm":
-        if not args.yes and not _confirm(
-            console, f"Delete preset [cyan]{args.name}[/cyan]?", flag="--yes"
-        ):
-            console.print("[dim]Aborted.[/dim]")
-            sys.exit(1)
-        try:
-            manager.delete(args.name)
-            ui.ok(console, f"Deleted preset [cyan]{args.name}[/cyan]")
-        except FileNotFoundError:
-            _suggest_available(args.name)
-            sys.exit(1)
-        except InvalidPresetError as e:
-            ui.error(console, str(e))
-            sys.exit(1)
-
-    elif cmd == "show":
-        try:
-            data = manager.load(args.name)
-            console.print(f"[dim]{manager._path(args.name)}[/dim]")  # noqa: SLF001
-            _print_settings(data)
-        except FileNotFoundError:
-            _suggest_available(args.name)
-            sys.exit(1)
-        except InvalidPresetError as e:
-            ui.error(console, str(e))
-            sys.exit(1)
 
     elif cmd == "diff":
         if not env_path.exists():

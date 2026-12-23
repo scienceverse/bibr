@@ -560,6 +560,154 @@ def test_epub_table_cells_keep_printed_text():
     assert [table.contents for table in contents.tables] == [_NUMERIC_CONTENTS]
 
 
+_WRAPPED_GRID = (
+    "<table><thead><tr><th>group</th><th>N</th></tr></thead>"
+    "<tbody><tr><td>A</td><td>12</td></tr></tbody></table>"
+)
+_WRAPPED_CAPTION = "<figcaption>Table 7. Sample <i>sizes</i>.</figcaption>"
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        f'<figure class="wp-block-table">{_WRAPPED_GRID}{_WRAPPED_CAPTION}</figure>',
+        f'<figure class="ltx_table">{_WRAPPED_CAPTION}<div>{_WRAPPED_GRID}</div></figure>',
+    ],
+    ids=["direct-table", "scroll-container"],
+)
+def test_figure_wrapped_table_reaches_export_once(backend, wrapper):
+    from bibr.export import export_paper_to_json
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.paper import Paper
+
+    parser = HtmlParser(_article("<p>See Table 7.</p>" + wrapper), parser=backend)
+    parser._contents = parser.parse()
+    contents = _segment(parser)
+    source = InputFile("paper.html", input_format=InputFormat(".html", "text/html", "html"))
+    paper = Paper(source, contents=contents, metadata=contents.preparsed_metadata)
+    exported = export_paper_to_json(paper, validate=True)
+
+    assert exported["figure"] == []
+    (table,) = exported["table"]
+    assert table["contents"] == [["group", "N"], ["A", "12"]]
+    assert table["header_rows"] == 1
+    assert table["label"] == "7"
+    assert [row["text"] for row in exported["text"]] == [
+        "Text.",
+        "See Table 7.",
+        "Table 7. Sample sizes.",
+    ]
+    caption = exported["text"][-1]
+    assert caption["text_id"] == table["text_id"]
+    assert caption["formatted"] == "Table 7. Sample <i>sizes</i>."
+    (xref,) = exported["xref"]
+    assert (xref["xref_type"], xref["target_id"]) == ("table", table["table_id"])
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_epub_with_nested_navigation_and_wrapped_table(backend):
+    extra = (
+        '<header role="banner"><span role="button">Menu</span></header>'
+        f"<figure>{_WRAPPED_GRID}{_WRAPPED_CAPTION}</figure>"
+    )
+    epub = _make_epub_utf8("Study", "Jane Smith", "See Table 7.", extra)
+    parser = EpubParser(epub, html_parser=backend)
+    contents = parser.parse()
+    assert parser.assembler.segmentable_texts == ["See Table 7."]
+    assert [(t.label, t.contents) for t in contents.tables] == [
+        ("7", [["group", "N"], ["A", "12"]])
+    ]
+    assert contents.figures == []
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_figure_table_caption_is_a_fallback_used_once(backend):
+    hidden = _WRAPPED_GRID.replace("<table>", '<table style="display: none">')
+    html = _article(
+        f"<figure>{hidden}{_WRAPPED_GRID}{_WRAPPED_GRID}{_WRAPPED_CAPTION}</figure>"
+        f"<figure>{_NUMERIC_TABLE}<figcaption>Extra context.</figcaption></figure>"
+        f"<figure>{_NUMERIC_TABLE}<figcaption>Table 2. Results.</figcaption></figure>"
+    )
+    parser = HtmlParser(html, parser=backend)
+    contents = parser.parse()
+    assert contents.figures == []
+    assert parser.assembler.segmentable_texts == ["Text.", "Extra context."]
+    assert [(t.label, t.caption) for t in contents.tables] == [
+        ("7", "Table 7. Sample sizes."),
+        (None, None),
+        ("2", "Table 2. Results."),
+        ("2", "Table 2. Results."),
+    ]
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_text_alongside_a_wrapped_table_stays_in_order(backend):
+    parser = HtmlParser(
+        _article(
+            "<figure><pre>N = len(sample)</pre>"
+            f"{_WRAPPED_GRID}<blockquote><p>Source note.</p></blockquote>"
+            f"{_WRAPPED_CAPTION}</figure>"
+        ),
+        parser=backend,
+    )
+    contents = parser.parse()
+    assert parser.assembler.segmentable_texts == ["Text.", "N = len(sample)", "Source note."]
+    assert [t.label for t in contents.tables] == ["7"]
+    assert contents.figures == []
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_mixed_figure_keeps_image_table_and_subfigure_captions_separate(backend):
+    html = _article(
+        '<figure><img alt="Figure 1. Photo."></figure>'
+        '<figure><img src="plot.png"><div>'
+        f"<figure>{_WRAPPED_GRID}{_WRAPPED_CAPTION}</figure>"
+        "<figure><img src='a.png'><figcaption>(a) Trend.</figcaption></figure>"
+        f"{_NUMERIC_TABLE}</div><figcaption>Figure 2. Results.</figcaption></figure>"
+        '<figure><img alt="Overview">' + _WRAPPED_GRID + "</figure>"
+    )
+    contents = HtmlParser(html, parser=backend).parse()
+    assert [f.caption for f in contents.figures] == [
+        "Figure 1. Photo.",
+        "Figure 2. Results.",
+        "(a) Trend.",
+        "Overview",
+    ]
+    assert [(t.label, t.contents[-1]) for t in contents.tables] == [
+        ("7", ["A", "12"]),
+        ("2", _NUMERIC_CONTENTS[-1]),
+        (None, ["A", "12"]),
+    ]
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_figure_with_empty_layout_table_keeps_a_visible_note(backend):
+    parser = HtmlParser(
+        _article("<figure><table></table><figcaption>Source note.</figcaption></figure>"),
+        parser=backend,
+    )
+    contents = parser.parse()
+    assert contents.tables == []
+    assert contents.figures == []
+    assert parser.assembler.segmentable_texts == ["Text.", "Source note."]
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_image_only_table_in_figure_respects_its_label(backend):
+    image = '<table><tr><td><img alt="Plot"></td></tr></table>'
+    contents = HtmlParser(
+        _article(
+            f"<figure>{image}<figcaption>Table 3. Scanned.</figcaption></figure>"
+            f"<figure>{image}<figcaption>Figure 5. Layout.</figcaption></figure>"
+            f"<figure>{image}</figure>"
+        ),
+        parser=backend,
+    ).parse()
+    assert [(t.label, t.contents) for t in contents.tables] == [("3", [])]
+    assert [f.caption for f in contents.figures] == ["Figure 5. Layout.", "Plot"]
+
+
 def test_captioned_table_without_cell_text_is_kept():
     """A table with no cell grid (an image-only table) was dropped with its
     caption; its caption and markup now survive with empty contents."""

@@ -12,8 +12,8 @@
 
 **bib**liography **r**odent turns scientific papers (PDF, Word DOCX, JATS XML, HTML and
 ePub) into structured JSON: title, authors and affiliations, abstract, sections and
-sentences, tables, figures, equations and a parsed reference list. Every sentence keeps
-its page number and every row an ID, so you can check each field against the source.
+sentences, tables, figures, equations and a parsed reference list. Follow a statistic back
+to its sentence and, when available, its page in the source.
 It runs on a laptop with no API key. bibr was built for
 [Metacheck](https://github.com/scienceverse/metacheck) and metascience research, and works
 on its own.
@@ -22,21 +22,25 @@ on its own.
 > the paper. Evaluation is strongest for English-language social-science papers. See
 > [where bibr is strong and where it isn't](https://bibr.org/limitations/). The
 > [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), bibr against GROBID on
-> 300 open-access papers, is public with its papers, answer key and scores.
+> 300 open-access papers, is public with its papers, answer key and scores. Its bibr
+> scores are for XL mode, with a local language model. The scores of standard mode, the
+> default, are [on the limitations page](https://bibr.org/limitations/#standard-mode-the-default).
 
 ## Try it
 
-Without installing anything:
+- [**Try on Hugging Face**](https://huggingface.co/spaces/thesanogoeffect/bibr).
+  Run the sample or upload one non-confidential paper to a public server.
+  PDFs need selectable text. The limits are 10 MB and 50 PDF pages.
+- [**Open in Colab**](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
+  Process one paper or a Drive folder on Google's infrastructure. For scans, choose
+  an OCR backend in the first cell. GPU availability varies.
+- [**Install locally**](https://bibr.org/getting-started/install/).
+  Keep sensitive papers on your own computer. Check
+  [what leaves your machine](https://bibr.org/guides/privacy/) before enabling
+  cloud OCR, a hosted LLM or enrichment.
 
-- **Web demo (including scanned PDFs):** upload one paper at [try.bibr.org](https://try.bibr.org),
-  or try the Standard-mode [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr)
-  (public cloud demo for non-confidential born-digital papers).
-- **Google Colab (free GPU + Google Drive batch):** open the
-  [official Colab quickstart](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
-  to extract one paper or batch a Google Drive folder to Parquet and BibTeX.
-
-To run bibr on your machine you need [uv](https://docs.astral.sh/uv/getting-started/installation/)
-(it installs Python for you). Then:
+To try the sample locally, install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+It installs Python for you.
 
 ```bash
 uv tool install --python 3.13 bibr
@@ -49,67 +53,69 @@ open a new terminal. Your own paper works the same way from any folder:
 `bibr chew paper.pdf -o paper.json`.
 
 To use bibr as a Python library in a project, run `uv add bibr` in a uv project (or
-`python -m pip install bibr` in an existing Python 3.11–3.14 environment).
+`python -m pip install bibr` in an existing Python 3.11.5–3.14 environment).
 
 There is nothing to configure. By default, bibr runs locally with its own models,
 no LLM and no API key.
 
-- **First run:** bibr downloads about 1.5 GB of models from Hugging Face, once. In our
-  test the whole first run took about a minute and a half. `bibr chew paper.pdf --dry-run`
-  lists what would download.
+- **First run.** With an empty cache, the sample downloads about 2.5 GB of models
+  from Hugging Face. `bibr chew paper.pdf --dry-run` lists what would download.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
+- **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. Besides the
+  download, bibr on a CPU writes about 3 GB of optimised model graphs to
+  `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
   scan has none and needs an OCR backend or bibr XL (`--xl`): see
   [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
   HTML and ePub files need no OCR.
+- **Word file?** Standard mode reads no authors from Word files and often misses the
+  title. Use a language model (`--llm`), or export a PDF from Word.
 
 ## What you get
 
-`bibr inspect` summarizes a result:
+Running `bibr inspect sample.json` on the bundled sample gives this summary.
 
 ```text
-$ bibr inspect sample.json
 Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
 Authors: 2 (Ada Vole, Boris Capybarov)
 DOI: —
 Paper type: empirical
 
 Sections: 7
-Sentences: 29
-Tables: 1   Figures: 0   Footnotes: 0   Equations: 10
+Sentences: 32
+Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
   Bibliography entries: 10
-...
+  In-text citations: 22 linked → 10 of 10 references cited (100%)
+  Enrichment: not present
+
 Validation
-  4 warnings to review (abstract, authors, in-text citations) · 1 processing note
-...
+  clean (0 errors, 0 warnings)
 ```
 
-The JSON holds one table per kind of thing, linked by IDs. Trimmed, with `"...": "..."`
-standing for the fields left out:
+The JSON links tables by ID. In this excerpt, the first reported statistic
+points to sentence 3 in the abstract. Its `start` and `end` locate the exact
+phrase in that sentence. Mathematical formulas have a separate `equation`
+table, which is empty for this sample.
 
 ```json
 {
-  "schema_version": "12.6",
+  "paper_id": "sample_paper",
+  "schema_version": "13.0",
   "metadata": {"title": "The Coefficient of Rodential Efficiency: A Synthetic Benchmark",
-               "language": "en", "paper_type": "empirical", "doi": null, "...": "..."},
-  "author": [{"author_id": 1, "given": "Ada", "family": "Vole", "orcid": null, "...": "..."}],
-  "affiliation": [{"affiliation_id": 1, "author_ids": [1, 2],
-                   "text": "Department of Synthetic Studies, Institute for Fictional Research",
-                   "...": "..."}],
-  "section": [{"section_id": 2, "header": "Abstract", "section_type": "abstract", "...": "..."}],
-  "text": [{"text_id": 4, "section_id": 2, "page_number": 1,
-            "text": "CRE separates the groups with a reported effect size of d = 0.82.",
-            "...": "..."}],
-  "eq": [{"eq_id": 1, "text_id": 4, "verbatim": "d = 0.82", "lhs": "d", "comp": "=",
-          "rhs": "0.82", "...": "..."}],
+               "language": "en", "paper_type": "empirical", "doi": null},
+  "author": [{"author_id": 1, "given": "Ada", "family": "Vole", "orcid": null}],
+  "section": [{"section_id": 2, "header": "Abstract", "section_type": "abstract"}],
+  "text": [{"text_id": 3, "section_id": 2, "page_number": 1, "kind": "abstract",
+            "text": "Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82."}],
+  "stat": [{"stat_id": 1, "text_id": 3, "start": 134, "end": 142,
+            "verbatim": "d = 0.82", "lhs": "d", "comp": "=", "rhs": "0.82"}],
+  "equation": [],
   "bib": [{"bib_id": 1, "title": "Synthetic coefficients for pipeline testing", "year": 2023,
-           "container": "Journal of Fabricated Metrics", "doi": "10.9999/jfm.2023.0145",
-           "...": "..."}],
-  "extraction": {"validation": {"errors": 0, "warnings": 4, "...": "..."},
-                 "settings": {"mode": "standard", "...": "..."}, "...": "..."}
+           "container": "Journal of Fabricated Metrics", "doi": "10.9999/jfm.2023.0145"}],
+  "extraction": {"validation": {"errors": 0, "warnings": 0}, "settings": {"mode": "standard"}}
 }
 ```
 
@@ -122,12 +128,15 @@ validation block and the files written next to the result.
 
 ```bash
 bibr chew papers/ -o results/          # every paper in a folder, one JSON each
-bibr batch papers/ --out corpus/       # large corpus: resumable, plus Parquet tables
+bibr batch papers/ --out corpus/       # resumable Parquet parts in corpus/tables/
+bibr export-json corpus/ -o exports/   # latest version of each paper as JSON
 bibr tables results/ --out tables/     # JSON results → one Parquet file per table
 bibr references results/ -o refs.bib   # reference lists → BibTeX (.ris, CSL-JSON .json)
 ```
 
-See [Batch runs](https://bibr.org/guides/batch/).
+For per-paper JSON and one Parquet file per table in the same run, use
+`bibr batch papers/ --format json --out json-corpus/`. See
+[Batch runs](https://bibr.org/guides/batch/).
 
 **Python.**
 
@@ -160,12 +169,24 @@ web demo on your machine ([Web demo](https://bibr.org/guides/demo/)).
 
 ![The bibr web demo showing an extracted paper](https://raw.githubusercontent.com/scienceverse/bibr/main/docs/assets/demo.png)
 
-## bibr XL: OCR + LLM for hard papers (optional)
+## Optional OCR and LLM checks
 
-Standard bibr reads titles, authors, abstracts and references with its own local models
-on any laptop. **bibr XL** (`--xl`) adds OCR and an LLM for scanned PDFs, complex tables
-and LaTeX equations, DOCX authors, and maximum front-matter accuracy. Run `bibr setup`
-and answer **No** to keeping standard mode to pick what fits your machine:
+Standard bibr reads a PDF's text layer and extracts metadata with local models.
+Add OCR for scans and complex tables, an LLM to check uncertain fields, or
+both for **bibr XL**. With the default settings, these commands select each combination.
+
+| Command | PDF reader | Metadata extraction |
+| --- | --- | --- |
+| `bibr chew paper.pdf` | Text layer | Local models |
+| `bibr chew scan.pdf --ocr` | Configured OCR or automatic Paddle | Local models |
+| `bibr chew paper.pdf --llm` | Text layer | With LLM checks |
+| `bibr chew scan.pdf --xl` | Same as `--ocr --llm` | With LLM checks |
+
+You can name a backend, for example `--llm local` or `--ocr paddle`.
+A saved `OCR_BACKEND` also applies to LLM runs. Use `--no-ocr` to force the
+text layer. The older `--no-llm` requests structure only and skips authors
+and references. Run `bibr setup` and answer **No** to keeping standard mode
+to configure one of the XL options.
 
 - bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
   Apple Silicon;
@@ -178,12 +199,13 @@ configures (the Anthropic and Google SDKs are the `anthropic` and `google` extra
 can run a one-page test. The [model guide](https://bibr.org/guides/extraction-models/)
 compares the options.
 
-By default, the content of your papers stays on your machine: standard mode calls no LLM
-even if an API key like `GOOGLE_API_KEY` happens to be in your environment, and Crossref
-lookups happen only with `--crossref`. Pass `--xl` (or set `PIPELINE_MODE=xl`) when you
-want OCR + LLM; pass `--standard` to force local-only mode even when XL is configured in
-`.env`. `bibr chew paper.pdf --dry-run` shows the mode and where each stage runs.
-Details: [What leaves your machine](https://bibr.org/guides/privacy/).
+With the defaults, the content of your papers stays on your machine, even if an
+API key such as `GOOGLE_API_KEY` is in your environment. For a PDF with selectable
+text, preview a local run with `bibr chew paper.pdf --standard --no-ocr --no-crossref --dry-run`.
+The last two options disable OCR and enrichment. `--standard` alone still
+allows explicit OCR options and Crossref lookups enabled by `CROSSREF_ENRICH=true`.
+[What leaves your machine](https://bibr.org/guides/privacy/) covers cloud OCR,
+LLMs, enrichment and the two hosted options.
 
 ## Documentation
 
@@ -224,7 +246,7 @@ Also thanks to the whole [Metacheck](https://www.scienceverse.org/metacheck/) te
 
 We are grateful to the open-source projects that bibr builds on:
 
-- [PaddleOCR-VL-1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6) (PaddlePaddle) — default OCR recognizer
+- [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) (PaddlePaddle) — default OCR recognizer
 - [GLM-OCR](https://huggingface.co/zai-org/GLM-OCR) (Z.ai / Tsinghua University) — explicit compatibility backend and fallback
 - [Qwen3.5](https://huggingface.co/Qwen) (Alibaba Qwen) — base of bibr's fine-tuned extraction models
 - [GROBID](https://github.com/kermitt2/grobid) — a major source of inspiration for structured scientific document parsing

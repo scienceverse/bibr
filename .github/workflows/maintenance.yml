@@ -49,59 +49,6 @@ jobs:
         if: always()
         run: uv cache prune --ci
 
-  full-mypy-advisory:
-    name: Advisory / full mypy debt
-    runs-on: >-
-      ${{ github.event.repository.private &&
-      (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository)
-      && vars.CI_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install locked uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: ${{ env.PYTHON_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      - name: Install development environment
-        run: uv sync --locked
-
-      - name: Record full mypy debt
-        run: |
-          set +e
-          uv run --locked mypy bibr/ --exclude 'bibr/_vendor/' 2>&1 | tee full-mypy.log
-          status=${PIPESTATUS[0]}
-          {
-            echo "## Advisory full-repository mypy"
-            echo
-            echo "Exit status: $status"
-            echo
-            echo "This job is intentionally advisory; strict core typing remains blocking in CI."
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
-
-      - name: Upload advisory report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: full-mypy-${{ github.sha }}
-          path: full-mypy.log
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Prune uv cache
-        if: always()
-        run: uv cache prune --ci
-
   security:
     name: Scheduled dependency and source audit
     runs-on: >-

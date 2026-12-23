@@ -120,10 +120,10 @@ def _cluster_graphics(graphics: list[PdfGraphicBox]) -> list[NormBBox]:
         stack = [i]
         members: list[NormBBox] = []
         while stack:
-            cur = stack.pop()
-            members.append(boxes[cur])
+            box = boxes[stack.pop()]
+            members.append(box)
             for j in range(n):
-                if not visited[j] and _boxes_near(boxes[cur], boxes[j], _GRAPHIC_CLUSTER_PAD):
+                if not visited[j] and _boxes_near(box, boxes[j], _GRAPHIC_CLUSTER_PAD):
                     visited[j] = True
                     stack.append(j)
         merged = _union_box(members)
@@ -141,14 +141,14 @@ def _cluster_graphics(graphics: list[PdfGraphicBox]) -> list[NormBBox]:
         for i in range(len(clusters)):
             if used[i]:
                 continue
-            cur = clusters[i]
+            envelope = clusters[i]
             used[i] = True
             for j in range(i + 1, len(clusters)):
-                if not used[j] and _boxes_near(cur, clusters[j], _GRAPHIC_CLUSTER_PAD):
-                    cur = _union_box([cur, clusters[j]])
+                if not used[j] and _boxes_near(envelope, clusters[j], _GRAPHIC_CLUSTER_PAD):
+                    envelope = _union_box([envelope, clusters[j]])
                     used[j] = True
                     changed = True
-            next_clusters.append(cur)
+            next_clusters.append(envelope)
         clusters = next_clusters
     return clusters
 

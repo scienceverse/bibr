@@ -20,7 +20,7 @@ uv run bibr setup
 
 ### Prerequisites
 
-- Python 3.11–3.14. The checkout and primary CI jobs use 3.13 by default.
+- Python 3.11.5–3.14. The checkout and primary CI jobs use 3.13 by default.
   Optional serving runtimes may require a narrower version range.
 - [uv](https://docs.astral.sh/uv/) package manager
 - Live extraction works out of the box in standard mode (local models, no LLM, no key).
@@ -71,6 +71,23 @@ uv run ruff format .
 uv run ruff format --check .
 ```
 
+### Type checking
+
+The pull request workflow checks three dependency environments.
+
+```bash
+uv run --locked mypy
+uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
+uv run --locked --extra all --extra mcp mypy bibr
+```
+
+The first command checks the targets listed under `[tool.mypy]` in
+`pyproject.toml`, including the typing fixtures and selected evaluation scripts,
+with only the core and development dependencies. The second checks serving and
+MCP against their installed frameworks. The third checks the entire `bibr`
+package in the same environment as the primary test suite. Use that environment
+for a full scan so mypy can resolve the model, demo and provider imports.
+
 ### Code style
 
 - Line length: 100 characters
@@ -100,8 +117,9 @@ uv run pre-commit install
 - **Public API**: use `bibr.chew()` / `bibr.achew()` for one-off extraction and
   `bibr.Chewer` for a reusable session. The typed `chew_file()` / `chew_many()`
   helpers and their async equivalents provide fixed single/batch return types.
-  `Result.model` exposes the validated `PaperExport`; batch failures retain
-  their input position as `ChewFailure`. `LocalPipeline`, `Pipeline`,
+  `Result.model` exposes the validated `PaperExport`. A `BatchResults` list
+  holds one `Result` or `ChewFailure` per paper. Use `results.by_input` for
+  each input path, including paired PDFs. `LocalPipeline`, `Pipeline`,
   `GlobalSettings`, and `Settings` remain available for lower-level control.
   Top-level exports use lazy `__getattr__` so imports stay light.
 - **Lazy `__getattr__` imports** in `__init__.py` files for subpackages with heavy dependencies (transformers, torch). Follow this pattern when adding new subpackages.

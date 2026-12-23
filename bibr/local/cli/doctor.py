@@ -1,5 +1,6 @@
 """``bibr doctor`` — validate the local setup and environment."""
 
+import importlib
 import logging
 import re
 import sys
@@ -444,10 +445,10 @@ def _check_device(ok, warn, fail) -> None:
     crash. The device ladder skips such GPUs; surface that here.
     """
     try:
-        import torch
-
         from bibr.utils.device import cuda_incompatibility, detect_torch_device
 
+        # Probe the installed module directly, independent of any cached device.
+        torch = importlib.import_module("torch")
         reason = cuda_incompatibility()
         device = detect_torch_device()
         if reason is not None:
@@ -560,9 +561,9 @@ def _check_ref_strategies(ok, fail) -> None:
     """Doctor check: resolved reference strategies, plus ML deps when needed."""
     import importlib.util
 
-    from bibr.extract.extractor import _resolve_ref_strategies
+    from bibr.run_mode import resolve_ref_strategies
 
-    seg_strategy, parse_strategy = _resolve_ref_strategies()
+    seg_strategy, parse_strategy = resolve_ref_strategies()
     if parse_strategy == "off":
         # No segmentation or parsing runs at all — no deps to verify.
         ok("References: extraction disabled (parse=off)")
@@ -598,9 +599,9 @@ def _check_ref_strategies(ok, fail) -> None:
 def _check_reference_model(ok, fail) -> None:
     """Describe optional reference review without claiming an endpoint probe."""
     from bibr.config import Settings
-    from bibr.extract.extractor import _resolve_ref_strategies
+    from bibr.run_mode import resolve_ref_strategies
 
-    _, parse_strategy = _resolve_ref_strategies()
+    _, parse_strategy = resolve_ref_strategies()
     settings = Settings
     if parse_strategy == "ref-llm" or (parse_strategy == "ner" and settings.REF_NER_LLM_FALLBACK):
         endpoint, model = settings.REF_LLM_BASE_URL, settings.REF_LLM_MODEL
@@ -640,14 +641,10 @@ def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
         # (several GB), and on Python 3.14 — where the vllm extra installs
         # nothing (it is marked python_version < 3.14) — inside a managed
         # Python 3.13.
-        hint = "Install with: uv sync --extra vllm, or install uv (https://astral.sh/uv)"
         note = "uv-managed vLLM runner; the first run downloads several GB"
         if sys.version_info >= (3, 14):
-            note += (
-                " into a managed Python 3.13 (vllm has no 3.14 wheels, so "
-                "`uv sync --extra vllm` installs nothing on this interpreter)"
-            )
-        ok(f"LLM backend: {backend} ({note}, model={model}) — {hint}")
+            note += " into a managed Python 3.13 (the vllm extra installs nothing on Python 3.14)"
+        ok(f"LLM backend: {backend} ({note}, model={model})")
         return
     if backend == "llama-cpp":
         from bibr.local.llama_cpp import (
@@ -803,6 +800,15 @@ def _check_run_mode(settings, backend_setting: str, ok, fail) -> str | None:
     return mode
 
 
+def _check_python(ok, fail) -> None:
+    version = sys.version_info[:3]
+    label = "Python " + ".".join(map(str, version))
+    if (3, 11, 5) <= version < (3, 15):
+        ok(label)
+    else:
+        fail(label, hint="bibr requires Python 3.11.5 through 3.14")
+
+
 def _run_doctor() -> None:
     """Validate the bibr setup and print a diagnostic report."""
     from rich.console import Console
@@ -827,12 +833,7 @@ def _run_doctor() -> None:
     # --- Environment (Settings-free) ----------------------------------------
     ui.section(console, "Environment")
 
-    v = sys.version_info
-    py_ver = f"{v.major}.{v.minor}.{v.micro}"
-    if (v.major, v.minor) >= (3, 11):
-        ok(f"Python {py_ver}")
-    else:
-        fail(f"Python {py_ver}", hint="bibr requires Python 3.11+")
+    _check_python(ok, fail)
 
     import shutil
 

@@ -82,3 +82,21 @@ def test_builds_encoder_from_config_not_pretrained(monkeypatch):
 
     assert calls["from_config"] == 1
     assert calls["from_pretrained"] == 1
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("width", [None, 0, -1])
+def test_invalid_encoder_width_fails_before_building_heads(version, width):
+    from types import SimpleNamespace
+
+    from bibr.structure._paper_classifier_arch import (
+        PaperClassifierMultitaskModel,
+        PaperClassifierV2Model,
+    )
+
+    encoder = torch.nn.Identity()
+    if width is not None:
+        encoder.config = SimpleNamespace(hidden_size=width)
+    classifier = PaperClassifierMultitaskModel if version == 1 else PaperClassifierV2Model
+    with pytest.raises(ValueError, match="config.hidden_size"):
+        classifier(num_l1=2, num_l2=5, num_paper_type=3, encoder=encoder)

@@ -7,6 +7,8 @@ returns loss given labels is preserved for compatibility but unused here.
 
 from __future__ import annotations
 
+from typing import cast
+
 from bibr.utils.ml_extra import ml_import_error
 
 try:
@@ -37,6 +39,9 @@ def _apply_bio_constraints(crf: CRF, bio_tags: list[str]) -> None:
 
 
 class EncoderCRFModel(nn.Module):
+    _transition_mask: torch.Tensor | None
+    _start_mask: torch.Tensor | None
+
     def __init__(
         self,
         encoder_name: str,
@@ -76,18 +81,24 @@ class EncoderCRFModel(nn.Module):
             self.register_buffer("_transition_mask", None)
             self.register_buffer("_start_mask", None)
 
+    def _decode(self, hidden: torch.Tensor, attention_mask: torch.Tensor) -> list[list[int]]:
+        if self._transition_mask is not None:
+            self.crf.transitions.data[self._transition_mask] = _NEG_INF
+        if self._start_mask is not None:
+            self.crf.start_transitions.data[self._start_mask] = _NEG_INF
+        emissions = self.linear(hidden)
+        # torchcrf annotates masks with the legacy ByteTensor type but passes
+        # them to torch.where, which needs a boolean tensor on the same device.
+        return self.crf.decode(emissions, mask=cast(torch.ByteTensor, attention_mask.bool()))
+
     @torch.no_grad()
     def predict(
         self,
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
     ) -> list[list[int]]:
-        if self._transition_mask is not None:
-            self.crf.transitions.data[self._transition_mask] = _NEG_INF
-            self.crf.start_transitions.data[self._start_mask] = _NEG_INF
         outputs = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
-        emissions = self.linear(outputs.last_hidden_state)
-        return self.crf.decode(emissions, mask=attention_mask.bool())
+        return self._decode(outputs.last_hidden_state, attention_mask)
 
 
 # Per-token feature dim of the v4 parser (mirrors bibr_training.data.features).
@@ -133,13 +144,9 @@ class FeatureGatedEncoderCRF(EncoderCRFModel):
         attention_mask: torch.Tensor,
         token_features: torch.Tensor | None = None,
     ) -> list[list[int]]:
-        if self._transition_mask is not None:
-            self.crf.transitions.data[self._transition_mask] = _NEG_INF
-            self.crf.start_transitions.data[self._start_mask] = _NEG_INF
         outputs = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
         hidden = outputs.last_hidden_state
         if token_features is not None:
             gate = torch.sigmoid(self.feature_gate)
             hidden = hidden + self.feature_proj(token_features * gate)
-        emissions = self.linear(hidden)
-        return self.crf.decode(emissions, mask=attention_mask.bool())
+        return self._decode(hidden, attention_mask)

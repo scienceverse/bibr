@@ -6,6 +6,10 @@ plus paper-level pass rates and cohort coverage. **Primary** metrics participate
 in the optional `--threshold` mean gate. **Diagnostic** metrics support analysis
 and do not participate in that gate.
 
+For ongoing runs with only a sample of independently checked papers, see
+[Monitoring extraction quality](extraction-quality.md). It covers how to
+count failures, sample for review and compare automated checks with reviewers.
+
 !!! note "Source checkout required"
     Run `uv run python -m evaluation.evaluate` from a source checkout with the
     development dependencies installed. The harness is not part of the
@@ -81,11 +85,19 @@ uv run python -m evaluation.evaluate \
     --gold-dirs /path/to/gold
 ```
 
-A `bibr batch --out` directory works as `--results-dir` too. The evaluator
-reads every `*.json` file in it except `run_info.json`, the batch's own run
-record, and `validation_report.json`. They are not scored, not listed as
-predictions and not part of `predictions_tree_sha256`. The batch's other
-records (`outcomes.jsonl`, `runs.jsonl`, `tables/`) are not `*.json` files.
+For a batch, supply per-paper JSON to `--results-dir`. Either run
+`bibr batch papers/ --out outputs/local/ --format json` or convert a
+partitioned Parquet or JSONL batch first.
+
+```bash
+uv run bibr export-json outputs/batch/ -o outputs/local/
+```
+
+Use a fresh directory for each set of predictions and write scores outside
+it. The evaluator reads top-level `*.json` files, skipping `run_info.json`,
+`validation_report.json` and the core, receipt and enrichment files written
+alongside `bibr chew` exports. The same selection controls the prediction
+digest and provenance counts.
 
 ## Metrics reference
 
@@ -177,6 +189,7 @@ is null and counts in neither.
 |---|---|
 | `metrics_version`, `generated_at`, `bibr_commit` | Metric definitions, scoring timestamp, and commit of the evaluator checkout |
 | `predictions_dir`, `predictions_tree_sha256` | Prediction source and content digest; the evaluator commit alone does not identify the code that produced these predictions |
+| `prediction_provenance` | Counts of producers, modes, recorded OCR backends, LLM models, per-field states and issue codes. Multiple producers, builds or modes set `mixed_run`. |
 | `papers_attempted`, `papers_evaluated`, `papers_missing`, `missing_ids` | Cohort accounting, including missing expected predictions |
 | `papers_unmatched`, `unmatched_ids` | Predictions that matched no gold record and were excluded from aggregates |
 | `metrics` | Per-metric mean, p10, median, min, max, and non-null count `n`, with additional abstention and reference-coverage fields where applicable |
@@ -227,7 +240,7 @@ scripts stay inside their word. Scripts written without spaces between words
   win/loss/tie counts, top-N paper regressions, paired bootstrap 95% CIs, exact
   McNemar p-values, optional `--facets` stratified slicing, and
   `--fail-on-regression` exit gating.
-- **Table extraction (`evaluation.table_metrics`)**: scores Schema 12.6
+- **Table extraction (`evaluation.table_metrics`)**: scores
   `table[]` exports using simple metrics (detection F1, exact row/column/shape
   and header-row accuracy, cell text F1, numeric cell F1, raw LaTeX residue
   rate) paired with TEDS, TEDS-Struct, GriTS-Top, and GriTS-Con.

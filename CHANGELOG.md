@@ -6,12 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Added
 
+- Choose OCR and LLM extraction independently. Use `--ocr` for scanned
+  PDFs, `--llm` for LLM extraction, or `--xl` for both. Use `--no-ocr` to
+  read the PDF text layer even when an OCR backend is configured. The
+  Python API also accepts booleans for `ocr` and `llm`.
 - Official Google Colab quickstart notebook (`notebooks/colab_quickstart.ipynb`)
   with Python 3.13 `uv` setup, automatic CUDA/CPU ONNX Runtime selection, a
   warm local `bibr serve` daemon, single- and multi-file upload with bundled
-  JSON/Markdown/BibTeX/Parquet download, and resumable Google Drive batch
+  JSON/BibTeX/Parquet download, and resumable Google Drive batch
   extraction with DuckDB queries.
 - Public-hosting controls for `bibr demo`: `DEMO_PUBLIC_NOTICE` (warning banner,
   redacted server-log filenames, and hidden local-CLI controls when mode is
@@ -22,11 +28,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   CPU by default with image-baked model weights (`preload_from_hub`) and
   automated release/Space-sync workflows (`.github/workflows/hf-space.yml`,
   `.github/workflows/release.yml`, `scripts/ci/sync_hf_space.py`).
+- An example export for programs that read bibr's JSON, with the values they
+  should get from it: `valid/reader_contract.json` and
+  `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
+  The output guide now says that the first row of a table's `contents` is
+  the header, that `header_rows` counts rows of `html`, and that the
+  `text_id` of a reference can be null.
 
 ### Changed
 
+- `bibr batch` now publishes Parquet and JSONL+Zstd results about every
+  10 minutes while papers finish, not only after 1,000 papers or at the end.
+  A run that is killed outright (out of memory, a power cut, a removed container
+  or Colab machine) then repeats the papers since the last publication, not all
+  of them, as long as the output folder survives. Slow runs leave more, smaller
+  parts.
+- The website now shows how sample sentences, references and table cells
+  appear in JSON. Start with the sample in the Hugging Face Space, open
+  the Colab notebook for a batch or follow the local installation guide.
+- The web demo puts the sample first, keeps the public upload notice beside
+  the file picker and enables Extract once a paper is selected.
+- Python 3.11 users now need 3.11.5 or later so all installations can use
+  Soup Sieve 4 or newer. Python 3.12 through 3.14 remain supported.
+- The optional demo now requires Gradio 6.34.0 or newer, removing its
+  dependency on orjson.
+- The default PaddleOCR-VL recognizer moves from 1.6 to 1.8 on vLLM and
+  Apple Silicon MLX. The default served model name is `paddle-ocr-vl-1.8`.
+- Standard mode can render small PDF table crops at up to 200 DPI and use
+  ruling lines from the PDF to identify header rows and column spans.
+- The byte response cache and Crossref JSON cache now share a Redis backend
+  as separate classes. Code that checks for `ResponseCache` with `isinstance`
+  should check for `RedisResponseCache` separately when it accepts both.
+- Custom clients implementing the `LlmClient` protocol need
+  `extract_research_integrity`, the method used for integrity statements.
+- Enrichment replay now checks the ordered resolver sources and lookup
+  budgets. Regenerate older enrichment sidecars before replaying them
+  with current settings.
+- JATS and DOCX display math now appears once in `equation`. Use
+  `paragraph_id` for reading order. Inline math stays in `text`, and
+  subsequent text IDs can change when reprocessing a paper.
+- DOCX footnote and endnote references now follow the sentence containing
+  the mark. Multiple sentences can cite the same note in one paragraph.
 - The checkout, installation examples, Colab validation and primary CI jobs
-  now default to Python 3.13. bibr still supports Python 3.11 through 3.14.
+  now default to Python 3.13.
 - PDFium workers now compress large page images with lossless LZ4 when
   that reduces the bytes sent to the server. Text validation skips repeated
   Unicode category lookups for common characters.
@@ -44,6 +88,139 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Statistics in APA's journals keep their signs. The fonts that print `=`,
+  `<`, `−`, significance stars and Greek letters in these PDFs number their
+  glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
+  without a warning. bibr now reads the PDF's own list of glyph names. In the
+  page text of 899 of these articles, p-values with their sign went from 3,232
+  to 21,324. APA's newer PDFs, where `<` was read as `,` and `χ` as `v`, are
+  repaired as well.
+- A glyph with no character mapping that sits at code 2 is treated like any
+  other: OCR reads its text, or the standard route shows it as U+FFFD and counts
+  it in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen and
+  dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
+  2 and 3 too. In a text block that also has a word divided at a line end, any
+  glyph with no character mapping is still left out.
+- Counting the header rows of an HTML table takes a moment instead of up to
+  hours when its markup has very many `<thead>` tags that never close.
+- A table that lists many numbers in a bracket that stays open on the line, such
+  as "31 (1, 4, 7, …", no longer holds up a run.
+- A power cut just after a Parquet part was published could leave an empty
+  file. An empty `paper` file kept `bibr batch` from resuming; an empty file of
+  another table went unnoticed until the results were read. Parts now reach the
+  disk before they get their names.
+- `bibr batch` removes the temporary `tables/.bibr-shard-*` folder that a
+  killed run left behind.
+- Setup reports the local server URL for both MLX backends and shuts down
+  the test server even if displaying its status fails.
+- Reference verification skips incomplete matches and invalid IDs. Blank
+  locator fields from a service no longer erase parsed values.
+- The front-matter tagger rejects malformed ONNX output before it can assign
+  the same score to every tag. The CRF decoder rejects gaps in padding masks,
+  and the reference segmenter checks that token windows overlap.
+- Crossref fetches fresh metadata when a shared cache entry contains malformed
+  JSON or a non-object value, or when Redis setup fails.
+- Anthropic batch jobs retain all results for requests supplied by generators.
+  An invalid batch ID or malformed saved manifest now stops resumption before
+  a duplicate batch can be submitted.
+- LLM calls tolerate malformed provider usage counters, propagate cancellation
+  across concurrent requests and close HTTP pools even if limiter shutdown fails.
+- DOCX uses chart fallback images, skips deleted pictures, keeps panel captions
+  with their picture group and preserves captions for missing or dropped images.
+  EPUB prefers the package's own attributes over
+  duplicates from extensions. OCR preserves unbalanced LaTeX text wrappers.
+- Model provenance reports explicit overrides per run, even when the selected
+  revision matches a cached default. Tree models reject malformed index arrays
+  before inference.
+- Bulk job polling works with custom stores that delegate or disable the
+  optional `get_many` method.
+- Standalone paper and section classifiers now honor changes to the model,
+  revision, device and runtime between calls, including re-enabling a model.
+- Appendix subsections attach only to preceding roots. Introduction recovery
+  respects the selected front-matter record, and corrected header links no
+  longer duplicate body URLs.
+- Cancelling layout, streaming OCR or paper assembly now settles outstanding
+  work and releases prefetch handles. A caller handling an unrelated exception
+  can still finish streaming OCR.
+- Per-run OCR profile overrides select the matching served model. ONNX layout
+  retains fixed-batch padding when GPU preprocessing falls back to CPU resize.
+- Reference detection handles repeated row labels and missing page numbers.
+  Front matter selection tolerates sections with unknown confidence.
+- The server releases the original upload even if a worker updates its
+  request. A failed page resize cancels earlier pending layout submissions.
+- `bibr inspect` and the extraction summary keep reporting findings when
+  an export contains a malformed issue severity or processing note code.
+- An immediate PDF parse failure no longer leaves document and front-matter
+  coroutines unawaited.
+- PDF region exports accept legacy font weights such as `normal` and `bold`.
+  Unrecognized weights leave the field empty and the paper still exports.
+- Enrichment replay rejects malformed completeness values, row collections
+  and identifiers with `ArtifactReplayError` before clearing the pending flag.
+- Malformed cross-references no longer hide dangling links or count as
+  resolved bibliography entries.
+- Evaluation reports now count the OCR backend, LLM model and field states
+  recorded by current exports, with fallbacks for older results. Core
+  checkpoints and run sidecars no longer count as separate predictions.
+- CLI help and examples now distinguish reported statistics from equations
+  and show how to read partitioned batches or export per-paper JSON.
+- The help for `bibr references`, the Python API and the MCP tool no longer
+  promises notes about retractions, which bibr does not check for.
+- The limitations page now has scores for Standard mode, and the docs state
+  the disk space and memory bibr needs.
+- Malformed authoritative resolver searches now fall back to Crossref.
+  An empty result still counts as a clean miss.
+- A late worker can no longer reverse a cancelled or failed job or replace
+  a successful result. Redis also enforces retention limits when reclaiming
+  lost jobs.
+- Closing a GPU batcher settles requests already collected for the next
+  batch, including those waiting on a retry.
+- Remote batches count request time toward readiness and polling timeouts.
+  The submission deadline stops retries while accepted jobs finish.
+- Server and demo warmup use the selected run mode and reference parser.
+  Standard mode loads the front-matter tagger even when the base setting
+  is off, and disabling references skips the NER parser.
+- Batch runs now record success after shard publication. Resume restores
+  missing verdicts, retries unpublished papers, and detects changes to
+  companion PDFs. A torn UTF-8 ledger line no longer stops recovery.
+- Parquet readers take every table from the same committed paper version.
+  Batch runs reject incompatible output layouts before processing papers.
+- `bibr export-json` excludes batch logs, validates exports before writing
+  and selects the latest version of each paper from JSONL shards.
+- JATS citations keep their original targets when a reference fails to
+  parse. Numeric ranges respect list boundaries and repeated labels.
+  Numbered LLM batches also reject unreliable positions during recovery.
+- Repeated institutions in interleaved bylines stay with the correct
+  authors. JATS authors without an affiliation link no longer inherit an
+  institution explicitly claimed by another contributor.
+- Repeating reference consolidation preserves the distinction between
+  printed DOIs and DOIs supplied by a registry. A search match can fill
+  gaps without gaining permission to overwrite printed fields later.
+- PDF pairing checks the XML root, including UTF-16 JATS. A nested article
+  inside an unrelated XML document no longer hides a standalone PDF.
+- Python batches expose `results.by_input` to match every input path to
+  its outcome. Paired files still produce one paper. Pass `pair_pdf=False`
+  to process every path independently.
+- Nested navigation no longer interrupts HTML or ePub parsing. Tables
+  inside figures keep their cells and captions.
+- HTML, PDF and JATS tables keep row-spanning values in their original
+  columns when a row ends early.
+- JATS links to sections, display equations and supplements retain their
+  XML targets through export. A broken ID leaves the target empty.
+- DOCX hyperlinks in multi-sentence paragraphs keep their source sentence.
+- PDF word joins across regions preserve formatting and source boxes on
+  both sides of the break. The OCR disk cache rebuilds older entries on use.
+- The optional LLM response cache distinguishes message roles, boundaries
+  and structured content. The new key skips older entries, so the first
+  run after upgrading can make fresh provider calls.
+- A failed geometry model switch can no longer return the previous model.
+  The reference parser honors runtime changes and per-run ONNX CPU options
+  even when a parser is already loaded.
+- Papers with unfinished formula or table recognition carry
+  `OCR_SPECIALIST_FAILED`. The OCR and serving caches skip these papers
+  so the next run can retry. A successful retry within the same batch
+  still allows caching.
+- Serving now uses the deployment's reference settings for both cache
+  lookup and extraction. If you pin `CACHE_VERSION`, change it on upgrade.
 - Styled math symbols with combining accents could interrupt text extraction
   for the rest of a page. The OCR cache version now excludes affected results.
 

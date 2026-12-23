@@ -1,16 +1,17 @@
-"""Typed OCR region result.
-
-Producers in ``bibr.pipeline.stages.ocr`` build region records that are
-later consumed by ``bibr.structure.pdf_parser.PDFParser`` as plain dicts.
-This module gives the producer side a typed seam: build an
-``OcrRegionResult`` with explicit fields, then serialize via
-``to_dict()`` to the legacy wire format the consumers expect.
-"""
+"""Types shared by PDF inspection, OCR and the PDF parser."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+
+if TYPE_CHECKING:
+    from bibr.ocr.text_layer_tables import RulingLine
+
+TextLayerKind = Literal[
+    "text", "table_rebuilt", "table_tsr", "formula_plain", "formula_latex", "unread"
+]
 
 # Layout-detector labels that should map to the merged "formula" label
 # downstream — kept in sync with bibr.pipeline.stages.ocr._map_native_label.
@@ -23,14 +24,45 @@ def _map_native_label(native_label: str) -> str:
     return native_label
 
 
+class InspectionOptions(TypedDict):
+    """Serializable arguments shared by in-process and worker PDF inspection."""
+
+    page_indices: list[int] | tuple[int, ...] | None
+    first_page_text: str
+    fill_native_text: bool
+    include_outline: bool
+    include_ref_geometry: bool
+    min_chars: int
+    min_printable_ratio: float
+    eligible_labels: frozenset[str]
+    reject_invisible_text_layer: bool
+
+
+class PageTextCache(TypedDict, total=False):
+    """Data shared by the inspection, native text and text-layer passes on one page.
+
+    Keys are populated on demand. A missing key means the measurement has not
+    run, distinct from an empty result or an indeterminate invisible share.
+    """
+
+    codes: list[int]
+    boxes: list[tuple[float, float, float, float] | None]
+    has_legacy_math_font: bool
+    has_invisible_text: bool
+    invisible_share: float | None
+    image_coverage: float
+    image_boxes: list[tuple[float, float, float, float]]
+    text_parent_scales: dict[int, float]
+    char_styles: dict[tuple[float, float], int]
+    ruling_lines: tuple[RulingLine, ...]
+
+
 @dataclass
 class OcrRegionResult:
     """A single OCR'd region in canonical reading order.
 
-    Attributes mirror the legacy dict shape one-to-one. ``to_dict()`` emits
-    the exact dict that downstream consumers (PDFParser, postprocessor)
-    already understand; missing optional values are omitted from the dict
-    rather than emitted as None, matching prior producer behaviour.
+    Attributes mirror the legacy wire format. ``to_dict()`` omits missing
+    optional values to match the original OCR producers.
     """
 
     index: int
@@ -40,7 +72,7 @@ class OcrRegionResult:
     bbox_2d: list[float] | None
     image_b64: str | None = None
     font_size: float | None = None
-    font_weight: str | None = None
+    font_weight: int | float | str | None = None
     font_bold: bool | None = None
     is_italic: bool | None = None
     page_w: float | None = None
@@ -76,15 +108,41 @@ class OcrRegionResult:
     # How the text-layer backend read the region, for the export's
     # ``regions[].read_as``: "text", "table_rebuilt", "table_tsr", "formula_plain", "formula_latex" or
     # "unread". None on every other route.
-    text_layer_kind: str | None = None
+    text_layer_kind: TextLayerKind | None = None
     # The region's inline formatting as a styled source (bibr.utils.inline_markup),
-    # read from the PDF text layer by bibr.ocr.char_styles; None when the region
-    # has none or its text came from OCR.
+    # read from the PDF text layer by bibr.ocr.char_styles. A merge with OCR
+    # text also includes styles from that text's markers.
     styled: str | None = None
     # Pre-parsed 2D cell grid and header-row count from text_layer_tables so
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
     text_layer_table_rows: list[list[str]] | None = None
     text_layer_table_header_rows: int | None = None
+    # Original layout-space boxes when dehyphenation joins two regions.
+    source_boxes: list[list[float]] | None = None
+
+    @property
+    def numeric_font_weight(self) -> float | None:
+        """Map legacy font names to PDF weights for region summaries.
+
+        Keep the original value for wire round trips. An unrecognised weight
+        is missing metadata and should not prevent exporting the page.
+        """
+        weight = self.font_weight
+        if isinstance(weight, str):
+            name = weight.strip().lower()
+            if name == "normal":
+                return 400
+            if name == "bold":
+                return 700
+        if isinstance(weight, bool) or not isinstance(weight, (int, float, str)):
+            return None
+        try:
+            number = float(weight)
+        except (ValueError, OverflowError):
+            return None
+        if not math.isfinite(number):
+            return None
+        return int(number) if number.is_integer() else number
 
     @classmethod
     def from_layout_region(
@@ -166,6 +224,7 @@ class OcrRegionResult:
             styled=d.get("_styled"),
             text_layer_table_rows=d.get("_text_layer_table_rows"),
             text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
+            source_boxes=d.get("_source_boxes"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -217,4 +276,6 @@ class OcrRegionResult:
             out["_text_layer_table_rows"] = self.text_layer_table_rows
         if self.text_layer_table_header_rows is not None:
             out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
+        if self.source_boxes is not None:
+            out["_source_boxes"] = self.source_boxes
         return out

@@ -143,6 +143,8 @@ _GPU_A = {"provider": "openai", "base_url": "http://gpu-a:8000/v1"}
         (_GPU_A, {**_GPU_A, "base_url": "http://gpu-b:8000/v1"}),
         (_GPU_A, {**_GPU_A, "temperature": 0.7}),
         (_GPU_A, {**_GPU_A, "instructor_mode": "json"}),
+        (_GPU_A, {**_GPU_A, "model_revision": "new-weights"}),
+        (_GPU_A, {**_GPU_A, "jinja_sha256": "a" * 64}),
         # A call without its own cap or effort inherits the global one.
         ({"provider": "openai"}, {"provider": "openai", "max_tokens": 8192}),
         ({"provider": "openai"}, {"provider": "openai", "reasoning_effort": "high"}),

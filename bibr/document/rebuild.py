@@ -18,7 +18,7 @@ import numpy as np
 from bibr.document import ids
 from bibr.document.harvest import RenderBudget, build_document_layer
 from bibr.document.model import COLUMN_DTYPES, Block, DocumentLayer, Page
-from bibr.document.views import from_layout_bbox
+from bibr.document.views import _record_mask, from_layout_bbox
 
 if TYPE_CHECKING:
     from bibr.ocr.types import OcrRegionResult
@@ -163,10 +163,10 @@ def attach_blocks(layer: DocumentLayer, ocr_regions: list[list[OcrRegionResult]]
                 )
             )
         page.blocks = blocks
-        _assign_lines(page)
+        _assign_lines(page, regions)
 
 
-def _assign_lines(page: Page) -> None:
+def _assign_lines(page: Page, regions: list[OcrRegionResult]) -> None:
     cols = page.cols
     if cols is None:
         return
@@ -178,20 +178,21 @@ def _assign_lines(page: Page) -> None:
             for span in range(first, end):
                 start, stop = cols.span_rec[span].tolist()
                 record_line[start:stop] = line
-        valid = (record_line >= 0) & ~cols.rec_newline
+        valid = record_line >= 0
         counts = np.zeros((n_lines, len(page.blocks)), dtype=np.int64)
         for position, block in enumerate(page.blocks):
             if block.bbox_pdf is None:
                 continue
-            left, bottom, right, top = block.bbox_pdf
-            inside = (
-                valid
-                & (cols.rec_cx >= left)
-                & (cols.rec_cx <= right)
-                & (cols.rec_cy >= bottom)
-                & (cols.rec_cy <= top)
-            )
-            counts[:, position] = np.bincount(record_line[inside], minlength=n_lines)
+            if boxes := regions[position].source_boxes:
+                # The enclosing rectangle of a word split across columns
+                # can cover unrelated lines. Count each record at most once.
+                inside = np.zeros_like(valid)
+                for box in boxes:
+                    if (pdf_box := from_layout_bbox(page, box)) is not None:
+                        inside |= _record_mask(cols, pdf_box)
+            else:
+                inside = _record_mask(cols, block.bbox_pdf)
+            counts[:, position] = np.bincount(record_line[inside & valid], minlength=n_lines)
         best = counts.argmax(axis=1)
         line_block = np.where(counts.max(axis=1) > 0, best, -1).astype(line_block.dtype)
     cols.line_block = line_block

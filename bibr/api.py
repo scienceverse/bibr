@@ -8,15 +8,16 @@
     result.title             # from the metadata block
     result.references        # list of dicts (alias for the schema's "bib")
     result.references.df     # the same rows as a pandas DataFrame
-    result.data              # the raw v12.0 export dict
+    result.data              # the raw v13.0 export dict
     result.save("out.json")
 
 Inside an already-running event loop (Jupyter, async apps) use the async
 twin: ``result = await bibr.achew("paper.pdf")``.
 
 Single paths return a :class:`Result`. Directories and lists of paths run as
-a batch on one pipeline (models load once) and return an order-aligned
-``list[Result | ChewFailure]`` — filter with ``[r for r in results if r.ok]``.
+a batch on one pipeline (models load once). The :class:`BatchResults` list
+holds one outcome per paper. Iterate over ``results.by_input`` for every
+input path, including PDFs paired with JATS XML files.
 
 For repeated calls over time (notebooks, queue workers), :class:`Chewer`
 keeps the pipeline warm across calls instead of reloading models each time::
@@ -42,14 +43,17 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from bibr.config import GlobalSettings
+    from bibr.exceptions import ModelOverrideError
     from bibr.export import PaperExport
     from bibr.pipeline.progress import ProgressTracker
+    from bibr.pipeline.state import FileState
 
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
 __all__ = [
+    "BatchResults",
     "ChewFailure",
     "ChewOptions",
     "Chewer",
@@ -146,11 +150,11 @@ _OPTION_TO_PIPELINE_ARG = {
 class ChewOptions(TypedDict, total=False):
     """Typed keyword options shared by the one-call and warm-pipeline APIs."""
 
-    ocr: str
-    llm: str
+    ocr: str | bool
+    llm: str | bool
     memory: str
-    ocr_backend: str
-    llm_backend: str
+    ocr_backend: str | bool
+    llm_backend: str | bool
     memory_mode: str
     ocr_url: str | None
     ocr_model: str | None
@@ -216,7 +220,7 @@ class Records(list):
 
 
 class ChewFailure:
-    """Order-aligned placeholder for a file that failed in a batch chew().
+    """A failed paper in a batch. For a JATS and PDF pair, ``path`` names the XML.
 
     ``[r for r in results if r.ok]`` filters a batch down to successes.
     ``outage`` is True when a service or model the pipeline needs was down,
@@ -271,7 +275,7 @@ class Result:
 
         if isinstance(data, PaperExport):
             self._model = data
-            self._data = cast(dict[str, Any], data.model_dump(by_alias=True, exclude_unset=True))
+            self._data = data.model_dump(by_alias=True, exclude_unset=True)
         else:
             self._model = PaperExportReader.model_validate(data)
             self._data = data
@@ -386,8 +390,9 @@ class Result:
         Values are as printed; a field a reference does not print stays
         empty. ``prefer="record"`` (opt-in) takes a matched record's values
         over the printed ones and fills the gaps from it, noting which values
-        came from the record. ``check_note`` adds a note saying when the check found a
-        difference, an unregistered DOI, no record, or a retraction. See
+        came from the record. ``check_note`` adds a note naming the fields that
+        differ when a reference clearly disagrees with its matched record; one small
+        difference gets no note. bibr does not check for retractions. See
         :mod:`bibr.export.citations`; ``bibr.write_references()`` writes a file.
         """
         from bibr.export.citations import to_csl_json
@@ -410,6 +415,48 @@ class Result:
         from bibr.export.citations import to_ris
 
         return to_ris(self._data, prefer=prefer, check_note=check_note)
+
+
+class BatchResults(list[Result | ChewFailure]):
+    """A list of outcomes in primary-file order, with a snapshot of every input.
+
+    A paired PDF shares the outcome of its JATS XML file. The paper appears
+    once in the list, so the list can go straight to :func:`bibr.write_tables`.
+    """
+
+    _by_input: tuple[tuple[Path, Result | ChewFailure], ...] = ()
+
+    @classmethod
+    def _from_states(
+        cls, inputs: Sequence[Path], states: Sequence[FileState], *, library_wording: bool
+    ) -> BatchResults:
+        batch = cls(_batch_outcome(fs, library_wording=library_wording) for fs in states)
+        if len(inputs) == len(batch):
+            # Also covers the CLI, which already paired its inputs.
+            batch._by_input = tuple(zip(inputs, batch, strict=True))
+            return batch
+
+        # A companion can precede its XML. Only companions are unique by
+        # path. Consume the other outcomes in order to keep repeated inputs.
+        paired = {
+            fs.companion_pdf_path: result
+            for fs, result in zip(states, batch, strict=True)
+            if fs.companion_pdf_path is not None
+        }
+        primary = iter(batch)
+        batch._by_input = tuple(
+            (path, paired[path] if path in paired else next(primary)) for path in inputs
+        )
+        return batch
+
+    @property
+    def by_input(self) -> tuple[tuple[Path, Result | ChewFailure], ...]:
+        """Original (path, outcome) pairs in input order, including duplicates.
+
+        For a directory, the input order is its sorted supported files.
+        Editing the results list leaves this snapshot unchanged.
+        """
+        return self._by_input
 
 
 def _pipeline_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
@@ -474,7 +521,12 @@ def _pipeline_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
                 )
             )
             raise TypeError(f"unknown chew() option {name!r}; valid options: {valid}")
-        if arg == "ocr_backend":
+        if arg in {"ocr_backend", "llm_backend"}:
+            if arg in kwargs:
+                raise TypeError(f"pass {arg.removesuffix('_backend')} or {arg}, not both")
+            if value is not None and not isinstance(value, (str, bool)):
+                raise _invalid_option(f"{name} must be a bool or backend name, got {value!r}")
+        if arg == "ocr_backend" and isinstance(value, str):
             # A misspelt backend used to fail only when the OCR stage started,
             # after the layout models had loaded, with a logged traceback.
             from bibr.ocr.registry import check_backend_request
@@ -530,7 +582,7 @@ def _crash(fs: Any, exc: BaseException) -> None:
     )
 
 
-def _override_failure(chunk: list[Any]) -> BaseException | None:
+def _override_failure(chunk: list[Any]) -> ModelOverrideError | None:
     """A model override failure a file of *chunk* recorded (the pipeline raises it itself)."""
     from bibr.utils.model_overrides import pending_override_failure
 
@@ -557,26 +609,36 @@ async def _release_heap_after_chunk(pipeline: Any) -> None:
     await trim_after_chunk(getattr(pipeline, "settings", None))
 
 
-def _require_input(path: object) -> None:
-    """Refuse a single input path that does not exist, before any model loads."""
-    if isinstance(path, str | Path) and not Path(path).exists():
-        from bibr.exceptions import InputFileNotFoundError
+def _prepare_inputs(
+    path: str | Path | list[str | Path] | tuple[str | Path, ...],
+    paper_id: str | None,
+    pdf: str | Path | None,
+) -> str | Path | list[Path]:
+    """Capture a single snapshot of the input paths before loading models."""
+    batch = _collect_batch(path)
+    if batch is None:
+        return cast(str | Path, path)
+    if paper_id is not None:
+        raise TypeError("paper_id only applies to single-file calls")
+    if pdf is not None:
+        raise TypeError("pdf only applies to single-file JATS XML calls")
+    return batch
 
-        raise InputFileNotFoundError(path)
 
+def _validate_single(single: str | Path, pdf: str | Path | None) -> Path | None:
+    """Check a single input and return its optional companion PDF."""
+    from bibr.exceptions import InputFileNotFoundError
 
-def _require_companion_pdf(path: object, pdf: str | Path | None) -> Path | None:
-    """Validate an explicit companion PDF paired with a single JATS XML input."""
+    if not Path(single).exists():
+        raise InputFileNotFoundError(single)
     if pdf is None:
         return None
-    if isinstance(path, str | Path) and Path(path).suffix.lower() != ".xml":
+    if Path(single).suffix.lower() != ".xml":
         raise ValueError(
-            f"pdf companion can only be paired with a JATS .xml input, got {Path(path).name!r}"
+            f"pdf companion can only be paired with a JATS .xml input, got {Path(single).name!r}"
         )
     pdf_path = Path(pdf)
     if not pdf_path.exists():
-        from bibr.exceptions import InputFileNotFoundError
-
         raise InputFileNotFoundError(pdf_path)
     if pdf_path.is_dir():
         raise IsADirectoryError(f"pdf companion must be a file, got directory: {pdf_path}")
@@ -592,6 +654,25 @@ def _library_wording(message: str, error_code: str | None) -> str:
     return message.replace(SCAN_NEEDS_OCR_ROUTES, SCAN_NEEDS_OCR_ROUTES_LIBRARY)
 
 
+def _batch_outcome(fs: FileState, *, library_wording: bool) -> Result | ChewFailure:
+    """Convert one settled primary file, including an exhausted retry."""
+    from bibr.utils.transient import is_service_outage
+
+    message = fs.error
+    if not message:
+        if fs.result_json is not None:
+            return Result(fs.result_json)
+        message = "pipeline completed without an export result"
+        fs.set_error(message, code=_CRASH_ERROR_CODE)
+    return ChewFailure(
+        path=fs.path,
+        error=_library_wording(message, fs.error_code) if library_wording else message,
+        error_code=fs.error_code,
+        failed_stage=fs.failed_stage,
+        outage=fs.error_outage or is_service_outage(fs.original_error),
+    )
+
+
 async def _process_batch(
     pipeline: Any,
     files: list[Path],
@@ -601,8 +682,8 @@ async def _process_batch(
     library_wording: bool = True,
     pair_pdf: bool = True,
     companion_pdfs: Mapping[Path, Path] | None = None,
-) -> list[Result | ChewFailure]:
-    """Run *files* through one pipeline in chunks; order-aligned results.
+) -> BatchResults:
+    """Run *files* in chunks and return one outcome per primary file.
 
     Stem collisions get ``bibr batch``'s ``<stem>-<sha8>`` ids, so the
     results can be joined (and passed to :func:`bibr.write_tables`). A chunk
@@ -619,12 +700,12 @@ async def _process_batch(
     from bibr.pipeline.state import FileState
     from bibr.utils.heap import limit_arenas_for_batch
     from bibr.utils.model_overrides import find_model_override_error
-    from bibr.utils.transient import is_service_outage
 
     # PIPELINE_MALLOC_ARENAS; a no-op when `bibr batch` already applied it.
     limit_arenas_for_batch(getattr(pipeline, "settings", None))
     if not batch_size or batch_size < 1:
         batch_size = _auto_batch_size(getattr(pipeline, "memory_mode", "balanced"))
+    inputs = files
     if companion_pdfs is not None:
         companion_map = dict(companion_pdfs)
     elif pair_pdf:
@@ -686,74 +767,47 @@ async def _process_batch(
                 if (override := _override_failure([alone])) is not None:
                     raise override
         await _release_heap_after_chunk(pipeline)
-    results: list[Result | ChewFailure] = []
-    for fs in states:
-        if not fs.error and fs.result_json is None:
-            fs.set_error("pipeline completed without an export result", code=_CRASH_ERROR_CODE)
-        if fs.error:
-            results.append(
-                ChewFailure(
-                    path=fs.path,
-                    error=_library_wording(fs.error, fs.error_code)
-                    if library_wording
-                    else fs.error,
-                    error_code=fs.error_code,
-                    failed_stage=fs.failed_stage,
-                    outage=fs.error_outage or is_service_outage(fs.original_error),
-                )
-            )
-        else:
-            results.append(Result(cast(dict[str, Any], fs.result_json)))
-    return results
+    return BatchResults._from_states(inputs, states, library_wording=library_wording)
 
 
 async def _chew_on(
     pipeline: Any,
-    path: str | Path | list[str | Path] | tuple[str | Path, ...],
+    path: str | Path | list[Path],
     *,
     paper_id: str | None = None,
-    pdf: str | Path | None = None,
+    pdf: Path | None = None,
     pair_pdf: bool = True,
-    companion_pdfs: Mapping[Path, Path] | None = None,
     batch_size: int | None = None,
     progress: ProgressTracker | None = None,
     library_wording: bool = True,
-) -> Result | list[Result | ChewFailure]:
-    """chew() path semantics (single vs batch) on an already-built pipeline.
+) -> Result | BatchResults:
+    """Process the single file or batch resolved by :func:`_prepare_inputs`.
 
     ``library_wording`` puts the library's option names (``ocr="..."``) in place
     of the command-line flags in a scanned PDF's refusal; ``bibr batch`` turns it off.
     """
-    batch = _collect_batch(path)
-    if batch is not None and paper_id is not None:
-        raise TypeError("paper_id only applies to single-file calls")
-    if batch is not None and pdf is not None:
-        raise TypeError("pdf only applies to single-file JATS XML calls")
-    if batch is not None and not batch:
-        return []
-    if batch is None:
-        _require_input(path)
-        companion = _require_companion_pdf(path, pdf)
+    if not isinstance(path, list):
         from bibr.exceptions import ProcessingError
 
         try:
             call_kwargs: dict[str, Any] = {"paper_id": paper_id, "progress": progress}
-            if companion is not None:
-                call_kwargs["companion_pdf"] = companion
+            if pdf is not None:
+                call_kwargs["companion_pdf"] = pdf
             data = await pipeline.process_file(path, **call_kwargs)
         except ProcessingError as exc:
             if library_wording and exc.args:
                 exc.args = (_library_wording(str(exc.args[0]), exc.error_code), *exc.args[1:])
             raise
         return Result(data)
+    if not path:
+        return BatchResults()
     return await _process_batch(
         pipeline,
-        batch,
+        path,
         batch_size,
         progress,
         library_wording=library_wording,
         pair_pdf=pair_pdf,
-        companion_pdfs=companion_pdfs,
     )
 
 
@@ -767,6 +821,30 @@ def _llm_only_options(pipeline_kwargs: Mapping[str, Any]) -> list[str]:
     if pipeline_kwargs.get("ref_seg_strategy") == "llm":
         given.append("ref_seg='llm'")
     return given
+
+
+def _prepare_pipeline(settings: GlobalSettings | None, kwargs: dict[str, Any]) -> None:
+    """Freeze both routes before replacing the original preset with its LLM policy."""
+    from bibr.config import snapshot_settings
+    from bibr.run_mode import resolve_ocr_request
+
+    mode = _preflight_llm(settings, kwargs)
+    if mode == kwargs.get("mode"):
+        # The original preset reaches LocalPipeline unchanged. It can
+        # resolve the PDF reader itself, including any explicit override.
+        return
+    effective = settings if settings is not None else snapshot_settings()
+    kwargs["ocr_backend"], _ = resolve_ocr_request(
+        effective,
+        explicit=kwargs.get("mode"),
+        ocr=kwargs.get("ocr_backend"),
+        llm_requested=kwargs.get("llm_backend") is not None or bool(_llm_only_options(kwargs)),
+        url=kwargs.get("ocr_url"),
+        model=kwargs.get("ocr_model"),
+        profile=kwargs.get("ocr_profile"),
+        no_llm=bool(kwargs.get("no_llm")),
+    )
+    kwargs["mode"] = mode
 
 
 def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str, Any]) -> str:
@@ -799,8 +877,9 @@ def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str
         return mode
     from bibr.local.pipeline import LOCAL_LLM_BACKENDS, resolve_llm_backend
 
+    requested = pipeline_kwargs.get("llm_backend")
     backend = resolve_llm_backend(
-        pipeline_kwargs.get("llm_backend") or effective.llm.backend, settings=effective
+        requested if isinstance(requested, str) else effective.llm.backend, settings=effective
     )
     if backend == "cloud":
         from bibr.clients.llm import preflight_credentials
@@ -855,30 +934,24 @@ async def achew(
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
-) -> Result | list[Result | ChewFailure]:
+) -> Result | BatchResults:
     """Async :func:`chew` — for Jupyter and other running-loop contexts."""
-    batch = _collect_batch(path)
-    if batch is not None and paper_id is not None:
-        raise TypeError("paper_id only applies to single-file calls")
-    if batch is not None and pdf is not None:
-        raise TypeError("pdf only applies to single-file JATS XML calls")
-    if batch is not None and not batch:
-        return []
+    inputs = _prepare_inputs(path, paper_id, pdf)
+    if isinstance(inputs, list) and not inputs:
+        return BatchResults()
     kwargs = {**_pipeline_kwargs(options), **_refs_kwargs(refs)}
-    if batch is None:
-        _require_input(path)
-        _require_companion_pdf(path, pdf)
+    companion = None if isinstance(inputs, list) else _validate_single(inputs, pdf)
 
     from bibr.local.pipeline import LocalPipeline
 
-    kwargs["mode"] = _preflight_llm(settings, kwargs)
+    _prepare_pipeline(settings, kwargs)
     pipeline = LocalPipeline(settings=settings, **kwargs)
     try:
         return await _chew_on(
             pipeline,
-            path,
+            inputs,
             paper_id=paper_id,
-            pdf=pdf,
+            pdf=companion,
             pair_pdf=pair_pdf,
             batch_size=batch_size,
         )
@@ -901,10 +974,10 @@ class Chewer:
             r1 = chewer.chew("a.pdf")
             r2 = chewer.chew("b.pdf")
 
-    Takes the same options as :func:`chew`, except per-call ``paper_id`` and
-    ``batch_size``, which move to :meth:`chew`. The pipeline is built lazily
-    on the first call and released on :meth:`close` / context exit. Inside a
-    running event loop (Jupyter, async apps) use the async form:
+    Takes the same options as :func:`chew`, except per-call ``paper_id``,
+    ``pdf``, ``pair_pdf`` and ``batch_size``, which move to :meth:`chew`. The pipeline
+    is built lazily on the first call and released on :meth:`close` / context
+    exit. Inside a running event loop (Jupyter, async apps) use the async form:
     ``async with bibr.Chewer() as chewer: await chewer.achew(...)``.
     Use one mode per instance — sync calls drive a private event loop that
     async calls don't share.
@@ -926,7 +999,7 @@ class Chewer:
             **_refs_kwargs(refs),
             "settings": self._settings,
         }
-        self._kwargs["mode"] = _preflight_llm(self._settings, self._kwargs)
+        _prepare_pipeline(self._settings, self._kwargs)
         self._pipeline: Any = None
         self._runner: asyncio.Runner | None = None
         self._loop_lock = threading.Lock()
@@ -952,25 +1025,21 @@ class Chewer:
         pair_pdf: bool = True,
         batch_size: int | None = None,
         progress: ProgressTracker | None = None,
-    ) -> Result | list[Result | ChewFailure]:
+    ) -> Result | BatchResults:
         """Async :meth:`chew` — same warm pipeline, running-loop friendly.
 
         ``progress`` takes any :class:`bibr.pipeline.progress.ProgressTracker`
         (e.g. ``RichProgress``) to observe stage transitions and per-region
         OCR progress; default is silent.
         """
-        batch = _collect_batch(path)
-        if batch is not None and pdf is not None:
-            raise TypeError("pdf only applies to single-file JATS XML calls")
-        if batch is None:
-            _require_input(path)  # before a cold Chewer loads its models
-            _require_companion_pdf(path, pdf)
+        inputs = _prepare_inputs(path, paper_id, pdf)
+        companion = None if isinstance(inputs, list) else _validate_single(inputs, pdf)
         pipeline = self._ensure_pipeline()
         return await _chew_on(
             pipeline,
-            path,
+            inputs,
             paper_id=paper_id,
-            pdf=pdf,
+            pdf=companion,
             pair_pdf=pair_pdf,
             batch_size=batch_size,
             progress=progress,
@@ -984,7 +1053,7 @@ class Chewer:
         batch_size: int | None = None,
         progress: ProgressTracker | None = None,
         companion_pdfs: Mapping[Path, Path] | None = None,
-    ) -> list[Result | ChewFailure]:
+    ) -> BatchResults:
         """Internal hook for ``bibr batch`` carrying pre-paired JATS+PDF companions."""
         pipeline = self._ensure_pipeline()
         return await _process_batch(
@@ -1018,8 +1087,8 @@ class Chewer:
         *,
         pair_pdf: bool = True,
         batch_size: int | None = None,
-    ) -> list[Result | ChewFailure]:
-        """Process an explicit sequence and return an order-aligned batch."""
+    ) -> BatchResults:
+        """Process a sequence as in :func:`chew_many`, reusing the warm pipeline."""
         result = await self.achew(list(paths), pair_pdf=pair_pdf, batch_size=batch_size)
         if isinstance(result, Result):
             raise RuntimeError("batch processing returned a single-file result")
@@ -1034,7 +1103,7 @@ class Chewer:
         pair_pdf: bool = True,
         batch_size: int | None = None,
         progress: ProgressTracker | None = None,
-    ) -> Result | list[Result | ChewFailure]:
+    ) -> Result | BatchResults:
         """Process paper(s) on the warm pipeline; semantics match :func:`chew`."""
         return self._run_sync(
             lambda: self.achew(
@@ -1101,7 +1170,7 @@ class Chewer:
         *,
         pair_pdf: bool = True,
         batch_size: int | None = None,
-    ) -> list[Result | ChewFailure]:
+    ) -> BatchResults:
         """Synchronous :meth:`achew_many`."""
         result = self.chew(list(paths), pair_pdf=pair_pdf, batch_size=batch_size)
         if isinstance(result, Result):
@@ -1172,15 +1241,21 @@ def chew(
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
-) -> Result | list[Result | ChewFailure]:
+) -> Result | BatchResults:
     """Process paper(s); a single path returns a :class:`Result`.
 
-    Directories and lists of paths run as a batch on one pipeline (models
-    load once) and return an order-aligned ``list[Result | ChewFailure]``.
+    Directories and lists of paths run on one pipeline and return
+    :class:`BatchResults`. By default (``pair_pdf=True``), a JATS XML file
+    and its same-stem sibling PDF count as one paper in the XML's position.
+    Use ``results.by_input`` for (path, outcome) pairs in original input
+    order, or ``pair_pdf=False`` to process every path independently.
+    For a single JATS XML file, ``pdf=`` supplies a companion PDF explicitly.
+
     Options mirror the ``bibr chew`` CLI flags / ``LocalPipeline`` arguments:
-    ``ocr`` (backend; ``"text-layer"`` reads a PDF's own text and runs no OCR
-    model, a name no backend has raises :class:`~bibr.exceptions.InvalidOptionError`),
-    ``ocr_profile``, ``llm`` (backend), ``memory`` (mode), ``refs``
+    ``ocr`` (True for configured OCR or paddle, False or ``"text-layer"`` for
+    the embedded text, or a backend name), ``ocr_profile``, ``llm`` (True for
+    the configured backend, False for local extraction, or a backend name),
+    ``memory`` (mode), ``refs``
     (``"llm"``/``"ner"``/``"llm-chunked"``/``"ref-llm"``, or ``"off"``/``False`` to skip
     reference extraction entirely), ``ref_seg`` (segmentation strategy:
     ``"geom"``/``"region"``/``"llm"``/``"crf"``), ``no_llm`` (structure only),
@@ -1275,8 +1350,8 @@ async def achew_many(
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
-) -> list[Result | ChewFailure]:
-    """Process an explicit sequence asynchronously."""
+) -> BatchResults:
+    """Async :func:`chew_many` with the same pairing and input mapping."""
     result = await achew(
         list(paths),
         pair_pdf=pair_pdf,
@@ -1298,8 +1373,13 @@ def chew_many(
     batch_size: int | None = None,
     settings: GlobalSettings | None = None,
     **options: Unpack[ChewOptions],
-) -> list[Result | ChewFailure]:
-    """Process an explicit sequence synchronously."""
+) -> BatchResults:
+    """Process a sequence and return one outcome per paper in primary-file order.
+
+    Iterate over ``results.by_input`` for one (path, outcome) pair per input.
+    By default a paired PDF shares its XML's outcome. Pass ``pair_pdf=False``
+    to process every input independently.
+    """
     result = chew(
         list(paths),
         pair_pdf=pair_pdf,

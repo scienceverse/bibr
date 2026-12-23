@@ -26,9 +26,12 @@ import multiprocessing
 import os
 import threading
 from functools import lru_cache
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from PIL import Image
+
+if TYPE_CHECKING:
+    from bibr.ocr.types import InspectionOptions
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +184,7 @@ def _worker_render_pages(
 def _worker_inspect_pdf(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
-    inspect_kwargs: dict[str, Any],
+    inspect_kwargs: InspectionOptions,
     text_layer_cfg: tuple[list[int] | None, float, bool] | None,
 ) -> tuple[Any, Any]:
     """Run ``inspect_pdf`` (and optional ``TextLayerStream``) inside a PDFium helper worker."""
@@ -197,9 +200,8 @@ def _worker_inspect_pdf(
             min_printable_ratio=min_printable_ratio,
             read_ocr_layer=read_ocr_layer,
         )
-        inspect_kwargs = {**inspect_kwargs, "text_layer": stream}
 
-    inspection = inspect_pdf(pdf_bytes, layout_results, **inspect_kwargs)
+    inspection = inspect_pdf(pdf_bytes, layout_results, text_layer=stream, **inspect_kwargs)
     read = stream.finish(inspection.layout_results) if stream is not None else None
     return inspection, read
 
@@ -244,7 +246,7 @@ async def inspect_pdf_in_pool(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
     *,
-    inspect_kwargs: dict[str, Any],
+    inspect_kwargs: InspectionOptions,
     text_layer_cfg: tuple[list[int] | None, float, bool] | None = None,
 ) -> tuple[Any, Any] | None:
     """Run ``inspect_pdf`` (+ optional text-layer read) in the PDFium pool, or ``None`` if inactive."""

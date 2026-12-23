@@ -8,24 +8,21 @@ page-layout: full
 toc: true
 ---
 
-This notebook demonstrates how to read and work with bibr's v12 JSON exports
-in R. bibr outputs structured JSON — this is the integration format for
-downstream R tools like [Metacheck](https://github.com/scienceverse/metacheck).
+This notebook shows how to read bibr's schema 13 JSON exports in R, join
+sentences to sections and distinguish statistics from mathematical formulas.
 
-**Prerequisites:**
+**Prerequisites**
 
-- A JSON export from bibr (a `.json` file)
-- R packages: `jsonlite`, `dplyr` (and `reticulate` for Section 1)
-- A clone of the bibr repository: the notebook reads its R helper from
-  `../scripts/read_json_response.R`, so run it from the `notebooks/` folder
+- A JSON export from bibr or a paper to process in Section 1
+- R packages `jsonlite`, `dplyr` and, for Section 1, `reticulate`
+- A clone of the bibr repository. Run the notebook from `notebooks/` so
+  it can load `../scripts/read_json_response.R`.
 
-To generate an export, run bibr from the command line:
+To generate an export for Section 2, run bibr from the command line.
 
 ```bash
 bibr chew paper.pdf -o result.json      # or: uv run bibr chew ... in a project
 ```
-
-…or use the Python library or REST API (see companion notebooks).
 
 ## Setup
 
@@ -60,9 +57,9 @@ data <- extraction$data
 cat("Title:", data$metadata$title, "\n")
 cat("DOI:  ", data$metadata$doi, "\n")
 
-# Persist the JSON for the rest of this notebook
+# Let bibr save the original JSON, preserving arrays of length one and nulls.
 export_path <- tempfile(fileext = ".json")
-write_json(data, export_path, auto_unbox = TRUE, pretty = TRUE)
+extraction$save(export_path)
 cat("Saved JSON export to:", export_path, "\n")
 ```
 
@@ -119,11 +116,14 @@ head(result$text, 10)
 ### Join sentences with section names
 
 ```{r}
-text_with_sections <- result$text |>
-  left_join(
-    result$section |> select(section_id, header, section_type),
-    by = "section_id"
-  )
+text_with_sections <- result$text
+if (nrow(result$text) > 0 && nrow(result$section) > 0) {
+  text_with_sections <- result$text |>
+    left_join(
+      result$section |> select(section_id, header, section_type),
+      by = "section_id"
+    )
+}
 
 head(text_with_sections, 10)
 ```
@@ -131,20 +131,36 @@ head(text_with_sections, 10)
 ### Filter by section type
 
 ```{r}
-# Get all sentences from the Methods section(s)
-# Note: CanonicalSection.METHODS = "method" (singular)
-methods <- text_with_sections |>
-  filter(section_type == "method")
+if ("section_type" %in% names(text_with_sections)) {
+  methods <- text_with_sections |>
+    filter(kind == "body", section_type == "method")
+  cat("Sentences in Methods:", nrow(methods), "\n\n")
+  head(methods$text, 5)
+}
+```
 
-cat("Sentences in Methods:", nrow(methods), "\n\n")
-head(methods$text, 5)
+### Statistics and formulas
+
+Join reported comparisons to their sentences by `text_id`. Standalone
+display formulas have a paragraph position and no sentence ID.
+
+```{r}
+if (NROW(result[["stat"]]) > 0) {
+  result[["stat"]] |>
+    inner_join(result$text, by = "text_id") |>
+    select(stat_id, verbatim, text) |>
+    head(10)
+}
+head(result[["equation"]], 10)
 ```
 
 ### References
 
 ```{r}
 cat("Total references:", nrow(result$bib), "\n\n")
-result$bib |> select(bib_id, authors, year, title) |> head(10)
+if (nrow(result$bib) > 0) {
+  result$bib |> select(bib_id, authors, year, title) |> head(10)
+}
 ```
 
 ### Reference matches (Crossref)
@@ -199,6 +215,8 @@ cat("Paper:          ", result$metadata$title %||% "(no title)", "\n")
 cat("DOI:            ", result$metadata$doi %||% "(no DOI)", "\n")
 cat("Sentences:      ", nrow(result$text), "\n")
 cat("Sections:       ", nrow(result$section), "\n")
+cat("Statistics:     ", NROW(result[["stat"]]), "\n")
+cat("Equations:      ", NROW(result[["equation"]]), "\n")
 cat("Authors:        ", nrow(result$author), "\n")
 cat("References:     ", nrow(result$bib), "\n")
 cat("URLs:           ", nrow(result$url), "\n")

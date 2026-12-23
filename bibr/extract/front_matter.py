@@ -508,7 +508,7 @@ def _section_reading(contents: PaperContents, first_page: int | None) -> _Sectio
                 not front_closed
                 and section_id not in numbered
                 and section.classification_source in _GUESSED_TYPE_SOURCES
-                and section.classification_score < TRUSTED_TYPE_CONFIDENCE
+                and (section.classification_score or 0.0) < TRUSTED_TYPE_CONFIDENCE
                 and _on_page(section, first_page)
             ):
                 untyped.add(section_id)
@@ -1040,23 +1040,25 @@ def _page_head_byline_drafts(
 
     if first_page is None:
         return []
-    rows = [
-        summary
-        for summary in contents.region_summaries or []
-        if summary.page == first_page and summary.bbox is not None
-    ]
-    title_tops = [
-        summary.bbox[1] for summary in rows if (summary.label or "").casefold() == "doc_title"
-    ]
+    rows = []
+    title_tops = []
+    page_heads = []
+    for summary in contents.region_summaries or []:
+        if summary.page != first_page or summary.bbox is None:
+            continue
+        rows.append(summary)
+        label = (summary.label or "").casefold()
+        if label == "doc_title":
+            title_tops.append(summary.bbox[1])
+        elif label == "header":
+            page_heads.append((summary, summary.bbox[3]))
     if not title_tops:
         return []
     title_top = min(title_tops)
     running_heads = {_normalize_text(header) for header in contents.detected_headers or []}
     title_words = {word.casefold() for word in _WORD_RE.findall(contents.detected_title or "")}
     drafts: list[_CandidateDraft] = []
-    for summary in rows:
-        if (summary.label or "").casefold() != "header":
-            continue
+    for summary, bottom in page_heads:
         text = (summary.content or "").strip()
         if (
             not text
@@ -1069,7 +1071,7 @@ def _page_head_byline_drafts(
         # Satan: A New Version of The Fall of Lucifer."), not a name.
         if {word.casefold() for word in _WORD_RE.findall(text)} <= title_words:
             continue
-        gap = title_top - summary.bbox[3]
+        gap = title_top - bottom
         if not 0.0 <= gap <= _PAGE_HEAD_BYLINE_MAX_GAP:
             continue
         drafts.append(_page_head_draft(summary, text))
@@ -1310,7 +1312,7 @@ def _starts_with_uppercase_title(text: str) -> bool:
     if len(words) < 4:
         return False
     leading = words[: min(10, len(words))]
-    uppercase = sum(word.isupper() and len(word) > 1 for word in leading)
+    uppercase = sum(1 for word in leading if word.isupper() and len(word) > 1)
     return uppercase >= max(4, round(len(leading) * 0.6))
 
 
@@ -3862,16 +3864,15 @@ def _select_tagger_record(
         return None, ()
     tagged = getattr(contents, "front_tagger_result", None)
     title = getattr(getattr(tagged, "title_keywords", None), "title", None)
-    if not title or not getattr(getattr(tagged, "byline", None), "authors", None):
+    authors = getattr(getattr(tagged, "byline", None), "authors", None)
+    if not title or not authors:
         return None, ("tagger_record_incomplete",)
     identities = [
         _record_identity(block, order, by_id, detected_title=contents.detected_title)
         for order, block in enumerate(blocks)
     ]
     bylined = [identity for identity in identities if identity.byline]
-    families = [
-        key for author in tagged.byline.authors if (key := _identity_key(author.family or ""))
-    ]
+    families = [key for author in authors if (key := _identity_key(author.family or ""))]
     title_key = _identity_key(title)
     if len(bylined) > 1:
         # A disclosure statement can print a second list of names before
@@ -3902,7 +3903,7 @@ def _select_tagger_record(
                 return paper.block, (f"tagger_record:{paper.block.block_id}", "disclosure_cover")
         return None, ("several_bylines",)
     author_keys: set[str] = set()
-    for author in tagged.byline.authors:
+    for author in authors:
         family = author.family or ""
         if not family:
             continue
@@ -3943,7 +3944,8 @@ def _select_tagger_record(
             # than that record and its block prints nothing of a paper of its
             # own: then it is the record's translated presentation, and the
             # record is the bylined block.
-            selected, flags = identity, (f"tagger_record:{identity.block.block_id}",)
+            selected = identity
+            flags: tuple[str, ...] = (f"tagger_record:{identity.block.block_id}",)
             if bylined and bylined[0] is not identity:
                 record = bylined[0]
                 if not _tagger_title_translates(title, identity, record, by_id):

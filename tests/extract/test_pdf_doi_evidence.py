@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from bibr.extract.pdf_doi_evidence import _to_layout_point, is_pdf, read_pdf_doi_evidence
+from bibr.extract.pdf_doi_evidence import (
+    _printed_char_records,
+    _to_layout_point,
+    is_pdf,
+    read_pdf_doi_evidence,
+)
 from tests.extract.pdf_builder import Page, TextRun, build_pdf, xmp_packet
 
 
@@ -37,6 +44,20 @@ def _paper_pdf(**kwargs) -> bytes:
         ],
         **kwargs,
     )
+
+
+def test_misaligned_caches_fall_back_to_page_and_skip_only_malformed_boxes(monkeypatch):
+    import pypdfium2.raw as pdfium_c
+
+    codes = [ord("A"), ord("B"), 0xD83D, 0xDE00]
+    boxes = [(1, 2), (0, 0, 4, 8), (4, 0, 8, 8), None]
+    page = SimpleNamespace(raw=None, count_chars=lambda: len(codes), get_charbox=boxes.__getitem__)
+    monkeypatch.setattr(pdfium_c, "FPDFText_GetUnicode", lambda raw, i: codes[i])
+
+    assert _printed_char_records(page, codes=[], char_boxes=[], has_invisible_text=False) == [
+        ("B", 2.0, 4.0, False),
+        ("😀", 6.0, 4.0, False),
+    ]
 
 
 def test_reads_the_front_pages_doi_lines_with_the_line_after_each():

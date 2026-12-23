@@ -58,9 +58,10 @@ papers yet, and the per-paper cost excludes it.
 
 ### Defaults by card
 
-`bibr setup` writes the default for your card to `.env`. `--llm local` without
-setup resolves the same default from the card it detects: the model, the
-runtime, the memory mode and the OCR. The memory mode is the one thing setup shows without writing it: bibr
+`bibr setup` writes the local plan for your card to `.env`. Without saved
+settings, `--llm local` selects a local language model and reads the PDF's
+own text layer. Use `--llm local --ocr paddle` for the combined plan in
+the table. Setup displays the memory mode without saving it. bibr
 chooses it for each run, so a run with another `--llm` or `--ocr`, or under a
 container's memory limit, gets the mode that fits it. Set
 `PIPELINE_MEMORY_MODE` to hold every run to one mode. The one exception is a 10–11 GB card where setup finds a CUDA build of
@@ -68,7 +69,7 @@ llama.cpp ([below](#on-10-and-11-gb-cards)): setup looks on your PATH, the runti
 never does. A card that reports up to 0.25 GiB under a size counts as that size (an
 RTX 4060 reports 8,188 MiB, an RTX 5070 12,227 MiB).
 
-| Card (Ampere or newer) | Default from `bibr setup` | Default from `--llm local` without setup | Memory mode | Batch run beside a 0.5 GiB desktop |
+| Card (Ampere or newer) | Default from `bibr setup` | `--llm local --ocr paddle` without setup | Memory mode | Batch run beside a 0.5 GiB desktop |
 |---|---|---|---|---|
 | 20 GB or more | 4B (bf16) on vLLM, PaddleOCR-VL on vLLM | the same | balanced, 8 papers a chunk | 20 GB: 48 of 48 papers, 138 an hour; 24 GB: 100 of 100, 161 an hour |
 | 12–19 GB | 4B W4A16 on vLLM, PaddleOCR-VL on vLLM | the same | balanced, 8 | 12 GB: 100 of 100, 187 an hour; 12 GB beside a 1.5 GiB desktop: 48 of 48, 188 an hour; 16 GB: 48 of 48, 161 an hour |
@@ -367,8 +368,8 @@ The rest of this page records how the numbers above were made.
 
 ### The defaults table
 
-A test checks that `bibr setup` and `--llm local` without setup agree on every
-row of the [defaults table](#defaults-by-card).
+Tests check the selected local LLM and automatic OCR runtimes against the
+[defaults table](#defaults-by-card), including the special case for 10–11 GB cards.
 
 ### Emulated-card runs
 

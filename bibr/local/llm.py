@@ -56,13 +56,17 @@ class VllmMlxLlmServer:
             stop_event=stop_event,
         )
 
+    @property
+    def base_url(self) -> str:
+        return self._server.base_url
+
     def configure_llm_client(self):
         """Point the owning pipeline's LLM client at the local vllm-mlx server.
 
         Mutates only the settings object supplied at construction.
         """
         self._settings.llm.provider = "openai"
-        self._settings.llm.base_url = self._server.base_url + "/v1"
+        self._settings.llm.base_url = self.base_url + "/v1"
         self._settings.llm.api_key = "not-needed"
         self._settings.llm.model = self._model
         if "max_tokens" not in self._settings.llm.model_fields_set:

@@ -30,6 +30,52 @@ def test_snapshot_settings_materializes_global_proxy(monkeypatch):
     assert snapshot.llm.model == "snapshot-model"
 
 
+def test_local_layout_accepts_positional_settings(monkeypatch):
+    """The local detector takes the same arguments as BaseLayoutDetector."""
+    from types import SimpleNamespace
+
+    from bibr.local.layout import LayoutDetector
+
+    def init_onnx(detector, bundle_dir, device):
+        detector._device = SimpleNamespace(type=device)
+
+    monkeypatch.setattr("bibr.layout_base.resolve_layout_runtime", lambda settings: ("onnx", None))
+    monkeypatch.setattr(LayoutDetector, "_init_onnx", init_onnx)
+    monkeypatch.setattr("bibr.utils.device.report_device", lambda *args, **kwargs: None)
+    settings = GlobalSettings()
+    settings.layout.detection_threshold = 0.41
+
+    detector = LayoutDetector(None, None, "cpu", settings)
+
+    assert detector._settings is settings
+    assert detector.threshold == 0.41
+
+
+def test_layout_unload_uses_cached_torch_module(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from bibr.local.layout import LayoutDetector
+    from bibr.utils import device
+
+    torch = Mock()
+    monkeypatch.setattr(device, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    detector = object.__new__(LayoutDetector)
+    detector._loaded = True
+    detector._runtime = "torch"
+    detector._device = SimpleNamespace(type="cuda")
+    detector._model = object()
+    detector._image_processor = object()
+
+    detector.unload()
+    detector.unload()
+
+    assert not detector.loaded
+    torch.cuda.empty_cache.assert_called_once_with()
+
+
 def test_pipeline_threads_settings_to_llm_client():
     custom = GlobalSettings()
     custom.llm.model = "custom-model-for-test"

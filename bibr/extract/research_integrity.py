@@ -118,8 +118,10 @@ def _disambiguate_shared_family(token: str, matches: list[PaperAuthor]) -> Paper
     by_init = [
         a
         for a in matches
-        if (g := _initials(a.given or ""))
-        and any(w[0].upper() == g[0] and w != _fold_name(a.family.strip()) for w in tok_words)
+        if (initials := _initials(a.given or ""))
+        and any(
+            w[0].upper() == initials[0] and w != _fold_name(a.family.strip()) for w in tok_words
+        )
     ]
     if len(by_init) == 1:
         return by_init[0]
@@ -530,9 +532,9 @@ def _build_affiliations(
     best-effort.
     """
     by_index: dict[int, AffiliationLLM] = {}
-    for entry in parsed:
-        if 1 <= entry.index <= len(unique) and entry.index not in by_index:
-            by_index[entry.index] = entry
+    for candidate in parsed:
+        if 1 <= candidate.index <= len(unique):
+            by_index.setdefault(candidate.index, candidate)
 
     affiliations: list[Affiliation] = []
     for position, text in enumerate(unique, start=1):

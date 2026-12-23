@@ -10,6 +10,9 @@
 
 Each file is checked against the published JSON Schema documents and the
 Python models, so the two stay in agreement.
+
+``expected/`` says which values a reader should get out of the example of the
+same name in ``valid/`` (see ``test_reader_contract.py``).
 """
 
 from __future__ import annotations

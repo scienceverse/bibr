@@ -170,8 +170,8 @@ def repair_links_from_targets(contents: PaperContents) -> None:
     """Respell sentence links a line break damaged, from the PDF's link targets."""
     by_squeezed: dict[str, set[str]] = defaultdict(set)
     by_key: dict[str, str] = {}
-    for link in contents.pdf_uri_links or []:
-        target = web_target(link.get("uri"))
+    for annotation in contents.pdf_uri_links or []:
+        target = web_target(annotation.get("uri"))
         if target is None:
             continue
         key = _key(target)

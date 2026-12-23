@@ -21,6 +21,14 @@ except ImportError as e:  # pragma: no cover
 ENCODER = "sentence-transformers/all-MiniLM-L6-v2"
 
 
+def _hidden_size(encoder: nn.Module) -> int:
+    """The classifier heads need the output width of a transformer encoder."""
+    width = getattr(getattr(encoder, "config", None), "hidden_size", None)
+    if width is None or int(width) < 1:
+        raise ValueError("paper classifier encoder needs a positive config.hidden_size")
+    return int(width)
+
+
 class PaperClassifierMultitaskModel(nn.Module):
     """Legacy v1 shared transformer encoder with flat OECD L1, L2, and paper_type heads."""
 
@@ -45,7 +53,7 @@ class PaperClassifierMultitaskModel(nn.Module):
             disable_hf_cache_symlinks_on_windows()
             self.encoder = AutoModel.from_config(AutoConfig.from_pretrained(encoder_name))
 
-        hidden = int(self.encoder.config.hidden_size)
+        hidden = _hidden_size(self.encoder)
         self.dropout = nn.Dropout(dropout)
         self.l1_head = nn.Linear(hidden, num_l1)
         self.l2_head = nn.Linear(hidden, num_l2)
@@ -53,7 +61,7 @@ class PaperClassifierMultitaskModel(nn.Module):
 
     def _pooled(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         outputs = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
-        last = outputs.last_hidden_state  # (B, T, H)
+        last: torch.Tensor = outputs.last_hidden_state  # (B, T, H)
         mask = attention_mask.unsqueeze(-1).float()  # (B, T, 1)
         summed = (last * mask).sum(dim=1)
         denom = mask.sum(dim=1).clamp(min=1e-6)
@@ -109,7 +117,8 @@ class TaskAttentionPool(nn.Module):
         attn_weights = torch.softmax(scores + pad_penalty, dim=-1).unsqueeze(-1)
         attn_vec = (h * attn_weights).sum(dim=1)
 
-        return self.out_proj(torch.cat([attn_vec, mean_vec], dim=-1))
+        pooled: torch.Tensor = self.out_proj(torch.cat([attn_vec, mean_vec], dim=-1))
+        return pooled
 
 
 class PaperClassifierV2Model(nn.Module):
@@ -142,7 +151,7 @@ class PaperClassifierV2Model(nn.Module):
                 cfg.reference_compile = False
             self.encoder = AutoModel.from_config(cfg)
 
-        hidden = int(self.encoder.config.hidden_size)
+        hidden = _hidden_size(self.encoder)
         self.num_mix_layers = num_mix_layers
         self.oecd_pool = TaskAttentionPool(hidden, num_mix_layers=num_mix_layers, dropout=dropout)
         self.pt_pool = TaskAttentionPool(hidden, num_mix_layers=num_mix_layers, dropout=dropout)

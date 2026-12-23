@@ -161,6 +161,14 @@ def test_fetch_models_openai_custom_base_url_no_filter():
     assert result == ["gemma-3-27b", "my-embedding-model"]
 
 
+@pytest.mark.parametrize(
+    ("provider", "module"), [("anthropic", "anthropic"), ("google", "google.genai")]
+)
+def test_model_list_falls_back_to_manual_entry_without_optional_sdk(monkeypatch, provider, module):
+    monkeypatch.setitem(sys.modules, module, None)
+    assert _fetch_models(provider, "test-key") == []
+
+
 def test_fetch_models_anthropic():
     """_fetch_models for anthropic returns all models sorted."""
     import sys
@@ -1864,7 +1872,7 @@ def test_smoke_test_declines_by_default():
     wizard = _quiet_wizard()
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=False),
-        patch("bibr.api.chew") as mock_chew,
+        patch("bibr.api.chew_file") as mock_chew,
     ):
         wizard._step_smoke_test()
     mock_chew.assert_not_called()
@@ -1930,7 +1938,7 @@ def test_smoke_test_success_prints_title_authors_refs():
     wizard.env_vars = {"PIPELINE_MODE": "standard"}  # the standard test reads the references
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", return_value=Result(fake_data)) as mock_chew,
+        patch("bibr.api.chew_file", return_value=Result(fake_data)) as mock_chew,
     ):
         wizard._step_smoke_test()
     assert mock_chew.called
@@ -1949,7 +1957,7 @@ def test_a_structure_only_test_extraction_prints_no_reference_count():
     wizard = _recording_wizard()
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", return_value=Result(_smoke_export(n_authors=2, n_refs=0))),
+        patch("bibr.api.chew_file", return_value=Result(_smoke_export(n_authors=2, n_refs=0))),
     ):
         wizard._step_smoke_test()
 
@@ -1963,7 +1971,7 @@ def test_smoke_test_uses_quick_no_llm_pipeline_options():
     wizard = _recording_wizard()
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", return_value=Result(fake_data)) as mock_chew,
+        patch("bibr.api.chew_file", return_value=Result(fake_data)) as mock_chew,
     ):
         wizard._step_smoke_test()
 
@@ -1981,7 +1989,7 @@ def test_smoke_test_missing_extra_hint():
     )
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=err),
+        patch("bibr.api.chew_file", side_effect=err),
     ):
         wizard._step_smoke_test()  # must not raise
     text = wizard.console.export_text()
@@ -2002,7 +2010,7 @@ def test_smoke_test_ocr_unreachable_hint():
     )
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=err),
+        patch("bibr.api.chew_file", side_effect=err),
     ):
         wizard._step_smoke_test()
     text = wizard.console.export_text()
@@ -2024,7 +2032,7 @@ def test_smoke_test_auth_error_hint_names_key_env():
     )
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=err),
+        patch("bibr.api.chew_file", side_effect=err),
     ):
         wizard._step_smoke_test()
     text = wizard.console.export_text()
@@ -2037,7 +2045,7 @@ def test_smoke_test_generic_exception_does_not_crash_wizard():
     wizard = _recording_wizard()
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=RuntimeError("boom")),
+        patch("bibr.api.chew_file", side_effect=RuntimeError("boom")),
     ):
         wizard._step_smoke_test()  # must not raise
     text = wizard.console.export_text()
@@ -2057,7 +2065,7 @@ def test_smoke_test_generic_exception_redacts_api_key():
     )
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=err),
+        patch("bibr.api.chew_file", side_effect=err),
     ):
         wizard._step_smoke_test()  # must not raise
     text = wizard.console.export_text()
@@ -2650,7 +2658,7 @@ def test_smoke_hint_keeps_bracketed_extra_names(monkeypatch):
     )
     chained.__cause__ = ConfigurationError(message)
     monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", lambda *a, **k: True)
-    with patch("bibr.api.chew", side_effect=chained):
+    with patch("bibr.api.chew_file", side_effect=chained):
         wizard._step_smoke_test()
 
     text = wizard.console.export_text()
@@ -2710,7 +2718,7 @@ def test_smoke_import_error_hint_keeps_brackets(monkeypatch):
         f"Layout detection (LayoutDetector) requires the 'ml' extra: {TORCH_EXTRA_HINT}"
     )
     monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", lambda *a, **k: True)
-    with patch("bibr.api.chew", side_effect=err):
+    with patch("bibr.api.chew_file", side_effect=err):
         wizard._step_smoke_test()
 
     text = wizard.console.export_text()
@@ -2923,7 +2931,7 @@ def test_smoke_test_failure_after_the_pair_names_the_w4a16_alternative(monkeypat
     monkeypatch.setattr(wizard, "_print_done", lambda: None)
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=RuntimeError("GLM-OCR server failed to start")),
+        patch("bibr.api.chew_file", side_effect=RuntimeError("GLM-OCR server failed to start")),
     ):
         wizard._finish_recommended_setup(setup)
     text = " ".join(wizard.console.export_text().split())
@@ -2935,10 +2943,52 @@ def test_smoke_test_failure_without_the_pair_names_no_alternative(monkeypatch):
     wizard = _recording_wizard()
     with (
         patch("bibr.setup_wizard.Confirm.ask", return_value=True),
-        patch("bibr.api.chew", side_effect=RuntimeError("boom")),
+        patch("bibr.api.chew_file", side_effect=RuntimeError("boom")),
     ):
         wizard._step_smoke_test()
     assert "--advanced" not in wizard.console.export_text()
+
+
+@pytest.mark.parametrize(
+    ("backend", "runtime"),
+    [
+        ("vllm-mlx", "bibr.local.ocr.VllmMlxServer"),
+        ("rapid-mlx", "bibr.local.rapid_mlx.RapidMlxServer"),
+    ],
+)
+def test_mlx_server_check_reports_url_and_stops_server(monkeypatch, backend, runtime):
+    """Use the real LLM wrappers with only their managed process replaced."""
+    from bibr.config import Settings
+
+    wizard = _recording_wizard()
+    wizard.env_vars = {"LLM_BACKEND": backend, "LLM_LOCAL_MODEL": "test-model"}
+    monkeypatch.setenv("LLM_LOCAL_MODEL", "unset")
+    monkeypatch.setattr(Settings.llm, "local_model", "unset")
+
+    with patch(runtime) as start:
+        server = start.return_value
+        server.base_url = "http://127.0.0.1:8123"
+        wizard._test_local_server()
+
+    assert "Server healthy at http://127.0.0.1:8123" in wizard.console.export_text()
+    server.shutdown.assert_called_once_with()
+
+
+def test_server_check_stops_server_even_if_status_fails(monkeypatch):
+    from bibr.config import Settings
+
+    wizard = _recording_wizard()
+    wizard.env_vars = {"LLM_BACKEND": "vllm", "LLM_LOCAL_MODEL": "test-model"}
+    monkeypatch.setenv("LLM_LOCAL_MODEL", "unset")
+    monkeypatch.setattr(Settings.llm, "local_model", "unset")
+    with (
+        patch("bibr.local.vllm_llm.VllmLlmServer") as start,
+        patch("bibr.setup_wizard.ui.ok", side_effect=RuntimeError("status failed")),
+    ):
+        wizard._test_local_server()
+
+    start.return_value.shutdown.assert_called_once_with()
+    assert "status failed" in wizard.console.export_text()
 
 
 def test_local_server_test_failure_after_the_pair_names_the_w4a16_alternative(monkeypatch):
@@ -4337,7 +4387,7 @@ def test_the_test_extraction_keeps_logs_and_warnings_off_the_screen(monkeypatch,
 
     wizard = _recording_wizard()
     wizard.env_vars = {"PIPELINE_MODE": "standard"}
-    monkeypatch.setattr("bibr.api.chew", chew)
+    monkeypatch.setattr("bibr.api.chew_file", chew)
     monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", lambda *a, **k: True)
 
     with warnings.catch_warnings(record=True) as seen:
@@ -4359,7 +4409,7 @@ def test_a_failed_test_extraction_is_one_line_and_a_failed_check(monkeypatch):
     err = UpstreamServiceError(
         "llama.cpp is not installed. Install it from https://x.", "local inference"
     )
-    monkeypatch.setattr("bibr.api.chew", lambda *a, **k: (_ for _ in ()).throw(err))
+    monkeypatch.setattr("bibr.api.chew_file", lambda *a, **k: (_ for _ in ()).throw(err))
     monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", lambda *a, **k: True)
 
     wizard._step_smoke_test()

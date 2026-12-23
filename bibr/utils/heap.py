@@ -222,8 +222,7 @@ def _malloc_arenas_setting(settings: GlobalSettings | None) -> int:
         try:
             from bibr.config import PipelineOptions
 
-            # pydantic-settings fills every field from the environment; mypy cannot see that.
-            pipeline = PipelineOptions()  # type: ignore[call-arg]
+            pipeline = PipelineOptions()
         except Exception:  # noqa: BLE001 — a bad .env is reported by the CLI itself
             return 2
     count = getattr(pipeline, "malloc_arenas", 2)

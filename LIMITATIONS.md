@@ -1,6 +1,6 @@
 # Known limitations
 
-Last updated: 2026-12-09
+Last updated: 2026-12-22
 
 bibr is alpha software. It already exports rich paper structure, metadata,
 references, cross-references, tables, figures, equations, and provenance fields,
@@ -40,13 +40,64 @@ because bibr changes every week.
 - **Spot checks**: a small sample checked by hand.
 - **None yet**: no systematic measurement.
 
-### Reading the paper
+### Standard mode, the default
 
-The results on this page were measured in **XL mode** (OCR + LLM), with a
-language model reading the front matter. By default bibr runs in **standard
-mode** (local models only, no language model and no API key), and this page does
-not yet report a standard-mode score on these answer keys; what it knows about
-standard mode is under [Choosing an extraction model](#choosing-an-extraction-model).
+**Standard mode** uses local models only, with no language model and no API key.
+These are its scores from the release check of bibr 0.10.0 (21 December 2026),
+on born-digital PDFs, on a CPU, with scorer version 8.
+
+These papers were used while bibr was developed, and some fixes were written
+from them, so new papers can score lower. An independent evaluation of standard
+mode on unseen papers has not been published yet.
+
+| Measure | 120 development papers: bibr | 300 public JATS papers: bibr | Same 300 papers: GROBID 0.9.1 |
+|---|---|---|---|
+| Papers that pass: title, DOI, author names and reference list all clear their thresholds | 111 (92.5%) | 299 (99.7%) | 198 (66.0%) |
+| Title, share right (small differences allowed) | 0.983 (119) | 1.000 (300) | 0.910 |
+| DOI, share right | 0.990 (105) | 1.000 (300) | 0.983 |
+| Author full names, F1 | 0.995 (119) | 0.999 (300) | 0.905 |
+| Abstract, text overlap (ROUGE-L) | 0.961 (112) | 0.993 (300) | 0.874 |
+| Reference list, F1 | 0.978 (120) | 0.997 (300) | 0.976 |
+| Journal name of a reference, share right | 0.942 (117) | 0.986 (300) | 0.962 |
+| Pages of a reference, share right | 0.974 (115) | 0.995 (300) | 0.918 |
+| Author–affiliation pairs, F1 (a partly matching affiliation counts) | 0.919 (118) | Not scored | Not scored |
+| Corresponding author, share right | No answer key | 0.938 (289) | 0.616 |
+| In-text citations of references, F1 | 0.852 (118) | No answer key | No answer key |
+| Links to tables, F1 | 0.824 (79) | No answer key | No answer key |
+| Links to figures, F1 | 0.790 (75) | No answer key | No answer key |
+
+Below the first row, each score is an average over the number of papers in
+brackets; GROBID was scored on the same papers as bibr. A paper passes when the
+title matches (ignoring case and punctuation; a title cut short still counts if
+at least 70% of it is there), the DOI is exact, author full-name F1 is at least
+0.9 and reference F1 is at least 0.8, each where the answer key has the field.
+If the whole affiliation has to be the same, the affiliation score is 0.758.
+
+- The 120 development papers come from many fields, were published from 2015 to
+  2025 and are mostly in English. Language models transcribed their answer keys
+  from the PDFs; for affiliations, in-text citations and links, 62 of the 120
+  keys come from the publishers' own XML. For one paper bibr returned no title,
+  authors or abstract. It counts as failed and is left out of those three
+  averages.
+- The 300 papers are the
+  [bibr JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), scored
+  against the publishers' own XML. The sealed test in the next table used the
+  same papers, with an earlier build and an older scorer that counted references
+  left empty in the answer key as missed.
+- In the same check, XL mode with bibr extract 4B passed 108 of the 120 and 298
+  of the 300.
+- GROBID's output is its stored run of 24 November 2026, without consolidation,
+  converted and scored again with the same scorer and answer key as bibr. GROBID
+  passed none of the 34 Frontiers in Psychology papers, because it lists the
+  handling editor and reviewers as authors. Without those papers it passed 198
+  of 266, and bibr 265. GROBID reads papers several times faster than bibr.
+
+### Reading the paper, in XL mode and earlier builds
+
+Unless a row says otherwise, the results below were measured in **XL mode**
+(OCR + LLM), with a language model reading the front matter, by builds and
+scorer versions older than the table above. Do not compare numbers across the
+two tables.
 
 Most of these results use Qwen3.8-27B, a large open model, to read the front
 matter (title, authors, abstract and so on). The sealed whole-paper test used
@@ -63,20 +114,21 @@ development papers the smaller models score lower than the 27B; see
 | Affiliations | Which institution each author belongs to | 🟡 Good | Answer key | Author–affiliation pairs: 0.90 F1 on 120 papers that weren't used to build this part, 0.96 on 99 that were. Oct 2026 |
 | Corresponding author | Who to write to | 🟡 Good (0.9.3 4B) · 🟠 Fair (earlier) | Answer key | 0.807 on 643 papers in the 1,226-paper evaluation with the 0.9.3 4B revision (up from 0.505 on the earlier revision; 0.74 F1 on 300 biomedical papers in Oct 2026). See [extraction models](docs/guides/extraction-models.md). Dec 2026 |
 | Reference list | Finds and splits every printed reference | 🟢 Strong | Answer key | 0.96 F1 on 188 papers, 0.98 on 200. Oct 2026 |
-| Reference details | Authors, title, year, DOI, journal and pages of each reference | 🟢 Strong for authors, titles and years · 🟡 Good for DOIs · 🟠 Fair for journal names and pages | Answer key; sealed test for footnote styles | Authors 0.98, titles 0.96, years 0.98, DOIs 0.93, journals 0.73 on 192 papers (Oct 2026); pages 0.65 (Sep 2026). Footnote styles and other languages are harder: every field right on 42% of 9,728 German, Italian and English footnote references (sealed test) and 56% of 10,000 RenoBench references |
+| Reference details | Authors, title, year, DOI, journal and pages of each reference | 🟢 Strong for authors, titles, years, journal names and pages · 🟡 Good for DOIs | Answer key; sealed test for footnote styles | Authors 0.98, titles 0.96, years 0.98, DOIs 0.93 on 192 papers (Oct 2026). Journal names and pages: see the standard mode table above. Footnote styles and other languages are harder: every field right on 42% of 9,728 German, Italian and English footnote references (sealed test) and 56% of 10,000 RenoBench references |
 | Reference reviewer (opt-in, experimental) | A small fine-tuned model (0.8B) double-checks the parsed references. Needs a GPU server | 🟡 Good, for the model on its own | Sealed test | Every field right on 82.6% of the sealed footnote references above (built-in parser: 42.4%), and on 68.0% of RenoBench references it never saw (55.7%). Not yet measured inside bibr. Oct 2026 |
 | Scanned papers | Scans and image-only PDFs, read with bibr's own OCR | 🟡 Good | Answer key; sealed test for simulated scans, now public | 80.0% of 80 real scans from before 2000 pass with the 15 October build and the 4B (GROBID: 23.8%). On 6 October, an earlier build with the 27B passed 82.5%, including all 8 scans with no text layer at all, where GROBID passed none. When 90 of the sealed-test papers were turned into image-only scans, bibr passed 94.4%, about the same as on the originals; GROBID can't read image-only PDFs. Slower than born-digital PDFs. Oct 2026 |
 | Body text and headings | The running text, its headings and how they nest | 🟡 Good | Answer key | Sections recovered 0.81, headings found 0.85, nesting right 0.89. Oct 2026 |
 | Section types | Labels sections as introduction, methods, results and so on | 🟡 Good in English · 🔴 Weak in other languages | Answer key | 88% of sections typed right on 119 papers (Oct 2026). The classifier retrained for 0.7.1 mostly helps unusual English headings; other languages still lag |
-| Tables | Finds each table and its caption | 🟡 Good · 🟠 Fair for captions | Answer key, not yet checked by people | Tables found: 0.92 F1. Captions 0.56 similarity. Cell structure not measured. Oct 2026 |
+| Tables | Finds each table and its caption | 🟡 Good · 🟠 Fair for captions | Answer key, not yet checked by people | Tables found: 0.92 F1. Captions 0.56 similarity. Oct 2026. Cell structure in standard mode: 0.875 (TEDS) on 281 tables in 76 papers. Dec 2026 |
 | Figures | Finds each figure and its caption | 🟡 Good | Answer key, not yet checked by people | Figures found: 0.88 F1. Captions 0.73 similarity. Oct 2026 |
 | Equations | Equation regions and their text | ⚪ Not measured | None yet | Exported, no answer key |
-| In-text citations | Links "(Smith, 2020)" to the right reference | 🟡 Good | Answer key | 0.80 F1 on 89 papers. Links to tables 0.85, links to figures 0.51. Oct 2026 |
+| In-text citations | Links "(Smith, 2020)" to the right reference | 🟡 Good | Answer key | See the standard mode table above, which also has links to tables and figures. Dec 2026 |
 | URLs | Every URL printed in the paper | 🟡 Good | Answer key | 0.81 F1 on 92 papers. Oct 2026 |
 | Statements | Funding, conflicts of interest, ethics approval, data availability | ⚪ Not measured | None yet | Exported, no answer key |
 | Paper type | Research article, review and so on | 🟡 Good | Answer key (MEDLINE / multi-domain labels) | v2 mmBERT-small hierarchical classifier predicts all 8 paper types from document context (replaced the Jul 2026 v1 MiniLM model, which scored 0.94 macro F1 on MEDLINE). Dec 2026 |
 | Research field | OECD field of science (6 L1, 36 L2) | 🟠 Fair | Rough labels only | v2 mmBERT-small hierarchical classifier predicts L1 and L1-conditioned L2 domains (replaced the Jul 2026 v1 model, ~0.68 L1 macro F1 against OpenAlex labels). Dec 2026 |
-| Word, JATS, HTML and ePub files | Read natively, without OCR | ⚪ Not measured | None yet | All our benchmarks are PDFs |
+| Word files (DOCX) in standard mode | Read natively, without OCR | 🔴 Weak for title and authors | Small sample, compared by a script with the Zenodo records | On 31 manuscripts from Zenodo, most with one author, the title was right in 7, authors were read in none of the 27 that print them, and the abstract was right in 18 of 26. Use `--llm`, or export a PDF from Word. Dec 2026 |
+| JATS, HTML and ePub files | Read natively, without OCR | ⚪ Not measured | None yet | All our benchmarks are PDFs |
 
 Most of these papers are in English, and most are from the social sciences.
 Other languages and fields are less tested. Of the 29 non-English papers in our
@@ -92,8 +144,9 @@ than the 27B, and the 2B passed 4 fewer.
 
 ### Choosing an extraction model
 
-In XL mode (`--xl` or `PIPELINE_MODE=xl`), a language model reads the title,
-authors and other front matter, and `bibr setup` picks one that fits your machine. We scored them the same way on
+With `--llm` or `--xl`, a language model checks titles, authors and other
+front matter. `--xl` requests OCR as well. `bibr setup` suggests a model
+for your machine. We scored the following models the same way on
 252 development papers in October 2026. A paper passes when its title, DOI,
 author names and reference list are all right.
 
@@ -118,11 +171,11 @@ Haiku, it uses Claude for the OCR too, which we haven't scored yet. The
 comparison, and the [configuration guide](docs/guides/configuration.md) shows
 how to use another model.
 
-**Standard mode** (the default) uses none of these models. It needs no GPU: it
-reads born-digital PDFs from their text layer
+**Standard mode** (the default) uses none of these models, and is not part of
+this comparison; its scores are [above](#standard-mode-the-default). It needs no
+GPU: it reads born-digital PDFs from their text layer
 (see [the text-layer route](#the-text-layer-route-reads-born-digital-pdfs-only)),
-and a scanned PDF needs an OCR route (or `--xl`). This page has no standard-mode
-score on the 252 papers above. What it does report: on 70 scanned papers of a
+and an image-only PDF needs OCR (`--ocr` or `--xl`). On 70 scanned papers of a
 development set, reading the scans' own OCR text layer let a standard run read 64
 instead of 5, and 38 of the 59 it added met the pass floors (title, authors,
 reference matching), against 41 when the same build read them with an OCR model
@@ -135,7 +188,7 @@ cloud processing. Word, JATS, HTML and ePub files need no OCR.
 
 **Found a paper bibr gets wrong?** Please tell us with the
 [wrong-extraction form](https://github.com/scienceverse/bibr/issues/new?template=wrong-extraction.yml).
-Papers that break bibr are the most useful thing you can send us.
+The issue tracker is public. Attach a paper only if you can share it publicly.
 
 ## Accuracy and scope
 
@@ -176,8 +229,14 @@ Less is known about performance on:
 - Inputs that are not PDFs. DOCX, JATS XML, HTML, and ePub files are parsed
   natively and skip OCR, which makes them fast and cheap. JATS, HTML and ePub
   files also skip the core LLM extraction: their metadata comes from the file's
-  own markup. DOCX metadata still goes through the LLM. The benchmark sets are
-  PDF-only, so field coverage for these inputs is less measured.
+  own markup. The benchmark sets are PDF-only, so field coverage for these inputs
+  is less measured.
+
+- Word files. Standard mode reads no author names from a Word file and often
+  misses the title (numbers in the
+  [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Use `--llm`,
+  so that a language model reads the front matter, or export a PDF from Word and
+  read that.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
 inspect representative JSON output manually, run `bibr inspect`, and keep an
@@ -204,25 +263,42 @@ Known caveats:
   reference lists, or noisy page artifacts need manual spot-checking before the
   extracted `bib`, `xref`, and `bib_match` fields are trusted.
 
+## Results can differ between processors
+
+On a CPU, bibr runs some models with 8-bit integer (INT8) weights, since 0.9.5.
+On x86 processors without VNNI instructions (AMD before Zen 4, most Intel Core
+before about 2020) results can differ slightly from those on other machines. We
+read 40 papers on one processor, with VNNI and with VNNI switched off. Every
+export changed somewhere: 346 of 16,149 sentence rows were joined to a
+neighbouring row, and five papers from one journal lost their publication year.
+Without VNNI, no main score was significantly worse than with full-precision
+models. `BIBR_CPU_INT8=0` avoids most of the difference and is slower.
+
+On Linux, this command prints `avx_vnni` or `avx512_vnni` if the processor has
+VNNI, and nothing if it does not:
+
+```bash
+grep -m1 -owE 'avx_vnni|avx512_vnni' /proc/cpuinfo
+```
+
 ## The text-layer route reads born-digital PDFs only
 
-A standard run (default, no LLM call) that names no OCR route reads each PDF from its
-embedded text layer and starts no OCR model, whatever GPU the machine has. That
-needs no GPU and no OCR server, but it reads less than OCR does. Naming a route
-(`--ocr`, `--ocr-url`, or `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE`) keeps
-that route; `--ocr text-layer` asks for the text layer on any run.
+By default, bibr reads each PDF from its embedded text layer. This needs
+no GPU or OCR server. `--no-ocr` or `--ocr text-layer` selects this reader
+even with LLM checks. A saved OCR setting may choose a different reader.
+Check the plan with `bibr chew paper.pdf --dry-run`.
 
-Known caveats:
+When region diagnostics are enabled, `extraction.regions[].read_as` records
+how bibr read each region.
 
-- Tables are rebuilt from the positions of the glyphs, not recognised from an
-  image. They have no merged cells (a label printed once beside several rows
-  sits in the first of them), and a table of text whose lines all sit close
-  together keeps each line as a row even where a cell wrapped, so they come out
-  less accurately than with OCR. Each export says so
-  with `TEXT_LAYER_TABLE_REBUILT`, and the table's region carries
-  `read_as: table_rebuilt`.
-- Display formulas are read as plain text, not LaTeX, so sub- and superscripts
-  and fractions can flatten (`TEXT_LAYER_FORMULA_TEXT`, `read_as: formula_plain`).
+- The local table model can infer cells and place PDF words in them
+  (`table_tsr`). When bibr uses glyph positions alone (`table_rebuilt`,
+  `TEXT_LAYER_TABLE_REBUILT`), a merged cell may split or a wrapped line may
+  become a new row. Check merged headers and row counts against the PDF.
+- The local formula model can recover LaTeX for display equations
+  (`formula_latex`). When bibr falls back to plain text (`formula_plain`,
+  `TEXT_LAYER_FORMULA_TEXT`), superscripts, subscripts and fractions can
+  flatten.
 - Private-use glyphs, such as publisher icons and symbols a font draws without
   mapping them to text, are always dropped and counted
   (`TEXT_LAYER_PRIVATE_USE_DROPPED`). A letter a font draws that way inside a word
@@ -231,10 +307,10 @@ Known caveats:
 - A scan needs a real OCR route. A page with no usable text layer (a scan, or
   text in a broken font encoding) stays unread (`TEXT_LAYER_PAGE_UNUSABLE`,
   `read_as: unread`), and the rest of the file is still read. A file with fewer
-  than half of its text regions readable is refused as `scan_needs_ocr`, which
-  is not worth retrying. The routes that read it are `--ocr anthropic` (the page
-  images leave your machine), a GPU OCR server (`--ocr paddle` starts PaddleOCR-VL,
-  `--ocr-url` points at one you run), or the hosted demo.
+  than half of its text regions readable is refused as `scan_needs_ocr`.
+  Use `--ocr paddle` for local OCR, `--ocr-url` for your own server or
+  `--ocr anthropic` to send page images to Anthropic. See the
+  [OCR options](docs/guides/configuration.md#ocr-backends).
 - Many scans carry an OCR text layer of their own: invisible text over the page
   image, added by the scanner or the publisher. This route leaves it unread by
   default, because it is somebody else's OCR and is often less accurate than an
@@ -248,8 +324,9 @@ Known caveats:
   read 64 instead of 5. Of the 59 it added, 38 met the pass floors (title,
   authors, reference matching), against 41 when the same build read them with an
   OCR model and 47 for bibr 0.8.0 with an OCR model and the LLM.
-- This route has not been validated as the other rows of the table above have, and
-  its accuracy on tables and formulas is not measured on its own.
+- Standard mode uses this route, so the
+  [standard mode scores](#standard-mode-the-default) above are for it. Its accuracy
+  on formulas is not measured.
 - Memory. Under an 8 GB limit bibr runs batches of 3, and a standard batch of 60
   papers now finishes with swap off: it peaked at 4.7 GB, and the memory it keeps
   between papers stayed at 1.6 to 2.0 GB. Before 0.9.1 the same runs stopped after 33
@@ -283,11 +360,11 @@ Known caveats:
   should tolerate missing links and verify important links against the source
   text or PDF.
 
-## Equations are exported, not deeply validated
+## Equation fidelity
 
-bibr can emit equation/formula regions in `eq` and preserve formula-like text in
-the surrounding text stream. This is currently a structural extraction feature,
-not a mature mathematical OCR or semantic equation understanding system.
+bibr exports mathematical expressions in `equation`. Reported comparisons
+such as `p < .05` have their own `stat` rows linked to the source sentence.
+Extraction preserves structure where possible. It does not verify the math.
 
 Known caveats:
 
@@ -299,8 +376,10 @@ Known caveats:
 - Local OCR/model choices can affect equation quality. Smaller or heavily
   quantized local models may be faster or cheaper while losing table/equation
   fidelity.
-- If equations matter for your workflow, verify `eq`, nearby `text`, and page
-  provenance manually before relying on them.
+- MathML in JATS and Word equations in DOCX may become plain text. An
+  image-only formula may have no extractable expression.
+- If equations matter for your workflow, compare `equation`, nearby `text`
+  and any page information with the original document.
 
 ## Tables and figures still need task-specific checking
 

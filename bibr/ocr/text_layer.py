@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from bibr.config import GlobalSettings
     from bibr.ocr.text_layer_quality import Box, PageGateResult
     from bibr.ocr.text_layer_tables import RulingLine
+    from bibr.ocr.types import PageTextCache
 
 __all__ = [
     "TEXT_LAYER_BACKEND",
@@ -158,8 +159,6 @@ def is_text_layer_mode(ctx: Any) -> bool:
 _UNREAD_TASKS = frozenset({"skip", "abandon"})
 _FORMULA_LABELS = frozenset({"formula", "display_formula", "inline_formula"})
 _CAPTION_LABELS = frozenset({"figure_title", "table_title", "chart_title"})
-# Layout labels of reference entries and lists (see ``fix_ocr_artifacts``).
-_REFERENCE_LABELS = frozenset({"reference", "reference_content"})
 # Formula numbers ("(3)") and one-symbol formulas are shorter than the
 # three-character allowance every other region gets.
 _FORMULA_MIN_CHARS = 1
@@ -455,7 +454,7 @@ def _page_text(
     read_ocr_layer: bool,
     records: list[tuple[str, float, float, bool]] | None = None,
     chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
     defer_lines: bool = False,
     include_ruling_lines: bool = True,
     links: Any = None,
@@ -468,9 +467,9 @@ def _page_text(
     from bibr.ocr.char_styles import page_char_styles
     from bibr.ocr.native_text import (
         _build_page_char_records,
+        _cached_image_coverage,
+        _cached_invisible_share,
         _coverage_qualifies,
-        _invisible_text_share,
-        _page_image_coverage,
         _share_qualifies,
     )
     from bibr.ocr.ref_geometry import _extract_page_chars
@@ -478,90 +477,60 @@ def _page_text(
     char_count = textpage.count_chars()
     if not char_count:
         return _PageText(page_index, crop_box, rotation, 0, False, [], [], [])
-    if page_cache is not None and "invisible_share" in page_cache:
-        invisible = _share_qualifies(page_cache["invisible_share"])  # type: ignore[arg-type]
-    else:
-        try:
-            # Mostly invisible text is a hidden OCR layer, not printed text.
-            # The native pass also asks for a page-sized image; scans
-            # cropped to their text block have smaller ones (dev scans:
-            # 0.55 and 0.67 of the page), and no OCR reads them here.
-            codes = page_cache.get("codes") if page_cache is not None else None
-            share = _invisible_text_share(
-                textpage,
-                codes=codes,  # type: ignore[arg-type]
-                page=page,
-                page_cache=page_cache,
-            )
-            if page_cache is not None:
-                page_cache["invisible_share"] = share
-            invisible = _share_qualifies(share)
-        except Exception:  # noqa: BLE001 - an unreadable check keeps the layer
-            logger.debug("Invisible-layer check failed on page %d", page_index, exc_info=True)
-            invisible = False
+    cache: PageTextCache = {} if page_cache is None else page_cache
+    try:
+        # Mostly invisible text is a hidden OCR layer, not printed text.
+        # The native pass also asks for a page-sized image; scans
+        # cropped to their text block have smaller ones (dev scans:
+        # 0.55 and 0.67 of the page), and no OCR reads them here.
+        invisible = _share_qualifies(_cached_invisible_share(page, textpage, cache))
+    except Exception:  # noqa: BLE001 - an unreadable check keeps the layer
+        logger.debug("Invisible-layer check failed on page %d", page_index, exc_info=True)
+        invisible = False
     ocr_layer = False
     if invisible and read_ocr_layer:
-        if page_cache is not None and "image_coverage" in page_cache:
-            ocr_layer = _coverage_qualifies(page_cache["image_coverage"])  # type: ignore[arg-type]
-        else:
-            try:
-                coverage = _page_image_coverage(page, crop_box)
-                if page_cache is not None:
-                    page_cache["image_coverage"] = coverage
-                ocr_layer = _coverage_qualifies(coverage)
-            except Exception:  # noqa: BLE001 - an unreadable check leaves the page unread
-                logger.debug("Image-coverage check failed on page %d", page_index, exc_info=True)
+        try:
+            ocr_layer = _coverage_qualifies(_cached_image_coverage(page, crop_box, cache))
+        except Exception:  # noqa: BLE001 - an unreadable check leaves the page unread
+            logger.debug("Image-coverage check failed on page %d", page_index, exc_info=True)
     if invisible and not ocr_layer:
         return _PageText(page_index, crop_box, rotation, char_count, True, [], [], [])
-    raw_out: dict[str, object] | None = None
+    raw_out: PageTextCache | None = None
     if records is None:
         if chars is None:
             raw_out = {}
-        records = _build_page_char_records(textpage, raw_out=raw_out)
+        records = _build_page_char_records(
+            textpage, raw_out=raw_out, has_legacy_math_font=cache.get("has_legacy_math_font")
+        )
+    raw = raw_out or cache
     if chars is None:
-        codes = (
-            raw_out.get("codes")
-            if raw_out is not None
-            else (page_cache.get("codes") if page_cache is not None else None)
+        chars = _extract_page_chars(
+            textpage,
+            codes=raw.get("codes"),
+            char_boxes=raw.get("boxes"),
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
         )
-        boxes = (
-            raw_out.get("boxes")
-            if raw_out is not None
-            else (page_cache.get("boxes") if page_cache is not None else None)
-        )
-        chars = _extract_page_chars(textpage, codes=codes, char_boxes=boxes)  # type: ignore[arg-type]
 
     # Skip inline font-style extraction on hidden scanner OCR text layers
     # (their invisible overlay fonts carry arbitrary/unreliable bold/italic flags),
     # and reuse page_cache["char_styles"] when native_text already computed it.
-    if ocr_layer:
-        char_styles: dict[tuple[float, float], int] = {}
-    else:
-        cached_styles = page_cache.get("char_styles") if page_cache is not None else None
-        if cached_styles is not None:
-            char_styles = cached_styles  # type: ignore[assignment]
-        else:
-            char_styles = page_char_styles(
-                textpage,
-                codes=(raw_out or page_cache or {}).get("codes"),  # type: ignore[arg-type]
-                boxes=(raw_out or page_cache or {}).get("boxes"),  # type: ignore[arg-type]
-                parent_scales=(
-                    page_cache.get("text_parent_scales") if page_cache is not None else None
-                ),  # type: ignore[arg-type]
-            )
-            if page_cache is not None:
-                page_cache["char_styles"] = char_styles
+    char_styles: dict[tuple[float, float], int] = {}
     ruling_lines: tuple[RulingLine, ...] = ()
-    if include_ruling_lines and not ocr_layer:
-        cached_rules = page_cache.get("ruling_lines") if page_cache is not None else None
-        if cached_rules is not None:
-            ruling_lines = cached_rules  # type: ignore[assignment]
-        else:
-            from bibr.ocr.text_layer_tables import extract_page_ruling_lines
+    if not ocr_layer:
+        if "char_styles" not in cache:
+            cache["char_styles"] = page_char_styles(
+                textpage,
+                codes=raw.get("codes"),
+                boxes=raw.get("boxes"),
+                parent_scales=cache.get("text_parent_scales"),
+            )
+        char_styles = cache["char_styles"]
+        if include_ruling_lines:
+            if "ruling_lines" not in cache:
+                from bibr.ocr.text_layer_tables import extract_page_ruling_lines
 
-            ruling_lines = extract_page_ruling_lines(page, crop_box, rotation)
-            if page_cache is not None:
-                page_cache["ruling_lines"] = ruling_lines
+                cache["ruling_lines"] = extract_page_ruling_lines(page, crop_box, rotation)
+            ruling_lines = cache["ruling_lines"]
     if defer_lines:
         return _PageText(
             page_index,
@@ -929,14 +898,13 @@ def _fill_region(
     page_regions: Sequence[dict[str, Any]] = (),
 ) -> str:
     """Fill one region from the text layer: "filled", "rejected" or "empty"."""
-    from bibr.input.consolidate_text import fix_ocr_artifacts
     from bibr.ocr.char_styles import styled_text_in_box
     from bibr.ocr.native_text import (
         _SHORT_NATIVE_TEXT_MIN_CHARS,
         STYLED_LABELS,
         _is_native_text_usable,
         _normalized_bbox_to_pdf_points,
-        _printed_capitals,
+        _resolve_region_hyphens,
     )
     from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 
@@ -1013,12 +981,7 @@ def _fill_region(
         read_box = _snapped_caption_box(page, bbox) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = fix_ocr_artifacts(
-            text,
-            reference=label in _REFERENCE_LABELS,
-            links=page.links,
-            printed_capitals=_printed_capitals(text, page.records),
-        )
+        text = _resolve_region_hyphens(text, label, page.records, page.links)
     if not text.strip():
         return "empty"
     is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
@@ -1136,7 +1099,10 @@ def _judge(
         return PageGateResult("no_text_layer" if readable else None)
     if page.invisible:
         return PageGateResult("invisible_ocr_layer")
-    prose_boxes = [tuple(float(v) for v in r["bbox_2d"][:4]) for r in prose]
+    prose_boxes: list[Box] = []
+    for region in prose:
+        x0, y0, x1, y1 = region["bbox_2d"][:4]
+        prose_boxes.append((float(x0), float(y0), float(x1), float(y1)))
     glyph_boxes: list[Box] | np.ndarray | None = page._coverage_boxes
     if glyph_boxes is None:
         glyph_boxes = [box for _, box in page.glyphs if 0 <= box[0] <= 1000 and 0 <= box[1] <= 1000]
@@ -1291,7 +1257,7 @@ class TextLayerStream:
         *,
         records: list[tuple[str, float, float, bool]] | None = None,
         chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
-        page_cache: dict[str, object] | None = None,
+        page_cache: PageTextCache | None = None,
         copy_regions: bool = True,
         links: Any = None,
     ) -> None:
@@ -1324,9 +1290,8 @@ class TextLayerStream:
                 include_ruling_lines=has_tables,
                 links=links,
             )
-            image_boxes = (page_cache or {}).get("image_boxes")
-            if isinstance(image_boxes, list):
-                text.image_boxes = image_boxes
+            if page_cache is not None and "image_boxes" in page_cache:
+                text.image_boxes = page_cache["image_boxes"]
             stored_regions = deepcopy(regions) if copy_regions else regions
         except Exception:  # noqa: BLE001 - the caller reads the text layer again
             logger.debug("Streamed text-layer read failed on page %d", page_index, exc_info=True)
@@ -1956,9 +1921,10 @@ async def read_file_text_layer(
         return
     # Unset, not off: OCR_TEXT_LAYER_READ_OCR_LAYER=false keeps the refusal.
     if settings.ocr.text_layer_read_ocr_layer is None:
-        read, fs.text_layer_ocr_layer_refusal = await asyncio.to_thread(
+        selected, fs.text_layer_ocr_layer_refusal = await asyncio.to_thread(
             _read_ocr_layer_instead, fs, settings, read
         )
+        read = selected
     apply_text_layer_read(fs, read)
     failed = [page for page in read.pages if not page.ok]
     logger.info(

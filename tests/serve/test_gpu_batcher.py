@@ -137,3 +137,67 @@ async def test_cancelled_submission_is_not_sent_to_model():
         assert calls == []
     finally:
         await batcher.close()
+
+
+async def test_close_cancels_an_incomplete_batch():
+    batcher = GpuBatcher(list, max_batch_size=3, batch_timeout=60)
+    tasks = [asyncio.create_task(batcher.submit(i)) for i in range(2)]
+    await asyncio.sleep(0)  # submit both
+    await asyncio.sleep(0)  # collector takes both and waits for the third
+    assert batcher._queue is not None and batcher._queue.empty()
+    tasks[0].cancel()
+    await batcher.close()
+    await asyncio.sleep(0)
+    assert all(task.cancelled() for task in tasks)
+    await batcher.close()
+
+
+async def test_close_before_collector_starts_also_cancels_a_racing_submission():
+    batcher = GpuBatcher(list, max_batch_size=1, batch_timeout=0)
+    first = asyncio.create_task(batcher.submit(1))
+    closing = asyncio.create_task(batcher.close())
+    second = asyncio.create_task(batcher.submit(2))
+    await closing
+    await asyncio.sleep(0)
+    assert first.cancelled() and second.cancelled()
+    try:
+        assert await batcher.submit(3) == 3
+    finally:
+        await batcher.close()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_close_during_execution_cancels_unfinished_and_queued_callers(retry):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    calls = []
+
+    def fn(items):
+        calls.append(items)
+        if retry:
+            if len(items) > 1:
+                raise ValueError("retry separately")
+            if items == [1]:
+                return [10]
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+        return list(items)
+
+    batcher = GpuBatcher(fn, max_batch_size=3, batch_timeout=60)
+    # The first three are in flight. The fourth remains queued.
+    tasks = [asyncio.create_task(batcher.submit(i)) for i in range(1, 5)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await asyncio.gather(batcher.close(), batcher.close())
+        await asyncio.sleep(0)
+        if retry:
+            assert calls == [[1, 2, 3], [1], [2]]
+            assert tasks[0].result() == 10
+            assert all(task.cancelled() for task in tasks[1:])
+        else:
+            assert calls == [[1, 2, 3]]
+            assert all(task.cancelled() for task in tasks)
+    finally:
+        release.set()
+        await batcher.close()

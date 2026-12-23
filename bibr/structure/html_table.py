@@ -32,6 +32,8 @@ header instead of raising IndexError.
 Spans are capped at the HTML limits (1000 columns, 65534 rows), and a
 ``rowspan`` ends at the table's last row, as a browser draws it, where
 ``read_html`` added a row of copies for each row it reached past the end.
+Rowspans keep their columns on short rows. An overlapping ``colspan`` uses
+the next free columns, as in JATS.
 The expanded table must also stay in proportion to its markup: at most twice
 as wide as its widest row of cells (plus ``_FREE_COLUMNS``), and at most
 ``_SLOTS_PER_ITEM`` slots for each of its cells and rows (plus
@@ -600,6 +602,60 @@ def _span(value: Any, limit: int) -> int:
     return min(max(int(digits or "0"), 1), limit)
 
 
+class TableSpans:
+    """Track open rowspans for one HTML table or JATS table group."""
+
+    def __init__(self, max_width: int) -> None:
+        self._max_width = max_width
+        self._pending: list[_Pending] = []
+
+    def expand_row(
+        self, cells: list[Any], read_cell: Callable[[Any], tuple[str, int, int]]
+    ) -> list[str] | None:
+        """Expand cells read as (text, rowspan, colspan) in column order.
+
+        Reserve one column for each cell and each carried slot. Only the
+        remaining columns can extend a colspan. Return None if the row
+        cannot fit even with every colspan reduced to one.
+        """
+        pending = self._pending
+        extra = self._max_width - len(cells) - len(pending)
+        if extra < 0:
+            return None
+        texts: list[str] = []
+        still_open: list[_Pending] = []
+        placed = 0
+
+        def take_open() -> None:
+            nonlocal placed
+            column, text, rows_left = pending[placed]
+            placed += 1
+            # A short row can end before this column. The original slot
+            # was within max_width, so padding up to it is bounded too.
+            if column > len(texts):
+                texts.extend([""] * (column - len(texts)))
+            texts.append(text)
+            if rows_left > 1:
+                still_open.append((column, text, rows_left - 1))
+
+        for cell in cells:
+            text, rowspan, colspan = read_cell(cell)
+            width = min(colspan, 1 + extra)
+            extra -= width - 1
+            for _ in range(width):
+                # Check every slot because even the middle of a colspan
+                # can encounter a rowspan from an earlier row.
+                while placed < len(pending) and pending[placed][0] == len(texts):
+                    take_open()
+                if rowspan > 1:
+                    still_open.append((len(texts), text, rowspan - 1))
+                texts.append(text)
+        while placed < len(pending):
+            take_open()
+        self._pending = still_open
+        return texts
+
+
 def _expand_spans(rows: list[Tag], budget: TableBudget) -> list[list[str]]:
     """Rows of cell text, each spanned cell copied into every slot it covers."""
     return _expand_spans_cells(
@@ -628,48 +684,26 @@ def _expand_spans_cells(
     max_width = max_table_width(
         len(row_cells), sum(map(len, row_cells)), max(map(len, row_cells), default=0)
     )
+
+    def read_cell(td: Any) -> tuple[str, int, int]:
+        return (
+            cell_text(td),
+            _span(cell_attr(td, "rowspan"), _MAX_ROWSPAN),
+            _span(cell_attr(td, "colspan"), _MAX_COLSPAN),
+        )
+
     size = budget.size()
     grid: list[list[str]] = []
-    # The rowspans still open from the rows above, in column order.
-    pending: list[_Pending] = []
+    spans = TableSpans(max_width)
     for cells in row_cells:
-        if len(cells) + len(pending) > max_width:
+        texts = spans.expand_row(cells, read_cell)
+        if texts is None:
             raise _TooManyCells
-        texts: list[str] = []
-        still_open: list[_Pending] = []
-        index = 0
-        placed = 0
-        for k, td in enumerate(cells):
-            # A cell spanning down from an earlier row takes its slot first.
-            while placed < len(pending) and pending[placed][0] <= index:
-                prev_index, prev_text, prev_rows = pending[placed]
-                placed += 1
-                texts.append(prev_text)
-                if prev_rows > 1:
-                    still_open.append((prev_index, prev_text, prev_rows - 1))
-                index += 1
-            text = cell_text(td)
-            rowspan = _span(cell_attr(td, "rowspan"), _MAX_ROWSPAN)
-            # A colspan past the table's width ("span every column" over a
-            # narrow table) ends there, leaving a slot for each cell and
-            # rowspan still to come in the row; the check above keeps that
-            # room at least 1.
-            room = max_width - len(texts) - (len(cells) - k - 1) - (len(pending) - placed)
-            for _ in range(min(_span(cell_attr(td, "colspan"), _MAX_COLSPAN), room)):
-                texts.append(text)
-                if rowspan > 1:
-                    still_open.append((index, text, rowspan - 1))
-                index += 1
-        for prev_index, prev_text, prev_rows in pending[placed:]:
-            texts.append(prev_text)
-            if prev_rows > 1:
-                still_open.append((prev_index, prev_text, prev_rows - 1))
         # The grid shares each cell's string, but the frame and the contents
         # copy it into every slot (pandas names repeated header text anew).
         if not size.add(texts):
             raise _TooManyCells("text passes the table size limits")
         grid.append(texts)
-        pending = still_open
     if not budget.charge(size, len(grid) * max(map(len, grid), default=0)):
         raise _TooManyCells("cells pass the document's table cell limit")
     return grid
@@ -700,7 +734,10 @@ def _frame(head: list[list[str]], body: list[list[str]], foot: list[list[str]]) 
     rows = [row if len(row) == width else row + [""] * (width - len(row)) for row in rows]
     # pandas names a header of one row, also one given as [k] (head rows
     # around it blank), with the same quadratic loop.
-    named = header if isinstance(header, int) else header[0] if len(header or ()) == 1 else None
+    if isinstance(header, list):
+        named = header[0] if len(header) == 1 else None
+    else:
+        named = header
     if named is not None and width > 1:
         # (One blank cell is a blank line, which pandas skips.)
         rows[named] = _header_names(rows[named])
