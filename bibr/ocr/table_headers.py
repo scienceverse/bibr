@@ -17,14 +17,16 @@ from typing import Any
 
 _WS_RE = re.compile(r"\s+")
 _NUM_PAT = (
-    r"[<>≤≥≈~±+\-]?\s*\d+(?:,\d{3})*(?:[.,]\d+)?"
+    r"[<>≤≥≈~±+\-]?\s*\d+(?:,\d{3}(?!\d))*(?:\.\d+|,\d++(?!\.\d))?"
     r"(?:\s*(?:%|×\s*10\^?[+\-]?\d+|e[+\-]?\d+))?"
 )
-_PAREN_NUM_INNER = rf"{_NUM_PAT}(?:\s*(?:,|;|–|-|to|±|/)\s*{_NUM_PAT})*"
+# "1, 2" can be split in several ways. Possessive loops keep the first one, so a
+# long list whose bracket does not close on the line is not tried in all of them.
+_PAREN_NUM_INNER = rf"{_NUM_PAT}(?:\s*(?:,|;|–|-|to|±|/)\s*{_NUM_PAT})*+"
 _NUMERIC_CELL_RE = re.compile(
     rf"^(?:[pP]\s*[<>≤≥=]\s*)?{_NUM_PAT}"
     rf"(?:\s*(?:±\s*{_NUM_PAT}|[-/]\s*{_NUM_PAT}|:\s*{_NUM_PAT}"
-    rf"|\(\s*{_PAREN_NUM_INNER}\s*\)|\[\s*{_PAREN_NUM_INNER}\s*\]))*"
+    rf"|\(\s*{_PAREN_NUM_INNER}\s*\)|\[\s*{_PAREN_NUM_INNER}\s*\]))*+"
     rf"(?:\s*(?:[*†‡§]+|[a-d]))?$"
 )
 _DASH_TRANS = str.maketrans(
@@ -218,18 +220,29 @@ def flatten_header_levels(header_rows: Sequence[Sequence[str]]) -> list[str]:
     ]
 
 
-_THEAD_RE = re.compile(r"<thead\b[^>]*>(.*?)</thead>", re.IGNORECASE | re.DOTALL)
+_THEAD_OPEN_RE = re.compile(r"<thead\b", re.IGNORECASE)
+_THEAD_CLOSE_RE = re.compile(r"</thead>", re.IGNORECASE)
 _TR_RE = re.compile(r"<tr\b", re.IGNORECASE)
+
+
+def _first_thead(html: str) -> str:
+    """The markup inside the first ``<thead>``, or "" when it is never closed.
+
+    One pattern for both tags would look for the closing tag again from every
+    opening tag, which takes minutes for thousands of tags that never close.
+    """
+    opened = _THEAD_OPEN_RE.search(html)
+    start = html.find(">", opened.end()) + 1 if opened else 0
+    closed = _THEAD_CLOSE_RE.search(html, start) if start else None
+    return html[start : closed.start()] if closed else ""
 
 
 def count_html_header_rows(html_str: str | None, df: Any = None) -> int | None:
     """Count printed header rows from HTML ``<thead>`` or DataFrame column levels."""
     if html_str:
-        m = _THEAD_RE.search(html_str)
-        if m:
-            n_tr = len(_TR_RE.findall(m.group(1)))
-            if n_tr > 0:
-                return n_tr
+        n_tr = len(_TR_RE.findall(_first_thead(html_str)))
+        if n_tr > 0:
+            return n_tr
     if df is not None:
         cols = getattr(df, "columns", None)
         if cols is not None and len(cols) > 0:

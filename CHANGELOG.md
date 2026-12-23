@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `bibr batch` download it (about 0.3 GB) where it is missing, and stop with
   a message when they cannot. Runs with an LLM, and PDFs, read as before.
 
-## [0.10.0] - 2026-12-21
+## [0.10.0] - 2026-12-23
 
 ### Added
 
@@ -41,9 +41,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   CPU by default with image-baked model weights (`preload_from_hub`) and
   automated release/Space-sync workflows (`.github/workflows/hf-space.yml`,
   `.github/workflows/release.yml`, `scripts/ci/sync_hf_space.py`).
+- An example export for programs that read bibr's JSON, with the values they
+  should get from it: `valid/reader_contract.json` and
+  `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
+  The output guide now says that the first row of a table's `contents` is
+  the header, that `header_rows` counts rows of `html`, and that the
+  `text_id` of a reference can be null.
 
 ### Changed
 
+- `bibr batch` now publishes Parquet and JSONL+Zstd results about every
+  10 minutes while papers finish, not only after 1,000 papers or at the end.
+  A run that is killed outright (out of memory, a power cut, a removed container
+  or Colab machine) then repeats the papers since the last publication, not all
+  of them, as long as the output folder survives. Slow runs leave more, smaller
+  parts.
 - The website now shows how sample sentences, references and table cells
   appear in JSON. Start with the sample in the Hugging Face Space, open
   the Colab notebook for a batch or follow the local installation guide.
@@ -102,6 +114,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
   2 and 3 too. In a text block that also has a word divided at a line end, any
   glyph with no character mapping is still left out.
+- Counting the header rows of an HTML table takes a moment instead of up to
+  hours when its markup has very many `<thead>` tags that never close.
+- A table that lists many numbers in a bracket that stays open on the line, such
+  as "31 (1, 4, 7, …", no longer holds up a run.
+- A power cut just after a Parquet part was published could leave an empty
+  file. An empty `paper` file kept `bibr batch` from resuming; an empty file of
+  another table went unnoticed until the results were read. Parts now reach the
+  disk before they get their names.
+- `bibr batch` removes the temporary `tables/.bibr-shard-*` folder that a
+  killed run left behind.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
 - Reference verification skips incomplete matches and invalid IDs. Blank
@@ -154,6 +176,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   checkpoints and run sidecars no longer count as separate predictions.
 - CLI help and examples now distinguish reported statistics from equations
   and show how to read partitioned batches or export per-paper JSON.
+- The help for `bibr references`, the Python API and the MCP tool no longer
+  promises notes about retractions, which bibr does not check for.
+- The limitations page now has scores for Standard mode, and the docs state
+  the disk space and memory bibr needs.
 - Malformed authoritative resolver searches now fall back to Crossref.
   An empty result still counts as a clean miss.
 - A late worker can no longer reverse a cancelled or failed job or replace

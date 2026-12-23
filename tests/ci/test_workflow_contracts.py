@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +108,16 @@ def test_primary_suite_installs_and_runs_the_mcp_extra() -> None:
     runs = [step.get("run", "") for step in workflow("ci.yml")["jobs"]["test-primary"]["steps"]]
     assert any("uv sync" in run and "--extra mcp" in run for run in runs)
     assert any("pytest" in run and "--extra mcp" in run for run in runs)
+
+
+def test_primary_suite_measures_coverage_with_the_fast_core() -> None:
+    # With branch coverage, coverage.py falls back to the slow C tracer on
+    # Python 3.13 and only warns about it.
+    steps = workflow("ci.yml")["jobs"]["test-primary"]["steps"]
+    suite = next(step for step in steps if "--cov-fail-under" in step.get("run", ""))
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert suite["env"]["COVERAGE_CORE"] == "sysmon"
+    assert config["tool"]["coverage"]["run"]["branch"] is False
 
 
 def test_dependabot_keeps_coverage_gate_without_uploading_with_missing_secrets() -> None:

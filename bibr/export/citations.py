@@ -30,8 +30,9 @@ Which values are written:
 - Pages: an abbreviated last page is written in full ("1267-89" as
   1267-1289), and an article number ("e0123456") as the first page only.
 - A note says what the check found when it is not ``matched`` (and not
-  ``unchecked``) and names any retraction or withdrawal notice of the record;
-  ``check_note=False`` leaves it out. The printed note comes first.
+  ``unchecked``), naming the fields that disagree with the record;
+  ``check_note=False`` leaves it out. The printed note comes first. bibr does
+  not check for retractions.
 
 The export itself is never changed.
 """

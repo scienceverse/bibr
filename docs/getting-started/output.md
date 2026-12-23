@@ -162,7 +162,8 @@ or bold is treated as a typeface choice.
 
 **`bib`** contains one row per reference. Its `text_id` points to the printed
 entry or to the note that first cites the work. It can be `null` if bibr
-could not link the entry to a text row.
+could not link the entry to a text row. Such a reference is still part of
+the list and can be cited, so keep it when you join `bib` to `text`.
 
 ```json
 {"bib_id": 1, "text_id": 22, "bib_type": "journal_article",
@@ -206,6 +207,14 @@ the section where the table appears. The sample has one header row.
               ["B", "12", "0.77", "0.18"], ["C", "12", "0.69", "0.21"],
               ["Control", "12", "0.42", "0.16"]]}
 ```
+
+The first row of `contents` is the header. If a PDF, HTML or ePub table
+prints several header rows, bibr joins them into that row, as in
+`Group A / Mean`. `header_rows` counts the header rows in `html`, so don't
+use it to skip rows of `contents`. In JATS XML and Word files, bibr takes
+only the first printed row as the header. Further header rows stay in the data.
+If an HTML or ePub table marks no header cells with `<th>` or `<thead>`, the
+first row holds column numbers and the printed header stays in the data.
 
 **`figure`** can include an image as a data URI if you pass `--figure-images`.
 This JATS example has no page number.
