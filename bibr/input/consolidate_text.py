@@ -1441,8 +1441,7 @@ _INLINE_MATH_RE = re.compile(r"(?<!\$)\$(?!\$)\s*(.+?)\s*\$(?!\$)")
 _STRICT_INLINE_MATH_RE = re.compile(
     r"(?<![\w$\\])\$(?![\s$,;:!?)\]}])((?:[^$\\\n]|\\.)+?)(?<![\s$\\])\$(?![\w$])"
 )
-# Paddle-OCR-VL writes inline math in text regions as ``\( ... \)``. The span
-# stops at the next ``\(`` for the same reason.
+# The same as ``\( ... \)``. The span stops at the next ``\(`` for the same reason.
 _PAREN_INLINE_MATH_RE = re.compile(r"\\\(((?:[^\\\n]|\\[^()\n])+?)\\\)")
 
 # Matches LaTeX superscript affiliation markers that may leak into author names:
@@ -1493,8 +1492,8 @@ def _sub_braced(pattern: re.Pattern[str], text: str) -> str:
 _LATEX_SUB_SINGLE_RE = re.compile(r"_([A-Za-z0-9])")
 _LATEX_SUP_SINGLE_RE = re.compile(r"\^([A-Za-z0-9])")
 
-# Common LaTeX Greek letter and symbol commands -> Unicode equivalents.
-_LATEX_SYMBOL_MAP: dict[str, str] = {
+# LaTeX Greek letter and symbol commands -> the characters they print.
+LATEX_SYMBOLS: dict[str, str] = {
     r"\alpha": "\u03b1",
     r"\beta": "\u03b2",
     r"\gamma": "\u03b3",
@@ -1516,6 +1515,8 @@ _LATEX_SYMBOL_MAP: dict[str, str] = {
     r"\sigma": "\u03c3",
     r"\tau": "\u03c4",
     r"\upsilon": "\u03c5",
+    r"\varrho": "\u03c1",
+    r"\varsigma": "\u03c2",
     r"\phi": "\u03c6",
     r"\varphi": "\u03c6",
     r"\chi": "\u03c7",
@@ -1529,31 +1530,79 @@ _LATEX_SYMBOL_MAP: dict[str, str] = {
     r"\Xi": "\u039e",
     r"\Pi": "\u03a0",
     r"\Sigma": "\u03a3",
+    r"\Upsilon": "\u03a5",
     r"\Phi": "\u03a6",
     r"\Psi": "\u03a8",
     r"\Omega": "\u03a9",
+    r"\ell": "\u2113",
     r"\infty": "\u221e",
     r"\pm": "\u00b1",
+    r"\mp": "\u2213",
     r"\times": "\u00d7",
+    r"\div": "\u00f7",
     r"\cdot": "\u00b7",
+    r"\bullet": "\u2022",
+    r"\circ": "\u2218",
+    r"\ast": "*",
+    r"\star": "\u22c6",
+    r"\dagger": "\u2020",
+    r"\dag": "\u2020",
+    r"\ddagger": "\u2021",
+    r"\ddag": "\u2021",
+    r"\S": "\u00a7",
+    r"\P": "\u00b6",
+    r"\prime": "\u2032",
+    r"\degree": "\u00b0",
+    r"\le": "\u2264",
     r"\leq": "\u2264",
-    r"\geq": "\u2265",
-    # Matched longest first, so neither prints as "≤slant"
     r"\leqslant": "\u2264",
+    r"\lt": "<",
+    r"\ll": "\u226a",
+    r"\ge": "\u2265",
+    r"\geq": "\u2265",
     r"\geqslant": "\u2265",
+    r"\gt": ">",
+    r"\gg": "\u226b",
+    r"\ne": "\u2260",
     r"\neq": "\u2260",
     r"\approx": "\u2248",
+    r"\cong": "\u2245",
+    r"\equiv": "\u2261",
+    r"\propto": "\u221d",
     r"\sim": "~",
+    r"\simeq": "\u2243",
+    r"\in": "\u2208",
+    r"\cap": "\u2229",
+    r"\cup": "\u222a",
+    r"\mid": "|",
+    r"\vert": "|",
+    r"\parallel": "\u2016",
+    r"\langle": "\u27e8",
+    r"\rangle": "\u27e9",
+    r"\circledR": "\u00ae",
+    r"\copyright": "\u00a9",
+    r"\to": "\u2192",
+    r"\rightarrow": "\u2192",
+    r"\longrightarrow": "\u2192",
+    r"\leftarrow": "\u2190",
+    r"\leftrightarrow": "\u2194",
+    r"\uparrow": "\u2191",
+    r"\downarrow": "\u2193",
+    r"\Rightarrow": "\u21d2",
+    r"\ldots": "\u2026",
+    r"\dots": "\u2026",
+    r"\cdots": "\u22ef",
     r"\partial": "\u2202",
     r"\nabla": "\u2207",
     r"\sum": "\u2211",
     r"\prod": "\u220f",
+    r"\int": "\u222b",
     r"\sqrt": "\u221a",
 }
 
-# Single compiled regex for all known LaTeX symbol commands (longest first).
+# Whole command names only: "\\left" is no "\\le", and "\\pmb" no "\\pm".
 _LATEX_SYMBOL_RE = re.compile(
-    "|".join(re.escape(cmd) for cmd in sorted(_LATEX_SYMBOL_MAP, key=len, reverse=True))
+    "(?:" + "|".join(re.escape(cmd) for cmd in LATEX_SYMBOLS) + ")(?![A-Za-z])"
 )
 
 # Regex matching any backslash command (e.g., \varDelta, \mathrm).
@@ -1785,10 +1834,13 @@ def _flatten_latex(text: str, *, single_char: bool) -> str:
         return result
 
     # 1. Unwrap text-mode commands: \mathrm{n=5} -> n=5
+    # 2. Replace known symbol commands with the characters they print. This has to
+    #    come before the scripts: "\eta_p" without its "_" is no known command.
     if has_backslash:
         result = _sub_braced(_LATEX_TEXT_CMD_RE, result)
+        result = _LATEX_SYMBOL_RE.sub(lambda m: LATEX_SYMBOLS[m.group()], result)
 
-    # 2. Flatten subscripts and superscripts: _{c} -> c, ^{2} -> 2
+    # 3. Flatten subscripts and superscripts: _{c} -> c, ^{2} -> 2
     if has_script or "_" in result or "^" in result:
         if "{" in result:
             result = _sub_braced(_LATEX_SUB_RE, result)
@@ -1799,12 +1851,9 @@ def _flatten_latex(text: str, *, single_char: bool) -> str:
             if "^" in result:
                 result = _LATEX_SUP_SINGLE_RE.sub(r"\1", result)
 
-    # 3. Replace known LaTeX symbol commands with Unicode equivalents.
     # 4. Strip any remaining \command sequences (remove backslash + command name).
     if "\\" in result:
-        result = _LATEX_SYMBOL_RE.sub(lambda m: _LATEX_SYMBOL_MAP[m.group()], result)
-        if "\\" in result:
-            result = _LATEX_BACKSLASH_CMD_RE.sub(r"\1", result)
+        result = _LATEX_BACKSLASH_CMD_RE.sub(r"\1", result)
 
     # 5. Clean up leftover empty brace pairs
     if "{" in result:
@@ -1890,8 +1939,8 @@ def _flatten_ocr_prose(text: str) -> str:
 
     ``^{3}``, ``\alpha`` and ``\mathrm{…}`` are flattened, but a bare ``_x``
     or ``^x`` is kept: in prose it is an identifier, a file name or an
-    exponent. Inside the ``\(…\)`` inline math Paddle-OCR-VL writes it is
-    math, so that span is flattened in full, as ``$…$`` is; its delimiters stay.
+    exponent. A ``\(…\)`` span is math and is unwrapped and flattened in full,
+    as ``$…$`` is.
     """
     if r"\(" not in text:
         return _flatten_latex(text, single_char=False)
@@ -1899,7 +1948,7 @@ def _flatten_ocr_prose(text: str) -> str:
     pos = 0
     for m in _PAREN_INLINE_MATH_RE.finditer(text):
         parts.append(_flatten_latex(text[pos : m.start()], single_char=False))
-        parts.append(f"\\({_flatten_latex(m.group(1), single_char=True)}\\)")
+        parts.append(_flatten_latex(m.group(1), single_char=True))
         pos = m.end()
     parts.append(_flatten_latex(text[pos:], single_char=False))
     return "".join(parts)

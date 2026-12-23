@@ -418,10 +418,15 @@ the threshold also rejects cached OCR that falls below it. Cache format 10,
 which stores the warnings with their codes, invalidates older entries.
 
 Paddle table output uses OTSL markers (such as `<fcel>`, `<lcel>`, `<nl>`, and
-`<ecel>`) that bibr decodes into canonical HTML. Paddle formula output has one
-outer Markdown/LaTeX fence or balanced display delimiter removed; the LaTeX
-body is otherwise preserved. The normalized value feeds parsing, while the raw
-model output of either profile remains available in `raw_ocr_content` through
+`<ecel>`) that bibr decodes into canonical HTML. In text and table cells the
+model writes raised characters, symbols and most statistics as LaTeX.
+`bibr/ocr/inline_math.py` turns that into the printed characters and a styled
+source, as a PDF text layer gives them, so the steps after OCR need no LaTeX
+rules. `bibr/ocr/orcid_icons.py` drops the ORCID icon, which the model reads as a
+word ("iD") behind an author's name. Paddle formula output has one outer
+Markdown/LaTeX fence or balanced display delimiter removed; the LaTeX body is
+otherwise preserved. The normalized value feeds parsing, while the raw model
+output of either profile remains available in `raw_ocr_content` through
 `extraction.regions`.
 
 ## Key data structures

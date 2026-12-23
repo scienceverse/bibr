@@ -1117,8 +1117,9 @@ def _is_citation_superscript(m: re.Match) -> str:
     # "Each plot measured cm in area."
     if "$" in text and len(_UNESCAPED_DOLLAR_RE.findall(text[:pos])) % 2 == 1:
         return str(m.group(0))
-    # PaddleOCR-VL writes inline math as ``\(…\)`` rather than ``$…$``: a
-    # scanned "χ²(8) = 33.8" arrives as ``\(\chi^{2}(8)=33.8\)``.
+    # The same between ``\(…\)``, which some OCR models and publishers write
+    # instead of ``$…$``: ``\(\chi^{2}(8)=33.8\)``. PaddleOCR-VL's formulas are
+    # read as printed before they get here (bibr.ocr.inline_math).
     if "\\(" in text and _in_paren_math(text, pos):
         return str(m.group(0))
     if text[pos - 1] == "}":

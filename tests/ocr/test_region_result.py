@@ -111,6 +111,19 @@ def test_from_layout_region_copies_font_metadata():
     assert r.font_bold is False
 
 
+def test_the_formatting_comes_from_what_filled_the_region():
+    layout = {"label": "text", "bbox_2d": [0, 0, 1, 1], "_styled": "x<sup>2</sup>"}
+    read = OcrRegionResult.from_layout_region(
+        layout, slot_idx=0, content="x3", styled="x<sup>3</sup>"
+    )
+    assert read.to_dict()["_styled"] == "x<sup>3</sup>"
+    layout["_native_text_used"] = True
+    native = OcrRegionResult.from_layout_region(
+        layout, slot_idx=0, content="x2", styled="x<sup>3</sup>"
+    )
+    assert native.styled == "x<sup>2</sup>"
+
+
 def test_from_layout_region_maps_formula_native_labels():
     """display_formula / inline_formula → label="formula"."""
     for native in ("display_formula", "inline_formula"):

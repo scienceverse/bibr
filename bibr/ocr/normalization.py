@@ -3,9 +3,14 @@
 import re
 from dataclasses import dataclass
 
+from bibr.ocr.inline_math import read_inline_math
+from bibr.ocr.orcid_icons import without_orcid_icons
 from bibr.ocr.otsl import decode_otsl
 from bibr.ocr.profiles import OcrProfile, OcrTask
 from bibr.processing_warnings import ProcessingWarning
+
+# Several spaces between two words; print has one.
+_SPACE_RUN_RE = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
 
 
 @dataclass(frozen=True)
@@ -15,6 +20,9 @@ class NormalizedOcrOutput:
     content: str
     raw_content: str | None
     warnings: tuple[ProcessingWarning, ...] = ()
+    # The content with its raised and lowered characters marked, as a styled
+    # source (bibr.utils.inline_markup); None when the model marked none.
+    styled: str | None = None
 
 
 def normalize_ocr_output(
@@ -35,9 +43,13 @@ def normalize_ocr_output(
             raw_content=raw_content,
             warnings=decoded.warnings,
         )
-    elif task == "formula":
+    if task == "formula":
         content = _strip_markdown_fence(content)
         content = strip_one_balanced_formula_wrapper(content)
+    elif profile.name == "paddle":
+        content = _SPACE_RUN_RE.sub(" ", without_orcid_icons(content))
+        content, styled = read_inline_math(content)
+        return NormalizedOcrOutput(content=content, raw_content=raw_content, styled=styled)
 
     return NormalizedOcrOutput(content=content, raw_content=raw_content)
 

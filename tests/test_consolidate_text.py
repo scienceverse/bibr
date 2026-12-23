@@ -566,7 +566,7 @@ class TestLateCleanupScope:
         and ``^2`` are LaTeX, as they are inside ``$…$``."""
         text = r"The effect was large, \(\eta_p^2 = .12\), and \(d_z = 0.41\), see age_group."
         assert clean_text_content_late(text) == (
-            r"The effect was large, \(ηp2 = .12\), and \(dz = 0.41\), see age_group."
+            "The effect was large, ηp2 = .12, and dz = 0.41, see age_group."
         )
         assert clean_text_content_late(text, from_ocr=False) == text
 

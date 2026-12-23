@@ -280,6 +280,7 @@ async def apply_consensus(
             if kept is not None and kept.backend_name:
                 meta["chosen_backend"] = kept.backend_name
             region["content"] = dict(readings)[source]
+            region.pop("_styled", None)  # the formatting of the reading just replaced
             region["_raw_ocr_content"] = primary
             report.replaced += 1
         report.escalated += 1

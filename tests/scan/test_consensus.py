@@ -128,6 +128,13 @@ def test_empty_primary_takes_the_second_reading():
     assert report.replaced == 1
 
 
+def test_a_replaced_reading_takes_its_formatting_along():
+    pages = [[_region(0, "", 100) | {"_styled": "x<sup>2</sup>"}]]
+    _run(pages, {0: "scan"}, _recognizer({100: "Recovered text"}))
+    assert pages[0][0]["content"] == "Recovered text"
+    assert "_styled" not in pages[0][0]
+
+
 def test_a_replaced_reading_names_the_backend_that_read_it():
     """The export labels the region with this backend instead of the run's primary OCR."""
     pages = [[_region(0, "", 100)]]

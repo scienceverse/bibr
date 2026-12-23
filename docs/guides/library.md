@@ -582,9 +582,10 @@ OCR_PROFILE=paddle
 
 Custom `ocr_model` aliases must also set `OCR_PROFILE` (`paddle` or `glm`) so
 the model prompt and normalizer are unambiguous. Paddle table output is decoded
-from OTSL to HTML and formulas are normalized to their LaTeX body. To inspect
-those transformations, request `include_regions=True`; `extraction.regions`
-preserves the canonical content and `raw_ocr_content`. The export
+from OTSL to HTML, inline LaTeX is read as printed, and formulas are normalized
+to their LaTeX body. To inspect those transformations, request
+`include_regions=True`; `extraction.regions` preserves the canonical content and
+`raw_ocr_content`. The export
 `extraction.ocr` and OCR cache identity retain the selected
 backend/model/profile.
 
