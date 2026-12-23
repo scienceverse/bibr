@@ -1,6 +1,6 @@
 """Final review, batch: a Windows out dir that cannot be locked runs unguarded
 instead of reporting a phantom concurrent run, and the help and docs describe
-the ``started`` lines in ``outcomes.jsonl``."""
+the ``started`` lines in ``outcomes.jsonl`` and when results are published."""
 
 from __future__ import annotations
 
@@ -104,3 +104,24 @@ def test_batch_guide_layout_mentions_the_started_lines():
     assert "the ledger — one JSON object per attempt" not in text
     assert "outcomes.jsonl the ledger — a verdict line per attempt (local: a started line" in text
     assert "Every attempt appends a new line with an incremented" not in text
+
+
+# --- when results are published ----------------------------------------------------
+
+
+def test_help_guide_and_notebook_name_the_limits_of_the_code(capsys):
+    from bibr.batch import DEFAULT_SHARD_SIZE, PUBLISH_INTERVAL_S
+    from bibr.local.cli import _build_parser
+
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["batch", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    guide = " ".join((REPO_ROOT / "docs" / "guides" / "batch.md").read_text("utf-8").split())
+    notebook = (REPO_ROOT / "notebooks" / "colab_quickstart.ipynb").read_text("utf-8")
+    minutes = f"{PUBLISH_INTERVAL_S // 60} minutes"
+
+    assert f"shard (default: {DEFAULT_SHARD_SIZE})" in help_text
+    assert f"once {minutes} have passed" in help_text
+    assert f"`--shard-size` papers ({DEFAULT_SHARD_SIZE:,} by default)" in guide
+    assert f"when {minutes} have passed" in guide
+    assert f"about every {minutes}" in notebook
