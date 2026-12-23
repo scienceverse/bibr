@@ -14,6 +14,12 @@ from __future__ import annotations
 
 from typing import Any
 
+# Both are here because the CLI parser needs them, and this package is cheap to import.
+DEFAULT_SHARD_SIZE = 1000  # papers
+# A shard is also published after this long when it is not full, so a run that is
+# killed outright repeats minutes of work, not everything it had read.
+PUBLISH_INTERVAL_S = 600
+
 __all__ = [
     "BatchItem",
     "BatchOptions",

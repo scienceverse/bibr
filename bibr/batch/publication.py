@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from bibr.batch import PUBLISH_INTERVAL_S
 from bibr.batch.ledger import OUTPUT_WRITE_FAILED, Ledger, bounded_text
 
 if TYPE_CHECKING:
@@ -163,6 +166,12 @@ def reconcile(
     return recovered, missing
 
 
+def remove_staging(out: Path) -> None:
+    """Remove the unpublished Parquet files of a killed run. Only the batch lock holder may."""
+    for staging in (out / TABLES_DIRNAME).glob(".bibr-shard-*"):
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 class ShardPublisher:
     """Couple one streaming writer to the ledger. Retain only verdict summaries."""
 
@@ -171,12 +180,16 @@ class ShardPublisher:
         writer: StreamingTablesWriter | ShardedJsonlZstWriter,
         ledger: Ledger,
         on_verdict: Callable[[dict[str, Any]], None],
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.writer = writer
         self.ledger = ledger
         self.on_verdict = on_verdict
         self.pending_log = Ledger(ledger.path.parent / PENDING_FILENAME)
         self.pending: list[dict[str, Any]] = []
+        self._clock = clock
+        self._published_at = clock()
 
     def add(self, export: Mapping[str, Any], entry: dict[str, Any]) -> None:
         from bibr.export.corpus import PublishedFileSyncError, ShardedJsonlZstWriter
@@ -219,6 +232,34 @@ class ShardPublisher:
         if committed:
             self._settle()
 
+    def publish_if_due(self) -> None:
+        """Publish the open shard once the last one is ``PUBLISH_INTERVAL_S`` old.
+
+        For the runner to call when results have arrived, failures included:
+        papers that only fail must not hold back the good ones before them.
+        """
+        from bibr.export.corpus import PublishedFileSyncError, ShardedJsonlZstWriter
+
+        if not self.pending or self._clock() - self._published_at < PUBLISH_INTERVAL_S:
+            return
+        try:
+            if isinstance(self.writer, ShardedJsonlZstWriter):
+                self.writer.flush()
+            else:
+                self.writer.commit_shard()
+        except PublishedFileSyncError:
+            # As in add: resume verifies the file that is already visible.
+            self.pending.clear()
+            raise
+        except Exception as exc:  # noqa: BLE001 - the writer discarded the shard
+            logger.warning("publishing a shard failed", exc_info=True)
+            self._settle(f"{type(exc).__name__}: {exc}")
+        except BaseException:
+            self.pending.clear()
+            raise
+        else:
+            self._settle()
+
     def _acknowledge(self, entry: dict[str, Any]) -> None:
         try:
             self.ledger.append(entry)
@@ -235,6 +276,7 @@ class ShardPublisher:
         pending, self.pending = self.pending, []
         if not pending:
             return
+        self._published_at = self._clock()
         if error is None and isinstance(self.writer, ShardedJsonlZstWriter):
             stat = self.writer.last_shard.stat()
             for row in pending:
