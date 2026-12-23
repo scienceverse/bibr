@@ -10,6 +10,7 @@ from bibr.fusion.align import AlignmentResult, PdfTokenIndex, align_jats_to_pdf
 from bibr.fusion.discrepancies import audit_jats_pdf_discrepancies, check_document_compatibility
 from bibr.fusion.floats import FloatFusionReport, fuse_floats_with_pdf
 from bibr.fusion.pdf_index import build_pdf_fusion_index
+from bibr.ocr.math_font_tables import plain_math_letters
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
 if TYPE_CHECKING:
@@ -46,6 +47,7 @@ def fuse_jats_with_pdf(
     """
     report = FusionReport()
     try:
+        pdf_bytes = plain_math_letters(pdf_bytes)
         pdf_index = build_pdf_fusion_index(pdf_bytes)
     except Exception as exc:  # noqa: BLE001 — never fail a clean JATS parse on bad companion PDF
         logger.warning("JATS+PDF fusion could not read companion PDF: %s", exc, exc_info=True)

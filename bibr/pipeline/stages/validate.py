@@ -25,6 +25,7 @@ class ValidateStage:
         t0 = time.monotonic()
         from bibr.exceptions import InputValidationError
         from bibr.input.validate import validate_input_file
+        from bibr.ocr.math_font_tables import plain_math_letters
         from bibr.structure.html_table import resolved_html_parser
 
         html_parser = resolved_html_parser(ctx.settings)
@@ -54,6 +55,8 @@ class ValidateStage:
                     input_file = validate_input_file(
                         path.name, content, file_hash=file_hash, **parser_kwargs
                     )
+                    if input_file.is_valid and path.suffix.lower() == ".pdf":
+                        content = plain_math_letters(content)
                     return content, digest, file_hash, input_file
 
                 content, content_sha256, file_hash, input_file = await asyncio.to_thread(_validate)

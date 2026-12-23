@@ -56,6 +56,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of 93%, and 94% of the citations are linked instead of 80%. Display
   formulas stay LaTeX. (The version of the OCR cache goes up, so papers in it are
   read again.)
+- **Formulas in PDFs are read with the right letters.** In many PDFs that Springer
+  and BioMed Central published in 2026, the font of the formulas names wrong
+  letters. bibr read `F(1, 23) = 14.98` as `𝐹𝐹𝐹𝐹𝐹 23𝐹 𝛼 𝐹4𝛼98`, and in some
+  papers single digits as letters, without a warning. It now reads what is
+  printed. In a sample of 63 papers from these publishers, this concerned 11.
+  Styled letters become plain ones: `𝑝 < .001` from Word's equation editor is
+  now `p < .001`, which a search or Metacheck finds. This holds for every mode
+  that uses the text of the PDF.
 - The header of a table ends where every column has a name. Before, the first
   rows of data often counted as header, or a second line of names as data. Of 691
   tables whose header rows the publisher marks, 96% get the right number instead of
