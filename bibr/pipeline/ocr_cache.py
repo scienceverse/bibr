@@ -73,7 +73,8 @@ logger = logging.getLogger(__name__)
 # Version 27 reads the signs of math fonts that number their glyphs, and no longer
 # drops a glyph with no character at code 2 as a hyphen.
 # Version 28 keeps a caption's label line that its layout box cuts off.
-_CACHE_FORMAT_VERSION = 28
+# Version 29 reads the letters of math fonts as plain letters, false ones corrected.
+_CACHE_FORMAT_VERSION = 29
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

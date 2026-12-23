@@ -198,15 +198,18 @@ for the interaction with saved settings.
 A page must pass the coverage, corrupt-text and lexical checks in
 `bibr/ocr/text_layer_quality.py`. Otherwise it receives a
 `TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Private-use
-code points are dropped and counted. The signs that some publishers' math
-fonts draw without a character mapping, such as `=`, `<` and `−` in APA's
-journals, are read from the PDF's own glyph names
-(`bibr/ocr/math_font_repair.py`). Other glyphs with no character mapping are
-shown as U+FFFD and counted (`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr
-itself fails to read stays empty (`TEXT_LAYER_READ_ERROR`). A file with
-fewer than `OCR_MIN_SUCCESS_RATE` (default 0.5) of its text regions readable
-stops with `scan_needs_ocr`. `OCR_FALLBACK_TO_TEXT_LAYER=auto` also selects
-this backend if the automatic OCR chain cannot start.
+code points are dropped and counted. The signs that some publishers' math fonts
+draw without a character mapping, such as `=`, `<` and `−` in APA's journals,
+are read from the PDF's own glyph names (`bibr/ocr/math_font_repair.py`). Fonts
+for formulas often name a styled letter (`𝑝` for `p`), the same letter twice
+or, in many Springer PDFs from 2026, a false one. bibr corrects these names in
+the file's bytes before PDFium opens it (`bibr/ocr/math_font_tables.py`), so
+the text has plain letters. Other glyphs with no character mapping are shown as
+U+FFFD and counted (`TEXT_LAYER_GLYPHS_UNMAPPED`). A region bibr itself fails
+to read stays empty (`TEXT_LAYER_READ_ERROR`). A file with fewer than
+`OCR_MIN_SUCCESS_RATE` (default 0.5) of its text regions readable stops with
+`scan_needs_ocr`. `OCR_FALLBACK_TO_TEXT_LAYER=auto` also selects this backend
+if the automatic OCR chain cannot start.
 
 The optional `extraction.regions[].read_as` field records how each region
 was read. The initial text-layer pass uses `text`, `table_rebuilt` (glyph
