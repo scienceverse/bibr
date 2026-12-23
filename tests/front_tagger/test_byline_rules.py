@@ -1011,6 +1011,78 @@ def test_separatorless_all_caps_byline_splits_merged_tokens():
     assert _names(inp_h, tags_h) == [("JOSE MARIA", "GARCIA LOPEZ"), ("LENA", "SILVA")]
 
 
+def test_a_name_with_a_non_breaking_hyphen_is_one_name():
+    inp = tagger_input(
+        ("doc_title", "Long\u2011term tides"),
+        ("text", "Orla Venn\u2011Dray1 · Bo\u2011Ake Marn1"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Long\u2011term tides"),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn\u2011Dray"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Bo\u2011Ake"),
+        ("FAMILY", "Marn"),
+        ("AUTHOR_MARK", "1"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn\u2011Dray"), ("Bo\u2011Ake", "Marn")]
+
+
+# A byline stacked one name per region, with a label between or below the names.
+
+
+_APA = (
+    "To cite this article: Venn, O.{} (2021). Tidal patterns of the northern shelf. Shelf Letters"
+)
+
+
+def _stacked(*regions, title=_TITLE, cite=None):
+    """The names read from a stack under the title; the tagger found "ORLA VENN" alone."""
+    rows = [("doc_title", title), ("text", "ORLA VENN"), *(("text", r) for r in regions)]
+    rows += [("paragraph_title", "ABSTRACT"), ("text", "Tides were read at nine sites.")]
+    rows += [("text", text) for text in ([cite] if isinstance(cite, str) else cite or ())]
+    inp = tagger_input(*rows)
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("GIVEN", "ORLA"),
+        ("FAMILY", "VENN"),
+        ("ABSTRACT", "Tides were read at nine sites."),
+    )
+    return _names(inp, tags)
+
+
+def test_a_stacked_label_the_papers_own_citation_does_not_name_is_no_author():
+    assert _stacked("EYE OPENER", cite=_APA.format("")) == [("ORLA", "VENN")]
+    # The label alone in its region, and a Vancouver citation after it.
+    vancouver = "Venn O. Tidal patterns of the northern shelf. Shelf Letters. 2021;4(2):1-9."
+    assert _stacked("METHODS NOTE", cite=("TO CITE THIS ARTICLE:", vancouver)) == [("ORLA", "VENN")]
+
+
+def test_a_stacked_label_that_shares_a_word_with_the_title_is_no_author():
+    title = "Methods and a note on tides"
+    cite = "To cite this article: Venn, O. (2021). Methods and a note on tides. Shelf Letters"
+    assert _stacked("METHODS NOTE", title=title, cite=cite) == [("ORLA", "VENN")]
+
+
+def test_a_skipped_author_the_papers_own_citation_names_is_read_past_a_label():
+    both = [("ORLA", "VENN"), ("BO ÅGE", "MARN-ØST")]
+    cite = _APA.format(", & Marn-Øst, B. Å.")
+    assert _stacked("BO ÅGE MARN-ØST", cite=cite) == both
+    assert _stacked("EYE OPENER", "BO ÅGE MARN-ØST", cite=cite) == both
+    # The citation stands in a narrow column.
+    assert _stacked("BO ÅGE MARN-ØST", cite=cite.replace("Marn-", "Marn-\r\n")) == both
+
+
+def test_a_skipped_stacked_author_is_read_when_no_citation_can_tell():
+    both = [("ORLA", "VENN"), ("BO", "MARN")]
+    assert _stacked("RESEARCH ARTICLE", "BO MARN") == both
+    # A list cut short, and another work's citation.
+    assert _stacked("BO MARN", cite=_APA.format(", et al.")) == both
+    assert _stacked("BO MARN", cite="Citation: Kell, A. (2019). Dunes. Shelf Letters") == both
+
+
 def test_how_to_cite_fixes_compound_surname_boundary():
     inp = tagger_input(
         ("doc_title", _TITLE),

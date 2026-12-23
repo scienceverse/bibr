@@ -565,18 +565,36 @@ def _page_text(
     )
 
 
-def _snapped_caption_box(page: _PageText, bbox: Sequence[float]) -> list[float] | None:
-    """The caption region's box shrunk to its caption lines, or None to keep it.
+def _snapped_caption_box(
+    page: _PageText, bbox: Sequence[float], page_regions: Sequence[dict[str, Any]] = ()
+) -> list[float] | None:
+    """The caption region's box fitted to its caption lines, or None to keep it.
 
     A caption box often reaches up into the figure. When the region's lines
     include a caption start ("Figure 2", "Table 1"), the smaller-font lines
-    above it are figure text and are left out.
+    above it are figure text and are left out. A box can also cut the caption
+    start off at its upper edge. It then grows by that line, unless another
+    region reads it.
     """
     inside = sorted(
         (line for line in page.lines if _centre_in(line[1], bbox)), key=lambda line: line[1][1]
     )
     start = next((k for k, line in enumerate(inside) if _CAPTION_START_RE.match(line[0])), None)
     if not start:
+        others = [
+            r["bbox_2d"]
+            for r in page_regions
+            if r.get("bbox_2d") and r["bbox_2d"] != bbox and _region_task(r) not in _UNREAD_TASKS
+        ]
+        for text, line, _size in page.lines if start is None else inside[:1]:
+            x0, y0, x1, y1 = line
+            if (
+                y0 < bbox[1] <= y1 + (y1 - y0)
+                and bbox[0] <= (x0 + x1) / 2 <= bbox[2]
+                and _CAPTION_START_RE.match(text)
+                and not any(_centre_in(line, other) for other in others)
+            ):
+                return [min(bbox[0], x0 - 1.0), y0 - 1.0, max(bbox[2], x1 + 1.0), bbox[3]]
         return None
     caption_size = inside[start][2]
     kept = [
@@ -978,7 +996,7 @@ def _fill_region(
         return "filled"
     read_box = bbox
     if label in _CAPTION_LABELS:
-        read_box = _snapped_caption_box(page, bbox) or bbox
+        read_box = _snapped_caption_box(page, bbox, page_regions) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
         text = _resolve_region_hyphens(text, label, page.records, page.links)

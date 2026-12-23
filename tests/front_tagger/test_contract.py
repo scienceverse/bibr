@@ -41,6 +41,17 @@ def test_regions_join_with_newlines_and_offsets_index_the_text():
     assert all(len(row) == FEATURE_DIM == len(FEATURE_KEYS) for row in inp.features)
 
 
+def test_a_non_breaking_hyphen_stays_inside_its_word():
+    inp = tagger_input(
+        ("doc_title", "Long\u2011term tides"), ("text", "Ann Lee\u2011Moss1, Bo Vik\u2010Dal2")
+    )
+    # The text keeps the printed character; only the word holds the plain one.
+    assert inp.text == "Long\u2011term tides\nAnn Lee\u2011Moss1, Bo Vik\u2010Dal2"
+    assert [w.text for w in inp.words][2:4] == ["Ann", "Lee-Moss"]
+    assert [w.text for w in inp.words][7:10] == ["Vik", "\u2010", "Dal"]
+    assert inp.text[inp.words[3].start : inp.words[3].end] == "Lee\u2011Moss"
+
+
 def test_non_text_regions_and_later_pages_are_left_out():
     rows = [
         *regions(("image", "Figure text"), ("doc_title", "Title")),

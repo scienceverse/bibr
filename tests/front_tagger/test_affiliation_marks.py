@@ -70,6 +70,88 @@ def test_raised_letter_keeps_the_surname_intact_only_with_matching_print(styled,
     assert (first.family, first.affiliation) == (family, address)
 
 
+_COLLEGES = {"a": "West College", "b": "East College", "c": "South College", "e": "Hill College"}
+
+
+def _raised(styled, *families, print_styles=True):
+    """[(family, affiliation)] of a byline whose marks ``styled`` raises: no key is tagged."""
+    rows = [
+        {"label": "text", "content": styled.replace("<sup>", "").replace("</sup>", "")},
+        *[{"label": "text", "content": f"{key} {name}"} for key, name in _COLLEGES.items()],
+    ]
+    if print_styles:
+        rows[0]["_styled"] = styled
+    inp = build_tagger_input(build_front_regions([rows]))
+    names = [span for f in families for span in (("GIVEN", "Lena"), ("FAMILY", f))]
+    tags = label(inp, *names, *[("AFFILIATION", name) for name in _COLLEGES.values()])
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    return [(a.family, a.affiliation) for a in got.byline.authors]
+
+
+def test_raised_keys_are_read_behind_a_symbol_and_as_a_run():
+    # "Silva" and "Morne" end in a letter that is a key too, but theirs is not raised.
+    styled = (
+        "Lena Silva,†<sup>b</sup> Lena Morne,<sup>bc</sup> Lena Roth,†<sup>a</sup>\r\n"
+        "Lena Marn *<sup>e</sup> and Lena Kell*<sup>c</sup>, Lena Tana<sup>†b</sup>"
+    )
+    families = ["Silva", "Morne", "Roth", "Marn", "Kell", "Tana"]
+    assert _raised(styled, *families) == [
+        ("Silva", "East College"),
+        ("Morne", "East College; South College"),
+        ("Roth", "West College"),
+        ("Marn", "Hill College"),
+        ("Kell", "South College"),
+        ("Tana", "East College"),
+    ]
+    # Without the print nothing tells the run "bc" from a word.
+    assert not any(";" in address for _, address in _raised(styled, *families, print_styles=False))
+
+
+def test_a_raised_key_in_superscript_characters_is_read_as_before():
+    styled = "Lena Silva,<sup>ᵇ</sup> Lena Marn,<sup>ᶜ</sup>"
+    assert _raised(styled, "Silva", "Marn") == [
+        ("Silva", "East College"),
+        ("Marn", "South College"),
+    ]
+
+
+@pytest.mark.parametrize("printed", ["<sup>aa</sup>", "be<sup>c</sup>", "bc"])
+def test_a_run_of_keys_is_raised_and_has_no_letter_twice(printed):
+    # Long lists go on after "z" with "aa", which is not affiliation a.
+    styled = f"Lena Roth,{printed} Lena Marn,<sup>c</sup>"
+    assert _raised(styled, "Roth", "Marn")[0] == ("Roth", "")
+
+
+def test_a_raised_key_glued_to_the_surname_before_a_second_one_still_comes_off():
+    styled = "Lena Roth<sup>a,</sup> <sup>b</sup>, Lena Marn<sup>c,</sup> <sup>e</sup>"
+    assert _raised(styled, "Rotha", "Marnc") == [
+        ("Roth", "West College; East College"),
+        ("Marn", "South College; Hill College"),
+    ]
+
+
+def test_a_connective_behind_a_star_is_no_key_unless_raised():
+    styled = "Lena Silva,<sup>a</sup> Lena Morn,<sup>b</sup> Lena Roth<sup>c</sup>* e Lena Marn<sup>a</sup>"
+    assert _raised(styled, "Silva", "Morn", "Rothc", "Marna") == [
+        ("Silva", "West College"),
+        ("Morn", "East College"),
+        ("Roth", "South College"),
+        ("Marn", "West College"),
+    ]
+
+
+def test_the_raised_print_of_a_long_byline_is_read_once(monkeypatch):
+    from bibr.utils import inline_markup
+
+    parsed = []
+    parse = inline_markup.parse
+    monkeypatch.setattr(inline_markup, "parse", lambda text: parsed.append(text) or parse(text))
+    styled = ", ".join(["Lena Morn *<sup>a</sup>", "Lena Silva,<sup>bc</sup>"] * 20)
+    got = _raised(styled, *["Morn", "Silva"] * 20)
+    assert got == [("Morn", "West College"), ("Silva", "East College; South College")] * 20
+    assert parsed == [styled]
+
+
 @pytest.mark.parametrize("raised", [True, False])
 def test_raised_address_key_can_follow_an_untagged_tail(raised):
     inp = build_tagger_input(
@@ -100,6 +182,119 @@ def test_raised_address_key_can_follow_an_untagged_tail(raised):
     assert [a.affiliation for a in got.byline.authors] == (
         ["West University", "East University"] if raised else ["", ""]
     )
+
+
+@pytest.mark.parametrize("degree", ["FRCSEd", "FRCPath", "MRCPsych", "FRCPEdin", "DrPH"])
+@pytest.mark.parametrize(("first", "second"), [("1", "2"), ("a", "b")])
+def test_a_degree_in_mixed_case_stands_between_a_name_and_its_keys(degree, first, second):
+    got = _read(
+        f"Lena Silva, {degree}{second}, Omar Morn, MD, {degree}{first},{second}",
+        ("text", f"{first} West University"),
+        ("text", f"{second} East University"),
+    )
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [
+        ("Silva", "East University"),
+        ("Morn", "West University; East University"),
+    ]
+
+
+@pytest.mark.parametrize("surname", ["McDonald", "DeWitt", "MacRae", "DSouza", "MRCook"])
+def test_a_surname_in_mixed_case_is_no_degree(surname):
+    # The tags left an author out: the "1" is theirs, not Silva's.
+    got = _read(
+        f"Lena Silva, {surname}1, Omar Morn2",
+        ("text", "1 West University"),
+        ("text", "2 East University"),
+    )
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [("Silva", ""), ("Morn", "")]
+
+
+def _coded(byline, *names):
+    inp = tagger_input(
+        ("doc_title", "A study of tides"),
+        ("text", byline),
+        ("text", "1 West University"),
+        ("text", "2 East University"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "A study of tides"),
+        *names,
+        ("AFF_MARK", "1"),
+        ("AFFILIATION", "West University"),
+        ("AFFILIATION", "East University"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    return [(a.given, a.family, a.affiliation) for a in got.byline.authors]
+
+
+@pytest.mark.parametrize("keys", [[("AUTHOR_MARK", "1,2")], []])
+def test_a_contribution_code_and_the_keys_stand_before_the_name(keys):
+    # The tagger read the lone "A" as a name.
+    got = _coded(
+        "BCE 1 Lena Silva\r\nA 1,2 Omar Morn\r\nEF 2 Tea Roth",
+        *[("GIVEN", "Lena"), ("FAMILY", "Silva"), ("GIVEN", "A"), *keys],
+        *[("GIVEN", "Omar"), ("FAMILY", "Morn"), ("GIVEN", "Tea"), ("FAMILY", "Roth")],
+    )
+    assert got == [
+        ("Lena", "Silva", "West University"),
+        ("Omar", "Morn", "West University; East University"),
+        ("Tea", "Roth", "East University"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("byline", "first", "second"),
+    [
+        ("A Silva 1\r\nB Morn 2", "A", "B"),  # initials
+        ("Lena Silva A 1\r\nOmar Morn B 2", "Lena", "Omar"),  # the code follows the name
+    ],
+)
+def test_a_capital_that_is_no_contribution_code_before_a_name_stays(byline, first, second):
+    got = _coded(
+        byline,
+        *[("GIVEN", first), ("FAMILY", "Silva"), ("AUTHOR_MARK", "1")],
+        *[("GIVEN", second), ("FAMILY", "Morn"), ("AUTHOR_MARK", "2")],
+    )
+    assert got == [(first, "Silva", "West University"), (second, "Morn", "East University")]
+
+
+@pytest.mark.parametrize(
+    "byline",
+    [
+        "Kell A1, Silva\r\nD1, Morn E2, Roth\r\nC1, Tana B2",
+        "Kell A1 Silva\r\nD1 Morn E2 Roth\r\nC1 Tana B2",
+        "Kell\r\nA1, Silva\r\nD1, Morn\r\nE2, Roth\r\nC1, Tana\r\nB2",
+        # One line alone reads "D1 Morn".
+        "Kell A1 Silva\r\nD1 Morn\r\nE2 Roth C1 Tana B2",
+    ],
+)
+def test_an_initial_that_opens_a_line_is_no_contribution_code(byline):
+    names = ["Kell A 1", "Silva D 1", "Morn E 2", "Roth C 1", "Tana B 2"]
+    fields = ("FAMILY", "GIVEN", "AUTHOR_MARK")
+    got = _coded(
+        byline, *[pair for name in names for pair in zip(fields, name.split(), strict=True)]
+    )
+    place = {"1": "West University", "2": "East University"}
+    assert got == [(g, f, place[key]) for f, g, key in map(str.split, names)]
+
+
+def test_title_lines_that_look_coded_keep_their_first_words():
+    title = "GABA 1 receptors in the tide and\r\nGABA 2 receptors in the moon"
+    inp = tagger_input(("doc_title", title), ("text", "Lena Silva"))
+    printed = " ".join(title.split())
+    tags = label(inp, ("TITLE", printed), ("GIVEN", "Lena"), ("FAMILY", "Silva"))
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert got.title_keywords.title == printed
+
+
+def test_a_surname_before_a_comma_is_no_contribution_code():
+    got = _coded(
+        "ABE, Lena 1\r\nGABE, Omar 2",
+        *[("FAMILY", "ABE"), ("GIVEN", "Lena"), ("AUTHOR_MARK", "1")],
+        *[("FAMILY", "GABE"), ("GIVEN", "Omar"), ("AUTHOR_MARK", "2")],
+    )
+    assert got == [("Lena", "ABE", "West University"), ("Omar", "GABE", "East University")]
 
 
 def test_untagged_department_word_carries_the_key_and_remains_in_the_address():
@@ -578,6 +773,72 @@ def test_plural_corresponding_authors_flag_following_region_entries():
     )
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert [a.corresponding for a in got.byline.authors] == [True, True, False, False]
+
+
+def _corresponding(byline, *notes):
+    """The family names flagged; a "*" may follow a name of the byline."""
+    inp = tagger_input(
+        ("doc_title", "A study of tides"), ("text", byline), *[("footnote", n) for n in notes]
+    )
+    spans = [("TITLE", "A study of tides")]
+    for name in byline.split(", "):
+        given, family = name.rstrip("*").rsplit(" ", 1)
+        spans += [("GIVEN", given), ("FAMILY", family)]
+        if name.endswith("*"):
+            spans.append(("AUTHOR_MARK", "*"))
+    tags = label(inp, *spans)
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    return [a.family for a in got.byline.authors if a.corresponding]
+
+
+def test_a_star_before_author_to_whom_keys_the_corresponding_author():
+    byline = "Ada Kell, Bea Moss*, Ivo Marn"
+    note = "* Author to whom any correspondence should be addressed."
+    assert _corresponding(byline, note) == ["Moss"]
+
+
+@pytest.mark.parametrize("end", ["", "."])
+def test_the_star_of_an_equal_contribution_note_is_not_the_next_lines_cue(end):
+    note = f"* These authors contributed equally{end}\r\nCorrespondence: Ivo Marn, West University"
+    assert _corresponding("Ada Kell*, Bea Moss*, Ivo Marn", note) == ["Marn"]
+
+
+def test_a_surname_of_two_letters_is_read_in_the_correspondence_note():
+    byline = "Ada Li, Bea Moss, Ivo Le, Tea Roth"
+    note = "Correspondence: Ivo Le (office@u.edu) Ada Li (desk@u.edu)"
+    assert _corresponding(byline, note) == ["Li", "Le"]
+    # The letters of "Ada Li" are in "Canada Limited", the words are not.
+    assert _corresponding(byline, "Correspondence: Tides of Canada Limited (office@u.edu)") == []
+
+
+@pytest.mark.parametrize(
+    ("cue", "entry", "flagged"),
+    [
+        ("Corresponding author:", "Bea Moss, West University, York", ["Moss"]),
+        ("Correspondence", "B. Moss, West University, York", ["Moss"]),
+        ("Correspondence", "B. C. Moss, West University, York", ["Moss"]),
+        ("* Corresponding author", "Prof. Dr. Bea Moss\r\nWest University, York", ["Moss"]),
+        # Two authors are "A. Kell".
+        ("Correspondence", "A. Kell, West University, York", []),
+        # The name does not open the entry.
+        ("Correspondence", "Office of Bea Moss, West University, York", []),
+        # The cue has an address of its own.
+        ("Correspondence to the Institute of Law", "Bea Moss, West University, York", []),
+    ],
+)
+def test_a_cue_alone_in_its_region_heads_the_name_in_the_next(cue, entry, flagged):
+    byline = "Ada Kell, Anna Kell, Bea Cara Moss, Ivo Marn"
+    assert _corresponding(byline, cue, entry) == flagged
+
+
+def test_the_label_of_a_letter_over_its_byline_is_no_correspondence_cue():
+    inp = tagger_input(
+        ("text", "CORRESPONDENCE"), ("text", "Ada Kell, Bea Moss"), ("doc_title", "Tides, again")
+    )
+    names = [("GIVEN", "Ada"), ("FAMILY", "Kell"), ("GIVEN", "Bea"), ("FAMILY", "Moss")]
+    tags = label(inp, *names, ("TITLE", "Tides, again"))
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.corresponding for a in got.byline.authors] == [False, False]
 
 
 def test_uncued_lowercase_prefix_word_like_escience_is_not_stripped_as_key():
