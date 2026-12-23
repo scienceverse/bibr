@@ -464,9 +464,15 @@ def test_the_reading_stops_when_the_pages_are_full(body, monkeypatch):
 
 
 @pytest.mark.parametrize("label", ["Running head: ", "RUNNING TITLE: ", "Short title : "])
-def test_a_running_head_typed_into_the_text_is_no_row(label):
-    rows = _regions(_p(label + "MEMORY IN TODDLERS") + _p("Running head impacts in toddlers"))
-    assert _texts(rows) == [(0, "Running head impacts in toddlers")]
+def test_a_running_head_typed_into_the_text_is_left_out(label):
+    head, title = _r(label + "MEMORY IN TODDLERS"), "Running head impacts in toddlers"
+    line_break = "<w:r><w:br/></w:r>"
+    for body in (
+        _p(head) + _p(title),
+        _p(head + line_break + _r(title)),
+        _p(_r(title) + line_break + head),
+    ):
+        assert _texts(_regions(body)) == [(0, title)]
 
 
 @pytest.mark.parametrize(

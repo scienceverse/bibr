@@ -132,8 +132,9 @@ class OpeningRow:
 
     @property
     def text(self) -> str:
+        """The row's lines, less a running head: it is set as the title is, and shortens it."""
         lines = (" ".join(line.split()) for line in "".join(self.parts).split("\n"))
-        return "\n".join(line for line in lines if line)
+        return "\n".join(line for line in lines if line and not _RUNNING_HEAD_RE.match(line))
 
     @property
     def size(self) -> float:
@@ -168,8 +169,8 @@ class OpeningPages:
         self._by_file = self._laid_out or by_file
 
     def add(self, row: OpeningRow) -> None:
-        if _RUNNING_HEAD_RE.match(row.text):
-            return  # It is printed as the title is, and shortens it.
+        if not row.text:
+            return
         height = _height(row)
         if self._filled + height > (_BOTTOM - _TOP) * (_FILE_SLACK if self._by_file else 1.0):
             self.end_page(by_file=False)
