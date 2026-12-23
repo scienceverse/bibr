@@ -2,7 +2,7 @@
 
 import pytest
 
-from bibr.ocr.table_headers import complete_header
+from bibr.ocr.table_headers import complete_header, detect_header_rows
 from bibr.ocr.table_tsr import (
     TatrPrediction,
     arbitrate_table_structure,
@@ -93,6 +93,60 @@ def test_the_header_goes_on_until_every_column_has_a_name(rows, titles, header):
     cells = [[text.strip() for text in row.split("|")] for row in rows]
     spans = [(row, row, left, right, 0.9) for row, left, right in titles]
     assert complete_header(1, [*cells, cells[-1]], spans) == header
+
+
+@pytest.mark.parametrize(
+    ("rows", "merged", "header"),
+    [
+        # Titles over several columns, on one or two levels.
+        (["Item | Girls | Girls", "| M | SD", "Age | 12.1 | 1.4"], [(0, 0, 1, 2)], 2),
+        (
+            ["| Phase 1 | Phase 1", "| Arm A | Arm B", "Var | Mean | Mean", "Age | 42.1 | 41.8"],
+            [(0, 0, 1, 2)],
+            3,
+        ),
+        # Every column has a name: the next row is data, also below an empty corner
+        # or with a merged cell.
+        (["| Setting | Design", "Study 1 | Online | Between", "Study 2 | Lab | Within"], [], 1),
+        (
+            ["Study | Setting | Design", "One | Online | Between", "One | Lab | Within"],
+            [(1, 2, 0, 0)],
+            1,
+        ),
+        # The title of a group of rows, in the first column or over all columns.
+        (["| Girls | Boys", "Panel A: age | |", "Mean | 12.1 | 13.5"], [], 1),
+        (["| Girls | Boys", "Age | Age | Age", "Mean | 12.1 | 13.5"], [(1, 1, 0, 2)], 1),
+        (
+            ["Item | Girls | Girls", "| M | SD", "Age | Age | Age", "Mean | 12.1 | 13.5"],
+            [(0, 0, 1, 2), (2, 2, 0, 2)],
+            2,
+        ),
+        # The title of the table stands above its names.
+        (["Sample | Sample | Sample", "Item | M | SD", "Age | 12.1 | 1.4"], [(0, 0, 0, 2)], 2),
+        # Column numbers are no names, but "1 2 3" below a title are.
+        (["| (1) | (2)", "VARIABLES | N | mean", "lnA | 638.0 | 0.6"], [], 2),
+        (["Item | Day | Day | Day", "| 1 | 2 | 3", "pH | 4.1 | 4.2 | 4.6"], [(0, 0, 1, 3)], 2),
+        (["Item | Day | Day | Day", "pH | 4 | 2 | 6", "Salt | 4 | 2 | 6"], [(0, 0, 1, 3)], 1),
+        # A first cell over two rows belongs to the header with both of them.
+        (
+            ["Country | Sex | Sex | Age", "Country | m | f | 20–39", "Oman | 1 | 0 | 2"],
+            [(0, 1, 0, 0), (0, 0, 1, 2)],
+            2,
+        ),
+        (
+            ["Country | Age | Age", "Country | < 20 | 20–39", "Oman | 1 | 0"],
+            [(0, 1, 0, 0), (0, 0, 1, 2)],
+            2,
+        ),
+        # The second line of the names says what the numbers below are.
+        (["Predictor | Rare | Common", "| OR (95% CI) | OR (95% CI)", "Age | 0.9 | 0.8"], [], 2),
+        (["Theme | Quote | Source", "| Another quote | Diary", "Fear | A quote | Blog"], [], 1),
+    ],
+)
+def test_the_header_ends_where_every_column_has_a_name(rows, merged, header):
+    cells = [[text.strip() for text in row.split("|")] for row in rows]
+    spans = [(*cell, 1.0) for cell in merged]
+    assert detect_header_rows([*cells, cells[-1]], spans) == header
 
 
 def test_a_cell_over_two_rows_is_not_cut_by_the_end_of_the_header():

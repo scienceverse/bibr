@@ -13,7 +13,11 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+# A merged cell: first and last row, first and last column, and its score.
+Span = tuple[int, int, int, int, float]
 
 _WS_RE = re.compile(r"\s+")
 _NUM_PAT = (
@@ -85,28 +89,88 @@ def _is_concise_header_row(row: Sequence[str]) -> bool:
     return all(len(c.strip()) <= _MAX_HEADER_CELL_CHARS for c in row)
 
 
-def _has_repeated_adjacent_text(row: Sequence[str]) -> bool:
-    """True when expanded grid cells show an adjacent repeated spanner label."""
-    for a, b in zip(row, row[1:], strict=False):
-        if a and a.strip() and a.strip() == b.strip():
-            return True
-    return False
+@dataclass(frozen=True)
+class _HeadRow:
+    """One of the first rows of a table."""
+
+    texts: dict[int, str]  # of the cells that begin in this row, by their first column
+    names: set[int]  # the columns this row names: no title over several columns, no "(1)"
+    is_title: bool  # empty, or one text for the whole row: in the first cell or over all columns
+    has_wide_cell: bool  # over several columns
+    has_merged_cell: bool  # over several columns or rows
+
+    @property
+    def texts_after_first(self) -> list[str]:
+        return [text for column, text in self.texts.items() if column]
+
+    @property
+    def holds_values(self) -> bool:
+        """Whether at least 40% of the texts after the first column are numbers."""
+        texts = self.texts_after_first
+        return sum(map(_is_numeric_cell, texts)) >= max(1, len(texts) * 0.4)
+
+    @property
+    def has_only_names(self) -> bool:
+        return not any(map(_is_value, self.texts.values()))
+
+    @property
+    def is_concise(self) -> bool:
+        return all(len(text) <= _MAX_HEADER_CELL_CHARS for text in self.texts.values())
+
+
+def _head_rows(grid: Sequence[Sequence[str]], spans: Sequence[Span], count: int) -> list[_HeadRow]:
+    covering = {
+        (r, c): span
+        for span in spans
+        for r in range(span[0], min(span[1] + 1, count))
+        for c in range(span[2], span[3] + 1)
+    }
+    rows = []
+    for r in range(count):
+        row = [text.strip() for text in grid[r]]
+        cells = [covering.get((r, c), (r, r, c, c, 1.0)) for c in range(len(row))]
+        texts = {
+            c: text
+            for c, (text, (top, _, left, *_)) in enumerate(zip(row, cells, strict=True))
+            if text and (top, left) == (r, c)
+        }
+        rows.append(
+            _HeadRow(
+                texts=texts,
+                names={
+                    c
+                    for c, (text, (_, _, left, right, _)) in enumerate(zip(row, cells, strict=True))
+                    if text and left == right and not _COLUMN_NUMBER_RE.fullmatch(text)
+                },
+                is_title=texts.keys() <= {0} and all(text in ("", row[0]) for text in row),
+                has_wide_cell=any(left < right for _, _, left, right, _ in cells),
+                has_merged_cell=any((r, c) in covering for c in range(len(row))),
+            )
+        )
+    return rows
 
 
 def detect_header_rows(
     grid: Sequence[Sequence[str]],
+    spans: Sequence[Span] = (),
     *,
-    row_has_span: Sequence[bool] | None = None,
     h_rule_after_row: Sequence[bool] | None = None,
-    rowspan_crosses_after: Sequence[bool] | None = None,
     max_header_rows: int = _DEFAULT_MAX_HEADER_ROWS,
 ) -> int:
     """Detect how many leading rows of *grid* belong inside ``<thead>``.
 
+    *grid* repeats the text of a merged cell in every place that the cell covers, and
+    *spans* lists these cells.
+
+    A header with several rows goes on until every column but the first has a name of
+    its own. It ends before a row of values, a long text, or the title of a group of
+    rows ("Panel A"), and at a full-width line (*h_rule_after_row*). A first cell over
+    several rows belongs to the header with all of them.
+
     Never returns a positive count for a table with fewer than 2 rows (so
     single-row fragments keep their all-``<td>`` markup and existing drop
-    semantics in :mod:`bibr.structure.parse_media`). Never crosses a ``rowspan``
-    boundary indicated by *rowspan_crosses_after*.
+    semantics in :mod:`bibr.structure.parse_media`). Never cuts a cell over
+    several rows.
     """
     n_rows = len(grid)
     if n_rows < 2:
@@ -114,99 +178,100 @@ def detect_header_rows(
     cap = min(max_header_rows, n_rows - 1)
     if cap <= 0:
         return 0
+    rows = _head_rows(grid, spans, cap + 1)
+    columns = set(range(1, len(grid[0])))
 
-    hdr = 0
+    def cuts_a_cell(end: int) -> bool:
+        return any(top < end <= bottom for top, bottom, *_ in spans)
+
     # Signal 1: Booktabs / midrule cue — first full-width horizontal rule below
     # the top of the table (ignored on bordered grids ruled after every row).
+    hdr = 1
     if h_rule_after_row and len(h_rule_after_row) >= n_rows:
         prefix_rules = list(h_rule_after_row[:cap])
         is_all_ruled_grid = n_rows >= 3 and all(h_rule_after_row[: min(cap, n_rows - 1)])
         if not is_all_ruled_grid and any(prefix_rules):
-            first_rule = next(i for i, has_r in enumerate(prefix_rules) if has_r)
-            if first_rule == 0:
-                hdr = 1
-            elif all(
-                not _is_numeric_data_row(grid[r])
-                and _is_concise_header_row(grid[r])
-                and any(c.strip() for c in grid[r])
-                for r in range(1, first_rule + 1)
+            first_rule = prefix_rules.index(True)
+            if all(
+                row.texts and row.is_concise and not row.holds_values
+                for row in rows[1 : first_rule + 1]
             ):
                 hdr = first_rule + 1
 
-    # Signal 2: Span / empty-stub / non-numeric continuation heuristic (also
-    # extends a ruled row 0 if row 0 is a spanner header above sub-headers).
-    if hdr == 0:
-        hdr = 1
+    # Signal 2: the rows that are needed to name every column.
+    first_cell_end = max(
+        (bottom + 1 for top, bottom, left, *_ in spans if top == left == 0), default=1
+    )
+    named = set[int]().union(*(row.names for row in rows[:hdr]))
     while hdr < cap:
-        r = hdr
-        cur_row = grid[r]
-        if not any(c.strip() for c in cur_row):
+        above, row, below = rows[hdr - 1 : hdr + 2]
+        if h_rule_after_row and h_rule_after_row[hdr - 1] and not above.has_wide_cell:
             break
-        if _is_numeric_data_row(cur_row) or not _is_concise_header_row(cur_row):
+        if not row.texts or not row.is_concise:
             break
-        # Do not cross a full horizontal rule that already terminated the header
-        # unless the preceding row explicitly spans columns above sub-headers.
-        prev_row = grid[r - 1]
-        prev_span = bool(row_has_span and row_has_span[r - 1]) or _has_repeated_adjacent_text(
-            prev_row
-        )
-        cur_span = bool(row_has_span and row_has_span[r])
-        prev_empty_stub = bool(prev_row) and not prev_row[0].strip()
-        if h_rule_after_row and h_rule_after_row[r - 1] and not prev_span:
-            break
-        if prev_span or prev_empty_stub or cur_span:
-            hdr = r + 1
-        else:
-            break
-
-    # Safety: never split a rowspan across the <thead>/<tbody> boundary.
-    if (
-        rowspan_crosses_after
-        and len(rowspan_crosses_after) >= n_rows
-        and hdr > 0
-        and rowspan_crosses_after[hdr - 1]
-    ):
-        # Try extending forward monotonically through concise non-numeric
-        # rows; only accept the extension if it clears the rowspan within
-        # cap, otherwise shrink backward monotonically so we never
-        # oscillate between rows.
-        ext = hdr
-        while (
-            ext < cap
-            and rowspan_crosses_after[ext - 1]
-            and not _is_numeric_data_row(grid[ext])
-            and _is_concise_header_row(grid[ext])
+        # Where columns still need a name, "1 2 3" are names, and so is all that stands next
+        # to a first cell over several rows ("< 20", "20-39").
+        if row.holds_values and not (
+            columns - named and (hdr < first_cell_end or _count_up(row.texts_after_first))
         ):
-            ext += 1
-        if not rowspan_crosses_after[ext - 1]:
-            hdr = ext
-        else:
-            while hdr > 0 and rowspan_crosses_after[hdr - 1]:
-                hdr -= 1
+            break
+        if hdr >= first_cell_end:
+            if row.is_title and not all(title.is_title for title in rows[:hdr]):
+                break
+            if columns <= named:
+                # Only a further line of these names can follow, right above the numbers. It
+                # may name the first column as well where no row did.
+                names_first = (
+                    0 not in named
+                    and row.names == columns | {0}
+                    and any(title.has_wide_cell for title in rows[:hdr])
+                )
+                if not (row.has_only_names and below.holds_values) or (
+                    0 in row.texts and not names_first
+                ):
+                    break
+            elif not (above.has_wide_cell or row.has_merged_cell or not grid[hdr - 1][0].strip()):
+                break
+        named |= row.names
+        hdr += 1
 
-    return max(0, min(hdr, n_rows - 1))
+    # Safety: never split a rowspan across the <thead>/<tbody> boundary. Either the
+    # following rows belong to the header as well, or fewer rows do.
+    if cuts_a_cell(hdr):
+        end = hdr
+        while (
+            end < cap and cuts_a_cell(end) and rows[end].is_concise and not rows[end].holds_values
+        ):
+            end += 1
+        if cuts_a_cell(end):
+            end = next(e for e in range(hdr, -1, -1) if not cuts_a_cell(e))
+        hdr = end
+    return hdr
 
 
 def _is_value(text: str) -> bool:
     return bool(text) and not _NAME_RE.search(text)
 
 
-def _has_only_names(row: Sequence[str]) -> bool:
-    """True for a row of short names; numbers in sequence ("1 2 3", "2019 2020") are names, too."""
-    if not _is_concise_header_row(row):
-        return False
-    values = [text for text in row[1:] if _is_value(text)]
-    if not values:
-        return True
-    if len(values) == 1 or not all(re.fullmatch(r"\d{1,4}", text) for text in values):
+def _count_up(texts: Sequence[str]) -> bool:
+    """True when the values among *texts* count up by one, as names do: "1 2 3", "2019 2020"."""
+    values = [text for text in texts if _is_value(text)]
+    if len(values) < 2 or not all(re.fullmatch(r"\d{1,4}", text) for text in values):
         return False
     return [int(text) - int(values[0]) for text in values] == list(range(len(values)))
+
+
+def _has_only_names(row: Sequence[str]) -> bool:
+    """True for a row of short names; numbers in sequence are names, too."""
+    if not _is_concise_header_row(row):
+        return False
+    return _count_up(row[1:]) or not any(_is_value(text) for text in row[1:])
 
 
 def complete_header(
     header_rows: int,
     grid: Sequence[Sequence[str]],
-    spans: Sequence[tuple[int, int, int, int, float]],
+    spans: Sequence[Span],
 ) -> int:
     """The header's row count, with the rows below it that name columns it leaves without a name.
 

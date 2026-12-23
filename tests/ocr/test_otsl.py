@@ -1,5 +1,7 @@
 """Regression coverage for Paddle OTSL table decoding."""
 
+import time
+
 import pytest
 
 from bibr.ocr.otsl import check_otsl_completeness, decode_otsl
@@ -235,6 +237,27 @@ def test_decode_otsl_anchor_space_is_content():
 
     assert result.html == "<table><tr><td> </td></tr></table>"
     assert result.warnings == ()
+
+
+def test_the_title_of_a_group_of_rows_is_no_header():
+    result = decode_otsl(
+        "<ecel><fcel>M<fcel>SD<nl><fcel>Women<lcel><lcel><nl><fcel>Age<fcel>31.2<fcel>4.1<nl>"
+    )
+
+    assert result.html == (
+        "<table><thead><tr><th></th><th>M</th><th>SD</th></tr></thead>"
+        '<tbody><tr><td colspan="3">Women</td></tr>'
+        "<tr><td>Age</td><td>31.2</td><td>4.1</td></tr></tbody></table>"
+    )
+
+
+@pytest.mark.parametrize("marker", ["<lcel>", "<nl><ucel>"])
+def test_a_model_stuck_in_continuation_marks_takes_no_long_time(marker):
+    started = time.perf_counter()
+    result = decode_otsl("<fcel>Total" + marker * 20_000 + "<nl>")
+
+    assert time.perf_counter() - started < 5
+    assert 'span="20001">Total<' in result.html
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "\n\t "])
