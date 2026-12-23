@@ -496,6 +496,10 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
         # continuation page; the first page's labels stand and the rows align by
         # position.
         return [body]
+    first_row = [_header_key(str(c).split(" / ")[0]) for c in s_columns]
+    if any(c_keys) and all(c in ("", s) for c, s in zip(c_keys, first_row, strict=True)):
+        # The page repeats only the first row of a header of several rows.
+        return [body]
     # Multi-row headers on continuation pages can flatten with slightly different
     # parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact
     # same header vocabulary). Treat high vocabulary overlap as a repeated header.

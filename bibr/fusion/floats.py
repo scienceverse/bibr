@@ -644,7 +644,8 @@ def fuse_floats_with_pdf(
                     ProcessingWarning(
                         WarningCode.JATS_PDF_TABLE_RECOVERED,
                         f"{label_desc} (page {cap_match.page}) had no XML cells and was rebuilt "
-                        f"from the companion PDF text layer ({len(tbl.df) + 1}x{len(tbl.df.columns)}).",
+                        f"from the companion PDF text layer "
+                        f"({len(tbl.df) + (tbl.header_rows or 1)}x{len(tbl.df.columns)}).",
                     )
                 )
             else:

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from bibr.ocr.table_headers import _is_numeric_cell, _is_numeric_data_row
+from bibr.ocr.table_headers import _is_numeric_cell, _is_numeric_data_row, complete_header
 from bibr.ocr.text_layer_tables import RebuiltTable, _cell_text, _median
 
 if TYPE_CHECKING:
@@ -445,7 +445,7 @@ def decode_tatr_predictions(
     v_rules_rel: Sequence[RulingLine] = (),
 ) -> TatrPrediction:
     """Decode TATR v1.1 ``(logits, boxes)`` + PDF words into a canonical :class:`RebuiltTable`."""
-    from bibr.ocr.table_tsr_rules import include_names_below_numbers, refine_header
+    from bibr.ocr.table_tsr_rules import refine_header
 
     lg = logits[0] if logits.ndim == 3 else logits
     b = boxes[0] if boxes.ndim == 3 else boxes
@@ -551,7 +551,7 @@ def decode_tatr_predictions(
         n_hdr, cols, row_cell_texts, row_words, span_rects, h_rules_rel, v_rules_rel
     )
     span_rects.extend(recovered)
-    n_hdr = include_names_below_numbers(n_hdr, row_cell_texts, span_rects)
+    n_hdr = complete_header(n_hdr, row_cell_texts, span_rects)
 
     # Projected row headers (class 4): only emit full-row colspan when text crosses past col 0
     # and trailing columns contain no numeric data cells.
@@ -873,17 +873,30 @@ def _trim_empty_rows(detected: RebuiltTable) -> RebuiltTable | None:
     return RebuiltTable(head + sep + kept + "</tbody></table>", grid, detected.header_rows)
 
 
+def _words(markup: str) -> Counter[str]:
+    return Counter(html_lib.unescape(_TAG_STRIP_RE.sub(" ", markup)).split())
+
+
+def _with_header_of(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
+    """*tl* with a header of the rows that hold the words of the model's header.
+
+    One row of the model can hold several of the text layer's lines.
+    """
+    head, seen = _words(detected.html.partition("</thead>")[0]), Counter[str]()
+    for n, row in enumerate(_TR_RE.findall(tl.html), 1):
+        seen += _words(row)
+        if seen == head:
+            return retag_table_header_rows(tl, n)
+    return retag_table_header_rows(tl, detected.header_rows)
+
+
 def _retain_spanning_header(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
     """Keep the model's header spans when both headers contain exactly the same words."""
     head, sep, _ = detected.html.partition("</thead>")
     if not sep or "span=" not in head:
         return tl
     tl_head, _, body = tl.html.partition("</thead>")
-
-    def words(markup: str) -> Counter[str]:
-        return Counter(html_lib.unescape(_TAG_STRIP_RE.sub(" ", markup)).split())
-
-    if not body or words(head) != words(tl_head):
+    if not body or _words(head) != _words(tl_head):
         return tl
     grid = detected.grid[: detected.header_rows] + tl.grid[tl.header_rows :]
     return RebuiltTable(head + sep + body, grid, detected.header_rows)
@@ -974,8 +987,7 @@ def arbitrate_table_structure(
     if (tatr.n_rows, tatr.n_cols) == (tl_n_rows, tl_n_cols):
         if tatr.has_spans and not tl_has_spans:
             return tatr.rebuilt, "accept:fast_path_spans", True
-        adopted = retag_table_header_rows(tl, tatr.header_rows)
-        return adopted, "accept:fast_path_agree", True
+        return _with_header_of(tl, tatr.rebuilt), "accept:fast_path_agree", True
 
     # 5. On row-only disagreements, require positive evidence from the PDF.
     # Empty boxes alone are ambiguous. A quantitative table with more model

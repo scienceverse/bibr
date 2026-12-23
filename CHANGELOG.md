@@ -16,11 +16,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Standard mode reads small PDF tables from the ordinary page image again. With
-  the sharper crop that 0.10.0 introduced, bibr found fewer table cells and
-  numbers in 94 papers.
-- The names below a row of column numbers ("(1) (2) (3)" over "VARIABLES N mean",
-  as Stata prints them) count as a header row in Standard mode.
+- Standard mode reads small PDF tables from the ordinary page image again. In a
+  test on 94 papers, the sharper crop that 0.10.0 introduced led to slightly
+  fewer right cells and numbers.
+- A PDF table keeps its whole header when the first row leaves columns without a
+  name (Standard mode): titles over several columns, column numbers such as
+  "(1) (2) (3)", or the caption of the table. The row with the names was read as
+  data before.
 - References get the right type more often, and with it the right entry type in
   BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
   reference a thesis. An article with a volume and a page or article number
@@ -62,9 +64,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
   longer read as authors, and the numbers behind a code are linked as
   affiliations.
-- Standard mode exports a non-breaking hyphen in the title, names, affiliations,
-  abstract and keywords as a plain hyphen. In a name it could split one author
-  into two.
+- A name printed with a non-breaking hyphen ("Pak-Hin") is no longer split into
+  two authors in Standard mode.
 - Affiliations are linked when their numbers follow a degree such as "FRCSEd",
   and when their raised letters follow a symbol or stand together ("Ada Kell,†a",
   "Bea Moss,cd").

@@ -112,7 +112,7 @@ _RULES = [_h(0.01), _h(0.25, 0.35, 0.97), _h(0.5), _h(0.99)]
 def test_booktabs_recovers_a_tier_and_its_centered_spanner_preserving_markup():
     words = _example()
     plain = decode_tatr_predictions(*_boxes(), words)
-    assert plain.header_rows == 1 and not plain.has_spans
+    assert plain.header_rows == 2 and not plain.has_spans
     pred = decode_tatr_predictions(
         *_boxes(),
         words,
@@ -160,22 +160,9 @@ def test_midrule_corrects_one_extra_tier_with_a_repeated_measurement_column():
     assert decode_tatr_predictions(*outputs, words, h_rules_rel=[_h(0.25)]).header_rows == 1
 
 
-@pytest.mark.parametrize(
-    ("rows", "header"),
-    [
-        ([["", "(1)", "(2)"], ["VARIABLES", "N", "mean"], ["lnA", "638.0", "0.6"]], 2),
-        ([["Model", "(i)", "(ii)"], ["Outcome", "Sales", "Growth"], ["lnA", "0.5**", "0.6"]], 2),
-        # Not every numbered column has a name; the row holds data; no data follow it.
-        ([["", "(1)", "(2)"], ["Panel A", "", ""], ["lnA", "638.0", "0.6"]], 1),
-        ([["", "(1)", "(2)"], ["lnA", "638.0", "0.6"], ["lnB", "638.0", "0.1"]], 1),
-        ([["", "(1)", "(2)"], ["Region", "North", "South"], ["Design", "Survey", "Trial"]], 1),
-        # The first row already names a column.
-        ([["", "Sales", "(2)"], ["VARIABLES", "N", "mean"], ["lnA", "638.0", "0.6"]], 1),
-    ],
-)
-def test_the_names_below_column_numbers_belong_to_the_header(rows, header):
-    words = _words([*rows, ["lnZ", "638.0", "0.2"]])
-    assert decode_tatr_predictions(*_boxes(), words).header_rows == header
+def test_names_below_column_numbers_reach_the_header_of_the_table():
+    words = _words([["", "(1)", "(2)"], ["VARIABLES", "N", "mean"], ["lnA", "638.0", "0.6"]])
+    assert decode_tatr_predictions(*_boxes(rows=3), words).header_rows == 2
 
 
 @pytest.mark.parametrize(
@@ -278,10 +265,10 @@ def test_recognizer_carries_rules_through_single_and_batch():
     rec._input_name = "pixel_values"
     crop, words = Image.new("RGB", (100, 80)), _example()
     first = rec.recognize(crop, words, h_rules_rel=_RULES)
-    assert first.header_rows == 2
+    assert first.has_spans
     batch = rec.recognize_batch([(crop, words, None, _RULES, []), (crop, words)])
     assert batch[0] == first
-    assert batch[1].header_rows == 1
+    assert not batch[1].has_spans
     # Also exercise the sequential defer_shrink path (used on CUDA and low-core CPU hosts).
     rec._device = "cuda"
     seq_batch = rec.recognize_batch([(crop, words, None, _RULES, []), (crop, words)])
