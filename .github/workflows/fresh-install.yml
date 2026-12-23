@@ -1,0 +1,57 @@
+name: Fresh install
+
+# A new version of a dependency can break the public bibr without a change in
+# this repository. tokenizers 1.0.0 did: from the day after bibr 0.9.5 came out,
+# every new install of it failed on every paper. This job follows the README of a
+# new user every day: install bibr from PyPI, read the sample paper.
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fresh-install-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.13"
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  public-version:
+    name: Read the sample paper with the public version
+    runs-on: >-
+      ${{ github.event.repository.private &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Install bibr from PyPI
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/bibr-public
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/bibr-public-bin
+        run: |
+          uv tool install --python "${PYTHON_VERSION}" bibr
+          "${UV_TOOL_BIN_DIR}/bibr" --version
+          uv pip list --python "${UV_TOOL_DIR}/bibr/bin/python"
+
+      - name: Read the sample paper
+        run: |
+          "${RUNNER_TEMP}/bibr-public-bin/bibr" chew --sample -o "${RUNNER_TEMP}/sample.json"
+          python3 scripts/ci/check_sample_export.py "${RUNNER_TEMP}/sample.json"
