@@ -15,8 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ordinary paragraphs, a table, text boxes or content controls. A name or title
   that stands only in a header, a comment, deleted or hidden text or the file's
   properties is not used, so a blinded manuscript keeps an empty author list.
-  `bibr chew` and `bibr batch` now also check for the tagger's model before the
-  first Word file. Runs with an LLM, and PDFs, read as before.
+  The first Word file now needs the tagger's model, as a PDF does: `bibr chew`
+  and `bibr batch` download it (about 0.3 GB) where it is missing, and stop with
+  a message when they cannot. Runs with an LLM, and PDFs, read as before.
 
 ## [0.10.0] - 2026-12-21
 

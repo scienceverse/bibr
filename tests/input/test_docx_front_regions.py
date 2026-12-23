@@ -516,6 +516,29 @@ def test_only_what_the_page_prints_is_read():
     ]
 
 
+def test_text_that_a_style_hides_is_not_read():
+    def hide(doc):
+        doc.styles.add_style("Blinded", WD_STYLE_TYPE.PARAGRAPH).font.hidden = True
+        doc.styles.add_style("Below", WD_STYLE_TYPE.PARAGRAPH).base_style = doc.styles["Blinded"]
+        doc.styles.add_style("Masked", WD_STYLE_TYPE.CHARACTER).font.hidden = True
+
+    shown = '<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>Blinded for review</w:t></w:r>'
+    masked = '<w:r><w:rPr><w:rStyle w:val="Masked"/></w:rPr><w:t> Ana Ruiz</w:t></w:r>'
+    rows = _regions(
+        _p("Memory in toddlers")
+        + _p("Ana Ruiz", props=_style("Blinded"))
+        + _p("Bea Moss", props=_style("Below"))
+        + _p(shown, props=_style("Blinded"))
+        + _p(_r("University of Bern") + masked),
+        hide,
+    )
+    assert _texts(rows) == [
+        (0, "Memory in toddlers"),
+        (0, "Blinded for review"),
+        (0, "University of Bern"),
+    ]
+
+
 def test_a_file_without_text_has_no_rows():
     assert _regions("") == []
     assert _regions(_p("<w:r><w:br/></w:r>") + _p("   ")) == []

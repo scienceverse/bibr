@@ -542,10 +542,21 @@ def _size_value(el) -> float | None:
     return size if 1 <= size <= 1638 else None
 
 
-def _is_hidden(run) -> bool:
-    """Whether a run is hidden text, which Word does not print."""
-    vanish = run.find(_W_RPR_VANISH)
-    return vanish is not None and _on(vanish)
+def _hidden_value(el) -> bool | None:
+    """Whether a style or run's own properties set hidden text (``None`` when silent)."""
+    vanish = el.find(_W_RPR_VANISH)
+    return None if vanish is None else _on(vanish)
+
+
+def _is_hidden(run, style_id: str | None, styles: _Styles) -> bool:
+    """Whether a run is hidden text, which Word does not print: set on the run,
+    else by its character style, else by the style of its paragraph."""
+    hidden = _hidden_value(run)
+    if hidden is None and (r_style := run.find(_W_R_STYLE)) is not None:
+        hidden = styles.value(r_style.get(_W_VAL), _hidden_value)
+    if hidden is None:
+        hidden = styles.value(style_id, _hidden_value)
+    return bool(hidden)
 
 
 def _alignment(el) -> str | None:
@@ -1598,7 +1609,7 @@ class DocxParser:
                 size = last_size or self._run_size(run, style_id)
                 row.add(_omml_to_text(run), size=size, bold=False)
                 continue
-            if _is_hidden(run):
+            if _is_hidden(run, style_id, styles):
                 continue
             size = self._run_size(run, style_id)
             bold = _bold_value(run)

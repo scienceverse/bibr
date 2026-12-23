@@ -177,8 +177,10 @@ Less is known about performance on:
 - Inputs that are not PDFs. DOCX, JATS XML, HTML, and ePub files are parsed
   natively and skip OCR, which makes them fast and cheap. JATS, HTML and ePub
   files also skip the core LLM extraction: their metadata comes from the file's
-  own markup. DOCX metadata still goes through the LLM. The benchmark sets are
-  PDF-only, so field coverage for these inputs is less measured.
+  own markup. In standard mode the title page of a DOCX file is read by the model
+  that reads a PDF's first pages; in a run with an LLM the LLM reads it. The
+  benchmark sets are PDF-only, so field coverage for these inputs is less
+  measured.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
 inspect representative JSON output manually, run `bibr inspect`, and keep an
