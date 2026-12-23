@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from bibr.models import PaperReference
 from bibr.paper_contents import CitationCandidate, PaperSentence
-from bibr.structure.xref_utils import expand_int_range
+from bibr.structure.xref_utils import RANGE_DASHES, expand_int_range
 
 
 def source_bib_ids(references: list[PaperReference]) -> dict[int, int]:
@@ -77,6 +77,7 @@ def range_targets(
 
 
 _TAGGED_NUMBER_RE = re.compile(r"\D*(\d+)\D*")
+_RANGE_RE = re.compile(rf"(?<!\d)(\d{{1,18}})\s*[{RANGE_DASHES}]\s*(\d{{1,18}})(?!\d)")
 
 
 def range_interiors(
@@ -96,7 +97,7 @@ def range_interiors(
             tagged.setdefault(token.span(1), set()).add(bib_id)
     remaining = set(candidate.bib_ids) - {bib_id for _, _, bib_id in hits}
     extra_ids = []
-    for match in re.finditer(r"(?<!\d)(\d{1,18})\s*[-–]\s*(\d{1,18})(?!\d)", candidate.raw):
+    for match in _RANGE_RE.finditer(candidate.raw):
         first, last = int(match[1]), int(match[2])
         if first not in targets or last not in targets:
             continue

@@ -287,6 +287,11 @@ class TestSupplements:
         # Not also a "table" row pointing at the main Table 4.
         assert _links("Supplementary Table 4 lists", tables) == [("supplementary", 4, None)]
 
+    @pytest.mark.parametrize("dash", ["-", "\u2010", "\u2011", "\u2012", "–", "\u2212"])
+    def test_a_range_can_be_printed_with_any_dash(self, dash):
+        tables = [_table(1, "1"), _table(2, "2"), _table(3, "3")]
+        assert [x[1] for x in _links(f"Tables 1{dash}3 list", tables)] == [1, 2, 3]
+
     def test_s_prefixed_range_takes_the_prefix(self):
         tables = [_table(1, "S1"), _table(2, "S2"), _table(3, "S3")]
         assert [x[1] for x in _links("Tables S1–3 list", tables)] == [1, 2, 3]

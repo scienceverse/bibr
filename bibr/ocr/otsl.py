@@ -16,6 +16,7 @@ _ANCHOR_MARKERS = {"<fcel>", "<ecel>"}
 _GRID_MARKERS = frozenset(_MARKERS) - {"<nl>"}
 # Cells keep <sup> and <sub>, as in tables read from the text layer.
 _BOLD_ITALIC_RE = re.compile(r"</?[bi]>")
+_CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d+\s*[.:|]?\s+[^\W\d_]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -106,13 +107,38 @@ def decode_otsl(raw: str) -> OtslDecodeResult:
     # and destroyed the row's rowspan/colspan structure.
     rows = _tokenize(stripped)
     _pad_rows(rows)
+    caption = _take_caption(rows)
     try:
-        return OtslDecodeResult(_render_spanned(rows))
+        return OtslDecodeResult(_with_caption(_render_spanned(rows), caption))
     except ValueError as exc:
         return OtslDecodeResult(
-            _render_unmerged(rows),
+            _with_caption(_render_unmerged(rows), caption),
             (ProcessingWarning(WarningCode.OCR_TABLE_MALFORMED, f"Malformed Paddle OTSL: {exc}"),),
         )
+
+
+def _take_caption(rows: list[list[_Cell]]) -> str:
+    """Take the table's caption out of *rows* when it was read as their first row.
+
+    As a row over all columns it would be the header, or a part of every column's name.
+    """
+    first = rows[0]
+    if (
+        len(rows) < 3
+        or len(first) < 2
+        or first[0].marker != "<fcel>"
+        or any(cell.marker not in ("<lcel>", "<ecel>") or cell.content for cell in first[1:])
+        or any(cell.marker in ("<ucel>", "<xcel>") for cell in rows[1])
+        or not _CAPTION_ROW_RE.match(first[0].content.strip())
+    ):
+        return ""
+    return rows.pop(0)[0].content
+
+
+def _with_caption(table: str, caption: str) -> str:
+    if not caption:
+        return table
+    return table.replace("<table>", f"<table><caption>{_escape_cell(caption)}</caption>", 1)
 
 
 def _tokenize(raw: str) -> list[list[_Cell]]:

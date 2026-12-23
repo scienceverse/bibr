@@ -1325,16 +1325,8 @@ def _resolve_region_hyphens(
     )
 
 
-_ADDRESS_START = re.compile(r"https?://|www\.|(?<!\d)10\.\d{4,9}/", re.I)
-_WRAPPED_ADDRESS = re.compile(rf"(?:{_ADDRESS_START.pattern})\S*[/_.=-]\s*$", re.I)
-
-
-def _address_line(line: str, previous: str) -> bool:
-    """An explicit web address, or a token continuing a link at a line break."""
-    return bool(
-        _ADDRESS_START.search(line)
-        or (previous and re.match(r"\s*\w+[./_?&=-]\S", line) and _WRAPPED_ADDRESS.search(previous))
-    )
+# How far, in points, a line may stick out of a region's box and still be read whole.
+_EDGE_LINE_OVERHANG = 2.0
 
 
 def _reconstruct_text_from_records(
@@ -1344,7 +1336,7 @@ def _reconstruct_text_from_records(
     right: float,
     top: float,
     *,
-    complete_urls: bool = False,
+    complete_lines: bool = False,
 ) -> str:
     """Reconstruct region text from precomputed char records via center-containment.
 
@@ -1353,8 +1345,11 @@ def _reconstruct_text_from_records(
     neighboring lines are swallowed: a line break is only emitted once content
     has already been emitted AND another in-region char follows it, joined as
     ``"\\r\\n"`` (matching ``get_text_bounded``'s line separator).
+
+    With *complete_lines*, as in an extraction, a line that the top or bottom edge runs
+    through is read whole when at least two thirds of its characters lie inside.
     """
-    if complete_urls and not isinstance(records, _IndexedRecords):
+    if complete_lines and not isinstance(records, _IndexedRecords):
         records = _IndexedRecords(records)
     if isinstance(records, _IndexedRecords):
         parts: list[str] = []
@@ -1366,30 +1361,35 @@ def _reconstruct_text_from_records(
                     parts.append("\r\n")
                 parts.append(run_text)
                 continue
-            matched = [
-                ch for ch, cx, cy, _ in run_items if left <= cx <= right and bottom <= cy <= top
+            inside = [
+                k
+                for k, (_, cx, cy, _) in enumerate(run_items)
+                if left <= cx <= right and bottom <= cy <= top
             ]
-            # A clipped baseline turns "https://example.org" into
-            # "htts://examleor". During extraction keep dots and descenders
-            # within two points of an edge, only on an address line already
-            # mostly inside this region. Never expand across a column.
+            if not inside:
+                continue
+            if parts:
+                parts.append("\r\n")
+            # The edge of a layout box can run through a line. The strict query then loses
+            # its commas, full stops and low letters ("Therafor" for "Therapy for", "F1109"
+            # for "F1,109") or its capitals ("eerences"). Never expand across a column.
             if (
-                complete_urls
+                complete_lines
                 and left <= min_x
                 and max_x <= right
-                and min_y >= bottom - 2
-                and max_y <= top + 2
-                and 4 * len(matched) >= 3 * len(run_items)
-                and _address_line(run_text, parts[-1] if parts else "")
+                and min_y >= bottom - _EDGE_LINE_OVERHANG
+                and max_y <= top + _EDGE_LINE_OVERHANG
+                and 3 * len(inside) >= 2 * len(run_items)
             ):
-                if parts:
-                    parts.append("\r\n")
-                parts.append(run_text)
+                # PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9",
+                # "Kyung Hee University"). The mark stands further left and is not this line's.
+                end = inside[-1] + 1
+                line_x = run_items[inside[-1]][1]
+                while end < len(run_items) and run_items[end][1] >= line_x:
+                    end += 1
+                parts.extend(item[0] for item in run_items[:end])
                 continue
-            if matched:
-                if parts:
-                    parts.append("\r\n")
-                parts.extend(matched)
+            parts.extend(run_items[k][0] for k in inside)
         return "".join(parts)
 
     parts = []
@@ -1414,7 +1414,7 @@ def _text_from_bbox_on_textpage(
     *,
     rotation: int = 0,
     records: list[tuple[str, float, float, bool]] | None = None,
-    complete_urls: bool = False,
+    complete_lines: bool = False,
 ) -> str:
     """Extract text inside *bbox_normalized* from an already-open textpage.
 
@@ -1445,7 +1445,7 @@ def _text_from_bbox_on_textpage(
     if records is None:
         records = _build_page_char_records(textpage)
     return _reconstruct_text_from_records(
-        records, left, bottom, right, top, complete_urls=complete_urls
+        records, left, bottom, right, top, complete_lines=complete_lines
     )
 
 
@@ -2246,7 +2246,7 @@ def _fill_page_regions_from_textpage(
         if not bbox:
             continue
         native_text = _text_from_bbox_on_textpage(
-            textpage, crop_box, bbox, rotation=rotation, records=records, complete_urls=True
+            textpage, crop_box, bbox, rotation=rotation, records=records, complete_lines=True
         )
         if not native_text:
             continue

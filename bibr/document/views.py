@@ -132,27 +132,25 @@ def _record_mask(cols: PageColumns, box: Box) -> np.ndarray:
 
 
 def text_in_box(page: Page, box: Box) -> str:
-    """Text of the records whose centre lies in *box* (PDF points).
+    """Text of the page's records in *box* (PDF points), as the native-text fill reads it.
 
-    The rule of ``_reconstruct_text_from_records``: line breaks between kept
-    chars become ``"\\r\\n"``, and breaks before the first or after the last
-    kept char are dropped.
+    A record belongs to the box when its centre lies inside. A line that the top
+    or bottom edge runs through is read whole when most of it lies inside
+    (``_reconstruct_text_from_records``). Lines are joined with ``"\\r\\n"``.
     """
+    from bibr.ocr.native_text import _reconstruct_text_from_records
+
     cols = page.cols
-    if cols is None:
+    if cols is None or not _record_mask(cols, box).any():
         return ""
-    kept = np.flatnonzero(_record_mask(cols, box)).tolist()
-    if not kept:
-        return ""
-    breaks = np.cumsum(cols.rec_newline).tolist()
-    parts: list[str] = []
-    previous: int | None = None
-    for index in kept:
-        if previous is not None and breaks[index] != breaks[previous]:
-            parts.append("\r\n")
-        parts.append(cols.record_char(index))
-        previous = index
-    return "".join(parts)
+    columns = zip(
+        cols.rec_cx.tolist(), cols.rec_cy.tolist(), cols.rec_newline.tolist(), strict=True
+    )
+    records = [
+        ("\n" if newline else cols.record_char(index), x, y, newline)
+        for index, (x, y, newline) in enumerate(columns)
+    ]
+    return _reconstruct_text_from_records(records, *box, complete_lines=True)
 
 
 def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> str | None:

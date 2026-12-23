@@ -382,6 +382,10 @@ class MediaHandlersMixin(PDFParserState):
     # making html5lib see an unknown tag. Rewriting table-family tags to their
     # bare form recovers the structure when rows/cells survived.
     _TABLE_TAG_RE = re.compile(r"<(/?)(table|thead|tbody|tr|t[dh])\b[^>]*>", re.IGNORECASE)
+    # The caption of a table whose OCR text holds it, too (``bibr.ocr.otsl``).
+    _HTML_CAPTION_RE = re.compile(
+        r"\s*<table\b[^>]*>\s*<caption\b[^>]*>(.*?)</caption>", re.IGNORECASE | re.DOTALL
+    )
     # Captions that print a label (``bibr.structure.float_labels.LABEL``):
     # "Table 3", "Table 3.1", "Table S2", "Figure A1", "TABLE IV", and the
     # "Supplementary Table 4" spelling.
@@ -1997,6 +2001,7 @@ class MediaHandlersMixin(PDFParserState):
             run_ended = self._ends_table_run(previous_last_source, current_source, candidates)
             uncaptioned_part = bool(
                 current_candidate is None
+                and self._caption_inside(table) is None
                 and same_column_count
                 and (
                     (
@@ -2088,6 +2093,13 @@ class MediaHandlersMixin(PDFParserState):
             and candidate.caption_id in self._confirmed_table_caption_owners
         }
         return continuation_owners, fragment_owners, confirmed_owners
+
+    @classmethod
+    def _caption_inside(cls, table: PaperTable) -> str | None:
+        """The labelled caption that was read as a part of *table*."""
+        match = cls._HTML_CAPTION_RE.match(table.tbl_html or "")
+        text = html_lib.unescape(re.sub(r"<[^<>]*>", "", match[1])).strip() if match else ""
+        return text if caption_label(text, "table") else None
 
     @staticmethod
     def _merge_continuation_table_html(parts: list[tuple[str, int]]) -> str:
@@ -3128,6 +3140,7 @@ class MediaHandlersMixin(PDFParserState):
         for figure in self.figures:
             figure.label = caption_label(figure.caption, "figure")
         for table in self.tables:
+            table.caption = table.caption or self._caption_inside(table)
             table.label = caption_label(table.caption, "table")
         # ``finalized`` is complete here, so unowned means unowned. Delete
         # before ``_reconcile_media_ids`` renumbers, and it renumbers the

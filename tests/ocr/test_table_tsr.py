@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from html import escape
+import re
+from html import escape, unescape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from bibr.config import GlobalSettings, OcrOptions, Settings
@@ -31,6 +33,13 @@ from bibr.pipeline.ocr_cache import _key as ocr_cache_key
 from bibr.pipeline.ocr_specialists import run_table_specialist
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from evaluation.table_metrics import check_html_contents_consistency
+
+
+def _cells(html: str) -> list[list[str]]:
+    return [
+        [unescape(cell) for cell in re.findall(r"<t[dh]>(.*?)</t[dh]>", row)]
+        for row in re.findall(r"<tr>(.*?)</tr>", html)
+    ]
 
 
 def _make_tatr_outputs(
@@ -389,6 +398,39 @@ class TestArbitrationGateAndRetag:
         # Direct helper test
         retagged = retag_table_header_rows(tl, 2)
         assert retagged.header_rows == 2 and retagged.html.count("<th>") == 6
+
+    @pytest.mark.parametrize(
+        ("read", "detected", "empty_rows", "takes_the_models"),
+        [
+            # The end of a long name was given to the next column.
+            (["Group", "Mean score P", "value"], ["Group", "Mean score", "P value"], 0, True),
+            (["Group", "Mean score P", "value"], ["Group", "Mean score", "P value"], 2, True),
+            # The same words in every column, in another order.
+            (["Group", "Mean χ 2", "P value"], ["Group", "Mean 2 χ", "P value"], 0, False),
+            # The model lost a word.
+            (["Group", "Mean score P", "value"], ["Group", "Mean", "P value"], 0, False),
+        ],
+    )
+    def test_a_header_word_goes_to_the_column_the_model_gives_it(
+        self, read, detected, empty_rows, takes_the_models
+    ):
+        rows = [["A", "12.5", "0.02"], ["B", "15.1", "0.04"], ["C", "18.3", "0.12"]]
+        tl = self._grid([read, *rows])
+        model = self._grid([detected, *([[""] * 3] * empty_rows), *rows])
+        pred = TatrPrediction(
+            model, len(model.grid), 3, 1, char_coverage=1.0, overlapping_empty_rows=empty_rows > 0
+        )
+        words = [
+            (cell, col / 3 + 0.02, y / 4, col / 3 + 0.2, y / 4 + 0.08)
+            for y, row in enumerate(tl.grid)
+            for col, cell in enumerate(row)
+        ]
+
+        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
+
+        head = detected if takes_the_models else read
+        assert chosen.grid == [head, *rows]
+        assert _cells(chosen.html) == [head, *rows]
 
 
 class TestTsrModelResolutionConfigAndOcrStage:

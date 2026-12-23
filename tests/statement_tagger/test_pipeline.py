@@ -232,6 +232,31 @@ def test_a_declaration_can_follow_a_byline_and_another_statement_in_the_same_blo
     assert statement_rows("coi_statement", run, blocks, rows) == (3,)
 
 
+@pytest.mark.parametrize("own_paragraph", [True, False])
+def test_the_publishers_note_is_no_part_of_a_statement(own_paragraph):
+    note = (
+        "Springer Nature remains neutral with regard to jurisdictional claims in published maps "
+        "and institutional affiliations."
+    )
+    contents = _paper(
+        [
+            (
+                1,
+                "Competing interests",
+                1,
+                CanonicalSection.COI,
+                [("The authors declare no competing interests.", 1)],
+            ),
+            (2, "Publisher’s Note", 1, CanonicalSection.ENDNOTE, [(note, 2)]),
+        ]
+    )
+    blocks = content_blocks(contents)
+    rows = {r.text_id: r for r in contents.sentences}
+    first = 2 if own_paragraph else 0
+    run = TaggedStatement("coi", first, len(blocks) - 1, 0.9)
+    assert statement_rows("coi_statement", run, blocks, rows) == (() if own_paragraph else (1,))
+
+
 # -- the combination rule -----------------------------------------------------------------
 
 
