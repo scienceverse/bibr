@@ -28,6 +28,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   CPU by default with image-baked model weights (`preload_from_hub`) and
   automated release/Space-sync workflows (`.github/workflows/hf-space.yml`,
   `.github/workflows/release.yml`, `scripts/ci/sync_hf_space.py`).
+- An example export for programs that read bibr's JSON, with the values they
+  should get from it: `valid/reader_contract.json` and
+  `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
+  The output guide now says that the first row of a table's `contents` is
+  the header, that `header_rows` counts rows of `html`, and that the
+  `text_id` of a reference can be null.
 
 ### Changed
 
