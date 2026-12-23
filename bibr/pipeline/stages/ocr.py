@@ -750,6 +750,7 @@ async def _ocr_page_regions_impl(
         failed_regions: dict[int, BaseException] = {}
         for (orig_idx, region, _, task_type, _), result in zip(ocr_tasks, ocr_results, strict=True):
             content: str = ""
+            styled: str | None = None
             raw_content: str | None = None
             finish_reason: str | None = None
             if isinstance(result, asyncio.CancelledError):
@@ -812,7 +813,7 @@ async def _ocr_page_regions_impl(
                     if warning_sink is not None:
                         warning_sink(warning)
                 normalized = normalize_ocr_output(profile, task_type, result)
-                content = normalized.content
+                content, styled = normalized.content, normalized.styled
                 raw_content = (
                     result
                     if region.get("_native_text_rejection_reason") is not None
@@ -834,6 +835,7 @@ async def _ocr_page_regions_impl(
                 content=content,
                 raw_content=raw_content,
                 finish_reason=finish_reason,
+                styled=styled,
             ).to_dict()
 
         # A scanned page whose invisible OCR layer was set aside (see

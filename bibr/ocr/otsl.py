@@ -6,6 +6,7 @@ import html
 import re
 from dataclasses import dataclass
 
+from bibr.ocr.inline_math import read_inline_math
 from bibr.ocr.table_headers import detect_header_rows
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
@@ -13,6 +14,8 @@ _MARKERS = ("<fcel>", "<ecel>", "<lcel>", "<ucel>", "<xcel>", "<nl>")
 _MARKER_RE = re.compile("(" + "|".join(re.escape(marker) for marker in _MARKERS) + ")")
 _ANCHOR_MARKERS = {"<fcel>", "<ecel>"}
 _GRID_MARKERS = frozenset(_MARKERS) - {"<nl>"}
+# Cells keep <sup> and <sub>, as in tables read from the text layer.
+_BOLD_ITALIC_RE = re.compile(r"</?[bi]>")
 
 
 @dataclass(frozen=True)
@@ -244,7 +247,7 @@ def _render_anchors(
             if owner is None:
                 grid_row.append("")
                 continue
-            grid_row.append(anchors[owner])
+            grid_row.append(read_inline_math(anchors[owner])[0])
             coordinates = owned[owner]
             if len(coordinates) > 1:
                 has_span = True
@@ -296,9 +299,11 @@ def _render_unmerged(rows: list[list[_Cell]]) -> str:
 
 
 def _escape_cell(content: str) -> str:
-    """Escape source text while retaining OCR line breaks in HTML."""
+    """A cell's text as HTML, with its raised and lowered characters and OCR line breaks."""
+    text, styled = read_inline_math(content)
+    markup = html.escape(text, quote=True) if styled is None else _BOLD_ITALIC_RE.sub("", styled)
     return (
-        re.sub(r"\\n(?![A-Za-z])", "<br>", html.escape(content, quote=True))
+        re.sub(r"\\n(?![A-Za-z])", "<br>", markup)
         .replace("\r\n", "<br>")
         .replace("\n", "<br>")
         .replace("\r", "<br>")

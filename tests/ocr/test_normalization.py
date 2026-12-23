@@ -66,6 +66,24 @@ def test_paddle_table_output_is_decoded_and_retains_raw_content():
     assert normalized.raw_content == raw
 
 
+def test_paddle_text_reads_inline_latex_as_printed():
+    raw = r"Ada Smith\(^{1,2}\) found \(F(1, 23) = 5.02\), \(p < .05\)."
+
+    normalized = normalize_ocr_output(PADDLE_PROFILE, "text", raw)
+
+    assert normalized.content == "Ada Smith1,2 found F(1, 23) = 5.02, p < .05."
+    assert normalized.styled == "Ada Smith<sup>1,2</sup> found F(1, 23) = 5.02, p &lt; .05."
+    assert normalized.raw_content == raw
+
+
+def test_glm_text_keeps_its_latex():
+    raw = r"Ada Smith$^{1,2}$ found $p < .05$."
+
+    normalized = normalize_ocr_output(GLM_PROFILE, "text", raw)
+
+    assert (normalized.content, normalized.styled) == (raw, None)
+
+
 def test_glm_table_output_remains_unchanged_and_keeps_raw_content():
     raw = "<table><tr><td>DOI:\\n10.1000/example</td></tr></table>"
 

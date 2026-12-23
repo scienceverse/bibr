@@ -1512,6 +1512,33 @@ def _separate_raised_letter(inp: TaggerInput, index: int) -> bool:
     return before >= 0 and not raised[before]
 
 
+def _raised_letters_behind(inp: TaggerInput, index: int) -> str:
+    """The raised letters a word ends with: "a" of "Vega<sup>a</sup>" and of "Vegaᵃ".
+
+    Print raises a key behind a name and never the name's own last letters, so
+    these are keys whether or not an affiliation with such a key was found.
+    """
+    word = inp.words[index]
+    raised = [unicodedata.decomposition(ch).startswith("<super>") for ch in word.text]
+    region = inp.regions[word.region]
+    if (
+        isinstance(region.styled, str)
+        and "<sup>" in region.styled
+        and (printed := _raised_print(region.styled, region.text)) is not None
+    ):
+        compact, styles = printed
+        start = inp.text.rfind("\n", 0, word.start) + 1
+        pos = len("".join(inp.text[start : word.start].split()))
+        end = pos + len(word.text)
+        if compact[pos:end] == word.text:
+            raised = [a or b for a, b in zip(raised, styles[pos:end], strict=True)]
+    first = len(raised)
+    while first and raised[first - 1]:
+        first -= 1
+    letters = unicodedata.normalize("NFKC", word.text[first:])
+    return letters if first >= 2 and re.fullmatch(r"[a-z]{1,3}", letters) else ""
+
+
 def _keys_stand_apart(inp: TaggerInput, tags, last_word: int, key: str) -> bool:
     """Whether the keys printed after a name show its last letter is its own.
 
@@ -1617,12 +1644,16 @@ def _unglue_letter_keys(
     runs = inp is not None
     letters = {key for key in by_mark if len(key) == 1 and key.islower()} | set(printed_letters)
     romans = {key for key in by_mark if _ROMAN_KEY_RE.fullmatch(key)}
-    if not letters and not romans:
-        return
     for pos, author in enumerate(authors):
         if not author.family:
             continue
         last = author.family[-1]
+        if inp is not None and (keys := _raised_letters_behind(inp, last.words[-1])):
+            author.family[-1] = replace(last, text=last.text[: -len(keys)])
+            author.marks = [*keys, *(mark for mark in author.marks if mark not in keys)]
+            continue
+        if not letters and not romans:
+            continue
         key = _glued_key(last.text, letters, romans)
         if key is None or _glue_is_ruled_out(author, key, runs=runs):
             continue
