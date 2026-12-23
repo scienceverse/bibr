@@ -480,6 +480,34 @@ def test_onset_lands_at_the_second_reference_start():
     assert P_PERSONAL[o3:].startswith("Kühberger")
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "Rodd, J. M., Cai, Z. G., & Betts, H. N. (2016). The impact of recent and long-term "
+            "experience on access to word meanings. Journal of Memory and Language, 87, 16–37. "
+            "DOI: https://doi.org/10.1016/j.jml.2015.10.006 TO CITE THIS ARTICLE:",
+            "Gilbert, R. A., & Rodd, J. M. (2022). Dominance Norms and Data for Spoken Ambiguous "
+            "Words in British English. Journal of Cognition, 5(1): 4.",
+        ),
+        (
+            "Fernández-López, M., & Gómez, P. (2021). Does letter rotation slow down word "
+            "recognition? Psicológica, 42(1), 1–20. DOI: https://doi.org/10.20350/digitalCSIC/15259",
+            "Perea, M., Marcet, A., Lozano, M., & Gomez, P. (2018). Is masked priming modulated "
+            "by memory load? Memory and Cognition, 46, 1127–1135.",
+        ),
+        (
+            "Keuleers, E., & Brysbaert, M. (2010). Wuggy: A multilingual pseudoword generator. "
+            "Behavior Research Methods, 42. Doi: 10.3758/BRM.42.3.627",
+            "Baayen, R. H., & Bates, D. (2008). Mixed-effects modeling with crossed random "
+            "effects. Journal of Memory and Language, 59, 390–412.",
+        ),
+    ],
+)
+def test_a_link_stays_with_the_reference_it_closes(first, second):
+    assert split_merged_refs([f"{first} {second}"]) == ([first, second], 1)
+
+
 def test_single_references_yield_no_onset():
     for s in SINGLES:
         assert find_interior_onsets(s) == [], f"false split on: {s[:60]}..."

@@ -31,6 +31,10 @@ _OCR_ARTIFACT_MAP: dict[str, str] = {
     "\uff0c": ",",  # full-width comma
 }
 
+# "SARS-" + soft hyphen + "CoV-2": the hyphen is printed, and the soft hyphen after it
+# only marks where the line may break (every Science Advances paper).
+_BREAK_AT_HYPHEN_RE = re.compile(r"(?<=[-\u2010\u2011])\u00ad+|\u00ad+(?=[-\u2010\u2011])")
+
 # DOI/URL starters: inside such a token a printed line-end hyphen is a literal
 # part of the identifier, not hyphenation.  Public — also used by PDFParser's
 # carry-over join to detect region boundaries that fall inside a URL.
@@ -1674,6 +1678,7 @@ def fix_ocr_artifacts(
         text = _resolve_stx_marks(text, links=links, printed_capitals=printed_capitals)
     text = CONTROL_CHAR_RE.sub("", text)
     if not text.isascii():
+        text = _BREAK_AT_HYPHEN_RE.sub("", text)
         for artifact, replacement in _OCR_ARTIFACT_MAP.items():
             if artifact in text:
                 text = text.replace(artifact, replacement)

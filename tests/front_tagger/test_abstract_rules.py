@@ -178,11 +178,11 @@ def test_a_heading_word_the_rules_added_splits_runs_only_with_the_rules(heading)
 # --- the head of the region the tagger cut off
 
 
-def _cut_head(layout="abstract", start_confidence=0.3, before=None):
+def _cut_head(layout="abstract", start_confidence=0.3, before=None, *, cut="We "):
     rows = [TITLE, *([("abstract", f"{before}.")] if before else []), (layout, f"Purpose {BODY}.")]
     inp = tagger_input(*rows)
     spans = [("ABSTRACT", f"{before}.")] if before else []
-    tags = _titled(inp, *spans, ("ABSTRACT", BODY[len("We ") :]))
+    tags = _titled(inp, *spans, ("ABSTRACT", BODY[len(cut) :]))
     conf = _ones(inp)
     conf[[i for i, t in enumerate(tags) if t == "B-ABSTRACT"][-1]] = start_confidence
     return inp, tags, conf
@@ -200,8 +200,26 @@ def test_an_untagged_head_of_an_abstract_region_is_read():
 def test_a_head_is_not_read_outside_an_abstract_region_or_after_a_sure_start(
     layout, start_confidence
 ):
-    inp, tags, conf = _cut_head(layout, start_confidence)
-    assert _abstract(inp, tags, conf) == f"{BODY[len('We ') :]}."
+    inp, tags, conf = _cut_head(layout, start_confidence, cut="")
+    assert _abstract(inp, tags, conf) == f"{BODY}."
+
+
+@pytest.mark.parametrize("layout", ["text", "abstract"])
+def test_the_first_words_of_an_abstract_that_opens_mid_sentence_are_read(layout):
+    printed = f"Low-frequency reed beds (LFRB) are common there. {BODY}."
+    inp = tagger_input(TITLE, (layout, printed))
+    tags = _titled(inp, ("ABSTRACT", printed[printed.index("are") :]))
+    assert _abstract(inp, tags) == printed
+    assert _abstract(inp, tags, rules=False) == printed[printed.index("are") :]
+
+
+@pytest.mark.parametrize("head", ["Reed survey 4. ", "Reeds of the plain " * 4, "eLife "])
+def test_an_opening_that_is_no_part_of_the_first_sentence_is_not_read(head):
+    start = "eReeds" if head == "eLife " else "counted"
+    body = f"{start} along the rivers grew taller. {BODY}."
+    rows = [("text", head.strip()), ("text", body)] if head == "eLife " else [("text", head + body)]
+    inp = tagger_input(TITLE, *rows)
+    assert _abstract(inp, _titled(inp, ("ABSTRACT", body))) == body
 
 
 def test_a_head_that_repeats_the_abstract_is_a_second_print_and_not_read():

@@ -127,6 +127,21 @@ def test_short_link_in_an_excluded_sentence_is_not_completed(section_id, formula
     assert links[0].url == short
 
 
+@pytest.mark.parametrize(
+    ("found", "printed"),
+    [
+        ("https://doi.or", "https://doi.or g/10.1002/sim.784-x"),
+        ("https://doi.org/", "https://doi. org/ 10. 1002/sim. 784-x"),
+    ],
+)
+def test_a_reference_link_cut_inside_its_host_is_completed(found, printed):
+    target = "https://doi.org/10.1002/sim.784-x"
+    links = [_link(found, text_id=0, section_id=9), _link(found, text_id=1, section_id=9)]
+    sents = [_sent(0, f"Chinn, S. {printed}", 9), _sent(1, "Doe, J. https://doi. org/", 9)]
+    assert add_annotated_links(links, sents, [target], _not_refs) == 1
+    assert [link.url for link in links] == [target, found]
+
+
 @pytest.mark.parametrize(("section_id", "formula"), [(9, False), (0, True)])
 def test_excluded_prefix_does_not_hide_a_target_printed_in_the_body(section_id, formula):
     short = "https://osf.io/abcd?view_only=80b0"

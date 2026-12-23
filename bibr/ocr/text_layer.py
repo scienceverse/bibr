@@ -619,7 +619,7 @@ def _read_text(page: _PageText, bbox: Sequence[float]) -> str:
         list(bbox), page.crop_box, page.rotation
     )
     return _reconstruct_text_from_records(
-        page.records, left, bottom, right, top, complete_urls=True
+        page.records, left, bottom, right, top, complete_lines=True
     )
 
 
@@ -851,6 +851,32 @@ def _expanded_table_bbox(
     return [nx0, ny0, nx1, ny1]
 
 
+def _chars_outside_captions(
+    page: _PageText, table: dict[str, Any], page_regions: Sequence[dict[str, Any]]
+) -> Sequence[tuple[str, tuple[float, float, float, float]]]:
+    """The page's characters without those of a caption that reaches into the table's box.
+
+    A caption can stand so close to its table that the box holds the lower parts of its letters, or
+    all of it. They would become the table's first row and break the names of the columns.
+    """
+    x0, y0, x1, y1 = table["bbox_2d"][:4]
+    captions = [
+        box
+        for other in page_regions
+        if other is not table
+        and str(other.get("label") or "") in _CAPTION_LABELS
+        and (box := other.get("bbox_2d"))
+        and box[0] < x1
+        and box[2] > x0
+        and box[1] < y1
+        and box[3] > y0
+        and _CAPTION_START_RE.match(_read_text(page, box))
+    ]
+    if not captions:
+        return page.chars
+    return [char for char in page.chars if not any(_centre_in(char[1], box) for box in captions)]
+
+
 def _collect_table_chars(
     page_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
     *,
@@ -935,7 +961,7 @@ def _fill_region(
         # Whitespace stays in, wherever it sits: it only ever ends a word.
         chars = _clean_table_chars(
             _collect_table_chars(
-                page.chars,
+                _chars_outside_captions(page, region, page_regions),
                 x0=table_bbox[0],
                 y0=float(bbox[1]),
                 x1=table_bbox[2],

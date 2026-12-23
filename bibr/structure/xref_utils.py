@@ -45,10 +45,16 @@ def expand_int_range(lo: int, hi: int) -> list[int]:
     return list(range(lo, hi + 1))
 
 
+# The dashes of a printed number range, for use inside a character class: most
+# journals set "3-5" or "3–5", some a non-breaking hyphen, a figure dash or a
+# minus sign.
+RANGE_DASHES = r"\-\u2010-\u2013\u2212"
+RANGE_DASH_RE = re.compile(f"[{RANGE_DASHES}]")
+
 # ── Number separator used by supplementary/equation/section compound refs ──
 # Matches: "1, 2 & 3", "1 and 2", "1-3"
 _NUM_LIST = r"(?:\s*(?:[,&]|\band\b)\s*\d+)"
-_NUM_RANGE = r"(?:\s*[-–]\s*\d+)?"
+_NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*\d+)?"
 
 # ── Table / Figure xref patterns ──────────────────────────────────────────
 # A mention is the word and one or more printed labels (see
@@ -62,7 +68,7 @@ _NUM_RANGE = r"(?:\s*[-–]\s*\d+)?"
 # ("ditctab20121en.pdf" → "tab20121"), "config 3" → "fig 3", "unstable S1" —
 # while still allowing an OCR-flattened marker glued to the word
 # ("9Table 1"). Mirrors EQUATION_XREF_RE.
-_LABEL_SEP = r"\s*(?:[-–]|,?\s*(?:&|\band\b)|,)\s*"
+_LABEL_SEP = rf"\s*(?:[{RANGE_DASHES}]|,?\s*(?:&|\band\b)|,)\s*"
 
 
 def _float_xref_re(word: str) -> re.Pattern[str]:
@@ -140,7 +146,7 @@ SUPP_NAMED_XREF_RE = re.compile(
 # The match's word is captured so detect_xrefs can drop version-printed
 # software ("EQS 6", "EQS 6.1", see _is_software_version_mention).
 _EQ_NUM = r"\d+(?:\.\d+)*"
-_EQ_NUM_RANGE = rf"(?:\s*[-–]\s*{_EQ_NUM})?"
+_EQ_NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*{_EQ_NUM})?"
 _EQ_NUM_LIST = rf"(?:\s*(?:[,&]|\band\b)\s*{_EQ_NUM}{_EQ_NUM_RANGE})*"
 # Each number of a parenthesised list or range printed in its own parens:
 # "Eqs. (1)-(3)", "Equations (2) and (3)", "Eqs. (4), (5) and (7)".
@@ -167,7 +173,7 @@ _TAGGED_EQUATION_RE = re.compile(rf"(?:{_EQ_WORD})?{_EQ_LABELS}", re.IGNORECASE)
 SECTION_XREF_RE = re.compile(
     r"(?:(?<![A-Za-z])(?:Sub)?Sections?|§§?)\s*"
     r"(\d+(?:\.\d+)*"
-    r"(?:\s*[-–]\s*\d+(?:\.\d+)*)?"
+    rf"(?:\s*[{RANGE_DASHES}]\s*\d+(?:\.\d+)*)?"
     r"(?:\s*(?:[,&]|\band\b)\s*\d+(?:\.\d+)*)*)",
     re.IGNORECASE,
 )
@@ -198,7 +204,7 @@ def _expand_labels(text: str) -> list[str]:
     for part in re.split(r"[,&]|\band\b", text, flags=re.IGNORECASE):
         if not part.strip() or re.search(r"\d{10}", part):
             continue
-        ends = [s.strip() for s in re.split("[-–]", part)]
+        ends = [s.strip() for s in RANGE_DASH_RE.split(part)]
         if len(ends) == 1:
             labels.append(ends[0])
         elif len(ends) == 2 and all(s.isdecimal() for s in ends):
@@ -266,7 +272,7 @@ def _mention_labels(match: re.Match[str]) -> list[tuple[str, bool]] | None:
     position = first.end()
     while (step := following.match(text, position)) is not None:
         label = printed_label(step.group("label"))
-        if step.group("sep").strip() in {"-", "–"}:
+        if RANGE_DASH_RE.fullmatch(step.group("sep").strip()):
             labels[-1:] = _label_range(labels[-1], label)
         else:
             labels.append(label)

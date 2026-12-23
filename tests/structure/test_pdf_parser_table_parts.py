@@ -45,6 +45,31 @@ def test_uncaptioned_table_at_the_top_of_the_next_page_continues_the_table():
     ]
 
 
+_WITH_CAPTION = (
+    "<table><caption>Table 4 Deaths &amp; bleeding</caption>"
+    "<thead><tr><th>Outcome</th><th>HR</th><th>95% CI</th></tr></thead>"
+    "<tbody><tr><td>Bleeding</td><td>0.9</td><td>0.7-1.1</td></tr></tbody></table>"
+)
+
+
+def test_a_table_read_together_with_its_caption_is_a_table_of_its_own():
+    first, second = PDFParser(_two_page_table(_WITH_CAPTION)).parse().tables
+
+    assert (first.label, second.label) == ("3", "4")
+    assert second.caption == "Table 4 Deaths & bleeding"
+    assert second.contents == [["Outcome", "HR", "95% CI"], ["Bleeding", "0.9", "0.7-1.1"]]
+
+
+def test_a_caption_that_was_read_twice_is_used_once():
+    caption = _region(0, "figure_title", "Table 4 Deaths and bleeding", bbox=[78, 120, 922, 145])
+    table = _region(1, "table", _WITH_CAPTION, bbox=[78, 151, 922, 383])
+
+    contents = PDFParser([[caption, table]]).parse()
+
+    assert [table.caption for table in contents.tables] == ["Table 4 Deaths and bleeding"]
+    assert not any("bleeding" in sentence.text for sentence in contents.sentences)
+
+
 def test_continuation_without_a_repeated_header_keeps_its_first_row():
     continuation = "| Embolism | 2.1 | 1.7-2.6 |\n|---|---|---|\n| Bleeding | 0.9 | 0.7-1.1 |"
 

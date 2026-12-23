@@ -217,6 +217,11 @@ def add_annotated_links(
         if sent.text_id not in excluded_ids
     ]
     sentence_text = {sent.text_id: text for sent, text in compact}
+    reference_text = {
+        sent.text_id: _INVISIBLE_OR_SPACE_RE.sub("", sent.text).casefold()
+        for sent in sentences
+        if in_reference_list(sent.section_id)
+    }
     added = 0
     seen: set[str] = set()
     for uri in _clean_targets(targets):
@@ -238,8 +243,13 @@ def add_annotated_links(
             if not key.startswith(found[i]):
                 continue
             text_id = link.text_id if link.table_id is None and link.where is None else None
-            # A reference or formula cannot claim a target printed in the body.
+            # A reference or formula cannot claim a target printed in the body. A reference
+            # whose link broke inside the host ("https://doi.or", "g/10.1002/…") gets its own.
             if text_id in excluded_ids:
+                if "/" not in found[i] and any(f in reference_text.get(text_id, "") for f in forms):
+                    link.url = uri
+                    found[i] = key
+                    added += 1
                 continue
             prefix_found = True
             if text_id is not None and any(f in sentence_text.get(text_id, "") for f in forms):

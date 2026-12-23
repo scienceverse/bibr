@@ -26,7 +26,7 @@ from bibr.paper_contents import (
 )
 from bibr.structure import native_citations
 from bibr.structure.implicit_sections import title_prose_ids
-from bibr.structure.xref_utils import expand_int_range
+from bibr.structure.xref_utils import RANGE_DASH_RE, RANGE_DASHES, expand_int_range
 from bibr.utils.inline_markup import SUB, SUP, StyleAligner
 from bibr.utils.text import collapse_ws, find_text_links
 
@@ -154,7 +154,7 @@ def _llm_pick_fits_candidate(candidate: CitationCandidate, reference: PaperRefer
 # back and forth between neighbouring runs (quadratic in its length).
 _NON_CITATION_BRACKET_RE = re.compile(
     r"^\s*+(?:"
-    r"[-+]?\s*+\.?\d+(?:\.\d+)?\s*+[,;–\-]\s*+[-+]?\s*+\.?\d+(?:\.\d+)?"  # CI / range
+    rf"[-+]?\s*+\.?\d+(?:\.\d+)?\s*+[,;{RANGE_DASHES}]\s*+[-+]?\s*+\.?\d+(?:\.\d+)?"  # CI / range
     r"|"
     r"item\s+\d+"  # [Item 5]
     r"|"
@@ -183,7 +183,8 @@ def _looks_like_non_citation_bracket(content: str) -> bool:
 
 # Tier 1a: Numeric bracket citations [1], [3-5], [1,4,7]
 NUMERIC_CITE_RE = re.compile(
-    r"\[(\d+(?:\s*[-\u2013]\s*\d+)?(?:\s*[,;]\s*\d+(?:\s*[-\u2013]\s*\d+)?)*)\]"
+    rf"\[(\d+(?:\s*[{RANGE_DASHES}]\s*\d+)?"
+    rf"(?:\s*[,;]\s*\d+(?:\s*[{RANGE_DASHES}]\s*\d+)?)*)\]"
 )
 
 # Any bracketed span, up to the first "]".
@@ -209,14 +210,16 @@ def _bracket_spans(text: str) -> Iterator[re.Match[str]]:
 # (?<!\}) excludes a braced LaTeX base ($\mathrm{cm}^{2}$) — whose closing
 # brace is neither \w nor $, so it used to emit a false bib xref and have the
 # unit stripped from the sentence, leaving "Each plot measured cm in area."
-SUPERSCRIPT_CITE_RE = re.compile(r"(?<!\w)(?<!\$)(?<!\})\^\{(\d+(?:\s*[-\u2013,;]\s*\d+)*)\}")
+SUPERSCRIPT_CITE_RE = re.compile(
+    rf"(?<!\w)(?<!\$)(?<!\}})\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}"
+)
 
 # Tier 1c: Bare parenthetical-numeric citations (3), (7, 8), (6-8).
 # Vancouver/Science-style papers where OCR kept the parentheses.  Runs on
 # every paper with printed reference numbers, alongside the bracket and
 # superscript markers (mixed styles are real), so each candidate must clear
 # its own local guards and the recurring-style gate.
-PAREN_NUMERIC_CITE_RE = re.compile(r"\((\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\)")
+PAREN_NUMERIC_CITE_RE = re.compile(rf"\((\d{{1,3}}(?:\s*[,{RANGE_DASHES}]\s*\d{{1,3}})*)\)")
 
 _PROCEDURAL_LABEL_WORDS = (
     "step",
@@ -236,7 +239,7 @@ _PROCEDURAL_LABEL_BEFORE_RE = re.compile(
 # so does every later label of "Eqs. (5) and (6)" or "Equations (8)-(9)".
 _EQUATION_LABEL_BEFORE_RE = re.compile(
     r"\b(?:eqs?|eqns?|equations?|formula[es]?)\.?\s*"
-    r"(?:\(\d{1,3}[a-z]?\)\s*(?:[,\u2013-]|,?\s*(?:and|or|to)\b)\s*)*$",
+    rf"(?:\(\d{{1,3}}[a-z]?\)\s*(?:[,{RANGE_DASHES}]|,?\s*(?:and|or|to)\b)\s*)*$",
     re.IGNORECASE,
 )
 _AGGREGATE_COUNT_CUE_RE = re.compile(
@@ -265,18 +268,18 @@ _AGE_GROUP_RE = re.compile(
     r"(?:adults?|adolescents?|girls|boys|children|men|women)\s*$",
     re.IGNORECASE,
 )
-_AGE_BAND_RE = re.compile(r"\(\d{1,3}(?:\s*[-–]\s*\d{1,3}|\+)\)")
+_AGE_BAND_RE = re.compile(rf"\(\d{{1,3}}(?:\s*[{RANGE_DASHES}]\s*\d{{1,3}}|\+)\)")
 _INTERVAL_UNIT_RE = re.compile(
     r"\s*(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|yrs?|mins?|points?)\b",
     re.IGNORECASE,
 )
 _MEASURE_BEFORE_RE = re.compile(r"(?:^|[\s\[(])\d+(?:[.,]\d+)?\s*$")
-_MEASURE_GROUP_RE = re.compile(r"\d{1,3}\s*[-–]\s*\d{1,3}")
+_MEASURE_GROUP_RE = re.compile(rf"\d{{1,3}}\s*[{RANGE_DASHES}]\s*\d{{1,3}}")
 _COUNT_BEFORE_RE = re.compile(
     r"(?:\b(?:Factor|Sample|(?i:age of|rang(?:ed|ing) from))|\d%\)?[,]?\s+(?:and|or)|∈)\s*$"
 )
 _COUNT_AFTER_RE = re.compile(r"(?:[-‑](?:item|point)|\s+(?:items|years|iterations))\b", re.I)
-_SHORT_NAME_RE = re.compile(r"\b([A-Z][A-Za-z\d]{1,5})\s*[-–]?\s*$")
+_SHORT_NAME_RE = re.compile(rf"\b([A-Z][A-Za-z\d]{{1,5}})\s*[{RANGE_DASHES}]?\s*$")
 
 
 def _is_measurement_interval(text: str, match: re.Match) -> bool:
@@ -337,9 +340,13 @@ _LABEL_WORD_MAX_LEN = max(map(len, _PROCEDURAL_LABEL_WORDS + _COUNT_CONTAINER_WO
 # (letters, ")" and "]"), so the search is anchored at the run's start: tried
 # from every letter, a long run ("ACGT" * 5000) was rescanned to its end each
 # time. The anchor consumes any leading ")" or "]"; group(1) is unchanged.
+# A minus sign is no range dash here: with the raised position lost, "x3−5" is
+# as likely arithmetic.
+_FLATTENED_DASHES = r"\-\u2010-\u2013"
 FLATTENED_SUP_CITE_RE = re.compile(
     r"(?<![a-zA-Z\)\]])[\)\]]*"
-    r"([a-zA-Z][a-zA-Z\)\]]*[.,;:]?)(\d{1,3}(?:[,\u2013-]\d{1,3})*)(?=[\s.,;:)\]]|$)"
+    r"([a-zA-Z][a-zA-Z\)\]]*[.,;:]?)"
+    rf"(\d{{1,3}}(?:[,{_FLATTENED_DASHES}]\d{{1,3}})*)(?=[\s.,;:)\]]|$)"
 )
 
 # A digit can be part of a media or data format. Restrict this to the
@@ -593,6 +600,9 @@ NARRATIVE_AUTHOR_YEAR_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 
+_NUMBER_RANGE_RE = re.compile(rf"(\d+)\s*[{RANGE_DASHES}]\s*(\d+)")
+
+
 def _expand_numeric_range(text: str) -> list[int]:
     """Expand a numeric citation group like '1-3,5' into [1, 2, 3, 5].
 
@@ -608,8 +618,7 @@ def _expand_numeric_range(text: str) -> list[int]:
     parts = re.split(r"[,;]", text)
     for part in parts:
         part = part.strip()
-        # Check for range (hyphen or en-dash)
-        range_match = re.match(r"(\d+)\s*[-\u2013]\s*(\d+)", part)
+        range_match = _NUMBER_RANGE_RE.match(part)
         if range_match:
             a, b = int(range_match.group(1)), int(range_match.group(2))
             lo, hi = (a, b) if a <= b else (b, a)
@@ -668,8 +677,7 @@ def _is_likely_citation_bracket(
     # expand to [3, 4, 5] regardless of spread.
     return not (
         len(nums) == 2
-        and "-" not in group_text
-        and "\u2013" not in group_text
+        and not RANGE_DASH_RE.search(group_text)
         and abs(nums[0] - nums[1]) >= _CI_SPREAD_THRESHOLD
     )
 
@@ -806,7 +814,7 @@ def _is_non_citation_digit_run(text: str, digits: str, end: int) -> bool:
         return True
     # 4+ digit run (ids/measurements) — the pattern caps each number at 3
     # digits, so this is defensive.
-    if any(len(p) >= 4 for p in re.split(r"[,–-]", digits)):
+    if any(len(p) >= 4 for p in re.split(f"[,{RANGE_DASHES}]", digits)):
         return True
     if any(1900 <= n <= 2035 for n in _expand_numeric_range(digits)):
         return True
@@ -819,7 +827,7 @@ def _is_non_citation_digit_run(text: str, digits: str, end: int) -> bool:
     # Space-separated unit range directly after the digits: "five10 – 15 s heating cycles".
     return bool(
         re.match(
-            r"^\s*[\u2013-]\s*\d+(?:\.\d+)?\s*(?:[a-zμ°]{1,5}\b|%)",
+            rf"^\s*[{RANGE_DASHES}]\s*\d+(?:\.\d+)?\s*(?:[a-zμ°]{{1,5}}\b|%)",
             text[end:],
             re.IGNORECASE,
         )
@@ -1049,8 +1057,8 @@ _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _MATH_BASE_LETTER_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
 
 _STRIP_CITE_SUP_RE = re.compile(
-    r"\$\s+\^\{(\d+(?:\s*[-–,;]\s*\d+)*)\}\s+\$"
-    r"|(?<![\d$])\^\{(\d+(?:\s*[-–,;]\s*\d+)*)\}"
+    rf"\$\s+\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}\s+\$"
+    rf"|(?<![\d$])\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}"
 )
 
 # Length units take an exponent ("25 cm^{2}", "3 g cm $ ^{3} $", "km^{2}") and
@@ -1740,7 +1748,7 @@ _INTERVAL_CONTEXT_BEFORE_RE = re.compile(
 # described in ref. 12"). Its number need not be raised or parenthesized.
 _LABELLED_REFERENCE_RE = re.compile(
     r"\b(refs?\.|references?)\s+#?([1-9]\d{0,2}"
-    r"(?:(?:\s*[,;\u2013-]\s*|\s+and\s+)[1-9]\d{0,2})*)"
+    rf"(?:(?:\s*[,;{RANGE_DASHES}]\s*|\s+and\s+)[1-9]\d{{0,2}})*)"
     # Do not backtrack to the first number of an identifier ("Ref. 4-2022", "Ref. 3-A").
     r"(?![\w/]|\.\d|\s*[-‐‑–−/]\s*\w)",
     re.I,
@@ -1758,10 +1766,13 @@ _REFERENCE_WORD_CONTEXT_RE = re.compile(
 _ICC_CONTEXT_BEFORE_RE = re.compile(r"\bICC\s*$", re.IGNORECASE)
 _SCALE_ENDPOINT_RE = re.compile(
     r"\b(?:scor(?:ed|es|ing)|rat(?:ed|es|ing)|grad(?:ed|es|ing)|"
-    r"rang(?:ed|es|ing)|scal(?:ed|es|ing)|vari(?:ed|es|ing)|assigned)\b"
+    r"(rang(?:ed|es|ing)|vari(?:ed|es|ing))|scal(?:ed|es|ing)|assigned)\b"
     r"[^.?!()]{0,40}\bfrom\b[^.?!()]{1,60}(\(\d{1,3}\))\s+(?:to|and)\s+[^.?!()]{1,60}(\(\d{1,3}\))",
     re.IGNORECASE,
 )
+# "ranging from" also opens a list of cited work: "ranging from natural compounds
+# (37) and imaging (38) to ...". A scale starts at 0 or 1, or is a short one.
+_MAX_SHORT_SCALE = 10
 _PCT_PAREN_PAIR_RE = re.compile(r"(?<!\d)\d{1,5}(?:\.\d+)?%\s*\((\d{1,3})\)")
 _PRIMARY_MIXED_PAREN_CUE_RE = re.compile(
     r"(?:\b(?:stud(?:y|ies)|trials?|meta-?analys[ie]s|reviews?|cited|references?|"
@@ -1829,7 +1840,10 @@ def _is_scale_endpoint_parenthetical(text: str, start: int, end: int) -> bool:
         return False
     rel_span = (start - win_start, end - win_start)
     for m in _SCALE_ENDPOINT_RE.finditer(win):
-        if m.span(1) == rel_span or m.span(2) == rel_span:
+        if rel_span not in (m.span(2), m.span(3)):
+            continue
+        low, high = sorted(int(m[group].strip("()")) for group in (2, 3))
+        if not m[1] or low <= 1 or high <= _MAX_SHORT_SCALE:
             return True
     return False
 
@@ -2259,7 +2273,9 @@ def _parenthetical_candidates(
     return resolved, score
 
 
-_SPACE_SEP_SUP_TAIL_RE = re.compile(r"((?:\s+\d{1,3}(?:[\u2013-]\d{1,3})?)+)(?=\s*$|[.,;:)\]])")
+_SPACE_SEP_SUP_TAIL_RE = re.compile(
+    rf"((?:\s+\d{{1,3}}(?:[{_FLATTENED_DASHES}]\d{{1,3}})?)+)(?=\s*$|[.,;:)\]])"
+)
 
 
 def _extend_space_separated_superscript(
@@ -3065,7 +3081,7 @@ async def detect_bib_xrefs_with_receipt(
                 candidate.accepted
                 and candidate.style in ("numeric", "paren-numeric")
                 and len(hits) >= 2
-                and ("-" in candidate.raw or "–" in candidate.raw)
+                and RANGE_DASH_RE.search(candidate.raw)
             ):
                 if range_targets is None:
                     range_targets = native_citations.range_targets(

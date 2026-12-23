@@ -205,6 +205,55 @@ async def test_repeated_numeric_ranges_named_for_a_cited_author_are_narrative_ci
     assert _links(xrefs) == [(i, n) for i in range(3) for n in (1, 2, 3)]
 
 
+@pytest.mark.parametrize("dash", ["-", "\u2010", "\u2011", "\u2012", "–", "\u2212"])
+async def test_a_citation_range_can_be_printed_with_any_dash(dash):
+    xrefs, _, _ = await _link_numbered(
+        [
+            f"Resistance is common (3{dash}5).",
+            f"Several mechanisms are known (1,6{dash}8).",
+            "One trial confirmed this (2).",
+        ],
+        10,
+    )
+    assert _links(xrefs) == [(0, 3), (0, 4), (0, 5), (1, 1), (1, 6), (1, 7), (1, 8), (2, 2)]
+    xrefs, receipt, sentences = await _link_numbered(
+        [f"In brackets [3{dash}5, 7].", f"Raised by the OCR model.^{{6{dash}8}}"], 10
+    )
+    assert _links(xrefs) == [(0, 3), (0, 4), (0, 5), (0, 7), (1, 6), (1, 7), (1, 8)]
+    strip_citation_superscripts(sentences, _sections(), receipt)
+    assert sentences[1].text == "Raised by the OCR model."
+
+
+@pytest.mark.parametrize("dash", ["-", "\u2011", "–", "\u2212"])
+async def test_an_interval_is_no_citation_whatever_its_dash(dash):
+    xrefs, _, _ = await _link_numbered(
+        [
+            "Earlier trials (3) agree.",
+            "A cohort study (4) found the same.",
+            "Later work (5,6) did not.",
+            f"The median stay was 14 (4{dash}9) days.",
+            f"Participants were adolescents aged (12{dash}15).",
+        ],
+        20,
+    )
+    assert _links(xrefs) == [(0, 3), (1, 4), (2, 5), (2, 6)]
+
+
+async def test_a_list_of_cited_work_that_opens_with_ranging_from_is_no_scale():
+    xrefs, _, _ = await _link_numbered(
+        [
+            "Earlier trials (3) agree.",
+            "A cohort study (4) found the same.",
+            "Strategies are emerging, ranging from natural compounds (37) and imaging (38) to vaccines.",
+            "Answers ranged from never (1) to always (5).",
+            "Severity varied from mild (2) to extreme (8).",
+            "Pain was rated from none (12) to severe (15).",
+        ],
+        40,
+    )
+    assert _links(xrefs) == [(0, 3), (1, 4), (2, 37), (2, 38)]
+
+
 async def test_statistic_degrees_of_freedom_are_not_parenthetical_citations():
     xrefs, receipt, _ = await _link_numbered(
         [

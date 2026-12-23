@@ -784,6 +784,19 @@ def _opening(inp: TaggerInput, i: int, n: int = 6) -> str:
 # an abstract label after its first word ("Resumen: Contamos ... Abstract:"):
 # the region holds two versions, and the tagger read the second.
 _MAX_HEAD_START_CONFIDENCE = 0.5
+# However sure the tag and whatever the region, an abstract that opens with a
+# lower-case word right after a few untagged words of the same sentence
+# ("COVID-19 | presented a poignant ...") began with those words.
+_MAX_OPENING_WORDS = 12
+
+
+def _opens_mid_sentence(inp: TaggerInput, start: int, i: int) -> bool:
+    """Whether word ``i`` goes on with a short opening that word ``start`` began."""
+    return (
+        i - start <= _MAX_OPENING_WORDS
+        and inp.words[i].text[:1].islower()
+        and not any(inp.words[j].text in _SENTENCE_MARKS for j in range(start, i))
+    )
 
 
 def _labels_a_version(inp: TaggerInput, head: Sequence[int]) -> bool:
@@ -812,11 +825,14 @@ def _with_region_head(inp: TaggerInput, tags, conf, words: list[int]) -> list[in
     for run in _region_runs(inp, words):
         i = run[0]
         start = _region_start(inp, i)
-        if (
-            start < i
-            and (inp.regions[inp.words[i].region].label or "") == "abstract"
+        unsure = (
+            (inp.regions[inp.words[i].region].label or "") == "abstract"
             and tags[i].startswith("B-")
             and conf[i] < _MAX_HEAD_START_CONFIDENCE
+        )
+        if (
+            start < i
+            and (unsure or (i == words[0] and _opens_mid_sentence(inp, start, i)))
             and all(tags[j] == "O" for j in range(start, i))
             and not _repeats_words(inp, range(start, i), [j for j in words if j < i])
             and not _labels_a_version(inp, range(start, i))

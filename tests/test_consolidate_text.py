@@ -38,6 +38,11 @@ class TestFixOcrArtifacts:
     def test_soft_hyphen(self):
         assert fix_ocr_artifacts("pre\u00adprocessing") == "pre-processing"
 
+    @pytest.mark.parametrize("printed", ["-\u00ad", "\u00ad-", "\u2010\u00ad", "-\u00ad\u00ad"])
+    def test_a_soft_hyphen_beside_a_printed_hyphen_adds_none(self, printed):
+        hyphen = printed.strip("\u00ad")
+        assert fix_ocr_artifacts(f"SARS{printed}CoV-2") == f"SARS{hyphen}CoV-2"
+
     def test_no_artifacts(self):
         text = "This is clean text with no artifacts."
         assert fix_ocr_artifacts(text) == text

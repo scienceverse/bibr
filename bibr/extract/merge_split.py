@@ -246,6 +246,17 @@ def _is_author_like(lead: str) -> bool:
     return capped / len(words) >= 0.6
 
 
+# What can stand right before an author lead and is no part of it: a web address or
+# DOI with its label, which closes the reference before, and the label of the box
+# with the article's own citation, read in the middle of the list ("TO CITE THIS
+# ARTICLE: Gilbert, R. A. (2022)").
+_BEFORE_LEAD_RE = re.compile(
+    r"(?:\bdoi\s*:\s*|https?://|www\.|\b10\.\d{4,9}/)\S+"
+    r"|\bcite\s+this\s+(?:article|paper)(?:\s+as)?\s*:",
+    re.IGNORECASE,
+)
+
+
 def _lead_start(
     s: str, anchor_pos: int, tokens: list[tuple[int, int]], token_starts: list[int]
 ) -> int | None:
@@ -256,6 +267,9 @@ def _lead_start(
     trailing capitalized-token run (the softening for URL-ended prior refs like
     "...fungus-strain United Nations. (n.d.)"). Among the candidates whose lead is
     author-like, returns the smallest offset so a leading "U.S." is not dropped.
+    A lead never reaches back over a link, which belongs to the reference before
+    it ("..., 87, 16-37. DOI: https://doi.org/... Gilbert, R. A. (2022)"), or over
+    the label of the article's own citation.
     ``tokens``/``token_starts`` are ``s``'s whitespace-separated spans.
 
     Only the text a lead of ``_MAX_BYLINE_LEAD`` characters can span is read, so
@@ -287,6 +301,10 @@ def _lead_start(
     cap = _last_cap_run_start(s, tokens, token_starts, end, reach)
     if cap is not None:
         candidates.add(cap)
+    floor = max((m.end() for m in _BEFORE_LEAD_RE.finditer(s, reach, end)), default=0)
+    while floor < end and s[floor].isspace():
+        floor += 1
+    candidates = {max(c, floor) for c in candidates}
     valid = [
         c
         for c in candidates

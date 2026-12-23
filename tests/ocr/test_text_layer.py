@@ -329,6 +329,30 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
     assert [w.code for w in read.warnings] == [WarningCode.TEXT_LAYER_TABLE_REBUILT]
 
 
+@pytest.mark.parametrize(
+    ("line", "first_name"),
+    [("Table 1 Scores by age", "Name"), ("Scores by age", "Scores by age Name")],
+)
+def test_a_caption_inside_the_box_of_its_table_is_no_row(line, first_name):
+    # The layout model's box of a table can hold the caption printed close above it. A heading
+    # inside a table gets the caption's label, too, and has to stay.
+    rows = b"".join(
+        text(cell, 100 + 100 * col, 600 - 15 * row)
+        for row, cells in enumerate(_TABLE_ROWS)
+        for col, cell in enumerate(cells)
+    )
+    pdf = build_pdf([PageSpec(text(line, 100, 615) + rows)])
+    caption = _region("figure_title", _box(90, 611, 360, 626))
+    table = _region("table", _box(90, 560, 360, 626), task="table")
+
+    read = read_text_layer(pdf, [[caption, table]])
+
+    caption, table = read.layout_results[0]
+    assert caption["content"] == line
+    (_, *names), *rest = map(list, _TABLE_ROWS)
+    assert _cells(table["content"]) == [[first_name, *names], *rest]
+
+
 def _glyphs(word: str, x: float, y: float, *, width: float = 6.0, height: float = 10.0):
     return [
         (ch, x + width * k, y, x + width * (k + 1) - 2.0, y + height) for k, ch in enumerate(word)

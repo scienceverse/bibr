@@ -185,6 +185,22 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   title over several columns, column numbers such as "(1) (2) (3)", or the
   caption. Of 691 tables whose header rows the publisher marks, 96% get the
   right number instead of 80%.
+- **The columns of a table keep their names.** In Standard mode, a caption printed
+  close above a table got mixed into the names of the columns: "Number of
+  profiles" became "a e t Number of profiles". The end of a long name could also
+  land in the next column, as in "Mean score P" and "value". Of the numbers in the
+  tables of 112 papers, 93% now stand under the right name instead of 76%. With
+  `--ocr` and `--xl`, a caption that the OCR model takes for the first row of a
+  table is its caption again.
+- Table cells no longer hold an invalid character (U+FFFE) where a word is divided
+  at a line end. In Standard mode, one in four papers had one. It stopped three of
+  Metacheck's p-value modules in R, on 29 of 420 papers.
+- **Lines at the edge of a text block are read whole.** Where the edge of the box
+  that the layout model draws ran through a line, bibr lost its commas, full stops
+  and low letters ("Therapy for" became "Therafor", `F1,109` became `F1109`) or its
+  capitals ("References" became "eerences"). This happened about once per paper.
+- Words in papers from Science Advances no longer get a second hyphen
+  ("SARS--CoV-2"), which also stood in surnames of their references.
 - Statistics in APA's journals keep their signs. The fonts that print `=`,
   `<`, `−`, significance stars and Greek letters in these PDFs number their
   glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
@@ -205,6 +221,9 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   "thesis". Journals called "Proceedings", such as PNAS, are no longer
   conference papers. A chapter printed with the editors of its book is a book
   chapter. With `--refs llm` the LLM names the type, as before.
+- The abstract keeps its first words where the front-matter model starts it in the
+  middle of a sentence ("presented an opportunity" for "COVID-19 presented an
+  opportunity"), in about 1 of 100 papers.
 - The corresponding author is marked in more layouts: a note that reads "Author
   to whom any correspondence should be addressed", a surname of two letters, a
   name in the block below a lone "Correspondence", one starred name with two
@@ -241,8 +260,17 @@ fail on every paper, because they get `tokenizers` 1.0.0.
 - Repeated institutions in interleaved bylines stay with the correct
   authors. JATS authors without an affiliation link no longer inherit an
   institution explicitly claimed by another contributor.
+- The conflict-of-interest statement no longer includes the publisher's note
+  "Springer Nature remains neutral with regard to jurisdictional claims" that
+  follows it in many papers. (Standard mode)
 - A caption of a figure or table keeps the line with its label when the layout
   box cuts that line off, as in many Frontiers papers. (Standard mode)
+- Ranges of citations, figures, tables and equations are read with every dash that
+  journals print, also with a minus sign or a non-breaking hyphen: "(3−5)" links
+  references 3, 4 and 5. Citations after "ranging from" are no longer taken for
+  the ends of a scale.
+- A DOI or link at the end of a reference stays with it where two references run
+  together. bibr gave it to the second one.
 - A mention such as "Figure 3" points to the right figure or table in more
   papers where bibr missed the printed label. In a PDF, a figure without a
   caption takes the label printed next to it. A figure or table that still has

@@ -251,6 +251,37 @@ def test_the_title_of_a_group_of_rows_is_no_header():
     )
 
 
+@pytest.mark.parametrize("rest", ["<lcel><lcel>", "<ecel><ecel> "])
+def test_a_caption_read_as_the_first_row_is_no_header(rest):
+    result = decode_otsl(
+        f"<fcel>Table 2 Self-harm & sex{rest}<nl>"
+        "<ecel><fcel>Cases<fcel>Controls<nl><fcel>Age<fcel>25.3<fcel>24.2<nl>"
+    )
+
+    assert result.html == (
+        "<table><caption>Table 2 Self-harm &amp; sex</caption>"
+        "<thead><tr><th></th><th>Cases</th><th>Controls</th></tr></thead>"
+        "<tbody><tr><td>Age</td><td>25.3</td><td>24.2</td></tr></tbody></table>"
+    )
+    assert result.warnings == ()
+
+
+@pytest.mark.parametrize(
+    "first_row",
+    [
+        "<fcel>Study 2 Cases<lcel><lcel><nl>",
+        "<fcel>Table 2<lcel><lcel><nl>",
+        "<fcel>Table 2 Cases<fcel>M<fcel>SD<nl>",
+        "<fcel>Table 2 Cases<lcel><fcel>SD<nl>",
+    ],
+)
+def test_a_first_row_that_is_no_caption_stays_in_the_table(first_row):
+    result = decode_otsl(first_row + "<ecel><fcel>M<fcel>SD<nl><fcel>Age<fcel>25.3<fcel>4.2<nl>")
+
+    assert "<caption>" not in result.html
+    assert result.html.count("<tr>") == 3
+
+
 @pytest.mark.parametrize("marker", ["<lcel>", "<nl><ucel>"])
 def test_a_model_stuck_in_continuation_marks_takes_no_long_time(marker):
     started = time.perf_counter()

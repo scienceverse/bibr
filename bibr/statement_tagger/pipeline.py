@@ -50,6 +50,7 @@ several papers in a row stops the run.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -187,6 +188,14 @@ def content_blocks(contents: PaperContents) -> list[ContentBlock]:
     return blocks
 
 
+# Printed under the declarations of a paper from Springer or BioMed Central, and none of them.
+_PUBLISHER_NOTE_RE = re.compile(
+    r"\W*(?:publisher\W{0,2}s\s+note\W+)?(?:springer(?:\s+nature)?|bmc|the\s+publisher)"
+    r"\s+remains\s+neutral\s+with\s+regard\s+to\b",
+    re.IGNORECASE,
+)
+
+
 def statement_rows(
     field: str, statement: TaggedStatement, blocks: Sequence[ContentBlock], rows_by_id: dict
 ) -> tuple[int, ...]:
@@ -211,7 +220,11 @@ def statement_rows(
         if _opens_other_end_matter(field, texts[k]):
             end = k
             break
-    return tuple(ids[start:end])
+    return tuple(
+        i
+        for i, text in zip(ids[start:end], texts[start:end], strict=True)
+        if not _PUBLISHER_NOTE_RE.match(text)
+    )
 
 
 def _field_candidates(

@@ -22,6 +22,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -890,13 +891,23 @@ def _with_header_of(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
     return retag_table_header_rows(tl, detected.header_rows)
 
 
-def _retain_spanning_header(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
-    """Keep the model's header spans when both headers contain exactly the same words."""
+def _column_words(table: RebuiltTable) -> list[Counter[str]]:
+    """The words of each column's header, those of merged rows once."""
+    columns = zip(*table.grid[: table.header_rows], strict=False)
+    return [Counter(" ".join(text for text, _ in groupby(cells)).split()) for cells in columns]
+
+
+def _retain_model_header(tl: RebuiltTable, detected: RebuiltTable) -> RebuiltTable:
+    """Keep the model's header when both hold the same words and it tells more about the columns.
+
+    It does when it merges cells, and when it gives a word to another column. The text layer's
+    reader places a word by its middle, so the end of a long name can land in the next column.
+    """
     head, sep, _ = detected.html.partition("</thead>")
-    if not sep or "span=" not in head:
-        return tl
     tl_head, _, body = tl.html.partition("</thead>")
-    if not body or _words(head) != _words(tl_head):
+    if not sep or not body or _words(head) != _words(tl_head):
+        return tl
+    if "span=" not in head and ("span=" in tl_head or _column_words(tl) == _column_words(detected)):
         return tl
     grid = detected.grid[: detected.header_rows] + tl.grid[tl.header_rows :]
     return RebuiltTable(head + sep + body, grid, detected.header_rows)
@@ -923,7 +934,7 @@ def _repair_overlapping_rows(tl: RebuiltTable, detected: RebuiltTable) -> Rebuil
     # Some duplicate boxes split a single line of text in two, e.g. counts
     # above percentages. Use the PDF grid only when it preserves measurements
     # and any spanning header. Otherwise remove just the proven empty boxes.
-    candidate = _retain_spanning_header(tl, detected)
+    candidate = _retain_model_header(tl, detected)
     values, fragments = _measurement_counts(detected)
     new_values, new_fragments = _measurement_counts(candidate)
     if (
@@ -987,7 +998,10 @@ def arbitrate_table_structure(
     if (tatr.n_rows, tatr.n_cols) == (tl_n_rows, tl_n_cols):
         if tatr.has_spans and not tl_has_spans:
             return tatr.rebuilt, "accept:fast_path_spans", True
-        return _with_header_of(tl, tatr.rebuilt), "accept:fast_path_agree", True
+        agreed = _with_header_of(tl, tatr.rebuilt)
+        if not tl_has_spans and _column_words(agreed) != _column_words(tatr.rebuilt):
+            agreed = _retain_model_header(agreed, tatr.rebuilt)
+        return agreed, "accept:fast_path_agree", True
 
     # 5. On row-only disagreements, require positive evidence from the PDF.
     # Empty boxes alone are ambiguous. A quantitative table with more model
