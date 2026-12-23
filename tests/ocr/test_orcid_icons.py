@@ -24,6 +24,10 @@ from bibr.ocr.profiles import PADDLE_PROFILE
         # Key letters follow the name directly, as in a text layer.
         ("Ada Kim iⓘa,b and Bea Lee iⓘc", "Ada Kima,b and Bea Leec"),
         ("Ada Kim iD a,b and Bea Lee iD c", "Ada Kim a,b and Bea Lee c"),
+        # Keys that the model writes as raised Unicode letters.
+        ("Ada Kima iDᵃ, Bea Lee iDᵇ,ᶜ and Cem Sohnᵃ", "Ada Kimaᵃ, Bea Leeᵇ,ᶜ and Cem Sohnᵃ"),
+        ("Ada Kim i⁰ᵃ, Bea Lee iDᵃᵇ", "Ada Kimᵃ, Bea Leeᵃᵇ"),
+        ("Ada Kim iDª and Bea Lee iDᵇ", "Ada Kimª and Bea Leeᵇ"),
         ("Ada Kim iD\nhttps://orcid.org/0000-0001", "Ada Kim\nhttps://orcid.org/0000-0001"),
         ("Ada Kim iD https://orcid.org/0000-0001", "Ada Kim https://orcid.org/0000-0001"),
         ("Ada Kim ID orcid.org/0000-0001", "Ada Kim orcid.org/0000-0001"),
@@ -51,6 +55,8 @@ def test_the_icon_behind_a_name_is_no_text(read, printed):
         "The iD editor draws maps.",
         "Data were entered into EpiData version 4.6",
         "Participant ID and age",
+        "with the phase i⁰ᵃ of the current",
+        "where i⁰ is the current at rest",
         r"the score \(k^{ID}\) of an item",
         r"a mean of 3\(^{D}\)",
     ],

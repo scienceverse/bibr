@@ -13,7 +13,7 @@ import difflib
 import logging
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -56,6 +56,7 @@ from bibr.extract.metadata_precision import (
     refine_publication_date,
     repair_author_partitions,
 )
+from bibr.extract.printed_names import PrintedRow, printed_rows, restore_printed_surnames
 from bibr.extract.ref_locator import _ORCID_BARE_INLINE_RE, RefLocator
 from bibr.extract.research_integrity import affiliation_key
 from bibr.extract.title_marks import drop_title_note_marker
@@ -3060,7 +3061,10 @@ class CoreMetadataExtractor:
                 llm_metadata.authors, cap=cap, tagged="authors" in tagger_parts
             )
             self._record_author_anomaly(llm_metadata.authors, authors, cap=cap)
-            authors, transforms = self._sanitize_authors(authors, full_text)
+            # The tagger copies the printed words. An LLM can end a surname in the wrong
+            # place where a raised key follows it.
+            rows = [] if "authors" in tagger_parts else self._front_rows()
+            authors, transforms = self._sanitize_authors(authors, full_text, rows)
             author_context = full_text
             printed_byline = None
             if (
@@ -3109,7 +3113,9 @@ class CoreMetadataExtractor:
                 if recovered:
                     llm_metadata = llm_metadata.model_copy(update={"authors": recovered})
                     usable, transforms = self._sanitize_authors(
-                        self._convert_llm_authors(llm_metadata.authors), full_text
+                        self._convert_llm_authors(llm_metadata.authors),
+                        full_text,
+                        self._front_rows(),
                     )
                     author_trail.append(_AuthorProposal("llm_recovery", usable, transforms))
                 else:
@@ -3478,6 +3484,11 @@ class CoreMetadataExtractor:
         grounded, _ = grounded_authors_in_context(authors, context)
         if grounded:
             return authors
+        # The same rows without the raised keys that are glued to the names.
+        names = "\n".join(row.names for row in self._front_rows(context))
+        grounded, _ = grounded_authors_in_context(authors, names)
+        if grounded:
+            return authors
         # Letter markers fused to surnames can defeat every token match.
         # Keep the tagger's links when the whole ordered byline is independently
         # printed again in the contribution statement.
@@ -3671,10 +3682,22 @@ class CoreMetadataExtractor:
                 )
             )
 
+    def _front_rows(self, context: str | None = None) -> list[PrintedRow]:
+        """The first rows of the paper, or those of them whose text is in *context*."""
+
+        return printed_rows(
+            sentence
+            for sentence in self.contents.sentences
+            if context is None or (sentence.text and sentence.text in context)
+        )
+
     def _sanitize_authors(
-        self, authors: list[PaperAuthor], context: str
+        self, authors: list[PaperAuthor], context: str, rows: Sequence[PrintedRow] = ()
     ) -> tuple[list[PaperAuthor], list[str]]:
-        """Drop translator credits and split glued names; say which repairs applied."""
+        """Drop translator credits and split glued names; say which repairs applied.
+
+        With *rows*, the surnames also end where the paper prints their end.
+        """
 
         kept = self._drop_translator_credits(authors, context)
         dropped_translators = len(kept) != len(authors)
@@ -3693,6 +3716,21 @@ class CoreMetadataExtractor:
             transforms.append("group_authors_rewritten")
         if len(self.validation_issues) != repairs:
             transforms.append("glued_names_split")
+        if restored := restore_printed_surnames(kept, rows):
+            transforms.append("printed_surnames_restored")
+            self.validation_issues.append(
+                ValidationIssue(
+                    code="VAL_AUTHOR_PARTITION_REPAIRED",
+                    severity=IssueSeverity.WARNING,
+                    message="Ended a family name where the paper prints its end",
+                    origin_stage="extract",
+                    evidence_ids=(
+                        *(f"author:{author.author_id}" for author in restored),
+                        "reason:raised_key_behind_family_name",
+                    ),
+                    count=len(restored),
+                )
+            )
         return kept, transforms
 
     def _record_author_anomaly(

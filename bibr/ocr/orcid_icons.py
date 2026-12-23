@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import re
 
+# Affiliation keys that the model writes as raised Unicode letters: "Ada Kim iDᵃ".
+_RAISED_LETTERS = "ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻª"
 _ICON_RE = re.compile(
     r"(?<!\s)\s*(?:i?ⓘ|🆔|\\\((?:\{\})?\^\{(?:\\[a-z]+\{)?(?:iD|ID)\}{1,2}\\\)"
-    r"|(?<![^\W_])(iD)(?![^\W_]|\s*[)\]=:+−/]))([ \t]*)"
+    rf"|(?<![^\W_])(i[D⁰](?=[{_RAISED_LETTERS}])|iD(?![^\W_]|\s*[)\]=:+−/])))([ \t]*)"
 )
 # Other readings, told by their place between a name and its ORCID address.
 _BEFORE_ADDRESS_RE = re.compile(
     r"(?<=[^\W\d_])[ \t]+(?:I{1,2}D|©|®)(?=\s+(?:https?://)?(?:www\.)?orcid\.org/)"
 )
 _WORD_BEFORE_RE = re.compile(r"([^\W\d_]+)[^\w\s]*\Z")
-_WORD_BEHIND_RE = re.compile(r"[^\W\d_]{2,}")
+_WORD_BEHIND_RE = re.compile(rf"[^\W\d_{_RAISED_LETTERS}]{{2,}}")
 # "ORCID ID", "Contributor ID", "ID (iD)": here it is no icon.
 _ID_NAMES = frozenset({"orcid", "id", "author", "contributor", "researcher"})
 # Small words that can follow an author's name; "the iD editor" has no icon.

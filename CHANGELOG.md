@@ -56,6 +56,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of 93%, and 94% of the citations are linked instead of 80%. Display
   formulas stay LaTeX. (The version of the OCR cache goes up, so papers in it are
   read again.)
+- **Surnames end where the paper prints their end (`--ocr` and `--xl`).** The text
+  of a PDF joins a name and the raised letters behind it, as in `Marshalld,e`.
+  The LLM sometimes kept such a letter (`Omera` for `Omer`) or took the end of a
+  name for one (`Madalis` for `Madaliso`): in one test, 7 of 1,737 authors. bibr
+  now checks these surnames against the raised letters on the page. On scans, it
+  also recognises the ORCID icon in front of a raised letter, which cost a
+  surname its last letter, and no longer drops the authors of a paper in which
+  every name carries such a letter.
 - **Formulas in PDFs are read with the right letters.** In many PDFs that Springer
   and BioMed Central published in 2026, the font of the formulas names wrong
   letters. bibr read `F(1, 23) = 14.98` as `𝐹𝐹𝐹𝐹𝐹 23𝐹 𝛼 𝐹4𝛼98`, and in some
