@@ -57,12 +57,15 @@ _ACCENTS = {
 _SILENT_RE = re.compile(r"middle|[Bb]igg?[lr]?|(?:display|text|script)style|(?:no)?limits")
 _SPACES = frozenset([",", ";", ":", ">", " ", "\n", "\\", "quad", "qquad", "enspace", "thinspace"])
 _COMMAND_RE = re.compile(r"\\([A-Za-z]+|.)", re.DOTALL)
-_BARE_SYMBOL_RE = re.compile(r"\\(?:[A-Za-z]{2,}|%)")
+# Not a folder of a path ("C:\data\in\x").
+_BARE_SYMBOL_RE = re.compile(r"(?<![A-Za-z\\])\\(?:[A-Za-z]{2,}|%)(?!\\)")
 _SPACE_RE = re.compile(r"\s+")
 # What can follow ``\left`` and ``\right``; a dot prints nothing.
 _BRACKET_RE = re.compile(r"[.()\[\]|<>/]|\\[{}|]")
 # "a+b" needs brackets next to a fraction bar, "2.5" does not.
 _SIMPLE_TERM_RE = re.compile(r"[\w.,%°′]*")
+_ROOT_INDEX_RE = re.compile(r"\s*\[([^\[\]]*)\]")
+_ROOTS = {"3": "∛", "4": "∜"}
 # Deeper nesting does not occur in print. Beyond it the braces are dropped.
 _MAX_DEPTH = 40
 
@@ -70,8 +73,8 @@ _PAREN_MATH_RE = re.compile(r"\\\(((?:[^\\\n]|\\[^()\n])+?)\\\)")
 # No span crosses a dollar sign, and none starts or ends with a space.
 _DOLLAR_MATH_RE = re.compile(r"(?<![\\$])\$(?![\s$])((?:[^$\\\n]|\\.)+)(?<!\s)\$(?!\$)")
 _LATEX_RE = re.compile(r"[\^_]\{|\\.")
-# Without LaTeX inside, two dollar signs can also be two amounts of money.
-_PLAIN_MATH_RE = re.compile(r"\d[\d.,]*(?:\s*[\^_×·±*/=<>+\-].*)?|(?![\d,;:!?)\]}]).*(?<![(\[{])")
+# A formula without LaTeX in it; see _is_plain_math.
+_PLAIN_MATH_RE = re.compile(r"\d[\d.,]*(?:\s*[\^_×·±*/=<>+\-].*)?|(?![\d,;:!?)\]}/]).*(?<![(\[{/])")
 
 
 class _Reader:
@@ -163,9 +166,20 @@ class _Reader:
             return runs
         if name in ("frac", "dfrac", "tfrac"):
             above = _bracketed(self._argument(depth))
-            return [*above, ("/", 0), *_bracketed(self._argument(depth))]
+            # "1\frac{1}{2}" is one and a half, not 11/2.
+            whole = self.source[command.start() - 1 : command.start()].isdigit()
+            gap = [(" ", 0)] if whole else []
+            return [*gap, *above, ("/", 0), *_bracketed(self._argument(depth))]
+        if name == "binom":
+            above = self._argument(depth)
+            return [("(", 0), *above, (" ", 0), *self._argument(depth), (")", 0)]
         if name == "sqrt":
-            return [("√", 0), *_bracketed(self._argument(depth))]
+            root = [("√", 0)]
+            if index := _ROOT_INDEX_RE.match(self.source, self.pos):
+                self.pos = index.end()
+                power = index[1].strip()
+                root = [(_ROOTS[power], 0)] if power in _ROOTS else [(power, SUP), *root]
+            return [*root, *_bracketed(self._argument(depth))]
         if name in ("left", "right"):  # "\left( a \right)" prints (a)
             bracket = _BRACKET_RE.match(self.source, self.pos)
             if bracket is None:
@@ -225,6 +239,21 @@ def _bracketed(runs: _Runs) -> _Runs:
     return runs if _SIMPLE_TERM_RE.fullmatch(_text(runs)) else [("(", 0), *runs, (")", 0)]
 
 
+def _is_plain_math(content: str, span: re.Match[str]) -> bool:
+    """Whether two dollar signs with no LaTeX between them enclose a formula.
+
+    They can also be two amounts of money ("$5-$10") or two columns in R
+    ("df$y ~ df$x"). Then a word touches one of them from outside, which happens
+    with a formula only in "the $n$th".
+    """
+    if content[span.start() - 1 : span.start()].isalnum():
+        return False
+    behind = content[span.end() : span.end() + 1]
+    if behind.isalnum() and not (span[1].isalpha() and len(span[1]) == 1 and behind.islower()):
+        return False
+    return _PLAIN_MATH_RE.fullmatch(span[1]) is not None
+
+
 def _spans(content: str) -> Iterator[tuple[int, int, str]]:
     r"""Start, end and LaTeX of each inline formula in *content*.
 
@@ -235,7 +264,7 @@ def _spans(content: str) -> Iterator[tuple[int, int, str]]:
     for paren in [*parens, None]:
         stop = paren.start() if paren else len(content)
         while dollar := _DOLLAR_MATH_RE.search(content, done, stop):
-            if _LATEX_RE.search(dollar[1]) or _PLAIN_MATH_RE.fullmatch(dollar[1]):
+            if _LATEX_RE.search(dollar[1]) or _is_plain_math(content, dollar):
                 yield dollar.start(), dollar.end(), dollar[1]
                 done = dollar.end()
             else:

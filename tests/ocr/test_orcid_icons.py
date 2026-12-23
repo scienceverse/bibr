@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from bibr.ocr.normalization import normalize_ocr_output
@@ -37,6 +39,12 @@ def test_the_icon_behind_a_name_is_no_text(read, printed):
     [
         "ORCID iD",
         "ORCID iDs",
+        "Ada Kim\nORCID ID https://orcid.org/0000-0001",
+        "Open Researcher and Contributor ID orcid.org/0000-0001",
+        "The protein ID (iD) was unknown.",
+        "Cells were stained (ID, iD).",
+        "Table 2. iD: identifier",
+        "with the operator L = iD − m",
         "An ORCID iD identifies each author.",
         "read on a SpectraMax® iD3 plate reader",
         "drawn with the iD editor",
@@ -49,6 +57,13 @@ def test_the_icon_behind_a_name_is_no_text(read, printed):
 )
 def test_other_text_stays(text):
     assert without_orcid_icons(text) == text
+
+
+def test_long_empty_stretches_are_read_in_linear_time():
+    text = "Ada Kim" + "\n" * 200_000 + "Bea Lee"
+    started = time.perf_counter()
+    assert without_orcid_icons(text) == text
+    assert time.perf_counter() - started < 5
 
 
 def test_a_byline_without_icons_reaches_the_later_steps():

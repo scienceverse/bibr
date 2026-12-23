@@ -44,6 +44,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Scans are read as printed (`--ocr` and `--xl`).** The OCR model writes raised
+  numbers, symbols and most statistics as LaTeX, such as `Smith\(^{1,2}\)`,
+  `\(p < .001\)` and `$7.96^{**}$` in tables, and bibr kept that in the text. Most
+  authors of a scanned paper had no affiliation, citations printed as raised
+  numbers were not linked, and table numbers with stars were no numbers. bibr now
+  reads what the page prints and keeps which characters are raised or lowered
+  (`text[].formatted`). It also drops the ORCID icon behind a name, which the model
+  reads as "iD". In a test on 112 scanned papers with `--ocr`, 76% of the
+  affiliations match the publisher's instead of 27%, 99% of the author names
+  instead of 93%, and 94% of the citations are linked instead of 80%. Display
+  formulas stay LaTeX. (The version of the OCR cache goes up, so papers in it are
+  read again.)
 - Standard mode reads small PDF tables from the ordinary page image again. In a
   test on 94 papers, the sharper crop that 0.10.0 introduced led to slightly
   fewer right cells and numbers.
