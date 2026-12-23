@@ -318,6 +318,7 @@ def _run_batch(args: Any) -> int:
         ui.error(console, "--out DIR is required.")
         return 2
 
+    from bibr.batch import DEFAULT_SHARD_SIZE
     from bibr.batch.runner import BatchOptions, OutputFormat, parse_deadline, run_batch
     from bibr.utils.heap import limit_arenas_for_batch
 
@@ -339,7 +340,7 @@ def _run_batch(args: Any) -> int:
             hint="Use --format json --no-tables or --format jsonl-zst instead.",
         )
         return 2
-    shard_size = int(getattr(args, "shard_size", 1000) or 1000)
+    shard_size = int(getattr(args, "shard_size", 0) or DEFAULT_SHARD_SIZE)
     if shard_size < 1:
         ui.error(console, f"--shard-size must be >= 1, got {shard_size}")
         return 2

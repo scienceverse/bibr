@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import pypdfium2
+import pytest
 
 from bibr.export.json_export import export_paper_to_json
 from bibr.export.models import PaperExport, PaperExportReader
@@ -14,6 +17,7 @@ from bibr.ocr.math_font_repair import (
 )
 from bibr.ocr.otsl import decode_otsl
 from bibr.ocr.table_headers import (
+    _is_numeric_cell,
     count_html_header_rows,
     detect_header_rows,
     flatten_dataframe_columns,
@@ -91,8 +95,6 @@ class TestSharedTableHeadersAndFlattening:
         ]
         assert detect_header_rows(grid, row_has_span=[True, False, False, False, False]) == 3
 
-        from bibr.ocr.table_headers import _is_numeric_cell
-
         for pos in (
             "−20.4 [‐40.5, −0.2]",
             "−1.04 [−2.02, −0.01]a",
@@ -106,6 +108,22 @@ class TestSharedTableHeadersAndFlattening:
             assert _is_numeric_cell(pos), f"expected numeric: {pos!r}"
         for neg in ("[95%CI]", "(N=528)", "(n=198)", "n (%)", "18–65 , people", "POST4 vs 24POST"):
             assert not _is_numeric_cell(neg), f"expected non-numeric: {neg!r}"
+
+    @pytest.mark.parametrize(
+        "line",
+        ["31 (" + "7, " * 24, "31 [" + "111," * 18, "1" + " ± 2" * 24 + " x"],
+        ids=["open bracket", "without spaces", "chain"],
+    )
+    def test_number_check_does_not_backtrack_exponentially(self, line):
+        started = time.perf_counter()
+        assert not _is_numeric_cell(line)
+        assert time.perf_counter() - started < 1.0
+
+    @pytest.mark.parametrize(
+        "cell", ["31 (7, 8, 9,10)", "5 [2;-1,0.53]", "5 (2,1,234,5.5)", "5 (2;12,3456)"]
+    )
+    def test_number_check_reads_every_comma_in_brackets(self, cell):
+        assert _is_numeric_cell(cell)
 
     def test_detect_header_rows_does_not_cross_rowspan_in_otsl(self):
         # 2-row table where col 0 has rowspan=2 across the whole table -> 0 header rows.
@@ -246,6 +264,26 @@ class TestSharedTableHeadersAndFlattening:
         assert chk["consistent"] == 1.0
         assert chk["has_multiindex_tuple_header"] == 0.0
         assert count_html_header_rows(tbl.tbl_html, df) == 2
+
+    @pytest.mark.parametrize(
+        ("html", "rows"),
+        [
+            ("<table><THEAD class='a'><tr><th>p</th></tr><TR></TR></THEAD><tr></tr></table>", 2),
+            ("<table><thead><tr></tr></thead><thead><tr></tr><tr></tr></thead></table>", 1),
+            ("<table><thead></thead><tr></tr></table>", None),
+            ("<table><thead><tr></tr></table>", None),
+            ("<table><thead", None),
+            ("<table><theader><tr></tr></theader></table>", None),
+            ("</thead><table><tr></tr></table>", None),
+        ],
+    )
+    def test_header_rows_are_the_rows_of_the_first_closed_thead(self, html, rows):
+        assert count_html_header_rows(html) == rows
+
+    @pytest.mark.parametrize("tag", ["<thead>", "<thead", "<thead><tr>"])
+    def test_unclosed_thead_tags_are_read_once(self, tag):
+        # Looking for the closing tag again from each of them would take hours.
+        assert count_html_header_rows("<table>" + tag * 200_000 + "</table>") is None
 
 
 class TestTableBuilderBugfixes:

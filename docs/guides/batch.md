@@ -29,8 +29,11 @@ The `--json` flag controls the report. Use `--format json` to choose JSON
 for the papers themselves. See [Output layout](#output-layout).
 
 While it runs, `bibr batch` prints the progress of each chunk, one line per
-finished paper and any warnings. `-v` adds bibr's log (stage decisions, model
-loads, fallbacks), and `-vv` debug detail.
+paper and any warnings. The line of a failed paper comes when its chunk ends,
+or with `--serve-url` as soon as its result arrives. Successful papers get theirs
+when their results are [published](#when-results-are-published), so these lines
+arrive in groups. `-v` adds bibr's log (stage decisions, model loads,
+fallbacks), and `-vv` debug detail.
 
 ## Inputs
 
@@ -89,6 +92,27 @@ reproducible; the seed used is recorded in `run_info.json`), `--deadline`
 (ISO-8601 or epoch seconds) stops *submitting* new papers after that time —
 in-flight papers finish, and the next run picks up the rest.
 
+## When results are published
+
+Parquet and JSONL+Zstd results are published one shard at a time: when the
+shard holds `--shard-size` papers (1,000 by default), when 10 minutes have
+passed since the last shard, and when the run ends, also after Ctrl-C. bibr
+checks the time after each chunk, or after each paper with `--serve-url`. The
+success lines, on screen and in `outcomes.jsonl`, come with each shard.
+
+A run that is killed outright (out of memory, a power cut, a removed container
+or Colab machine) keeps every published shard, as long as the output folder
+itself survives. The next run repeats the papers that finished after the last
+shard, at most about 10 minutes' worth, and those that were running when it was
+killed: up to two chunks, or the papers in flight with `--serve-url`. With
+`--format json`, each paper's file is written when its result comes in, so only
+the running papers are repeated.
+
+A slow run leaves more and smaller parts. At 30 seconds per paper, each part
+holds about 20 papers. The readers under [Output layout](#output-layout) treat
+all parts as one corpus. A Parquet part has one file per table, so a run of a
+day or more leaves thousands of files. A JSONL+Zstd part is a single file.
+
 ## Resumability
 
 Resume checks the latest verdict for each `paper_id` against its input and,
@@ -133,9 +157,10 @@ and re-running it by default would never finish.
 Sharded runs keep a temporary `.batch-pending` journal of summaries until
 the shard is published and all its verdicts are in the ledger. Leave it in
 place after an interruption. On the next run, bibr restores missing verdicts
-for published papers and retries papers whose shard never appeared. A failed
-shard does not count towards any paper's crash limit. A dry run previews the
-same decisions without changing the journal or ledger.
+for published papers and retries papers whose shard never appeared. It also
+removes the temporary `tables/.bibr-shard-*` folder that a killed run leaves
+behind. A failed shard does not count towards any paper's crash limit. A dry
+run previews the same decisions without changing any file.
 
 An older ledger may lack shard numbers. If it records a single success,
 bibr checks that the paper exists. Multiple successes for the same id leave
@@ -296,7 +321,8 @@ in-flight much above that only lengthens the queue.
 ## Output layout
 
 Choose one format per output directory. To change formats, use a new
-`--out` directory. The default `--shard-size` is 1,000 papers.
+`--out` directory. A shard holds at most `--shard-size` papers, and fewer when
+[10 minutes pass first](#when-results-are-published).
 
 | Format | Published files |
 |---|---|
