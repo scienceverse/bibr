@@ -24,7 +24,7 @@ def load() -> ModuleType:
 
 def sample() -> dict[str, Any]:
     """The rows bibr 0.10.0 finds in its sample paper."""
-    rows = {"author": 1, "section": 10, "text": 48, "bib": 10, "xref": 29, "stat": 9, "table": 1}
+    rows = {"author": 2, "section": 7, "text": 32, "bib": 10, "xref": 23, "stat": 12, "table": 1}
     return {
         "metadata": {
             "title": "The Coefficient of Rodential Efficiency: A Synthetic Benchmark",

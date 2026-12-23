@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 TITLE = "The Coefficient of Rodential Efficiency: A Synthetic Benchmark"
-# The sample has 1 author, 10 references and 22 citations. The other numbers are
-# well below what bibr finds, so that a better version does not fail here.
-LEAST_ROWS = {"author": 1, "section": 5, "text": 20, "bib": 10, "xref": 10, "stat": 5, "table": 1}
+# The sample has 2 authors, 10 references and 1 table. The other numbers are well
+# below what bibr finds, so that a small change in the sentences does not fail.
+LEAST_ROWS = {"author": 2, "section": 5, "text": 20, "bib": 10, "xref": 10, "stat": 5, "table": 1}
 
 
 def problems(export: dict[str, Any]) -> list[str]:
