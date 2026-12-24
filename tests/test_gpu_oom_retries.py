@@ -531,6 +531,8 @@ def _cuda_sessions_fail(monkeypatch, message: str) -> list[dict]:
         return real_session(path, sess_options=sess_options, providers=providers, **kwargs)
 
     monkeypatch.setattr(onnx_providers, "get_ort_providers", providers)
+    # The INT8 probe would open one more session.
+    monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: False)
     monkeypatch.setattr(ort, "InferenceSession", session)
     return opened
 

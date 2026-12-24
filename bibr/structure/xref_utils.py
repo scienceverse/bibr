@@ -15,8 +15,11 @@ from bibr.structure.float_labels import (
     NUMBERED_LABEL,
     SUPPLEMENT_WORD,
     TABLE_WORD,
+    FloatKind,
     is_supplementary_label,
+    named_otherwise,
     normalize_label,
+    opening_label,
     printed_label,
 )
 from bibr.utils.text import URL_RE as URL_RE  # URL_RE re-exported here
@@ -42,10 +45,16 @@ def expand_int_range(lo: int, hi: int) -> list[int]:
     return list(range(lo, hi + 1))
 
 
+# The dashes of a printed number range, for use inside a character class: most
+# journals set "3-5" or "3–5", some a non-breaking hyphen, a figure dash or a
+# minus sign.
+RANGE_DASHES = r"\-\u2010-\u2013\u2212"
+RANGE_DASH_RE = re.compile(f"[{RANGE_DASHES}]")
+
 # ── Number separator used by supplementary/equation/section compound refs ──
 # Matches: "1, 2 & 3", "1 and 2", "1-3"
 _NUM_LIST = r"(?:\s*(?:[,&]|\band\b)\s*\d+)"
-_NUM_RANGE = r"(?:\s*[-–]\s*\d+)?"
+_NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*\d+)?"
 
 # ── Table / Figure xref patterns ──────────────────────────────────────────
 # A mention is the word and one or more printed labels (see
@@ -59,7 +68,7 @@ _NUM_RANGE = r"(?:\s*[-–]\s*\d+)?"
 # ("ditctab20121en.pdf" → "tab20121"), "config 3" → "fig 3", "unstable S1" —
 # while still allowing an OCR-flattened marker glued to the word
 # ("9Table 1"). Mirrors EQUATION_XREF_RE.
-_LABEL_SEP = r"\s*(?:[-–]|,?\s*(?:&|\band\b)|,)\s*"
+_LABEL_SEP = rf"\s*(?:[{RANGE_DASHES}]|,?\s*(?:&|\band\b)|,)\s*"
 
 
 def _float_xref_re(word: str) -> re.Pattern[str]:
@@ -93,12 +102,16 @@ _CONTINUED_CAPTION_RE = re.compile(
 # A label split into what precedes its last number and that number:
 # "S12" → ("S", "12"), "3.1" → ("3.", "1").
 _LABEL_NUMBER_RE = re.compile(r"(?P<head>.*?)(?P<number>\d+)")
+# A picture that covers less of its page, in a unit where the whole page is 1000 × 1000,
+# is a logo, an icon or a portrait unless it has a label or a caption.
+_MIN_FIGURE_AREA = 20_000
 _LETTER_PREFIX_RE = re.compile(r"[A-Za-z][.-]?")
 
 # How a figure or table xref was resolved, exported as
-# ``extraction.diagnostics.xref_tier``: by the float's printed label, or — when
-# no float of that kind has a label — by taking the printed number as the
-# float's position.
+# ``extraction.diagnostics.xref_tier``: by the float's printed label, or — for a
+# float without one — by its position. When no float of that kind has a label, the
+# printed number counts them; otherwise it is the only number that the labelled
+# neighbours leave open.
 LABEL_TIER = "label"
 POSITION_TIER = "position"
 
@@ -133,7 +146,7 @@ SUPP_NAMED_XREF_RE = re.compile(
 # The match's word is captured so detect_xrefs can drop version-printed
 # software ("EQS 6", "EQS 6.1", see _is_software_version_mention).
 _EQ_NUM = r"\d+(?:\.\d+)*"
-_EQ_NUM_RANGE = rf"(?:\s*[-–]\s*{_EQ_NUM})?"
+_EQ_NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*{_EQ_NUM})?"
 _EQ_NUM_LIST = rf"(?:\s*(?:[,&]|\band\b)\s*{_EQ_NUM}{_EQ_NUM_RANGE})*"
 # Each number of a parenthesised list or range printed in its own parens:
 # "Eqs. (1)-(3)", "Equations (2) and (3)", "Eqs. (4), (5) and (7)".
@@ -160,7 +173,7 @@ _TAGGED_EQUATION_RE = re.compile(rf"(?:{_EQ_WORD})?{_EQ_LABELS}", re.IGNORECASE)
 SECTION_XREF_RE = re.compile(
     r"(?:(?<![A-Za-z])(?:Sub)?Sections?|§§?)\s*"
     r"(\d+(?:\.\d+)*"
-    r"(?:\s*[-–]\s*\d+(?:\.\d+)*)?"
+    rf"(?:\s*[{RANGE_DASHES}]\s*\d+(?:\.\d+)*)?"
     r"(?:\s*(?:[,&]|\band\b)\s*\d+(?:\.\d+)*)*)",
     re.IGNORECASE,
 )
@@ -191,7 +204,7 @@ def _expand_labels(text: str) -> list[str]:
     for part in re.split(r"[,&]|\band\b", text, flags=re.IGNORECASE):
         if not part.strip() or re.search(r"\d{10}", part):
             continue
-        ends = [s.strip() for s in re.split("[-–]", part)]
+        ends = [s.strip() for s in RANGE_DASH_RE.split(part)]
         if len(ends) == 1:
             labels.append(ends[0])
         elif len(ends) == 2 and all(s.isdecimal() for s in ends):
@@ -259,7 +272,7 @@ def _mention_labels(match: re.Match[str]) -> list[tuple[str, bool]] | None:
     position = first.end()
     while (step := following.match(text, position)) is not None:
         label = printed_label(step.group("label"))
-        if step.group("sep").strip() in {"-", "–"}:
+        if RANGE_DASH_RE.fullmatch(step.group("sep").strip()):
             labels[-1:] = _label_range(labels[-1], label)
         else:
             labels.append(label)
@@ -281,6 +294,13 @@ def _label_candidates(label: str) -> list[str]:
     if len(label) > 1 and label[-1].isalpha() and label[-2].isdecimal():
         return [label, label[:-1]]
     return [label]
+
+
+def _plain_number(label: str) -> int | None:
+    """The number of a label that is one, a panel letter aside: 3 for "3" and
+    "3a", ``None`` for "A1", "S2", "3.1" or "IV"."""
+    number = _label_candidates(label)[-1]
+    return int(number) if number.isdecimal() else None
 
 
 def printed_number(label: str) -> int:
@@ -312,10 +332,19 @@ class _FloatIndex:
 
     ``by_label`` maps each normalized printed label to the ids of the floats
     printed with it. ``by_position`` lists the ids by page (a float without a
-    page first), then in the order the parser produced them.
+    page first), then in the order the parser produced them. ``inferred`` maps
+    the numbers found for floats without a label to their ids; those in
+    ``unnumbered`` get none.
     """
 
-    def __init__(self, floats: list[tuple[int, str | None, int | None, str | None]]) -> None:
+    def __init__(
+        self,
+        floats: list[tuple[int, str | None, int | None, str | None]],
+        sentences: list[PaperSentence],
+        kind: FloatKind,
+        pattern: re.Pattern[str],
+        unnumbered: frozenset[int] = frozenset(),
+    ) -> None:
         self.by_label: dict[str, list[int]] = {}
         self._continued: set[int] = set()
         for float_id, label, _page, caption in floats:
@@ -325,6 +354,52 @@ class _FloatIndex:
                 self._continued.add(float_id)
         ordered = sorted(floats, key=lambda item: item[2] or 0)
         self.by_position = [item[0] for item in ordered]
+        self.inferred: dict[str, int] = {}
+        # Only then can labelled neighbours leave a number for the others.
+        if self.by_label and not all(label for _float_id, label, _page, _caption in floats):
+            self.inferred = self._infer(
+                [item for item in ordered if item[0] not in unnumbered],
+                _mentioned_numbers(sentences, kind, pattern),
+            )
+
+    @staticmethod
+    def _infer(
+        ordered: list[tuple[int, str | None, int | None, str | None]],
+        mentioned: dict[int, set[int | None]],
+    ) -> dict[str, int]:
+        """The numbers of the unlabelled floats whose neighbours leave no choice.
+
+        Between two labelled floats, before the first and after the last, the
+        numbers no float has go to the unlabelled floats there, in order. There
+        must be as many of them as floats, and the text must mention each and
+        not print its caption only on another page than the float's. After the
+        last label the highest mentioned number is the end.
+        """
+        # A float labelled "A1", "S2" or "3.1", or captioned "Scheme 2", has no
+        # place in the count.
+        numbered = [
+            (float_id, page, _plain_number(label) if label else None)
+            for float_id, label, page, caption in ordered
+            if (_plain_number(label) is not None if label else not named_otherwise(caption))
+        ]
+        used = {number for _float_id, _page, number in numbered}
+        inferred: dict[str, int] = {}
+        previous = 0
+        waiting: list[tuple[int, int | None]] = []
+        for float_id, page, number in [*numbered, (0, None, max(mentioned, default=0) + 1)]:
+            if number is None:
+                waiting.append((float_id, page))
+                continue
+            missing = [n for n in range(previous + 1, number) if n not in used]
+            if len(missing) == len(waiting):
+                pairs = list(zip(missing, waiting, strict=True))
+                if all(
+                    n in mentioned and (not mentioned[n] or page in mentioned[n])
+                    for n, (_float_id, page) in pairs
+                ):
+                    inferred.update((str(n), float_id) for n, (float_id, _page) in pairs)
+            previous, waiting = number, []
+        return inferred
 
     def _named(self, ids: list[int]) -> int:
         """The float a label names: the only one printed with it or, when
@@ -338,24 +413,31 @@ class _FloatIndex:
     def resolve(self, label: str, kind: str) -> tuple[str, int, str | None]:
         """``(xref_type, xref_id, tier)`` for a mention of *kind* printing *label*.
 
-        When any float of the kind has a label, only the label decides: one
-        float printed with it is the target; none, or two (ambiguous), leave
-        the xref without one (``xref_id`` 0, exported as a null
-        ``target_id``). When none has, a plain number is the float's position.
-        An "S"-prefixed label that no float carries names a supplement.
+        When any float of the kind has a label, the label decides: one float
+        printed with it is the target; two (ambiguous) leave the xref without
+        one (``xref_id`` 0, exported as a null ``target_id``), and so does none,
+        unless the number was inferred for a float without a label. When no
+        float has a label, a plain number is the float's position. An
+        "S"-prefixed label that no float carries names a supplement.
         """
         supplementary = is_supplementary_label(label)
         if self.by_label:
+            candidates = _label_candidates(label)
             ids: list[int] = next(
                 (
                     found
-                    for candidate in _label_candidates(label)
+                    for candidate in candidates
                     if (found := self.by_label.get(normalize_label(candidate)))
                 ),
                 [],
             )
-            if ids or not supplementary:
-                return kind, self._named(ids) if ids else 0, LABEL_TIER
+            if ids:
+                return kind, self._named(ids), LABEL_TIER
+            for candidate in candidates:
+                if candidate in self.inferred:
+                    return kind, self.inferred[candidate], POSITION_TIER
+            if not supplementary:
+                return kind, 0, LABEL_TIER
         elif not supplementary:
             number = next(
                 (int(candidate) for candidate in _label_candidates(label) if candidate.isdecimal()),
@@ -365,6 +447,28 @@ class _FloatIndex:
                 return kind, self.by_position[number - 1], POSITION_TIER
             return kind, 0, POSITION_TIER
         return "supplementary", printed_number(label), None
+
+
+def _is_small_picture(figure: PaperFigure) -> bool:
+    """A picture without label and caption that is too small for a numbered figure."""
+    boxes = [source.bbox for source in figure.provenance if source.bbox]
+    area = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes)
+    return not (figure.label or figure.caption) and bool(boxes) and area < _MIN_FIGURE_AREA
+
+
+def _mentioned_numbers(
+    sentences: list[PaperSentence], kind: FloatKind, pattern: re.Pattern[str]
+) -> dict[int, set[int | None]]:
+    """The plain numbers the text mentions, each with the pages that print its caption."""
+    mentioned: dict[int, set[int | None]] = {}
+    for sent in sentences:
+        for match in pattern.finditer(sent.text):
+            for label, _supplement_only in _mention_labels(match) or ():
+                if (number := _plain_number(label)) is not None:
+                    pages = mentioned.setdefault(number, set())
+                    if match.start() == 0 and opening_label(sent.text, kind) == label:
+                        pages.add(sent.page_number)
+    return mentioned
 
 
 def detect_xrefs(
@@ -381,10 +485,13 @@ def detect_xrefs(
 
     A table or figure mention resolves by the floats' printed labels
     (``PaperTable.label``/``PaperFigure.label``): "Table 3.1" links the table
-    captioned "Table 3.1", whatever its id. Only when no float of that kind
-    has a label is the printed number taken as a position: "Figure 2" is then
-    the second figure by page. Every mention yields a row, with ``xref_id`` 0
-    when it names no float or two, and ``tier`` saying which way it resolved.
+    captioned "Table 3.1", whatever its id. A float without a label takes the
+    number its labelled neighbours leave open: with figures 1 and 3 labelled and
+    one figure between them, "Figure 2" is that figure. Only when no float of
+    that kind has a label is the printed number taken as a position: "Figure 2"
+    is then the second figure by page. Every mention yields a row, with
+    ``xref_id`` 0 when it names no float or two, and ``tier`` saying which way
+    it resolved.
 
     Footnote xrefs are created separately by ``PDFParser.create_content_sections``.
 
@@ -404,28 +511,39 @@ def detect_xrefs(
     """
     xrefs: list[PaperXref] = []
 
+    # Display formulas leave text[] for equation[]. They have no
+    # exported text_id to anchor an xref.
+    sentences = [
+        sent
+        for sent in sentences
+        if not sent.is_display_formula and _XREF_PRESCAN_RE.search(sent.text)
+    ]
+
     float_patterns = (
         (
             "table",
             TABLE_XREF_RE,
-            _FloatIndex([(t.table_id, t.label, t.page_number, t.caption) for t in tables]),
+            _FloatIndex(
+                [(t.table_id, t.label, t.page_number, t.caption) for t in tables],
+                sentences,
+                "table",
+                TABLE_XREF_RE,
+            ),
         ),
         (
             "figure",
             FIGURE_XREF_RE,
-            _FloatIndex([(f.figure_id, f.label, f.page_number, f.caption) for f in figures]),
+            _FloatIndex(
+                [(f.figure_id, f.label, f.page_number, f.caption) for f in figures],
+                sentences,
+                "figure",
+                FIGURE_XREF_RE,
+                frozenset(f.figure_id for f in figures if _is_small_picture(f)),
+            ),
         ),
     )
 
     for sent in sentences:
-        # Display formulas leave text[] for equation[]. They have no
-        # exported text_id to anchor an xref.
-        if sent.is_display_formula:
-            continue
-
-        if not _XREF_PRESCAN_RE.search(sent.text):
-            continue
-
         # Table and figure xrefs, supplements named by a label included
         # ("Table S1", "Supplementary Figure 2"): one row per printed label.
         float_spans: list[tuple[int, int]] = []

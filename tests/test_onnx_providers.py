@@ -1,6 +1,8 @@
 """Tests for bibr.utils.onnx_providers — provider chain construction."""
 
 import logging
+import os
+import platform
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +18,12 @@ def _fresh_cuda_preload(monkeypatch):
     """The CUDA library preload runs once per process; give each test a fresh one."""
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(onnx_providers, "_cuda_libraries_preloaded", False)
+
+
+@pytest.fixture(autouse=True)
+def _exact_int8_processor(monkeypatch):
+    """The session options compared here are those of a processor that clips no INT8 sums."""
+    monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: False)
 
 
 def _cuda_build_ort():
@@ -819,7 +827,7 @@ def test_cpu_ort_session_options_carry_the_thread_settings(monkeypatch):
 
 
 def test_open_ort_session_caches_and_reloads_preoptimized_cpu_graph(monkeypatch, tmp_path):
-    """First CPU open writes an atomic pre-optimized graph; second loads with ORT_DISABLE_ALL."""
+    """The first CPU open writes a pre-optimized graph; it and all later ones run on that file."""
     cache_dir = tmp_path / "ort_cache"
     monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(cache_dir))
     monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
@@ -836,6 +844,7 @@ def test_open_ort_session_caches_and_reloads_preoptimized_cpu_graph(monkeypatch,
     class _FakeOptions:
         graph_optimization_level = _FakeLevel.ORT_ENABLE_ALL
         optimized_model_filepath = ""
+        add_session_config_entry = MagicMock()
 
     class _FakeOrt:
         __version__ = "1.99.0"
@@ -856,20 +865,20 @@ def test_open_ort_session_caches_and_reloads_preoptimized_cpu_graph(monkeypatch,
                 Path(sess_options.optimized_model_filepath).write_bytes(b"optimized-graph")
             return MagicMock()
 
-    # 1. Cache miss: opens original model, populates cache atomically.
+    # 1. Cache miss: opens the original model to fill the cache, then the cached file.
     opts1 = _FakeOptions()
     onnx_providers.open_ort_session(_FakeOrt, model_path, opts1, ["CPUExecutionProvider"])
     assert calls[0]["path"] == str(model_path)
-    assert calls[0]["opt_out"].endswith(".tmp.onnx")
-    cached_files = list(cache_dir.glob("*.onnx"))
-    assert len(cached_files) == 1
-    assert cached_files[0].read_bytes() == b"optimized-graph"
+    assert calls[0]["level"] == _FakeLevel.ORT_ENABLE_ALL
+    (cached,) = cache_dir.iterdir()
+    assert calls[0]["opt_out"].endswith(f".tmp{os.sep}{cached.name}")
+    assert cached.read_bytes() == b"optimized-graph"
 
     # 2. Cache hit: opens cached file directly with ORT_DISABLE_ALL.
     opts2 = _FakeOptions()
     onnx_providers.open_ort_session(_FakeOrt, model_path, opts2, ["CPUExecutionProvider"])
-    assert calls[1]["path"] == str(cached_files[0])
-    assert calls[1]["level"] == _FakeLevel.ORT_DISABLE_ALL
+    from_cache = {"path": str(cached), "level": _FakeLevel.ORT_DISABLE_ALL, "opt_out": ""}
+    assert calls[1:] == [from_cache, from_cache]
 
 
 def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
@@ -887,6 +896,7 @@ def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
     class _FakeOptions:
         graph_optimization_level = _FakeLevel.ORT_ENABLE_ALL
         optimized_model_filepath = ""
+        add_session_config_entry = MagicMock()
 
     class _FakeOrt:
         __version__ = "1.99.0"
@@ -898,9 +908,10 @@ def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
                 raise RuntimeError("corrupt cache")
             return "recovered"
 
-    cached = onnx_providers._graph_cache_path(model_path, ["CPUExecutionProvider"], _FakeOrt)
-    assert cached is not None
-    cached.parent.mkdir(parents=True, exist_ok=True)
+    path = onnx_providers._graph_cache_path(model_path, ["CPUExecutionProvider"], _FakeOrt)
+    assert path is not None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cached = path.with_name(f"{path.name}.0123456789ab.onnx")
     cached.write_bytes(b"corrupt")
 
     opts = _FakeOptions()
@@ -908,6 +919,35 @@ def test_open_ort_session_falls_back_on_corrupt_cache(monkeypatch, tmp_path):
     assert sess == "recovered"
     assert not cached.exists()
     assert opts.graph_optimization_level == _FakeLevel.ORT_ENABLE_ALL
+
+
+def test_cached_graphs_of_avx512_processors_are_kept_apart(monkeypatch, tmp_path):
+    """A graph written with AVX-512 gives empty papers without it: one home directory, two machines."""
+    ort = pytest.importorskip("onnxruntime")
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"a model")
+
+    paths = {}
+    for table in ({"AVX2": True, "AVX512F": False}, {"AVX2": True, "AVX512F": True}, {}, None):
+        features = SimpleNamespace() if table is None else SimpleNamespace(__cpu_features__=table)
+        monkeypatch.setattr(onnx_providers.importlib, "import_module", lambda name, f=features: f)
+        paths[str(table)] = onnx_providers._graph_cache_path(model, ["CPUExecutionProvider"], ort)
+
+    avx2, avx512, no_entry, no_table = paths.values()
+    assert avx512 != avx2
+    # A NumPy without its private table, or without this entry, means no flag.
+    assert no_entry == no_table == avx2
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "AMD64"), reason="x86 only")
+def test_numpy_still_lists_avx512():
+    """If this fails, NumPy moved its table and _cpu_has_avx512 needs another source."""
+    from numpy._core._multiarray_umath import __cpu_features__
+
+    assert isinstance(__cpu_features__["AVX512F"], bool)
+    assert onnx_providers._cpu_has_avx512() is __cpu_features__["AVX512F"]
 
 
 def test_single_call_cpu_threads_and_run_cpu_dp_bounded(monkeypatch):

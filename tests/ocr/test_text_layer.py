@@ -244,6 +244,54 @@ def test_caption_without_a_caption_start_reads_the_whole_box():
     assert read.layout_results[0][0]["content"] == "Mean scores\r\nNotes on the data."
 
 
+@pytest.mark.parametrize("top", [437, 443], ids=["below the label", "through the label"])
+def test_caption_box_takes_in_the_label_line_it_cuts_off(top):
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("0.5", 200, 455)
+                + text("Figure 4", 72, 440)
+                + text("Reading speed in the two groups.", 72, 426)
+            )
+        ]
+    )
+    figure = _region("image", _box(60, 438, 400, 600), "skip")
+    caption = _region("figure_title", _box(60, 420, 400, top))
+
+    read = read_text_layer(pdf, [[figure, caption]])
+
+    assert read.layout_results[0][1]["content"] == "Figure 4\r\nReading speed in the two groups."
+    assert read.layout_results[0][1]["bbox_2d"] == caption["bbox_2d"]
+
+
+@pytest.mark.parametrize(
+    ("above", "y", "caption"),
+    [
+        pytest.param("Reading speed", 440, "in the two groups.", id="no label"),
+        pytest.param("Figure 4", 460, "Reading speed in the two groups.", id="further away"),
+        pytest.param("Figure 4", 440, "Table 2. Reading speed.", id="caption has a label"),
+    ],
+)
+def test_caption_box_leaves_other_lines_above_it_out(above, y, caption):
+    pdf = build_pdf([PageSpec(text(above, 72, y) + text(caption, 72, 426))])
+
+    read = read_text_layer(pdf, [[_region("figure_title", _box(60, 420, 400, 437))]])
+
+    assert read.layout_results[0][0]["content"] == caption
+
+
+def test_caption_box_leaves_out_a_label_that_another_region_reads():
+    pdf = build_pdf([PageSpec(text("Figure 4", 72, 440) + text("Reading speed.", 72, 426))])
+    regions = [
+        _region("paragraph_title", _box(60, 438, 400, 450)),
+        _region("figure_title", _box(60, 420, 400, 437)),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    assert [r["content"] for r in read.layout_results[0]] == ["Figure 4", "Reading speed."]
+
+
 # --- Tables ------------------------------------------------------------------
 
 _TABLE_ROWS = [("Name", "Age", "Score"), ("Ann", "31", "0.82"), ("Bob", "27", "0.75")]
@@ -279,6 +327,30 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
     assert list(frame.columns) == ["Name", "Age", "Score"]
     assert frame.values.tolist() == [["Ann", "31", "0.82"], ["Bob", "27", "0.75"]]
     assert [w.code for w in read.warnings] == [WarningCode.TEXT_LAYER_TABLE_REBUILT]
+
+
+@pytest.mark.parametrize(
+    ("line", "first_name"),
+    [("Table 1 Scores by age", "Name"), ("Scores by age", "Scores by age Name")],
+)
+def test_a_caption_inside_the_box_of_its_table_is_no_row(line, first_name):
+    # The layout model's box of a table can hold the caption printed close above it. A heading
+    # inside a table gets the caption's label, too, and has to stay.
+    rows = b"".join(
+        text(cell, 100 + 100 * col, 600 - 15 * row)
+        for row, cells in enumerate(_TABLE_ROWS)
+        for col, cell in enumerate(cells)
+    )
+    pdf = build_pdf([PageSpec(text(line, 100, 615) + rows)])
+    caption = _region("figure_title", _box(90, 611, 360, 626))
+    table = _region("table", _box(90, 560, 360, 626), task="table")
+
+    read = read_text_layer(pdf, [[caption, table]])
+
+    caption, table = read.layout_results[0]
+    assert caption["content"] == line
+    (_, *names), *rest = map(list, _TABLE_ROWS)
+    assert _cells(table["content"]) == [[first_name, *names], *rest]
 
 
 def _glyphs(word: str, x: float, y: float, *, width: float = 6.0, height: float = 10.0):

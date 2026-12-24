@@ -1156,39 +1156,50 @@ def test_a_repeated_acronym_preserves_a_compound_hyphen_even_without_a_link():
 
 
 @pytest.mark.parametrize(
-    "printed",
+    "printed,outside,y",
     [
-        "ORCID: https://orcid.org/0000-0001-2345-678X",
-        "www.example.org/page and data.example.org/archive",
-        "doi:10.1234/ijbs.12345",
-        "See https://doi.org/10.4321/\nijbs.12345",
+        ("ORCID: https://orcid.org/0000-0001-2345-678X", ".pg", 9.0),
+        ("www.example.org/page and data.example.org/archive", ".pg", 9.0),
+        ("See https://doi.org/10.4321/\nijbs.12345", ".pg", 9.0),
+        ("04.044.", ".", 9.0),  # the end of a wrapped DOI
+        ("Retinoid Therapy for Neuroblastoma", "py", 9.0),
+        ("feedback (F1,109=4.397; P=.04)", ",.", 9.0),
+        ("References", "Rf", 21.0),
     ],
 )
-def test_extraction_keeps_low_dots_and_descenders_of_a_printed_address(printed):
-    records = [(ch, i, 9.0 if ch in ".pg" else 12.0, ch == "\n") for i, ch in enumerate(printed)]
-    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_urls=True) == (
+def test_extraction_reads_a_line_on_the_edge_of_a_region_whole(printed, outside, y):
+    records = [(ch, i, y if ch in outside else 12.0, ch == "\n") for i, ch in enumerate(printed)]
+    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_lines=True) == (
         printed.replace("\n", "\r\n")
     )
-    assert "." not in _reconstruct_text_from_records(records, 0, 10, 100, 20)
+    strict = _reconstruct_text_from_records(records, 0, 10, 100, 20)
+    assert strict and not set(outside) & set(strict)
 
 
 @pytest.mark.parametrize(
     "text,low,right",
     [
-        ("In another line.", ".", 100),  # ordinary prose
         ("https://example.org", "example.org", 100),  # too little inside
         ("https://example.org", ".", 13),  # column edge
+        ("In another line.", ".", 9),
     ],
 )
-def test_address_completion_does_not_widen_a_region(text, low, right):
+def test_line_completion_does_not_widen_a_region(text, low, right):
     records = [(ch, i, 9 if ch in low else 12, False) for i, ch in enumerate(text)]
     strict = _reconstruct_text_from_records(records, 0, 10, right, 20)
-    assert _reconstruct_text_from_records(records, 0, 10, right, 20, complete_urls=True) == strict
+    assert _reconstruct_text_from_records(records, 0, 10, right, 20, complete_lines=True) == strict
 
 
-def test_address_completion_does_not_take_a_mark_from_another_line():
+def test_line_completion_leaves_the_raised_mark_that_opens_the_next_line():
+    line = "Plovdiv, Bulgaria "
+    records = [(ch, i + 9, 9.0 if ch == "," else 12.0, False) for i, ch in enumerate(line)]
+    records.append(("9", 3, 9.0, False))
+    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_lines=True) == line
+
+
+def test_line_completion_does_not_take_a_mark_from_another_line():
     records = [(ch, i, 5 if ch == "." else 12, False) for i, ch in enumerate("https://example.org")]
-    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_urls=True) == (
+    assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_lines=True) == (
         "https://exampleorg"
     )
 

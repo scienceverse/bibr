@@ -46,6 +46,7 @@ from bibr.input.docx_footnotes import (
 from bibr.input.docx_footnotes import (
     load_footnotes as _load_footnotes,
 )
+from bibr.input.docx_front import MAX_HEADING_CHARS, OpeningPages, OpeningRow
 from bibr.input.docx_omml import omml_to_text as _omml_to_text
 from bibr.input.docx_references import (
     ReferenceParagraph,
@@ -83,6 +84,7 @@ from bibr.structure.float_labels import FIGURE_WORD, SUPPLEMENT_WORD, TABLE_WORD
 from bibr.structure.html_table import rendered_size as _rendered_size
 from bibr.structure.section_tree import infer_level_from_numbering
 from bibr.structure.xref_utils import detect_xrefs
+from bibr.utils.frame_html import frame_html
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
 from bibr.utils.text import YEARISH_RE, CollapsedLength, normalize_unicode
 
@@ -94,6 +96,8 @@ if TYPE_CHECKING:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
     from lxml.etree import _Element
+
+    from bibr.extract.front_role_features import FrontRegion
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +261,15 @@ _NON_SECTION_HEADING_STYLES = frozenset(
 _MIN_STYLED_HEADINGS = 3
 
 _W_OUTLINE_LVL = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}outlineLvl"
+_W_JC = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}jc"
+_W_PAGE_BREAK_BEFORE = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}pageBreakBefore"
+_W_PPR_SECT_PR = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}sectPr"
+# Where a page ended when Word last laid the document out.
+_W_RENDERED_BREAK = f"{{{_NS['w']}}}lastRenderedPageBreak"
+_W_NO_BREAK_HYPHEN = f"{{{_NS['w']}}}noBreakHyphen"
+_W_RPR_SZ = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}sz"
+_W_RPR_VANISH = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}vanish"
+_W_DEFAULT_RPR = "/".join(f"{{{_NS['w']}}}{tag}" for tag in ("docDefaults", "rPrDefault"))
 _W_RPR_B = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}b"
 _W_R_STYLE = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}rStyle"
 _W_RPR_I = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}i"
@@ -408,9 +421,13 @@ class _Styles:
                 self._by_id.setdefault(style_id, style)
             if style.get(_W_TYPE) == "paragraph" and style.get(_W_DEFAULT) in _ON:
                 self._default = style
+        defaults = doc.styles.element.find(_W_DEFAULT_RPR)
+        # The type size of text that no style sizes; Word's own is 10 points.
+        self.default_size = (defaults is not None and _size_value(defaults)) or 10.0
         self._resolved: dict[str | None, _StyleTraits] = {}
         self._bold: dict[str | None, bool | None] = {}
         self._italic: dict[str | None, bool | None] = {}
+        self._values: dict[tuple[Any, str | None], Any] = {}
 
     def of(self, paragraph) -> tuple[str | None, bool]:
         """A paragraph's style name, and whether that is Word's Caption style
@@ -450,6 +467,16 @@ class _Styles:
             style = self._by_id.get(style_id) if style_id else None
             self._italic[style_id] = self._inherited(style, _italic_value)
         return self._italic[style_id]
+
+    def value(self, style_id: str | None, read) -> Any:
+        """What *read* finds on the style with *style_id* or, that being silent,
+        on the styles it is based on. No such style reads as the default
+        paragraph style."""
+        key = (read, style_id)
+        if key not in self._values:
+            style = self._by_id.get(style_id) if style_id else None
+            self._values[key] = self._inherited(self._default if style is None else style, read)
+        return self._values[key]
 
     def _chain(self, style):
         """*style* and the styles it is based on, nearest first."""
@@ -503,6 +530,46 @@ def _italic_value(el) -> bool | None:
     """Whether a style or run's own properties set italic (``None`` when silent)."""
     i = el.find(_W_RPR_I)
     return None if i is None else _on(i)
+
+
+def _size_value(el) -> float | None:
+    """The type size a style or run sets, in points (``w:sz`` counts halves).
+    Word sets type in 1 to 1638 points; another value sets nothing."""
+    sz = el.find(_W_RPR_SZ)
+    try:
+        size = 0.0 if sz is None else float(sz.get(_W_VAL)) / 2
+    except (TypeError, ValueError):
+        return None
+    return size if 1 <= size <= 1638 else None
+
+
+def _hidden_value(el) -> bool | None:
+    """Whether a style or run's own properties set hidden text (``None`` when silent)."""
+    vanish = el.find(_W_RPR_VANISH)
+    return None if vanish is None else _on(vanish)
+
+
+def _is_hidden(run, style_id: str | None, styles: _Styles) -> bool:
+    """Whether a run is hidden text, which Word does not print: set on the run,
+    else by its character style, else by the style of its paragraph."""
+    hidden = _hidden_value(run)
+    if hidden is None and (r_style := run.find(_W_R_STYLE)) is not None:
+        hidden = styles.value(r_style.get(_W_VAL), _hidden_value)
+    if hidden is None:
+        hidden = styles.value(style_id, _hidden_value)
+    return bool(hidden)
+
+
+def _alignment(el) -> str | None:
+    """The alignment a paragraph or style sets ("center", "both", ...)."""
+    jc = el.find(_W_JC)
+    return None if jc is None else jc.get(_W_VAL)
+
+
+def _starts_a_page(el) -> bool | None:
+    """Whether a paragraph or style sets a page break before the paragraph."""
+    toggle = el.find(_W_PAGE_BREAK_BEFORE)
+    return None if toggle is None else _on(toggle)
 
 
 def _run_style(run, styles: _Styles) -> int:
@@ -768,6 +835,51 @@ def _wrapped_runs(el):
             yield child
         elif child.tag in _INLINE_WRAPPERS:
             yield from _wrapped_runs(child)
+
+
+def _runs_and_math(el):
+    """The ``w:r`` runs and inline equations of *el* and of the inline wrappers
+    in it, in order."""
+    for child in el.iterchildren():
+        if child.tag in (_W_R, _M_OMATH):
+            yield child
+        elif child.tag in _INLINE_WRAPPERS:
+            yield from _runs_and_math(child)
+
+
+def _run_child_text(el) -> str:
+    """The text one child of a run prints, breaks aside."""
+    if el.tag == _W_T:
+        return normalize_unicode(el.text or "")
+    if el.tag == _W_NO_BREAK_HYPHEN:
+        return "-"
+    if el.tag == _W_TAB:
+        return " "
+    return _omml_to_text(el) if el.tag == _M_OMATH else ""
+
+
+def _section_ends_a_page(p) -> bool:
+    """Whether a section ends with a paragraph and the next one opens a page.
+    How a section starts is said in its own properties, which come at its end."""
+    own = p.find(_W_PPR_SECT_PR)
+    if own is None:
+        return False
+    following = next(iter(own.xpath("following::w:sectPr[1]")), None)
+    kind = None if following is None else following.find(_W_TYPE)
+    return kind is None or kind.get(_W_VAL) not in ("continuous", "nextColumn")
+
+
+def _opening_label(paragraph, traits: _StyleTraits, row: OpeningRow) -> str:
+    """The layout model's label for a row: a title or heading by its style, or
+    by bold type throughout, unless it is as long as a paragraph of text."""
+    text = row.text
+    if len(text) > MAX_HEADING_CHARS:
+        return "text"
+    if traits.name == "Title":
+        return "doc_title"
+    if _heading_level(paragraph, traits, text) is not None:
+        return "paragraph_title"
+    return "paragraph_title" if row.bold and reads_as_bold_heading(text) else "text"
 
 
 def _nearest_block(blocks: list[_Block], index: int, step: int) -> int | None:
@@ -1413,6 +1525,151 @@ class DocxParser:
             )
 
     # ------------------------------------------------------------------
+    # The opening as page regions
+    # ------------------------------------------------------------------
+
+    def front_regions(self) -> list[FrontRegion]:
+        """The document's opening pages as regions, as the layout model gives a PDF's.
+
+        The front-matter tagger of a standard run reads them
+        (:mod:`bibr.input.docx_front`). A title page can be set in a table or in
+        text boxes, so those are read too. Running heads and the file's properties
+        are left out. A document that prints no text has no regions.
+        """
+        from docx.text.paragraph import Paragraph
+
+        from bibr.front_tagger.contract import MAX_PAGES
+        from bibr.front_tagger.runtime import ABSTRACT_WINDOW_STARTS
+
+        # The tagger reads two pages, looks for an abstract that is not on them
+        # up to two pages later, and reads one that runs off those a page on.
+        pages = OpeningPages(
+            MAX_PAGES + max(ABSTRACT_WINDOW_STARTS) + 1,
+            laid_out=next(self._doc.element.body.iter(_W_RENDERED_BREAK), None) is not None,
+        )
+        for block in _iter_blocks(self._doc):
+            if pages.full:
+                break
+            if isinstance(block, _ParagraphBlock):
+                self._add_opening_paragraph(pages, block.paragraph, boxes=True)
+            elif isinstance(block, _TableBlock):
+                for p in block.table._tbl.iter(_W_P):
+                    if pages.full:
+                        break
+                    # A text box in a cell is read with the paragraph it is anchored to.
+                    if next(p.iterancestors(_W_TXBX_CONTENT), None) is None:
+                        self._add_opening_paragraph(pages, Paragraph(p, self._doc), boxes=True)
+        return pages.regions()
+
+    def _add_opening_paragraph(
+        self, pages: OpeningPages, paragraph: Paragraph, *, boxes: bool
+    ) -> None:
+        """Add a paragraph to the opening's pages as one row.
+
+        A page break inside it splits it, and so does a line break between two
+        type sizes, as on a title page typed as one paragraph. The text of the
+        text boxes anchored in it goes above it, or below it when the anchor
+        follows text of its own.
+        """
+        p = paragraph._p
+        style_id = p.style
+        styles = self._styles
+        traits = styles.traits(paragraph)
+        align = _alignment(p) or styles.value(style_id, _alignment)
+        starts_a_page = _starts_a_page(p)
+        if starts_a_page is None:
+            starts_a_page = styles.value(style_id, _starts_a_page)
+        if starts_a_page:
+            pages.end_page()
+
+        row = OpeningRow(align=align)
+        below: list[CT_P] = []
+        last_size = 0.0
+        line_ended = page_ended = False
+
+        def close_row() -> None:
+            nonlocal row
+            if row.sizes:
+                row.label = _opening_label(paragraph, traits, row)
+                row.abstract_style = traits.name == "Abstract"
+                pages.add(row)
+            row = OpeningRow(align=align)
+
+        def add_boxed(boxed: Iterable[CT_P]) -> None:
+            for inner in boxed:
+                if pages.full:
+                    break
+                self._add_opening_paragraph(
+                    pages, type(paragraph)(inner, paragraph._parent), boxes=False
+                )
+
+        for run in _runs_and_math(p):
+            if pages.full:
+                break
+            if run.tag == _M_OMATH:
+                size = last_size or self._run_size(run, style_id)
+                row.add(_omml_to_text(run), size=size, bold=False)
+                continue
+            if _is_hidden(run, style_id, styles):
+                continue
+            size = self._run_size(run, style_id)
+            bold = _bold_value(run)
+            if bold is None and (r_style := run.find(_W_R_STYLE)) is not None:
+                bold = styles.bold(r_style.get(_W_VAL))
+            bold = traits.bold if bold is None else bold
+            run_style = _run_style(run, styles)
+            for child in _run_children(run):
+                tag = child.tag
+                if tag in (_W_DRAWING, _W_PICT):
+                    if boxes and row.sizes:
+                        below.extend(child.iter(_W_P))
+                    elif boxes:
+                        add_boxed(child.iter(_W_P))
+                    continue
+                if tag == _W_RENDERED_BREAK:
+                    # The row belongs to the page its text starts on.
+                    if row.sizes:
+                        page_ended = True
+                    else:
+                        pages.end_page()
+                    continue
+                if tag == _W_BR and child.get(_W_TYPE) == "page":
+                    close_row()
+                    pages.end_page()
+                    page_ended = line_ended = False
+                    continue
+                if tag in (_W_BR, _W_CR):
+                    line_ended = True
+                    continue
+                text = _run_child_text(child)
+                if not text:
+                    continue
+                if text.strip():
+                    if line_ended:
+                        if row.sizes and size != last_size:
+                            close_row()
+                        else:
+                            row.add("\n", size=size, bold=bold)
+                        line_ended = False
+                    last_size = size
+                row.add(text, size=size, bold=bold, style=run_style)
+        close_row()
+        add_boxed(below)
+        if page_ended or _section_ends_a_page(p):
+            pages.end_page()
+
+    def _run_size(self, run, style_id: str | None) -> float:
+        """The type size of a run in a paragraph with the style *style_id*: its own,
+        else its character style's, else the paragraph style's, else the document's
+        default."""
+        size = _size_value(run)
+        if size is None and (r_style := run.find(_W_R_STYLE)) is not None:
+            size = self._styles.value(r_style.get(_W_VAL), _size_value)
+        if size is None:
+            size = self._styles.value(style_id, _size_value)
+        return size or self._styles.default_size
+
+    # ------------------------------------------------------------------
     # Block handlers
     # ------------------------------------------------------------------
 
@@ -1920,7 +2177,7 @@ class DocxParser:
         header_row = cell_rows[0]
         data_rows = cell_rows[1:] if len(cell_rows) > 1 else []
         df = pd.DataFrame(data_rows, columns=header_row)
-        html = df.to_html(index=False)
+        html = frame_html(df)
         self.tables.append(
             PaperTable(
                 table_id=self._table_counter,

@@ -119,6 +119,28 @@ async def test_max_batch_size_splits_queued_items():
         await batcher.close()
 
 
+async def test_items_of_two_groups_never_share_a_forward():
+    from bibr.pipeline.inference_batcher import InferenceBatcher
+
+    calls = []
+
+    def forward(items):
+        calls.append(list(items))
+        return [item * 2 for item in items]
+
+    batcher = InferenceBatcher(forward, 2, 0, "groups")
+    first, second = object(), object()
+    submissions = [
+        asyncio.create_task(batcher.submit(item, group=group))
+        for item, group in ((1, first), (2, first), (3, first), (4, second), (5, second), (6, None))
+    ]
+    await asyncio.sleep(0)
+    # Closing waits for the item that was set aside for the next batch.
+    await batcher.close()
+    assert await asyncio.gather(*submissions) == [2, 4, 6, 8, 10, 12]
+    assert calls == [[1, 2], [3], [4, 5], [6]]
+
+
 async def test_cancelled_queued_item_is_not_forwarded():
     from bibr.pipeline.inference_batcher import InferenceBatcher
 

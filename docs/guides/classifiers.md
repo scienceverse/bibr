@@ -1,7 +1,10 @@
 # Classifiers
 
-bibr combines alias rules, local classifiers, and LLM fallbacks for section
-types, paper types, OECD domains, and citation linking. Multi-study heading
+bibr combines alias rules, local classifiers, and, in runs with an LLM (`--llm` or
+`--xl`), LLM fallbacks for section types, paper types, OECD domains, and citation
+linking. Standard mode, the default, makes no LLM call: where this page names the LLM,
+it stops at the local classifier (section threshold `0.5`) or uses rules instead
+(citations). Multi-study heading
 scopes keep repeated Methods and Results sections attached to the right study.
 
 ## Section classifier
@@ -32,8 +35,8 @@ introduction closes are typed `abstract`.
 
 ### Tier 2: Trained classifier
 
-For lookup misses, headers route through a trained MiniLM two-head model
-(`ML_SECTION_CLASSIFIER_MODEL_ID`, default `scienceverse/bibr-section-classifier`).
+For lookup misses, headers route through a trained mmBERT-base two-head model
+(`ML_SECTION_CLASSIFIER_MODEL_ID`, default `scienceverse/bibr-section-classifier-v6-mmbert-base`).
 It predicts the canonical type and whether the heading is top-level, using
 relative position and neighboring headings. Predictions below
 `ML_SECTION_CLASSIFIER_MIN_CONFIDENCE` collapse to `unknown`. Left unset, the
@@ -83,10 +86,10 @@ leave out the sections whose row has it.
 | Ethics | `ethics` | Ethics Statement, IRB Approval, Informed Consent |
 | Funding | `funding` | Funding, Financial Support |
 | Keywords | `keywords` | Keywords |
-| Endnote | `endnote` | Supplementary Material(s), Supplementary Information, Supporting Information, Extended Data, Publisher's Note |
+| Endnote | `endnote` | Supplementary Material(s), Supplementary Information, Supporting Information, Extended Data, Publisher's Note; also printed Notes, Endnotes and Footnotes headings, and labels such as Correspondence, Author details or ORCID iDs |
 | Appendix | `appendix` | Appendix, Appendices, Appendix A |
 | Data Availability | `data_availability` | Data Availability, Code Availability, Reproducibility Statement |
-| Unknown | `unknown` | (fallback for unrecognized headers; also headings that name no section type: cover-sheet labels, grouping headings such as Declarations, and printed Notes/Tables/Figures headings whose items live in their own tables) |
+| Unknown | `unknown` | (fallback for unrecognized headers; also headings that name no section type: cover-sheet labels, grouping headings such as Declarations, and printed Tables/Figures headings whose items live in their own tables) |
 
 The two back-matter types that are neither a statement nor the reference list have one definition each. `endnote` is end matter around the article: the heading over a pointer to the supplementary material, under any wording, and publisher's notes. `appendix` is an appendix, content printed after the article's last part. Footnotes, figures, and tables live in their own top-level tables (`footnote`, `figure`, `table`), so their synthetic sections are not emitted in `section[]`.
 
@@ -128,7 +131,7 @@ and meta-analyses named in the title or abstract are left alone as well.
 
 ### Layout hints
 
-When the PP-DocLayoutV3 layout model tags a region with a semantic label (abstract, reference, footnote), `PDFParser._handle_section_hint` uses that label to create or reuse an implicit section for it directly — independent of, and prior to, header-based classification. This doesn't override an existing classification score; it's how sections without a text heading (e.g. a layout-detected reference block) get a section in the first place.
+When the layout model tags a region as abstract or reference, `PDFParser._handle_section_hint` uses that label to create or reuse an implicit section for it directly — independent of, and prior to, header-based classification. This doesn't override an existing classification score; it's how sections without a text heading (e.g. a layout-detected reference block) get a section in the first place.
 
 ## Front-role classifier
 
@@ -162,11 +165,11 @@ keeps its lexical heuristics and adds the model's roles on top:
   against the reference parser's detected title both outrank the veto, and `1.0` disables
   it.
 
-`RefLocator` accepts a heading the model scores as `ref_header` as the reference-section
-header, which covers the non-English headings (`Literaturverzeichnis`, `Bibliografía`,
-`Список литературы`, `参考文献`) the English regex misses.
+`RefLocator` finds most reference headings, also in other languages, by their wording. A
+heading it does not know is accepted when the model scores it as `ref_header` and the
+section holds at least one entry with a year.
 
-`ML_FRONT_ROLE_MODEL_ID` defaults to `scienceverse/bibr-front-role-v1`, pinned to a commit
+`ML_FRONT_ROLE_MODEL_ID` defaults to `scienceverse/bibr-front-role-v2`, pinned to a commit
 by `ML_FRONT_ROLE_REVISION` so a hub push cannot change front-matter output. Set the id to
 null to fall back to the lexical heuristics alone, or `ML_FRONT_ROLE_ENABLED=false` to keep
 a configured bundle unloaded. The bundle is a pickle-free `bibr-gbm/1` bundle
@@ -174,8 +177,9 @@ a configured bundle unloaded. The bundle is a pickle-free `bibr-gbm/1` bundle
 runs on a core install with neither torch nor scikit-learn. `scripts/export_gbm_bundle.py`
 converts a trainer's joblib bundle into this form and checks that it scores rows exactly as
 scikit-learn does.
-Loading is soft: an unavailable bundle logs one warning and the pipeline runs on the
-heuristics alone. Resolutions influenced by the model carry the `front_role_model` reason
+Loading the default bundle is soft: when it is unavailable, bibr logs a warning and runs
+on the heuristics alone. A bundle you set yourself that cannot be loaded stops the run
+(`ModelOverrideError`). Resolutions influenced by the model carry the `front_role_model` reason
 flag, and every candidate records the roles the model contributed (`model_roles`) with its
 top scores (`model_scores`). Native DOCX/JATS/HTML inputs have no OCR regions and are never
 scored.
@@ -298,8 +302,8 @@ Parenthetical `(Smith, 2020)` and narrative `Smith (2020)` citation patterns are
 Remaining ambiguous or unresolved citation candidates are sent to the LLM for resolution against the reference list.
 
 Resolved citations are stored as `PaperXref` objects with `xref_type="bib"`.
-The exported `extraction.diagnostics.citation_linking` receipt records candidate spans, evidence,
-accepted/rejected decisions, and coverage; this makes unresolved citations
+With `--diagnostics`, the exported `extraction.diagnostics.citation_linking` receipt records
+candidate spans, evidence, accepted/rejected decisions, and coverage; this makes unresolved citations
 visible alongside the successful `xref` rows. Rejected numeric candidates
 do not automatically become LLM requests.
 
@@ -312,6 +316,6 @@ A `flattened-superscript` candidate, whose `raw` is bare digits, points at
 digits glued to a word as the tier read them ("CD4", "cells2,3"), never at
 the same digits inside a number or another citation.
 
-`refs="off"` skips bibliographic citation linking along with reference
-extraction. `no_llm=True` skips citation linking as part of its reduced
+`refs="off"` skips reference extraction, so there is nothing that a citation could be
+linked to; a run with an LLM still sends it the citations. `no_llm=True` skips citation linking as part of its reduced
 post-processing path.

@@ -31,7 +31,7 @@ local plan it picks these runtimes:
 | Windows, NVIDIA GPU with 5 GB or more | GLM-OCR on llama.cpp (`glm-llama`) | bibr extract 4B, GGUF build, on llama.cpp |
 | Linux, NVIDIA GPU (Ampere or newer), 12 GB or more | PaddleOCR-VL on vLLM (`paddle-vllm`) | bibr extract 4B on vLLM (bf16 from 20 GB, 4-bit W4A16 below) |
 | Linux, NVIDIA GPU (Ampere or newer), 10–11 GB | PaddleOCR-VL on vLLM, or GLM-OCR on llama.cpp when setup finds a suitable CUDA `llama-server` | 4B W4A16 on vLLM, or the 4B GGUF build on llama.cpp in that case |
-| Linux, NVIDIA GPU with 5–9 GB, or older than Ampere at any size | GLM-OCR on llama.cpp (`glm-llama`) | 4B GGUF build on llama.cpp |
+| Linux, NVIDIA GPU with 5–9 GB, or older than Ampere with 5 GB or more | GLM-OCR on llama.cpp (`glm-llama`) | 4B GGUF build on llama.cpp |
 | Apple Silicon Mac | PaddleOCR-VL on Rapid-MLX or MLX-VLM, with GLM-OCR fallbacks | 4B 8-bit MLX build on Rapid-MLX, else vllm-mlx (experimental) |
 | No NVIDIA GPU, or one below 5 GB | none recommended: cloud OCR or an OCR server you run | a hosted model (Claude Haiku 5.5) or a server you run |
 
@@ -159,8 +159,8 @@ start vLLM, which cannot serve the GGUF build. See
 
 On an M-series Mac, `bibr setup`'s local plan installs the `local` extra
 (vllm-mlx) and uses Rapid-MLX instead when the `rapid-mlx` command is on your
-`PATH`. The MLX builds of bibr's models have only been smoke-tested, so setup
-marks them experimental. A full local extraction takes minutes per paper with
+`PATH`. The MLX builds of bibr's models have only been smoke-tested, so
+`bibr setup --advanced` marks them experimental. A full local extraction takes minutes per paper with
 Rapid-MLX and can take much longer with vllm-mlx; setup says which you will get.
 Macs with 8 GB of memory or less use the `aggressive` memory mode.
 

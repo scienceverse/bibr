@@ -131,7 +131,7 @@ def text_layer_identity() -> OcrRuntimeIdentity:
 
 PADDLE_PROFILE = OcrProfile(
     name="paddle",
-    normalizer_version="paddle-canonical-v1",
+    normalizer_version="paddle-canonical-v2",
     prompts={
         "text": "OCR:",
         "table": "Table Recognition:",

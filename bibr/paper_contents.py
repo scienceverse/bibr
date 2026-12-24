@@ -568,6 +568,7 @@ del _section, _aliases
 # the extract layer need it, and structure must not import extract.
 FRONT_MATTER_FURNITURE_LABELS = frozenset(
     {
+        "article history",
         "article info",
         "article information",
         "check for updates",
@@ -632,12 +633,13 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 
 # Manuscript and preprint cover-sheet labels printed as headings ("Word count",
 # "Running title: ...", "Posted Date: September 29th, 2026", "Manuscript
-# Number: ...", "Disclaimer: The manuscript ..."). They name no section: the
-# classifier types them UNKNOWN instead of letting the model or the LLM guess a
-# title or an abstract.
+# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"). They
+# name no section: the classifier types them UNKNOWN instead of letting the model or the
+# LLM guess a title or an abstract.
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
     r"manuscript (?:number|no|id)|authors?|corresponding authors?|disclaimer)\s*(?::.*)?$"
+    r"|^responsible editor\b"
 )
 
 # Author-metadata labels printed as headings: where to write to an author, who
@@ -994,7 +996,8 @@ class PaperFigure:
     _in_paragraph: bool = field(default=False)
     parts: list[PaperFigurePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "A1"), from the
-    # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
+    # caption (``bibr.structure.float_labels``) or, for a PDF figure without
+    # one, from the page next to it; in-text mentions resolve by it.
     label: str | None = None
 
 
@@ -1195,8 +1198,11 @@ class PaperContents:
     front_role_predictions: FrontRolePredictions | None = None
     # The front-matter tagger's answer (bibr/front_tagger/), assembled into the
     # title/keywords and authors LLM responses. None unless
-    # ML_FRONT_TAGGER_MODE is on and the input had OCR regions. Internal-only.
+    # ML_FRONT_TAGGER_MODE is on and the input had OCR regions, or was a Word
+    # file in a standard run, and also when the tagger was asked and failed.
+    # Internal-only.
     front_tagger_result: TaggedFrontMatter | None = None
+    front_tagger_asked: bool = False
     # Warnings recorded during content-level extraction (e.g. reference
     # segmentation falling back to CRF); surfaced onto
     # ``Paper.processing_warnings`` in post_parse.

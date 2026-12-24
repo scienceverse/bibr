@@ -156,7 +156,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository)
       && vars.CI_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -192,6 +192,12 @@ jobs:
             echo "torch leaked into the core release wheel" >&2
             exit 1
           fi
+
+      # The clean environment has the newest dependencies, as a new user's has.
+      - name: Read the sample paper with the wheel
+        run: |
+          "${RUNNER_TEMP}/bibr-release-smoke/bin/bibr" chew --sample -o "${RUNNER_TEMP}/sample.json"
+          python3 scripts/ci/check_sample_export.py "${RUNNER_TEMP}/sample.json"
 
       - name: Upload exact distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

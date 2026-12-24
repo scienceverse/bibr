@@ -6,6 +6,7 @@ import html
 import re
 from dataclasses import dataclass
 
+from bibr.ocr.inline_math import read_inline_math
 from bibr.ocr.table_headers import detect_header_rows
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
@@ -13,6 +14,9 @@ _MARKERS = ("<fcel>", "<ecel>", "<lcel>", "<ucel>", "<xcel>", "<nl>")
 _MARKER_RE = re.compile("(" + "|".join(re.escape(marker) for marker in _MARKERS) + ")")
 _ANCHOR_MARKERS = {"<fcel>", "<ecel>"}
 _GRID_MARKERS = frozenset(_MARKERS) - {"<nl>"}
+# Cells keep <sup> and <sub>, as in tables read from the text layer.
+_BOLD_ITALIC_RE = re.compile(r"</?[bi]>")
+_CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d+\s*[.:|]?\s+[^\W\d_]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -103,13 +107,38 @@ def decode_otsl(raw: str) -> OtslDecodeResult:
     # and destroyed the row's rowspan/colspan structure.
     rows = _tokenize(stripped)
     _pad_rows(rows)
+    caption = _take_caption(rows)
     try:
-        return OtslDecodeResult(_render_spanned(rows))
+        return OtslDecodeResult(_with_caption(_render_spanned(rows), caption))
     except ValueError as exc:
         return OtslDecodeResult(
-            _render_unmerged(rows),
+            _with_caption(_render_unmerged(rows), caption),
             (ProcessingWarning(WarningCode.OCR_TABLE_MALFORMED, f"Malformed Paddle OTSL: {exc}"),),
         )
+
+
+def _take_caption(rows: list[list[_Cell]]) -> str:
+    """Take the table's caption out of *rows* when it was read as their first row.
+
+    As a row over all columns it would be the header, or a part of every column's name.
+    """
+    first = rows[0]
+    if (
+        len(rows) < 3
+        or len(first) < 2
+        or first[0].marker != "<fcel>"
+        or any(cell.marker not in ("<lcel>", "<ecel>") or cell.content for cell in first[1:])
+        or any(cell.marker in ("<ucel>", "<xcel>") for cell in rows[1])
+        or not _CAPTION_ROW_RE.match(first[0].content.strip())
+    ):
+        return ""
+    return rows.pop(0)[0].content
+
+
+def _with_caption(table: str, caption: str) -> str:
+    if not caption:
+        return table
+    return table.replace("<table>", f"<table><caption>{_escape_cell(caption)}</caption>", 1)
 
 
 def _tokenize(raw: str) -> list[list[_Cell]]:
@@ -161,7 +190,8 @@ def _render_spanned(rows: list[list[_Cell]]) -> str:
     """Resolve OTSL continuation markers and render their rectangular spans."""
     owners: list[list[tuple[int, int] | None]] = [[None for _ in row] for row in rows]
     anchors: dict[tuple[int, int], str] = {}
-    owned: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    # The last row and column of each anchor's cell, and how many places it covers.
+    extents: dict[tuple[int, int], tuple[int, int, int]] = {}
 
     for row_index, row in enumerate(rows):
         for column_index, cell in enumerate(row):
@@ -171,29 +201,22 @@ def _render_spanned(rows: list[list[_Cell]]) -> str:
                 if cell.marker == "<ecel>" and cell.content:
                     raise ValueError("empty-cell marker carries text")
                 anchors[owner] = cell.content
-                owned[owner] = {coordinate}
+                extents[owner] = (row_index, column_index, 0)
             elif cell.content:
                 raise ValueError("continuation marker carries text")
 
             owners[row_index][column_index] = owner
-            if owner not in owned:
+            if owner not in extents:
                 raise ValueError("continuation has no anchor")
-            owned[owner].add(coordinate)
+            bottom, right, places = extents[owner]
+            extents[owner] = (max(bottom, row_index), max(right, column_index), places + 1)
 
-    for coordinates in owned.values():
-        row_numbers = [coordinate[0] for coordinate in coordinates]
-        column_numbers = [coordinate[1] for coordinate in coordinates]
-        top, bottom = min(row_numbers), max(row_numbers)
-        left, right = min(column_numbers), max(column_numbers)
-        rectangle = {
-            (row_index, column_index)
-            for row_index in range(top, bottom + 1)
-            for column_index in range(left, right + 1)
-        }
-        if coordinates != rectangle:
+    # No cell reaches above or left of its anchor.
+    for (top, left), (bottom, right, places) in extents.items():
+        if places != (bottom - top + 1) * (right - left + 1):
             raise ValueError("continuation coverage is not rectangular")
 
-    return _render_anchors(rows, owners, anchors, owned)
+    return _render_anchors(rows, owners, anchors, extents)
 
 
 def _resolve_owner(
@@ -228,54 +251,34 @@ def _render_anchors(
     rows: list[list[_Cell]],
     owners: list[list[tuple[int, int] | None]],
     anchors: dict[tuple[int, int], str],
-    owned: dict[tuple[int, int], set[tuple[int, int]]],
+    extents: dict[tuple[int, int], tuple[int, int, int]],
 ) -> str:
     n_rows = len(rows)
-    grid: list[list[str]] = []
-    row_has_span: list[bool] = []
-    rowspan_crosses_after: list[bool] = []
-
-    for row_index, row in enumerate(rows):
-        grid_row: list[str] = []
-        has_span = False
-        crosses_after = False
-        for column_index in range(len(row)):
-            owner = owners[row_index][column_index]
-            if owner is None:
-                grid_row.append("")
-                continue
-            grid_row.append(anchors[owner])
-            coordinates = owned[owner]
-            if len(coordinates) > 1:
-                has_span = True
-            if max(pt[0] for pt in coordinates) > row_index:
-                crosses_after = True
-        grid.append(grid_row)
-        row_has_span.append(has_span)
-        rowspan_crosses_after.append(crosses_after)
-
+    printed = {anchor: read_inline_math(content)[0] for anchor, content in anchors.items()}
     header_rows = detect_header_rows(
-        grid,
-        row_has_span=row_has_span,
-        rowspan_crosses_after=rowspan_crosses_after,
+        [["" if owner is None else printed[owner] for owner in row] for row in owners],
+        [
+            (top, bottom, left, right, 1.0)
+            for (top, left), (bottom, right, places) in extents.items()
+            if places > 1
+        ],
     )
 
     def _render_row(row_index: int, tag: str) -> str:
-        row = rows[row_index]
         cells: list[str] = []
-        for column_index in range(len(row)):
-            owner = owners[row_index][column_index]
-            if owner != (row_index, column_index):
+        for column_index in range(len(rows[row_index])):
+            anchor = (row_index, column_index)
+            if owners[row_index][column_index] != anchor:
                 continue
-            coordinates = owned[owner]
-            row_span = max(point[0] for point in coordinates) - row_index + 1
-            column_span = max(point[1] for point in coordinates) - column_index + 1
+            bottom, right, _ = extents[anchor]
+            row_span = bottom - row_index + 1
+            column_span = right - column_index + 1
             attributes = ""
             if row_span > 1:
                 attributes += f' rowspan="{row_span}"'
             if column_span > 1:
                 attributes += f' colspan="{column_span}"'
-            cells.append(f"<{tag}{attributes}>{_escape_cell(anchors[owner])}</{tag}>")
+            cells.append(f"<{tag}{attributes}>{_escape_cell(anchors[anchor])}</{tag}>")
         return f"<tr>{''.join(cells)}</tr>"
 
     if header_rows > 0:
@@ -296,9 +299,11 @@ def _render_unmerged(rows: list[list[_Cell]]) -> str:
 
 
 def _escape_cell(content: str) -> str:
-    """Escape source text while retaining OCR line breaks in HTML."""
+    """A cell's text as HTML, with its raised and lowered characters and OCR line breaks."""
+    text, styled = read_inline_math(content)
+    markup = html.escape(text, quote=True) if styled is None else _BOLD_ITALIC_RE.sub("", styled)
     return (
-        re.sub(r"\\n(?![A-Za-z])", "<br>", html.escape(content, quote=True))
+        re.sub(r"\\n(?![A-Za-z])", "<br>", markup)
         .replace("\r\n", "<br>")
         .replace("\n", "<br>")
         .replace("\r", "<br>")

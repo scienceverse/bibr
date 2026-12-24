@@ -829,6 +829,10 @@ class TestStatisticNames:
             "ω 2 p",
             "ω p 2",
             "ηG²",
+            "ηg²",
+            "η²g",
+            "ηg2",
+            "ηg",
         ],
     )
     def test_partial_eta_squared_is_not_a_p_value(self, name):

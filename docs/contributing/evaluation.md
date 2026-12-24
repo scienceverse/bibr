@@ -31,9 +31,12 @@ uv run python -m evaluation.evaluate \
 ```
 
 Gold directories contain one bibr-shaped JSON export per paper. The harness
-matches predictions by filename (exact basename or stem) first, falling back to
-normalized DOI only when filename matching fails, with strict 1-to-1 gold
-consumption so a hallucinated DOI can never mis-join onto another paper's gold.
+matches each prediction by filename (exact basename or stem) first, and by
+normalized DOI only when its filename matches no gold. It scores each gold record
+once: the first prediction, in the order of the filenames, takes it. So keep
+predictions without a gold record out of the folder. Such a file that carries the
+DOI of another paper can take that paper's gold, and the paper's own prediction is
+then skipped as a duplicate.
 Keep gold independent of the predictions being evaluated;
 copying an extraction into gold would preserve the same errors on both sides.
 
@@ -135,7 +138,7 @@ no version 6.
 
 | Metric | Tier | Description |
 |---|---|---|
-| `abstract_rouge_l` | primary | ROUGE-L F1 score using whitespace tokenization and longest common subsequence |
+| `abstract_rouge_l` | primary | ROUGE-L F1 score using the same tokenizer as section-text evaluation (see below) and longest common subsequence |
 | `abstract_ned` | diagnostic | Normalized Edit Distance similarity (1 - NED), following OmniDocBench methodology |
 
 Predictions are scored from `metadata.abstract` only. Exports older than schema
@@ -163,7 +166,7 @@ Per-author front-matter fields (`affiliation_sim`, `email_f1`, `orcid_f1`, `corr
 | `ref_year_acc` | primary | Among matched GT references that have years, fraction with a correct year |
 | `ref_doi_recall` | primary | Among **all** gold references with DOIs, fraction recovered with the correct DOI. Unmatched gold references with DOIs count as misses. |
 | `ref_count_ratio` | diagnostic | min/max ratio of reference counts |
-| `ref_author_acc` | diagnostic | Among matched gold references with authors, fraction where every gold surname is recalled |
+| `ref_author_acc` | diagnostic | Among matched gold references with authors, fraction where every gold surname is recalled and the F1 of the author names is at least 0.65, so a list with many extra authors fails. `ref_author_recall` checks the recall alone; `ref_author_f1` is the average F1 |
 | `ref_journal_acc` | diagnostic | Among matched GT references with a container/journal, fraction correct |
 | `ref_volume_acc` | diagnostic | Among matched GT references with a volume, fraction correct |
 | `ref_pages_acc` | diagnostic | Among matched GT references with page ranges, fraction correct |
@@ -244,8 +247,8 @@ scripts stay inside their word. Scripts written without spaces between words
   `table[]` exports using simple metrics (detection F1, exact row/column/shape
   and header-row accuracy, cell text F1, numeric cell F1, raw LaTeX residue
   rate) paired with TEDS, TEDS-Struct, GriTS-Top, and GriTS-Con.
-- **Additional aspects (`evaluation.aspect_metrics`)**: gold-free scorers for
-  URLs (`score_urls`), cross-references (`score_xrefs`), research-integrity
+- **Additional aspects (`evaluation.aspect_metrics`)**: scorers that compare with
+  your own gold, for URLs (`score_urls`), cross-references (`score_xrefs`), research-integrity
   statements (`score_statements`), equations & statistical triples
   (`score_equations`), and structured affiliations (`score_affiliations`).
 

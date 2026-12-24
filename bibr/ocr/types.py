@@ -110,8 +110,8 @@ class OcrRegionResult:
     # "unread". None on every other route.
     text_layer_kind: TextLayerKind | None = None
     # The region's inline formatting as a styled source (bibr.utils.inline_markup),
-    # read from the PDF text layer by bibr.ocr.char_styles. A merge with OCR
-    # text also includes styles from that text's markers.
+    # read from the PDF text layer by bibr.ocr.char_styles or from the inline
+    # LaTeX of PaddleOCR-VL by bibr.ocr.inline_math.
     styled: str | None = None
     # Pre-parsed 2D cell grid and header-row count from text_layer_tables so
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
@@ -154,12 +154,14 @@ class OcrRegionResult:
         image_b64: str | None = None,
         raw_content: str | None = None,
         finish_reason: str | None = None,
+        styled: str | None = None,
     ) -> OcrRegionResult:
         """Construct from a raw layout-detector region dict.
 
         Mirrors the existing producer pattern: pull ``label`` and
         ``bbox_2d`` from the source, derive merged ``label``, and copy
-        font metadata keys.
+        font metadata keys. *styled* is the formatting OCR read; a region
+        filled from the PDF text layer brings its own.
         """
         native_label = layout.get("label", "text")
         return cls(
@@ -184,7 +186,7 @@ class OcrRegionResult:
             native_text_edge_cut=layout.get("_native_text_edge_cut"),
             formula_source=layout.get("_formula_source"),
             text_layer_kind=layout.get("_text_layer_kind"),
-            styled=layout.get("_styled") if layout.get("_native_text_used") else None,
+            styled=layout.get("_styled") if layout.get("_native_text_used") else styled,
             text_layer_table_rows=layout.get("_text_layer_table_rows"),
             text_layer_table_header_rows=layout.get("_text_layer_table_header_rows"),
         )

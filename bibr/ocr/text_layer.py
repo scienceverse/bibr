@@ -565,18 +565,36 @@ def _page_text(
     )
 
 
-def _snapped_caption_box(page: _PageText, bbox: Sequence[float]) -> list[float] | None:
-    """The caption region's box shrunk to its caption lines, or None to keep it.
+def _snapped_caption_box(
+    page: _PageText, bbox: Sequence[float], page_regions: Sequence[dict[str, Any]] = ()
+) -> list[float] | None:
+    """The caption region's box fitted to its caption lines, or None to keep it.
 
     A caption box often reaches up into the figure. When the region's lines
     include a caption start ("Figure 2", "Table 1"), the smaller-font lines
-    above it are figure text and are left out.
+    above it are figure text and are left out. A box can also cut the caption
+    start off at its upper edge. It then grows by that line, unless another
+    region reads it.
     """
     inside = sorted(
         (line for line in page.lines if _centre_in(line[1], bbox)), key=lambda line: line[1][1]
     )
     start = next((k for k, line in enumerate(inside) if _CAPTION_START_RE.match(line[0])), None)
     if not start:
+        others = [
+            r["bbox_2d"]
+            for r in page_regions
+            if r.get("bbox_2d") and r["bbox_2d"] != bbox and _region_task(r) not in _UNREAD_TASKS
+        ]
+        for text, line, _size in page.lines if start is None else inside[:1]:
+            x0, y0, x1, y1 = line
+            if (
+                y0 < bbox[1] <= y1 + (y1 - y0)
+                and bbox[0] <= (x0 + x1) / 2 <= bbox[2]
+                and _CAPTION_START_RE.match(text)
+                and not any(_centre_in(line, other) for other in others)
+            ):
+                return [min(bbox[0], x0 - 1.0), y0 - 1.0, max(bbox[2], x1 + 1.0), bbox[3]]
         return None
     caption_size = inside[start][2]
     kept = [
@@ -601,7 +619,7 @@ def _read_text(page: _PageText, bbox: Sequence[float]) -> str:
         list(bbox), page.crop_box, page.rotation
     )
     return _reconstruct_text_from_records(
-        page.records, left, bottom, right, top, complete_urls=True
+        page.records, left, bottom, right, top, complete_lines=True
     )
 
 
@@ -833,6 +851,32 @@ def _expanded_table_bbox(
     return [nx0, ny0, nx1, ny1]
 
 
+def _chars_outside_captions(
+    page: _PageText, table: dict[str, Any], page_regions: Sequence[dict[str, Any]]
+) -> Sequence[tuple[str, tuple[float, float, float, float]]]:
+    """The page's characters without those of a caption that reaches into the table's box.
+
+    A caption can stand so close to its table that the box holds the lower parts of its letters, or
+    all of it. They would become the table's first row and break the names of the columns.
+    """
+    x0, y0, x1, y1 = table["bbox_2d"][:4]
+    captions = [
+        box
+        for other in page_regions
+        if other is not table
+        and str(other.get("label") or "") in _CAPTION_LABELS
+        and (box := other.get("bbox_2d"))
+        and box[0] < x1
+        and box[2] > x0
+        and box[1] < y1
+        and box[3] > y0
+        and _CAPTION_START_RE.match(_read_text(page, box))
+    ]
+    if not captions:
+        return page.chars
+    return [char for char in page.chars if not any(_centre_in(char[1], box) for box in captions)]
+
+
 def _collect_table_chars(
     page_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
     *,
@@ -917,7 +961,7 @@ def _fill_region(
         # Whitespace stays in, wherever it sits: it only ever ends a word.
         chars = _clean_table_chars(
             _collect_table_chars(
-                page.chars,
+                _chars_outside_captions(page, region, page_regions),
                 x0=table_bbox[0],
                 y0=float(bbox[1]),
                 x1=table_bbox[2],
@@ -978,7 +1022,7 @@ def _fill_region(
         return "filled"
     read_box = bbox
     if label in _CAPTION_LABELS:
-        read_box = _snapped_caption_box(page, bbox) or bbox
+        read_box = _snapped_caption_box(page, bbox, page_regions) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
         text = _resolve_region_hyphens(text, label, page.records, page.links)

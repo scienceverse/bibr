@@ -112,11 +112,11 @@ _STAT_SIMPLE_NAMES = (
     r"\d{1,2}(?:\.\d+)?\s*%\s*CI|95\s*%?\s*CI|CI"
     r"|R²|R2|adj\.\s*R²|adj\.\s*R2"  # R-squared variants
     # Eta and omega squared, partial or generalized, however the sub- and
-    # superscript are printed: "η²p", "ηp²", "ηₚ²", "ηG²", and as JATS, HTML
+    # superscript are printed: "η²p", "ηp²", "ηₚ²", "ηG²", "ηg²", and as JATS, HTML
     # and PDF text layers flatten them, "ηp2", "η2p", "η2 p", "η 2 p", "η p 2"
     # and "η 2". Read piecemeal, the p of "η 2 p = .05" was a p-value.
-    r"|η(?:\s?[²2]\s?[pPₚG]|\s?[pPₚG]\s?[²2]|\s?[²2]|[pₚ])?"
-    r"|ω(?:\s?[²2]\s?[pPₚG]|\s?[pPₚG]\s?[²2]|\s?[²2])"
+    r"|η(?:\s?[²2]\s?[pPₚGg]|\s?[pPₚGg]\s?[²2]|\s?[²2]|[pₚGg])?"
+    r"|ω(?:\s?[²2]\s?[pPₚGg]|\s?[pPₚGg]\s?[²2]|\s?[²2])"
     rf"|{_CHI_SQUARE}"  # chi-square printed without its df
     r"|OR|RR|HR"  # odds/risk/hazard ratios
     r"|AIC|BIC|VIF"  # model fit

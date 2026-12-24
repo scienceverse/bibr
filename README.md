@@ -19,12 +19,16 @@ It runs on a laptop with no API key. bibr was built for
 on its own.
 
 > **Alpha.** Expect bugs and uneven extraction quality, and check important fields against
-> the paper. Evaluation is strongest for English-language social-science papers. See
-> [where bibr is strong and where it isn't](https://bibr.org/limitations/). The
-> [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), bibr against GROBID on
-> 300 open-access papers, is public with its papers, answer key and scores. Its bibr
-> scores are for XL mode, with a local language model. The scores of standard mode, the
-> default, are [on the limitations page](https://bibr.org/limitations/#standard-mode-the-default).
+> the paper. On [300 new open-access papers](https://bibr.org/limitations/#on-300-new-papers),
+> 98% passed our check of title, DOI, author names and reference list with bibr 0.10.0,
+> and in 88% the title, the DOI and all author names were right and no reference was
+> missing or extra. Affiliations, grant numbers, in-text citations and the numbers in
+> tables need a closer look: see
+> [where bibr is strong and where it isn't](https://bibr.org/limitations/). Evaluation is
+> strongest for English-language social-science papers. The
+> [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), an earlier test of
+> bibr's XL mode against GROBID on 300 other papers, is public with its papers, answer
+> key and scores.
 
 ## Try it
 
@@ -66,11 +70,10 @@ no LLM and no API key.
   download, bibr on a CPU writes about 3 GB of optimised model graphs to
   `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
-  scan has none and needs an OCR backend or bibr XL (`--xl`): see
-  [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
-  HTML and ePub files need no OCR.
-- **Word file?** Standard mode reads no authors from Word files and often misses the
-  title. Use a language model (`--llm`), or export a PDF from Word.
+  scan has none and needs OCR (`--ocr` or `--xl`). For that you need an NVIDIA GPU or
+  Apple Silicon, an OCR server of your own, or a cloud provider's key; a CPU alone is
+  very slow. See [Troubleshooting](https://bibr.org/getting-started/troubleshooting/).
+  Word, JATS, HTML and ePub files need no OCR.
 
 ## What you get
 

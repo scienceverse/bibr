@@ -57,8 +57,9 @@ combinations.
   `--standard --ocr paddle` reads scans with local OCR and skips LLM checks.
   `--standard` rejects conflicting LLM flags. Enrichment remains independent.
 - `--no-llm` requests structure only. It skips inline statistics, citation
-  linking and enrichment. For PDFs and Word documents it also skips authors
-  and references. It requests OCR for PDFs by default. Use `--standard` to
+  linking and enrichment. For PDFs and Word documents it also skips authors. It
+  reads references only from JATS XML that tags their parts. It requests OCR for
+  PDFs by default. Use `--standard` to
   keep local metadata extraction.
 
 **Choose where the models run**
@@ -91,12 +92,13 @@ command that disables all three.
 Without an OCR setting, bibr reads the PDF's own text layer by default.
 `--xl` and `--ocr` request automatic local OCR unless you choose a backend.
 A saved `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE` also selects an OCR route.
-`OCR_BASE_URL` alone selects none. `bibr doctor` checks your setup.
+`OCR_BASE_URL` alone selects none, except in `bibr serve`, where it selects the
+OCR server at that address. `bibr doctor` checks your setup.
 
 | Request or runtime | When it's used |
 |---|---|
 | `text-layer` | Reads embedded text without a GPU or OCR server. Use `--no-ocr` or `--ocr text-layer` to force this for a run. If fewer than half of the text regions are readable, bibr reports `scan_needs_ocr`. See [Known limitations](../limitations.md#the-text-layer-route-reads-born-digital-pdfs-only). |
-| `paddle` | Automatic selector, the default in XL mode. Linux x86_64 with at least 8 GB detected NVIDIA VRAM: `paddle-vllm`, then `glm-llama`; otherwise `glm-llama`. Apple Silicon: `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`. Windows: `glm-llama`. |
+| `paddle` | Automatic selector, the default in XL mode. Linux x86_64 with an NVIDIA GPU that has at least 8 GB of memory and compute capability 8.0 or higher (Ampere or newer): `paddle-vllm`, then `glm-llama`. Other Linux machines, and runs whose LLM uses `llama-cpp`: `glm-llama`. Apple Silicon: `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`. Windows: `glm-llama`. |
 | `paddle-vllm` | Explicit managed PaddleOCR-VL-1.8 vLLM runtime on Linux/CUDA. |
 | `paddle-rapid-mlx` / `paddle-mlx-vlm` | Explicit PaddleOCR-VL-1.8 Apple-Silicon runtimes. Both use the quantized `mlx-community/PaddleOCR-VL-1.8-8bit` default. |
 | `paddle-http` | Explicit external Paddle server, addressed by the served alias `paddle-ocr-vl-1.8`. |
@@ -125,8 +127,9 @@ that server as `paddle-http` and sends no page image to the cloud provider.
 The cloud vision backends call the model in `OCR_VISION_MODEL`. Its default
 (`gemini-3-flash-preview`) is a Gemini model. When the setting is unset,
 `--ocr anthropic` uses `claude-haiku-5-5` instead; with `--ocr openai` set it to
-one of OpenAI's vision models. A cloud OCR backend with no API key stops the run
-before any model loads.
+one of OpenAI's vision models. In `bibr chew` and `bibr batch`, a cloud OCR backend
+with no API key stops the run before any model loads. The Python library does not
+check the key first.
 For example:
 
 ```bash
@@ -159,27 +162,31 @@ Do not combine this automatic selector with global `OCR_MODEL` or
 Linux fallback starts GLM. `OCR_MODEL` is a model/served-name override for a
 concrete backend. Known Paddle and GLM names infer their request prompt and
 normalizer, but a custom alias is intentionally not guessed: set
-`OCR_PROFILE=paddle` or `OCR_PROFILE=glm` with it. An explicit Paddle HTTP
-endpoint uses all three settings:
+`OCR_PROFILE=paddle` or `OCR_PROFILE=glm` with it.
+
+An external Paddle server needs its address. bibr asks it for the model
+`paddle-ocr-vl-1.8`:
 
 ```bash
 OCR_BACKEND=paddle-http
-OCR_MODEL=paddle-ocr-vl-1.8
-OCR_PROFILE=paddle
 OCR_BASE_URL=https://ocr.example.org
 ```
 
-For example, an external Paddle server with a private served name must declare
-both its model and profile:
+If the server uses another name for the model, set `OCR_PADDLE_SERVED_MODEL`.
+`bibr chew` and the library ignore `OCR_MODEL` here; only `bibr serve` reads it:
 
 ```bash
 OCR_BACKEND=paddle-http
-OCR_MODEL=team-science-ocr
-OCR_PROFILE=paddle
+OCR_BASE_URL=https://ocr.example.org
+OCR_PADDLE_SERVED_MODEL=team-science-ocr
 ```
 
+For a single run, pass `--ocr-model team-science-ocr --ocr-profile paddle` instead.
+
 Profiles also preserve output semantics. The Paddle profile decodes OTSL table
-markers (`<fcel>`, `<lcel>`, `<nl>`, `<ecel>`) into HTML and removes one outer
+markers (`<fcel>`, `<lcel>`, `<nl>`, `<ecel>`) into HTML. It reads the LaTeX that the
+model writes inside text and table cells as the page prints it
+(`Smith\(^{1,2}\)` becomes "Smith1,2" with a raised "1,2"), and removes one outer
 Markdown/LaTeX fence or balanced display wrapper from formulas. The GLM profile
 leaves the output as it is. Both retain the unmodified model response as
 `raw_ocr_content` in the opt-in `extraction.regions` diagnostic payload. The selected backend, model, and
@@ -195,8 +202,8 @@ to add OCR as well. The default local run needs no API key.
 
 `LLM_PROVIDER` selects the provider used for metadata extraction and LLM
 fallbacks such as section classification and citation linking: `{{ default_llm_provider }}`
-(the default), `openai`, `anthropic`, `groq`, or `ollama` (a local Ollama
-server). `LLM_MODEL` picks the model for that provider. Left unset, it
+(the default), `openai`, `anthropic`, `groq` (needs `pip install groq`), or
+`ollama` (a local Ollama server). `LLM_MODEL` picks the model for that provider. Left unset, it
 follows the provider: `{{ default_llm_model }}` for `google`,
 `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`,
 `llama-3.3-70b-versatile` for `groq` and `gpt-oss:20b` for `ollama`, the same
@@ -394,7 +401,8 @@ Reference parsing has its own strategy knob, `--refs` (or `REF_PARSE_STRATEGY`):
   supports geometry and ONNX parsing. When a dedicated fine-tuned endpoint is
   configured, flagged entries receive bounded model review with NER retention
   on failed or weaker results. Without that endpoint, parsing is local.
-  `REF_SEG_STRATEGY=crf` requires the `torch` extra.
+  `REF_SEG_STRATEGY=crf` runs the ONNX text reference segmenter. The older CRF
+  segmenter runs only with `REF_TEXT_SEG_MODEL_ID=null` and requires the `torch` extra.
 - **`llm`** — parses references with the configured LLM in batches of up to
   `REF_PARSE_BATCH_SIZE` entries (default 15), with NER recovery for failed
   batches when available.
@@ -439,10 +447,13 @@ REF_LLM_MODEL=bibr-ref-qwen35-08b-balanced
 REF_NER_LLM_FALLBACK=true
 ```
 
-Review is on by default when that endpoint and alias are configured. Failed or
-weaker reviews retain NER results. Set `REF_NER_LLM_FALLBACK=false` for local NER
+Review is on by default when that endpoint and alias are configured and the run
+uses an LLM (`--llm`, `--xl` or `PIPELINE_MODE=xl`). Standard mode skips it. Failed
+or weaker reviews retain NER results. Set `REF_NER_LLM_FALLBACK=false` for local NER
 only, or select `--refs ref-llm` to parse all entries with the dedicated model and
-aligned NER recovery. This server is separate from the metadata LLM.
+aligned NER recovery. A run with `--refs ref-llm` also needs the metadata LLM, and
+`PIPELINE_MODE=standard` refuses it. The reference model has its own endpoint
+settings, separate from those of the metadata LLM.
 
 See [Fine-tuned reference model](reference-model.md) for the pinned adapter
 download, serving command, request limits and export diagnostics. The base
@@ -547,7 +558,9 @@ These bundles are published, so a core install needs no configuration (the front
 | Formula specialist | `strangelab/pix2text-mfr-1.5-onnx-cache` | `876b9db2` |
 | Table structure specialist | `Xenova/table-transformer-structure-recognition-v1.1-all` | `76c3afa1` |
 
-`--device cpu` runs these models on the CPU. Loading rules, earlier model
+`--device cpu` runs the layout detector, the front-matter tagger, the formula
+specialist and the table structure specialist on the CPU. To keep every model off an
+NVIDIA GPU, set `CUDA_VISIBLE_DEVICES=""`. Loading rules, earlier model
 versions, GPU and Mac execution, CPU threads and memory, and how to try a
 retrained model are in [Local model runtime](model-runtime.md#bibrs-onnx-models).
 

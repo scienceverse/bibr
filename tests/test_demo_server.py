@@ -220,6 +220,25 @@ def test_another_launch_error_is_not_reported_as_a_busy_port(monkeypatch):
     assert demo.closed == ["pipeline"]
 
 
+def test_the_demo_caps_the_malloc_arenas_before_it_loads_models(monkeypatch):
+    pytest.importorskip("gradio")
+    import sys
+
+    import bibr.demo.local_app as local_app
+    from bibr.demo.server import main
+    from bibr.utils import heap
+
+    steps: list[str] = []
+    monkeypatch.setattr(heap, "limit_arenas_for_batch", lambda: steps.append("cap"))
+    monkeypatch.setattr(
+        local_app, "create_local_demo", lambda **_kw: steps.append("build") or _Demo()
+    )
+    monkeypatch.setattr(sys, "argv", ["bibr demo"])
+    main()
+
+    assert steps == ["cap", "build"]
+
+
 def test_httpx_request_logs_are_quiet_unless_debugging(monkeypatch):
     import logging
 

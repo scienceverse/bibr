@@ -101,6 +101,14 @@ _NON_CORR_STAR_NOTE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# An equal-contribution note without a mark of its own ("† These authors ..."): a star in
+# the byline may belong to it.
+_UNMARKED_EQUAL_NOTE_RE = re.compile(
+    r"^(?!\s*[†‡§¶‖#^\d]).*?(?:\bcontribut\w+\s+equally|\bequal(?:ly)?\s+contribut"
+    r"|\b(?:co-?|joint\s+|shared?\s+)first\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 
 def _repair_wrapped_emails(text: str) -> str:
     """Rejoin emails split across a line wrap, space-after-dot TLD wrap, or soft-hyphen."""
@@ -542,6 +550,26 @@ def _names_another_author(owner: PaperAuthor, email: str, authors: list[PaperAut
         return False
     return any(
         a is not owner and _email_name_affinity(a.given, a.family, local_compact) for a in authors
+    )
+
+
+def _is_starred_note_of(author: PaperAuthor, note: str, authors: list[PaperAuthor]) -> bool:
+    """Whether a note is a star, this author's full name and their addresses, nothing else.
+
+    "* Ada Kell a.kell@x.org; adakell@y.org" is one person with two addresses. An address
+    that another author holds, or that spells another author, makes it a list of people.
+    """
+    rest = _EMAIL_LABEL_RE.sub(" ", _EMAIL_RE.sub(" ", note))
+    if not (
+        author.given
+        and _STAR_AUTHOR_LINE_RE.match(note)
+        and _fold(rest) == _fold(f"{author.given} {author.family}")
+    ):
+        return False
+    held = {a.email.lower() for a in authors if a.email and a is not author}
+    return not any(
+        m.group(1).lower() in held or _names_another_author(author, m.group(1), authors)
+        for m in _EMAIL_RE.finditer(note)
     )
 
 
@@ -1201,13 +1229,49 @@ class AuthorEmailHarvester:
         with x@y), and the footnote flags go after it so they can see who is flagged.
         """
         footnote_groups = self._harvest_named_footnote_emails(authors)
-        self._promote_corresponding_from_anchors(authors, sentences)
+        if not self._flag_unexplained_stars(authors, sentences):
+            self._promote_corresponding_from_anchors(authors, sentences)
         self._flag_named_footnote_authors(authors, footnote_groups)
         self._flag_from_marker_glyphs(authors, sentences)
         self._flag_from_correspondence_blocks(authors, sentences)
         self._flag_from_byline_stars(authors, sentences)
         self._flag_from_back_matter_correspondence(authors)
         self._promote_sole_author(authors)
+
+    def _flag_unexplained_stars(self, authors: list[PaperAuthor], sentences: list) -> bool:
+        """Flag the authors with a ``*`` in the byline of a paper that explains it nowhere.
+
+        Some journals print "Ada Kell,a Bea Moss *b" and an address behind every affiliation:
+        the star shows the corresponding author, an address does not. Not when the paper has
+        a correspondence cue or an equal-contribution note, or its first page another star.
+        """
+        starred = _starred_byline_authors(sentences, _index_authors_by_family(authors))
+        if len(starred) == len(authors) or not any(a.email for a in starred):
+            return False
+        paper = self._document
+        margins = [
+            *(getattr(paper, "detected_headers", None) or ()),
+            *(getattr(paper, "detected_footers", None) or ()),
+        ]
+        pages = [getattr(s, "page_number", None) for s in paper.sentences]
+        first = min(filter(None, pages), default=1)
+        front = [
+            s.text for s, page in zip(paper.sentences, pages, strict=True) if (page or 0) <= first
+        ]
+        if len(_STAR_RE.findall(" ".join([*margins, *front]))) > len(starred):
+            return False
+        # With the colon a lone heading "Correspondence" reads as the label it is.
+        headings = [f"{s.header}:" for s in paper.sections]
+        if any(
+            _CORRESPONDENCE_PHRASE_RE.search(text)
+            or _BACK_MATTER_ADDRESSED_RE.search(text)
+            or _NON_CORR_STAR_NOTE_RE.search(text)
+            or _UNMARKED_EQUAL_NOTE_RE.search(text)
+            for text in [*margins, *headings, *(s.text for s in paper.sentences)]
+        ):
+            return False
+        self._apply_corresponding_group(authors, starred, "byline stars without a note")
+        return all(a.corresponding for a in starred)
 
     def _apply_corresponding_group(
         self,
@@ -1987,7 +2051,10 @@ class AuthorEmailHarvester:
                 if (
                     section_type == "footnote"
                     and author.family
-                    and len(footnote_emails_by_sid.get(sent.section_id, ())) < 2
+                    and (
+                        len(footnote_emails_by_sid.get(sent.section_id, ())) < 2
+                        or _is_starred_note_of(author, joined_window, authors)
+                    )
                     and sent.section_id not in footnote_non_corr_sids
                     and not _NON_CORR_STAR_NOTE_RE.search(joined_window)
                 ):

@@ -119,6 +119,43 @@ def caption_label(caption: str | None, kind: FloatKind) -> str | None:
     return printed_label(match.group("label"), supplement=bool(match.group("supplement")))
 
 
+# What follows the label where a caption opens: nothing, a separator (not the
+# dash of "Figs. 2–4") or a title, perhaps after panel letters ("(A) ", "a–c ").
+_TITLE_RE = re.compile(
+    r"\s*(?:$|[.:|]|[—–-](?!\s*\w?\d)"
+    r"|(?:\(?[A-Za-z]\)?[\s,&–-]+)*[(\[“\"‘']?(?:[A-Z]\w|\d))"
+)
+
+
+def opening_label(text: str | None, kind: FloatKind) -> str | None:
+    """The label of a *text* that opens a caption, else ``None``.
+
+    "Fig. 3 Survival curves", "Figure 2. (A) Mean" and "Figure 4" do. A sentence
+    about the figure does not: it goes on in lower case or closes a bracket
+    ("Figure 2 shows", "Fig. 2 B shows", "Fig. 3). The"), names a panel ("Fig.
+    2A. The") or prints the word in lower case ("figure 2. The").
+    """
+    text = (text or "").strip()
+    match = _CAPTION_LABEL_RES[kind].match(text)
+    if match is None or text[0].islower() or text[match.end() - 1].isalpha():
+        return None
+    return caption_label(text, kind) if _TITLE_RE.match(text, match.end()) else None
+
+
+# A caption that has no label and yet numbers its float, as another kind
+# ("Scheme 2", "Extended Data Fig. 1", or "Table 3" under an image) or as an
+# eLife supplement; or the caption of a graphical abstract.
+_OTHER_NAME_RE = re.compile(
+    r"(?:[^\W\d_]+[\s.:–-]+){1,3}[A-Z]?\d|(?:graphical|visual)\s+abstract\b", re.IGNORECASE
+)
+
+
+def named_otherwise(caption: str | None) -> bool:
+    """Whether the *caption* of a float without a label names it as something
+    else ("Scheme 2"), so that no figure or table number is missing."""
+    return _OTHER_NAME_RE.match((caption or "").strip()) is not None
+
+
 def label_element_label(text: str | None, kind: FloatKind) -> str | None:
     """The label in a stand-alone label element such as JATS ``<label>``.
 

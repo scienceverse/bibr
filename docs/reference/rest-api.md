@@ -43,9 +43,9 @@ fields; the `file` bytes within it are limited to 50 MiB (with `MCP_ENABLED`
 the body cap grows to fit a 50 MiB file in base64 form — see the MCP guide).
 At most 1 MiB of the upload remains in API memory before the multipart spool
 rolls to disk.
-Exactly one `file` part is accepted. The ten optional fields below must each
+Exactly one `file` part is accepted. The eleven optional fields below must each
 appear at most once and are capped at 64 bytes; duplicate parts, a second file,
-a file part under another name or more than 25 text parts in all return `400`.
+a file part under another name or more than 27 text parts in all return `400`.
 A text field the route does not know is ignored, and up to 16 of them fit
 alongside every field below.
 
@@ -56,11 +56,12 @@ alongside every field below.
 | `end_page` | int | No | End page for PDFs (0-indexed, inclusive) |
 | `include_figures` | bool | No | Emit figure images as `data:` URIs (default: `false`) |
 | `include_regions` | bool | No | Emit the `extraction.regions` layout debug payload (default: `false`). Contains per-region geometry and recognition content; response size depends on the document. |
-| `include_region_meta` | bool | No | Emit `extraction.text_regions`: the page, box (PDF points from the top-left), font and region type of each `text` row, keyed by `text_id` (default: `false`). This is what a viewer needs to highlight a sentence on the source PDF; it adds about a fifth to the response. Text without page layout (DOCX input, a scanned PDF without a native text layer) has no row. |
+| `include_region_meta` | bool | No | Emit `extraction.text_regions`: the page, box (PDF points from the top-left), font and region type of each `text` row, keyed by `text_id` (default: `false`). This is what a viewer needs to highlight a sentence on the source PDF; it adds about a fifth to the response. Text without page layout (DOCX, XML, HTML and ePub input) has no row, and neither have captions and footnotes. For a scanned PDF read by OCR the fonts are `null`. |
+| `include_diagnostics` | bool | No | Emit the candidate details of citations, captions and reference yield in `extraction.diagnostics` (default: `false`). |
 | `crossref` | bool | No | Run Crossref/resolver reference enrichment for this request (`true`) or skip it (`false`). Omit to follow the server's `CROSSREF_ENRICH` setting, which is off by default. The response cache keys on the effective value. |
 | `consolidate` | `fill` \| `replace` | No | Merge accepted Crossref matches into `bib` before export (`fill` fills only missing fields, `replace` also overwrites disagreeing ones, but only from a match carrying the reference's printed DOI; a match's catch-all `bib_type` `other` fills a missing type but never replaces a printed one). Omit to defer to the server's `CROSSREF_CONSOLIDATE` setting. |
-| `refs` | `ner` \| `llm` \| `llm-chunked` \| `ref-llm` \| `off` | No | Per-request override of the reference-parsing strategy (`REF_PARSE_STRATEGY`). |
-| `ref_seg` | `geom` \| `region` \| `llm` \| `crf` | No | Per-request override of the reference-segmentation strategy (`REF_SEG_STRATEGY`). |
+| `refs` | `ner` \| `llm` \| `llm-chunked` \| `ref-llm` \| `off` | No | Per-request override of the reference-parsing strategy (`REF_PARSE_STRATEGY`). `llm`, `llm-chunked` and `ref-llm` call an LLM: in Standard mode the server refuses them with `400`, unless you also send `mode=xl`. |
+| `ref_seg` | `geom` \| `region` \| `llm` \| `crf` | No | Per-request override of the reference-segmentation strategy (`REF_SEG_STRATEGY`). `llm` needs `mode=xl` in the same way. |
 | `mode` | `standard` \| `xl` \| `auto` | No | Run mode for this request: `standard` makes no LLM call, `xl` uses the server's LLM, `auto` (or omitted) follows the server's mode (`PIPELINE_MODE`, default `standard`). `xl` on a server with no LLM configured is refused with `400`. Legacy aliases `lite`, `fast` and `full` are also accepted. |
 
 The response follows the [v{{ schema_version }} JSON schema](schema.md).
@@ -194,7 +195,7 @@ Jobs are held in an in-process store and purged after `JOBS_TTL_SECONDS`
 (default `3600`); `JOBS_MAX_ACTIVE` (default `32`) caps concurrently
 active jobs, returning `429` past the cap, and `JOBS_MAX_RUNNING` (default
 `8`) caps how many run at once. Completed results are also evicted
-oldest-first beyond `JOBS_MAX_RETAINED` results (default `128`) or
+oldest-first beyond `JOBS_MAX_RETAINED` results (default `1024`) or
 `JOBS_MAX_RETAINED_BYTES` of encoded JSON (default 256 MiB; `0` disables the
 byte budget); the newest result is always kept, so a fetch of `/result` can
 answer `404` once a result has been evicted. The whole async API can be
@@ -207,8 +208,8 @@ and the active-job cap spans all replicas — see
 Each status carries `replica`, the instance executing the job; with the Redis
 store unreachable the job routes answer `503`. A job whose replica stopped before
 it finished is failed with `503`, so the client resubmits it: with `error_code`
-`job_lost` when the replica died (by the first upload after its one-minute lease in
-Redis runs out), or `{"detail": "replica shut down before the job finished"}` after
+`job_lost` when the replica died (by the first poll or upload after its one-minute
+lease in Redis runs out), or `{"detail": "replica shut down before the job finished"}` after
 a clean shutdown. The service always pins one HTTP
 API process per instance—even with jobs disabled—because upload ownership and
 dispatch tracking are process-local. A job running when the inference worker

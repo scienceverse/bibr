@@ -60,8 +60,9 @@ class TestSharedTableHeadersAndFlattening:
             ["Metric", "Mean", "SD", "Mean", "SD"],
             ["Accuracy", "0.92", "0.04", "0.85", "0.06"],
         ]
+        treatments = [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]
         assert detect_header_rows(grid_2, h_rule_after_row=[False, True, False]) == 2
-        assert detect_header_rows(grid_2, row_has_span=[True, False, False]) == 2
+        assert detect_header_rows(grid_2, treatments) == 2
 
         grid_3 = [
             ["", "Phase 1", "Phase 1"],
@@ -93,7 +94,7 @@ class TestSharedTableHeadersAndFlattening:
                 "−0.68 [−1.64, 0.31]a",
             ],
         ]
-        assert detect_header_rows(grid, row_has_span=[True, False, False, False, False]) == 3
+        assert detect_header_rows(grid, [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]) == 3
 
         for pos in (
             "−20.4 [‐40.5, −0.2]",
@@ -151,13 +152,7 @@ class TestSharedTableHeadersAndFlattening:
             ["Category", "Sub B", "12.3"],
             ["Other", "Sub C", "45.6"],
         ]
-        assert (
-            detect_header_rows(
-                grid_into_numeric,
-                rowspan_crosses_after=[True, True, False, False],
-            )
-            == 0
-        )
+        assert detect_header_rows(grid_into_numeric, [(0, 2, 0, 0, 1.0)]) == 0
 
         # Rowspan crossing past cap (default max_header_rows=4) across concise rows.
         grid_past_cap = [
@@ -168,13 +163,7 @@ class TestSharedTableHeadersAndFlattening:
             ["Stub", "Sub 7", "Sub 8"],
             ["Body", "1.0", "2.0"],
         ]
-        assert (
-            detect_header_rows(
-                grid_past_cap,
-                rowspan_crosses_after=[True, True, True, True, False, False],
-            )
-            == 0
-        )
+        assert detect_header_rows(grid_past_cap, [(0, 4, 0, 0, 1.0)]) == 0
 
         # Rowspan starting on row 1 (leaving row 0 unspanned) and crossing into
         # numeric row 3 must shrink back to row 1 (header_rows=1), not hang.
@@ -185,14 +174,7 @@ class TestSharedTableHeadersAndFlattening:
             ["Block", "Sub C", "9.8"],
             ["Next", "Sub D", "7.6"],
         ]
-        assert (
-            detect_header_rows(
-                grid_after_row0,
-                row_has_span=[True, False, False, False, False],
-                rowspan_crosses_after=[False, True, True, False, False],
-            )
-            == 1
-        )
+        assert detect_header_rows(grid_after_row0, [(1, 3, 0, 0, 1.0)]) == 1
 
         # OTSL end-to-end with a 3-row <ucel> spanning from row 0 into numeric body.
         otsl_hang_repro = (
@@ -206,20 +188,21 @@ class TestSharedTableHeadersAndFlattening:
         assert 'rowspan="3"' in res.html
 
         # Exhaustive combinatorial termination & invariant check across all
-        # 5-row rowspan/numeric/span patterns.
+        # 5-row rowspan/numeric patterns, below a title over two columns.
         import itertools
 
         text_row = ["Stub", "Label A", "Label B"]
         num_row = ["Item", "1.23", "4.56"]
         for num_mask in itertools.product((False, True), repeat=5):
             grid = [num_row if is_num else text_row for is_num in num_mask]
-            for cross_mask in itertools.product((False, True), repeat=5):
-                hdr = detect_header_rows(
-                    grid,
-                    row_has_span=[True, False, False, False, False],
-                    rowspan_crosses_after=list(cross_mask),
-                    max_header_rows=3,
-                )
+            for cross_mask in itertools.product((False, True), repeat=4):
+                spans = [(0, 0, 1, 2, 1.0)]
+                top = 0
+                for row, crosses in enumerate([*cross_mask, False]):
+                    if not crosses:
+                        spans.append((top, row, 0, 0, 1.0))
+                        top = row + 1
+                hdr = detect_header_rows(grid, spans, max_header_rows=3)
                 assert 0 <= hdr <= 3
                 if hdr > 0:
                     assert not cross_mask[hdr - 1]

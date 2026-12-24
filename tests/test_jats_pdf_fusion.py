@@ -443,7 +443,8 @@ class TestJatsPdfMultimodalFusion:
             ["Control", "1.20", "0.15"],
             ["Treated", "2.45", "0.22"],
         ]
-        assert any(w.code == WarningCode.JATS_PDF_TABLE_RECOVERED for w in report.warnings)
+        recovered = [w for w in report.warnings if w.code == WarningCode.JATS_PDF_TABLE_RECOVERED]
+        assert len(recovered) == 1 and "(3x3)" in recovered[0].message
         # No discrepancy warnings when XML and PDF agree!
         assert not any(w.code == WarningCode.JATS_PDF_DISCREPANCY for w in report.warnings)
 

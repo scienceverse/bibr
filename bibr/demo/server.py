@@ -153,6 +153,12 @@ def main():
         # Gradio logs each request it makes to itself through httpx: noise here.
         logging.getLogger("httpx").setLevel(max(level, logging.WARNING))
 
+    # This process is bibr's own and serves paper after paper: cap the malloc
+    # arenas before any model or page thread starts (PIPELINE_MALLOC_ARENAS).
+    from bibr.utils.heap import limit_arenas_for_batch
+
+    limit_arenas_for_batch()
+
     # Gradio sends usage analytics to its maintainers unless this is off. bibr
     # keeps it off for the demo; a value already in the environment wins.
     os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")

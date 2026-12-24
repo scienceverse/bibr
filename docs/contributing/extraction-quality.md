@@ -146,7 +146,8 @@ Freeze input-side OECD L1 and L2, publisher, venue, language, year, document
 type, format and scan status when available. Use a versioned publisher
 crosswalk that preserves the imprint. Keep the acquisition source separate.
 A publisher supplied by the catalog or journal XML can cover failed requests.
-Standard PDF extraction often leaves `metadata.publisher` empty.
+Standard mode never fills `metadata.publisher` from a PDF. JATS, HTML and ePub
+files can declare it, and a run with an LLM can fill it.
 
 When a catalog DOI links a preprint to a published article, keep the linked
 publisher in a separate view. One conservative rule requires an exact DOI,
@@ -475,8 +476,9 @@ Check related fields even when the change affects a single stage. For
 example, a new equation label can change how a parenthesized number is
 classified by the citation linker. Align stable text spans and compare
 their targets. Generated row IDs can change even when the source text
-and references stay the same. Preserve the candidate rejection reason
-when a previously accepted link disappears.
+and references stay the same. When a previously accepted link disappears,
+keep the reason for its rejection
+(`extraction.diagnostics.citation_linking`, exported with `--diagnostics`).
 
 Only enable a limited rollout after independent evidence of net improvement,
 acceptable subgroup results and agreed resource limits. Allow one extra pass,

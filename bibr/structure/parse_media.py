@@ -8,6 +8,7 @@ printed ids, and replaying unowned captions as body text.
 
 import html as html_lib
 import logging
+import math
 import re
 from bisect import bisect_left
 from typing import Literal, NamedTuple
@@ -27,7 +28,9 @@ from bibr.paper_contents import (
 )
 from bibr.structure.caption_matcher import (
     CaptionTarget,
+    _horizontal_gap,
     _horizontal_overlap,
+    _vertical_gap,
     _vertical_overlap,
     assign_captions,
 )
@@ -39,7 +42,9 @@ from bibr.structure.float_labels import (
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
     caption_label,
+    named_otherwise,
     normalize_label,
+    opening_label,
 )
 from bibr.structure.floats_normalize import (
     _EDITORIAL_COLOPHON_TABLE_RE,
@@ -50,6 +55,7 @@ from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
 from bibr.structure.pdf_state import PDFParserState
 from bibr.structure.text_repair import bbox_to_tuple
+from bibr.utils.frame_html import frame_html
 from bibr.validation import IssueSeverity, ValidationIssue
 
 logger = logging.getLogger(__name__)
@@ -376,6 +382,10 @@ class MediaHandlersMixin(PDFParserState):
     # making html5lib see an unknown tag. Rewriting table-family tags to their
     # bare form recovers the structure when rows/cells survived.
     _TABLE_TAG_RE = re.compile(r"<(/?)(table|thead|tbody|tr|t[dh])\b[^>]*>", re.IGNORECASE)
+    # The caption of a table whose OCR text holds it, too (``bibr.ocr.otsl``).
+    _HTML_CAPTION_RE = re.compile(
+        r"\s*<table\b[^>]*>\s*<caption\b[^>]*>(.*?)</caption>", re.IGNORECASE | re.DOTALL
+    )
     # Captions that print a label (``bibr.structure.float_labels.LABEL``):
     # "Table 3", "Table 3.1", "Table S2", "Figure A1", "TABLE IV", and the
     # "Supplementary Table 4" spelling.
@@ -443,6 +453,9 @@ class MediaHandlersMixin(PDFParserState):
     # Body regions this long between a region and the group keep them apart.
     _ANCHOR_BODY_LABELS = frozenset({"text", "content", "paragraph_title", "abstract"})
     _ANCHOR_BODY_MIN_CHARS = 80
+    # A figure without a caption takes a label printed at most this far from it,
+    # in 0..1000 page space.
+    _NEARBY_LABEL_GAP = 80.0
     # An explicit figure caption for anchoring: the figure word followed by
     # anything, so "Fig.2" and named labels anchor too.
     _FIGURE_ANCHOR_RE = re.compile(
@@ -654,7 +667,7 @@ class MediaHandlersMixin(PDFParserState):
             return
 
         # Markdown input has no source HTML; render it from the DataFrame.
-        html = source_html if source_html is not None else df.to_html(index=False)
+        html = source_html if source_html is not None else frame_html(df)
         if header_rows is None:
             header_rows = count_html_header_rows(html, df)
 
@@ -1988,6 +2001,7 @@ class MediaHandlersMixin(PDFParserState):
             run_ended = self._ends_table_run(previous_last_source, current_source, candidates)
             uncaptioned_part = bool(
                 current_candidate is None
+                and self._caption_inside(table) is None
                 and same_column_count
                 and (
                     (
@@ -2063,7 +2077,7 @@ class MediaHandlersMixin(PDFParserState):
                 table.tbl_html = (
                     self._merge_continuation_table_html(pending_html_parts.get(id(table), []))
                     or "\n".join(part.tbl_html for part in table.parts if part.tbl_html)
-                    or table.df.to_html(index=False)
+                    or frame_html(table.df)
                 )
         self.tables = grouped
         fragment_owners = {
@@ -2079,6 +2093,13 @@ class MediaHandlersMixin(PDFParserState):
             and candidate.caption_id in self._confirmed_table_caption_owners
         }
         return continuation_owners, fragment_owners, confirmed_owners
+
+    @classmethod
+    def _caption_inside(cls, table: PaperTable) -> str | None:
+        """The labelled caption that was read as a part of *table*."""
+        match = cls._HTML_CAPTION_RE.match(table.tbl_html or "")
+        text = html_lib.unescape(re.sub(r"<[^<>]*>", "", match[1])).strip() if match else ""
+        return text if caption_label(text, "table") else None
 
     @staticmethod
     def _merge_continuation_table_html(parts: list[tuple[str, int]]) -> str:
@@ -2834,6 +2855,39 @@ class MediaHandlersMixin(PDFParserState):
         for figure in dropped:
             figure_by_id.pop(f"figure:{figure.figure_id}", None)
 
+    def _take_nearby_labels(self) -> None:
+        """Give a figure whose caption was not found the label printed next to it.
+
+        Layout can take a caption for a note or for running text, so any region
+        that opens like a figure caption counts. The nearest pair comes first; a
+        figure takes one label, and none that another figure has. A caption with
+        such figures above and below it may be either's, so neither takes it.
+        """
+        waiting = [f for f in self.figures if not f.label and not named_otherwise(f.caption)]
+        taken = {normalize_label(figure.label) for figure in self.figures if figure.label}
+        nearby: list[tuple[float, int, str]] = []
+        for region in self.region_summaries if waiting else ():
+            label = opening_label(region.content, "figure")
+            if label is None or region.bbox is None:
+                continue
+            near: list[tuple[float, int, str]] = []
+            sides: set[str] = set()
+            for index, figure in enumerate(waiting):
+                for part in figure.parts:
+                    if part.page_number != region.page or part.bbox is None:
+                        continue
+                    rise, side = _vertical_gap(region.bbox, part.bbox, 0)
+                    gap = math.hypot(rise, _horizontal_gap(region.bbox, part.bbox))
+                    if gap <= self._NEARBY_LABEL_GAP:
+                        near.append((gap, index, label))
+                        sides.add(side)
+            if not sides >= {"caption_before", "caption_after"}:
+                nearby += near
+        for _gap, index, label in sorted(nearby):
+            if not waiting[index].label and normalize_label(label) not in taken:
+                waiting[index].label = label
+                taken.add(normalize_label(label))
+
     def _finalize_media(self) -> CaptionAssignmentReceipt:
         """Group explicit multipart media, assign captions globally, and retain abstentions."""
 
@@ -3086,12 +3140,14 @@ class MediaHandlersMixin(PDFParserState):
         for figure in self.figures:
             figure.label = caption_label(figure.caption, "figure")
         for table in self.tables:
+            table.caption = table.caption or self._caption_inside(table)
             table.label = caption_label(table.caption, "table")
         # ``finalized`` is complete here, so unowned means unowned. Delete
         # before ``_reconcile_media_ids`` renumbers, and it renumbers the
         # survivors only; no assignment can name a deleted figure, so the list
         # it rewrites needs no repair.
         self._suppress_unowned_decoration_figures(finalized, figure_by_id)
+        self._take_nearby_labels()
         finalized = self._reconcile_media_ids(finalized, candidate_by_id)
         duplicate_ids = {item.caption_id for item in duplicate_assignments}
         ownership_failures = [

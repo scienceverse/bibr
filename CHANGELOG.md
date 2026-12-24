@@ -6,7 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-23
+## [0.10.0] - 2026-12-24
+
+A release for scanned papers, tables and long runs. bibr reads scans as they
+are printed and puts more of the numbers in a table under the right column name.
+Standard mode fills in institutions and reads the title page of Word files.
+`bibr batch` publishes its results every 10 minutes while it runs. OCR and LLM can
+now be turned on separately with `--ocr` and `--llm`; `--xl` still means both.
+
+New installations work again: those of bibr 0.9.5 made since 15 December 2026
+fail on every paper, because they get `tokenizers` 1.0.0.
+
+Of 300 new papers, 98.0% passed our check of title, DOI, author names and reference
+list in standard mode (bibr 0.9.5: 94.3%). In 87.7%, the title, the DOI and all author
+names were right and no reference was missing or extra (82.0%). No main measure became
+clearly worse. All results are on the
+[limitations page](LIMITATIONS.md#on-300-new-papers).
+
+**When you upgrade**
+
+- Python 3.11 needs to be 3.11.5 or later.
+- The first run can take up to a minute longer, because bibr writes new
+  optimized model graphs. With an NVIDIA GPU on Linux, or on Apple Silicon,
+  `--ocr` and `--xl` also download PaddleOCR-VL 1.8.
+- Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for
+  `bibr serve`, change it.
+- The export stays at schema 13.0. Text IDs can change when you process a paper
+  again.
+- A custom LLM client needs the method `extract_research_integrity`. Enrichment
+  sidecars from older versions have to be made again before you replay them.
 
 ### Added
 
@@ -14,6 +42,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PDFs, `--llm` for LLM extraction, or `--xl` for both. Use `--no-ocr` to
   read the PDF text layer even when an OCR backend is configured. The
   Python API also accepts booleans for `ocr` and `llm`.
+- Standard mode fills the `institution` and `department` of each `affiliation`
+  row, which it left empty. Local rules split the printed string. The
+  institution is the top-level organisation: a university, hospital, company or
+  agency. It stays empty where the string prints only a department or a place,
+  or runs two names together. XL mode still asks the LLM.
+- Standard mode reads the title, authors, affiliations, abstract and keywords
+  of a Word file (`.docx`) with the front-matter tagger, as it does for a PDF.
+  Before, it took the title from Word's heading styles, read no authors, and
+  marked the export with `FRONT_MATTER_NOT_READ`. The title page can be
+  ordinary paragraphs, a table, text boxes or content controls. A name or title
+  that stands only in a header, a comment, deleted or hidden text or the file's
+  properties is not used, so a blinded manuscript keeps an empty author list.
+  The first Word file now needs the tagger's model, as a PDF does: `bibr chew`
+  and `bibr batch` download it (about 0.3 GB) where it is missing, and stop with
+  a message when they cannot. Runs with an LLM, and PDFs, read as before.
+- An example export for programs that read bibr's JSON, with the values they
+  should get from it: `valid/reader_contract.json` and
+  `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
+  The output guide now says that the first row of a table's `contents` is
+  the header, that `header_rows` counts rows of `html`, and that the
+  `text_id` of a reference can be null.
 - Official Google Colab quickstart notebook (`notebooks/colab_quickstart.ipynb`)
   with Python 3.13 `uv` setup, automatic CUDA/CPU ONNX Runtime selection, a
   warm local `bibr serve` daemon, single- and multi-file upload with bundled
@@ -28,12 +77,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   CPU by default with image-baked model weights (`preload_from_hub`) and
   automated release/Space-sync workflows (`.github/workflows/hf-space.yml`,
   `.github/workflows/release.yml`, `scripts/ci/sync_hf_space.py`).
-- An example export for programs that read bibr's JSON, with the values they
-  should get from it: `valid/reader_contract.json` and
-  `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
-  The output guide now says that the first row of a table's `contents` is
-  the header, that `header_rows` counts rows of `html`, and that the
-  `text_id` of a reference can be null.
 
 ### Changed
 
@@ -43,6 +86,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or Colab machine) then repeats the papers since the last publication, not all
   of them, as long as the output folder survives. Slow runs leave more, smaller
   parts.
+- A bibr process on a CPU needs 0.6 to 0.8 GB less memory. The optimized model
+  graphs in `~/.cache/bibr/ort_opt` now keep their weights in a second file,
+  which bibr maps instead of copying it. The first start after the update
+  writes these files once, which can take up to a minute longer on a slow disk,
+  and removes the ones they replace. On processors without VNNI, 2.3 GB of old
+  files stay until a later update writes new ones. You can delete the folder
+  while bibr is not running.
+- Long-lived processes give freed memory back to the system: a warm `Chewer`,
+  the demo and the MCP server after each paper, a `bibr serve` worker when no
+  request is left running, and every pipeline once when it closes, so a one-shot
+  `bibr.chew()` leaves less behind. The `bibr serve` worker, the demo and the
+  MCP server also limit glibc to two malloc arenas, as `bibr batch` does.
+  `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn these off.
+- When bibr writes a new optimized model graph, it removes those that nobody
+  has used for 30 days. Graphs of former models and versions stayed for good.
+- The default PaddleOCR-VL recognizer moves from 1.6 to 1.8 on vLLM and
+  Apple Silicon MLX. The default served model name is `paddle-ocr-vl-1.8`.
+- Standard mode uses ruling lines from the PDF to find the header rows and
+  column spans of a table.
 - The website now shows how sample sentences, references and table cells
   appear in JSON. Start with the sample in the Hugging Face Space, open
   the Colab notebook for a batch or follow the local installation guide.
@@ -52,10 +114,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Soup Sieve 4 or newer. Python 3.12 through 3.14 remain supported.
 - The optional demo now requires Gradio 6.34.0 or newer, removing its
   dependency on orjson.
-- The default PaddleOCR-VL recognizer moves from 1.6 to 1.8 on vLLM and
-  Apple Silicon MLX. The default served model name is `paddle-ocr-vl-1.8`.
-- Standard mode can render small PDF table crops at up to 200 DPI and use
-  ruling lines from the PDF to identify header rows and column spans.
 - The byte response cache and Crossref JSON cache now share a Redis backend
   as separate classes. Code that checks for `ResponseCache` with `isinstance`
   should check for `RedisResponseCache` separately when it accepts both.
@@ -86,8 +144,73 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On CPU, install `bibr[openvino]` and set `BIBR_OPENVINO_LAYOUT=fp32` to
   try OpenVINO for layout detection. ONNX Runtime remains the default.
 
-### Fixed
+### Fixed — what bibr reads
 
+- **Scans are read as printed (`--ocr` and `--xl`).** The OCR model writes
+  raised numbers, symbols and most statistics as LaTeX, such as
+  `Smith\(^{1,2}\)`, `\(p < .001\)` and `$7.96^{**}$` in tables, and bibr kept
+  that in the text. Most authors of a scanned paper had no affiliation,
+  citations printed as raised numbers were not linked, and table numbers with
+  stars were no numbers. bibr now reads what the page prints and keeps which
+  characters are raised or lowered (`text[].formatted`). It also drops the
+  ORCID icon behind a name, which the model reads as "iD". In a test on 112
+  scanned papers with `--ocr`, the share of affiliations that match the
+  publisher's rose from 27% to 76%, that of author names from 93% to 99%, and
+  that of linked citations from 80% to 94%. Display formulas stay LaTeX.
+- **Surnames end where the paper prints their end (`--llm`, `--ocr` and
+  `--xl`).** The text of a PDF joins a name and the raised letters behind it, as
+  in `Marshalld,e`. The LLM sometimes kept such a letter (`Omera` for `Omer`) or
+  took the end of a name for one (`Madalis` for `Madaliso`): in one test, 7 of
+  1,737 authors. With `--llm` and `--xl`, bibr now checks these surnames against
+  the raised letters on the page. On scans, it also recognises the ORCID icon in
+  front of a raised letter, which cost a surname its last letter, and no longer
+  drops the authors of a paper in which every name carries such a letter.
+- **Formulas in PDFs are read with the right letters.** In many PDFs that Springer
+  and BioMed Central published in 2026, the font of the formulas names wrong
+  letters. bibr read `F(1, 23) = 14.98` as `𝐹𝐹𝐹𝐹𝐹 23𝐹 𝛼 𝐹4𝛼98`, and in some
+  papers single digits as letters, without a warning. It now reads what is
+  printed. In a sample of 63 papers from these publishers, this concerned 11.
+  Styled letters become plain ones: `𝑝 < .001` from Word's equation editor is
+  now `p < .001`, which a search or Metacheck finds. This holds for every mode
+  that uses the text of the PDF.
+- **Words and numbers are complete in PDFs from Hindawi, the Royal Society of
+  Chemistry and Frontiers.** Fonts of these publishers can draw "fi", "ff" or "Th"
+  as one glyph, for which the PDF names only the first letter, a private code or
+  nothing. bibr read `signifcant`, `signicant`, `dierent` and `Te`, so a search
+  for these words missed them. In a few Hindawi papers a digit was lost as well:
+  `<0.001` became `<0.00`. Of papers from 2022 to 2026, this concerned 22 of 57
+  from Hindawi, all 34 from the Royal Society of Chemistry and 6 of 46 from
+  Frontiers.
+- **Greek letters and signs from Symbol fonts are read.** Some PDFs give only the
+  code of such a letter. bibr left it out or read a Latin letter: `ηp² = .47`
+  became `p = .47`, which looks like a p-value, `ηg² = .12` became `g = .12`,
+  `50 μA` became `50 A` and `α = .025` became `a = .025`. The minus sign of
+  another font was lost in the same way, so that `r = −0.55` became `r = 0.55`.
+- The header of a table ends where every column has a name. Before, the first
+  rows of data often counted as header, or a second line of names as data. A
+  first row that leaves columns without a name belongs to the header too: a
+  title over several columns, column numbers such as "(1) (2) (3)", or the
+  caption. Of 691 tables whose header rows the publisher marks, 96% get the
+  right number instead of 80%. On the 300 new papers, `--ocr` and `--xl` rose from
+  86% to 97%; standard mode was at 96% before and stays there.
+- **The columns of a table keep their names.** In Standard mode, a caption printed
+  close above a table got mixed into the names of the columns: "Number of
+  profiles" became "a e t Number of profiles". A word of a name could also land in
+  the column beside it, as in "Mean score P" and "value" for "Mean score" and "P
+  value". Of the numbers in the tables of 112 papers used in development, 93% now
+  stand under the right name instead of 76%; on the 300 new papers, 93% instead of
+  87%. With PaddleOCR-VL (`--ocr` and `--xl` on NVIDIA GPUs and
+  Apple Silicon), a caption that the OCR model takes for the first row of a table is
+  its caption again.
+- Table cells no longer hold an invalid character (U+FFFE) where a word is divided
+  at a line end. In Standard mode, one in four papers had one. It stopped three of
+  Metacheck's p-value modules in R, on 29 of 420 papers.
+- **Lines at the edge of a text block are read whole.** Where the edge of the box
+  that the layout model draws ran through a line, bibr lost its commas, full stops
+  and low letters ("Therapy for" became "Therafor", `F1,109` became `F1109`) or its
+  capitals ("References" became "eerences"). This happened about once per paper.
+- Words in papers from Science Advances no longer get a second hyphen
+  ("SARS--CoV-2"), which also stood in surnames of their references.
 - Statistics in APA's journals keep their signs. The fonts that print `=`,
   `<`, `−`, significance stars and Greek letters in these PDFs number their
   glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
@@ -101,6 +224,124 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
   2 and 3 too. In a text block that also has a word divided at a line end, any
   glyph with no character mapping is still left out.
+- References get the right type more often, and with it the right entry type in
+  BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
+  reference a thesis. An article with a volume and a page or article number
+  stays a journal article when its title says "conference", "workshop" or
+  "thesis". Journals called "Proceedings", such as PNAS, are no longer
+  conference papers. A chapter printed with the editors of its book is a book
+  chapter. With `--refs llm` the LLM names the type, as before.
+- The abstract keeps its first words where the front-matter model starts it in the
+  middle of a sentence ("presented an opportunity" for "COVID-19 presented an
+  opportunity"), in about 1 of 100 papers.
+- The corresponding author is marked in more layouts: a note that reads "Author
+  to whom any correspondence should be addressed", a surname of two letters, a
+  name in the block below a lone "Correspondence", one starred name with two
+  e-mail addresses, and a star in the author list that the paper explains
+  nowhere.
+- Affiliations are linked when their numbers follow a degree such as "FRCSEd",
+  and when their raised letters follow a symbol or stand together ("Ada Kell,†a",
+  "Bea Moss,cd").
+- Journal of Cognition and other Ubiquity Press journals print only the
+  corresponding author's address on page 1 and list everyone's affiliation at
+  the end. bibr gave the address on page 1 to every author. It now reads the
+  list. An author without a readable entry there gets no affiliation, except the
+  corresponding author, who keeps the address on page 1.
+- The parts of an affiliation are read for Tel Aviv University and for addresses
+  in Fairfax, Halifax and Sfax. Their names were taken for a telephone or fax
+  number.
+- The country of an address is read for about 80 more countries and territories,
+  such as Guinea and Malawi, and where it is printed as "U.S.A.", "Kingdom of
+  Saudi Arabia" or "Hong Kong SAR". `city` held all or part of it. The city of an
+  address in Colorado ("Denver, CO") no longer ends with a comma.
+- The yin-yang sign (☯) that PLOS prints for equal contribution, and the
+  sentence after it, no longer stay at the end of the last affiliation, where
+  they hid its country.
+- The text of an affiliation read from publisher XML no longer starts with
+  registry IDs (ROR, GRID, ISNI). Where the XML tags the institution, city and
+  country and prints nothing between them, bibr puts commas there.
+- Standard mode no longer takes the label "ARTICLE HISTORY" for a second author
+  list, which left a paper without title, authors and abstract. Labels in
+  capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
+  longer read as authors, and the numbers behind a code are linked as
+  affiliations.
+- A name printed with a non-breaking hyphen ("Pak-Hin") is no longer split into
+  two authors in Standard mode.
+- Repeated institutions in interleaved bylines stay with the correct
+  authors. JATS authors without an affiliation link no longer inherit an
+  institution explicitly claimed by another contributor.
+- The conflict-of-interest statement no longer includes the publisher's note
+  "Springer Nature remains neutral with regard to jurisdictional claims" that
+  follows it in many papers. (Standard mode)
+- A caption of a figure or table keeps the line with its label when the layout
+  box cuts that line off, as in many Frontiers papers. (Standard mode)
+- Ranges of citations, figures, tables and equations are also read when the journal
+  prints a minus sign, a figure dash or a non-breaking hyphen in them: "(3−5)" links
+  references 3, 4 and 5.
+- Where two references with the year in brackets run together, each keeps its own
+  authors and its DOI. The first authors of the second reference stood at the end of
+  the first.
+- A mention such as "Figure 3" points to the right figure or table in more
+  papers where bibr missed the printed label. In a PDF, a figure without a
+  caption takes the label printed next to it. A figure or table that still has
+  no label gets the links to a number when its labelled neighbours leave no
+  other choice. Its `label` then stays empty and
+  `extraction.diagnostics.xref_tier` says `position`.
+- Award numbers go to the same funder in every run. When a statement named a
+  funder by its short name, by its full name and then by both together, the
+  numbers of the last mention went to one entry in some runs and to the other in
+  the rest.
+- Standard mode no longer reads papers differently on x86 processors without
+  VNNI instructions (AMD before Zen 4, many Intel processors before 2021).
+  ONNX Runtime clipped sums inside the INT8 text models at 16 bits there,
+  which joined sentences, changed section labels and lost years. bibr now uses
+  exact kernels on these processors, which need more CPU time. Processors with
+  and without AVX-512 can still differ in a few sentences and references.
+- On a CPU, a paper's subject field and section types no longer depend on the
+  papers `bibr batch` or `bibr serve` reads at the same time.
+- Long table cells stay whole when several XML, Word or PDF papers are read
+  at once. Some cells were cut to 50 characters in `table[].html`.
+- HTML, PDF and JATS tables keep row-spanning values in their original
+  columns when a row ends early.
+- DOCX uses chart fallback images, skips deleted pictures, keeps panel captions
+  with their picture group and preserves captions for missing or dropped images.
+  EPUB prefers the package's own attributes over
+  duplicates from extensions. OCR preserves unbalanced LaTeX text wrappers.
+- Appendix subsections attach only to preceding roots. Introduction recovery
+  respects the selected front-matter record, and corrected header links no
+  longer duplicate body URLs.
+- Reference detection handles repeated row labels and missing page numbers.
+  Front matter selection tolerates sections with unknown confidence.
+- JATS citations keep their original targets when a reference fails to
+  parse. Numeric ranges respect list boundaries and repeated labels.
+  Numbered LLM batches also reject unreliable positions during recovery.
+- JATS links to sections, display equations and supplements retain their
+  XML targets through export. A broken ID leaves the target empty.
+- Nested navigation no longer interrupts HTML or ePub parsing. Tables
+  inside figures keep their cells and captions.
+- DOCX hyperlinks in multi-sentence paragraphs keep their source sentence.
+- PDF word joins across regions preserve formatting and source boxes on
+  both sides of the break. The OCR disk cache rebuilds older entries on use.
+- Styled math symbols with combining accents could interrupt text extraction
+  for the rest of a page. The OCR cache version now excludes affected results.
+- Malformed cross-references no longer hide dangling links or count as
+  resolved bibliography entries.
+- PDF region exports accept legacy font weights such as `normal` and `bold`.
+  Unrecognized weights leave the field empty and the paper still exports.
+- PDF pairing checks the XML root, including UTF-16 JATS. A nested article
+  inside an unrelated XML document no longer hides a standalone PDF.
+- Reference verification skips incomplete matches and invalid IDs. Blank
+  locator fields from a service no longer erase parsed values.
+- Repeating reference consolidation preserves the distinction between
+  printed DOIs and DOIs supplied by a registry. A search match can fill
+  gaps without gaining permission to overwrite printed fields later.
+
+### Fixed — running bibr
+
+- New installations read papers again. `tokenizers` 1.0.0, released a day after
+  bibr 0.9.5, lacks a method that bibr needs, and every paper failed with
+  "Sentence segmenter failed to load". bibr now asks for a version before 1.0.
+  A daily check installs bibr as the README says and reads the sample paper.
 - Counting the header rows of an HTML table takes a moment instead of up to
   hours when its markup has very many `<thead>` tags that never close.
 - A table that lists many numbers in a bracket that stays open on the line, such
@@ -111,10 +352,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   disk before they get their names.
 - `bibr batch` removes the temporary `tables/.bibr-shard-*` folder that a
   killed run left behind.
+- Batch runs now record success after shard publication. Resume restores
+  missing verdicts, retries unpublished papers, and detects changes to
+  companion PDFs. A torn UTF-8 ledger line no longer stops recovery.
+- Parquet readers take every table from the same committed paper version.
+  Batch runs reject incompatible output layouts before processing papers.
+- `bibr export-json` excludes batch logs, validates exports before writing
+  and selects the latest version of each paper from JSONL shards.
+- Python batches expose `results.by_input` to match every input path to
+  its outcome. Paired files still produce one paper. Pass `pair_pdf=False`
+  to process every path independently.
+- Machines with and without AVX-512 can share a home directory. They now keep
+  separate optimized model graphs. A graph written on the one kind gave empty
+  papers on the other.
+- On Windows without the right to make symbolic links, the sentence splitter
+  now runs the same INT8 graph as on Linux and macOS and keeps it between
+  starts. It fell back to the original model, which is slower, was prepared
+  again at every start and split a few paragraphs differently.
 - Setup reports the local server URL for both MLX backends and shuts down
   the test server even if displaying its status fails.
-- Reference verification skips incomplete matches and invalid IDs. Blank
-  locator fields from a service no longer erase parsed values.
 - The front-matter tagger rejects malformed ONNX output before it can assign
   the same score to every tag. The CRF decoder rejects gaps in padding masks,
   and the reference segmenter checks that token windows overlap.
@@ -125,39 +381,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a duplicate batch can be submitted.
 - LLM calls tolerate malformed provider usage counters, propagate cancellation
   across concurrent requests and close HTTP pools even if limiter shutdown fails.
-- DOCX uses chart fallback images, skips deleted pictures, keeps panel captions
-  with their picture group and preserves captions for missing or dropped images.
-  EPUB prefers the package's own attributes over
-  duplicates from extensions. OCR preserves unbalanced LaTeX text wrappers.
 - Model provenance reports explicit overrides per run, even when the selected
   revision matches a cached default. Tree models reject malformed index arrays
   before inference.
-- Bulk job polling works with custom stores that delegate or disable the
-  optional `get_many` method.
 - Standalone paper and section classifiers now honor changes to the model,
   revision, device and runtime between calls, including re-enabling a model.
-- Appendix subsections attach only to preceding roots. Introduction recovery
-  respects the selected front-matter record, and corrected header links no
-  longer duplicate body URLs.
 - Cancelling layout, streaming OCR or paper assembly now settles outstanding
   work and releases prefetch handles. A caller handling an unrelated exception
   can still finish streaming OCR.
 - Per-run OCR profile overrides select the matching served model. ONNX layout
   retains fixed-batch padding when GPU preprocessing falls back to CPU resize.
-- Reference detection handles repeated row labels and missing page numbers.
-  Front matter selection tolerates sections with unknown confidence.
 - The server releases the original upload even if a worker updates its
   request. A failed page resize cancels earlier pending layout submissions.
 - `bibr inspect` and the extraction summary keep reporting findings when
   an export contains a malformed issue severity or processing note code.
 - An immediate PDF parse failure no longer leaves document and front-matter
   coroutines unawaited.
-- PDF region exports accept legacy font weights such as `normal` and `bold`.
-  Unrecognized weights leave the field empty and the paper still exports.
 - Enrichment replay rejects malformed completeness values, row collections
   and identifiers with `ArtifactReplayError` before clearing the pending flag.
-- Malformed cross-references no longer hide dangling links or count as
-  resolved bibliography entries.
 - Evaluation reports now count the OCR backend, LLM model and field states
   recorded by current exports, with fallbacks for older results. Core
   checkpoints and run sidecars no longer count as separate predictions.
@@ -179,36 +420,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Server and demo warmup use the selected run mode and reference parser.
   Standard mode loads the front-matter tagger even when the base setting
   is off, and disabling references skips the NER parser.
-- Batch runs now record success after shard publication. Resume restores
-  missing verdicts, retries unpublished papers, and detects changes to
-  companion PDFs. A torn UTF-8 ledger line no longer stops recovery.
-- Parquet readers take every table from the same committed paper version.
-  Batch runs reject incompatible output layouts before processing papers.
-- `bibr export-json` excludes batch logs, validates exports before writing
-  and selects the latest version of each paper from JSONL shards.
-- JATS citations keep their original targets when a reference fails to
-  parse. Numeric ranges respect list boundaries and repeated labels.
-  Numbered LLM batches also reject unreliable positions during recovery.
-- Repeated institutions in interleaved bylines stay with the correct
-  authors. JATS authors without an affiliation link no longer inherit an
-  institution explicitly claimed by another contributor.
-- Repeating reference consolidation preserves the distinction between
-  printed DOIs and DOIs supplied by a registry. A search match can fill
-  gaps without gaining permission to overwrite printed fields later.
-- PDF pairing checks the XML root, including UTF-16 JATS. A nested article
-  inside an unrelated XML document no longer hides a standalone PDF.
-- Python batches expose `results.by_input` to match every input path to
-  its outcome. Paired files still produce one paper. Pass `pair_pdf=False`
-  to process every path independently.
-- Nested navigation no longer interrupts HTML or ePub parsing. Tables
-  inside figures keep their cells and captions.
-- HTML, PDF and JATS tables keep row-spanning values in their original
-  columns when a row ends early.
-- JATS links to sections, display equations and supplements retain their
-  XML targets through export. A broken ID leaves the target empty.
-- DOCX hyperlinks in multi-sentence paragraphs keep their source sentence.
-- PDF word joins across regions preserve formatting and source boxes on
-  both sides of the break. The OCR disk cache rebuilds older entries on use.
 - The optional LLM response cache distinguishes message roles, boundaries
   and structured content. The new key skips older entries, so the first
   run after upgrading can make fresh provider calls.
@@ -221,8 +432,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   still allows caching.
 - Serving now uses the deployment's reference settings for both cache
   lookup and extraction. If you pin `CACHE_VERSION`, change it on upgrade.
-- Styled math symbols with combining accents could interrupt text extraction
-  for the rest of a page. The OCR cache version now excludes affected results.
 
 ## [0.9.5] - 2026-12-13
 
@@ -1449,7 +1658,7 @@ by an earlier version, carries neither.
   identical results and no clear change in peak memory. `ML_ONNX_THREADS`
   (default `0`, the CPUs the process may use) and `ML_ONNX_SPINNING` (default
   `false`) set either back; see
-  [Configuration](docs/guides/configuration.md#cpu-threads).
+  [Local model runtime](docs/guides/model-runtime.md#cpu-threads).
 - The sentence segmenter batches its texts shortest first, because it pads every
   text in a batch to the longest one. On 24 papers (1,183 texts) on four threads
   this took 345 CPU-seconds instead of 464 and 651 MB instead of 902. In the
