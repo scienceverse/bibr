@@ -35,6 +35,14 @@ class TestCompactedArtifactsStillRepaired:
     def test_study_marker_spacing_repaired(self):
         assert repair_heading_artifacts("Study1") == "Study 1"
 
+    def test_line_ending_in_a_slash_is_joined_without_a_space(self):
+        assert (
+            repair_heading_artifacts("A phase 3 trial (CRAN/\r\nNORD-2040)")
+            == "A phase 3 trial (CRAN/NORD-2040)"
+        )
+        # A slash set apart from its word stays set apart.
+        assert repair_heading_artifacts("Control /\r\nTreatment") == "Control / Treatment"
+
 
 class TestWatermarkAndGutterText:
     """Heading boxes that caught a watermark glyph, a line number or an overprint (#123)."""
@@ -93,7 +101,18 @@ class TestWatermarkAndGutterText:
         # ... and restored from the label when the gaps were lost.
         assert strip_heading_watermark_text("A R T I C L E I N F O") == "ARTICLE INFO"
         # Letters that spell no known name stay as printed.
-        for text in ("Q A", "C O M P U T E R V I S I O N S T U D Y"):
+        for text in ("Q A", "Q A  B", "C O M P U T E R V I S I O N S T U D Y"):
+            assert strip_heading_watermark_text(text) == text
+
+    def test_section_name_cut_into_pieces_is_closed_up(self):
+        # Capitals set with wide gaps, read as word gaps at some of them.
+        assert (
+            strip_heading_watermark_text("DATA AVA ILAB IL ITY STATEMENT")
+            == "DATA AVAILABILITY STATEMENT"
+        )
+        assert strip_heading_watermark_text("D ISCUSSION") == "DISCUSSION"
+        # A printed variant of a name is not cut, and other headings stay as they are.
+        for text in ("Key Words", "Back ground noise", "AVA ILAB"):
             assert strip_heading_watermark_text(text) == text
 
     def test_overprinted_heading_is_kept_once(self):
@@ -103,6 +122,26 @@ class TestWatermarkAndGutterText:
         )
         assert strip_heading_watermark_text("Methods Methods") == "Methods"
         assert strip_heading_watermark_text("Bora Bora") == "Bora Bora"
+
+    def test_two_words_that_spell_a_section_name_stay_apart(self):
+        assert strip_heading_watermark_text("Foot notes") == "Foot notes"
+
+    def test_outline_number_glued_to_a_repeated_heading_is_dropped(self):
+        # The heading as in the PDF outline, number glued on, then as printed.
+        assert (
+            strip_heading_watermark_text(
+                "22Electrical Impedance Measurements 2.2. Electrical Impedance Measurements"
+            )
+            == "2.2. Electrical Impedance Measurements"
+        )
+        assert strip_heading_watermark_text("4Conclusions 4. Conclusions") == "4. Conclusions"
+        for text in (
+            "3D Printing 3. Imaging",
+            "2D Materials 4. 2D Materials",
+            "5HT Receptors and 5 HT Agonists",
+            "1Results 2. Results",
+        ):
+            assert strip_heading_watermark_text(text) == text
 
     def test_ordinary_headings_are_returned_unchanged(self):
         for text in ("3 Methods", "A Priori Strategy", "Title of a paper\r\nwith two lines"):

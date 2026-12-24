@@ -100,7 +100,8 @@ _NOT_FUNDER = frozenset(
      "acknowledgments", "acknowledgements", "acknowledgment", "acknowledgement", "contract", "award", "awards",
      "fellowship", "program", "programme", "proposal", "dr", "prof", "professor", "mr", "ms", "mrs", "thanks",
      "thank", "conflicts", "conflict", "competing", "interest", "interests", "data", "ethics", "financing", "code",
-     "agreement", "nos", "pi", "phd", "md", "msc", "ref", "grant-in-aid", "id", "ga", "core", "covid-19", "hiv"}
+     "agreement", "nos", "pi", "phd", "md", "msc", "ref", "grant-in-aid", "id", "ga", "core", "covid-19", "hiv",
+     "na"}
 )  # fmt: skip
 # Words a name never starts with.
 _START_SKIP = frozenset(

@@ -60,6 +60,7 @@ from bibr.paper_contents import (
     PaperXref,
     Provenance,
     RegionSummary,
+    is_cover_sheet_label,
     is_exact_front_matter_furniture,
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
@@ -170,6 +171,8 @@ _RUNNING_HEADER_MAX_LEN = 200
 # however often it repeats.
 _RUNNING_HEADER_TOP_Y = 100.0
 _RUNNING_HEADER_BOTTOM_Y = 900.0
+# How far the boxes of one running head lie apart from page to page.
+_SAME_PLACE = 5.0
 
 # A row that opens an abstract or a keyword list, in any language the section
 # aliases know: the bare heading ("RÉSUMÉ") or its lead-in ("Key words: …",
@@ -836,10 +839,19 @@ class PDFParser(HeadingHandlersMixin):
         _, y1, _, y2 = bbox
         return y2 <= _RUNNING_HEADER_TOP_Y or y1 >= _RUNNING_HEADER_BOTTOM_Y
 
+    def _same_place(self, one: tuple[int, int], other: tuple[int, int]) -> bool:
+        """True if two regions (page, index) start at the same point of their pages."""
+        a, b = (bbox_to_tuple(self.json_result[page][i].bbox_2d) for page, i in (one, other))
+        return (
+            a is not None
+            and b is not None
+            and max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= _SAME_PLACE
+        )
+
     def _mark_running_headers(self) -> None:
         """Detect heading regions that are actually per-page running headers.
 
-        Two heuristics together catch the cases the layout model
+        Three heuristics together catch the cases the layout model
         confuses:
 
         1. **Multi-page repeats** — a normalized heading content string
@@ -854,7 +866,15 @@ class PDFParser(HeadingHandlersMixin):
            :meth:`_is_later_doc_title_furniture`) or heads a record of its
            own (see :meth:`_heads_own_record`); a mid-page one is otherwise a
            sidebar heading and stays.
+
+        3. **Headings in the place of a running head** — a heading on a later
+           page whose text is the first line of a header, footer or other
+           region at the same place of two or more pages, in the margin band.
+           A heading that starts the section which the running heads after it
+           name stands under their line, and stays.
         """
+        from bibr.structure.section_classifier import _classify_lookup
+
         # Heuristic 1: multi-page repeats (any heading label).
         seen: dict[str, list[tuple[int, int]]] = {}
         # Heuristic 1b: multi-page repeats among *body-text* regions. A running
@@ -873,6 +893,10 @@ class PDFParser(HeadingHandlersMixin):
         # can be demoted regardless of repetition. Content is kept so
         # copyright blurbs can be excluded from anchoring.
         doc_title_occurrences: list[tuple[int, int, str]] = []
+        # Heuristic 3: the first line of every other region inside the margin
+        # band, and where it is. The layout model can call a running head a
+        # heading on one page and a header or a caption on the others.
+        margin_lines: dict[str, list[tuple[int, int]]] = {}
 
         for page_idx, regions in enumerate(self.json_result):
             for region_idx, region in enumerate(regions):
@@ -890,6 +914,12 @@ class PDFParser(HeadingHandlersMixin):
                 content = clean_content.strip()
                 if not content:
                     continue
+                if effective not in (
+                    "doc_title",
+                    "paragraph_title",
+                ) and self._is_inside_margin_band(page_idx, region_idx):
+                    line = re.sub(r"\s+", " ", content.splitlines()[0]).lower().strip()
+                    margin_lines.setdefault(line, []).append((page_idx, region_idx))
                 if effective in _BODY_TEXT_LABELS:
                     normalized = re.sub(r"\s+", " ", content).lower().strip()
                     if normalized and (
@@ -912,6 +942,15 @@ class PDFParser(HeadingHandlersMixin):
                     doc_title_occurrences.append((page_idx, region_idx, normalized))
 
         for normalized, occurrences in seen.items():
+            # A known section name stays a heading wherever it is printed.
+            lines = margin_lines.get(normalized)
+            if lines and _classify_lookup(normalized)[0] == CanonicalSection.UNKNOWN:
+                self._running_header_regions.update(
+                    occ
+                    for occ in occurrences
+                    if occ[0] != self._first_page_index
+                    and len({other[0] for other in lines if self._same_place(occ, other)}) >= 2
+                )
             if len({pi for pi, _ in occurrences}) >= 2:
                 demoted = occurrences
                 # Preserve the first printed title occurrence even when the same text is
@@ -973,16 +1012,16 @@ class PDFParser(HeadingHandlersMixin):
 
         # All ``doc_title`` regions after the *real* title are running
         # headers. The anchor is the first doc_title that is not a
-        # copyright/permission blurb — publishers sometimes print one
-        # above the actual title, and anchoring on it would demote (and
-        # lose) the real title. Copyright lines before the anchor are
-        # left alone; ``_handle_heading`` already skips them for title
-        # detection.
+        # copyright/permission blurb or a cover-sheet label — publishers
+        # sometimes print one above the actual title, and anchoring on it
+        # would demote (and lose) the real title. Such lines before the
+        # anchor are left alone; ``_handle_heading`` already skips them for
+        # title detection.
         anchor = next(
             (
                 i
                 for i, (_, _, text) in enumerate(doc_title_occurrences)
-                if not self._is_copyright_notice(text)
+                if not self._is_copyright_notice(text) and not is_cover_sheet_label(text)
             ),
             0,
         )

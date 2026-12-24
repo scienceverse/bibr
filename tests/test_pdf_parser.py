@@ -166,6 +166,51 @@ class TestLabelTreatment:
 
         assert contents.detected_title == "Real Title Subtitle or Author"
 
+    @pytest.mark.parametrize(
+        "regions",
+        [
+            pytest.param(
+                [
+                    _region(
+                        0,
+                        "doc_title",
+                        "Observation versus Therapy in Cranial Tumours (CRAN/",
+                        bbox=[100, 60, 900, 100],
+                    ),
+                    _region(
+                        1,
+                        "doc_title",
+                        "NORD-2040): a randomised trial",
+                        bbox=[100, 105, 900, 145],
+                    ),
+                    _region(2, "text", "Body text.", bbox=[100, 200, 900, 240]),
+                ],
+                id="split-doc-title-regions",
+            ),
+            pytest.param(
+                [
+                    _region(
+                        0,
+                        "doc_title",
+                        "Observation versus Therapy in Cranial Tumours (CRAN/\n"
+                        "NORD-2040): a randomised trial",
+                        bbox=[100, 60, 900, 145],
+                    ),
+                    _region(1, "text", "Body text.", bbox=[100, 200, 900, 240]),
+                ],
+                id="line-break-in-doc-title",
+            ),
+        ],
+    )
+    def test_doc_title_trailing_slash_joins_without_space(self, mock_wtpsplit, regions):
+        """A title wrapped after a trailing '/' joins without inserting a space."""
+        contents = _parse_and_segment([regions])
+
+        assert (
+            contents.detected_title
+            == "Observation versus Therapy in Cranial Tumours (CRAN/NORD-2040): a randomised trial"
+        )
+
     def test_doc_title_first_wins_when_far_apart(self, mock_wtpsplit):
         """A second doc_title far from the title section still opens its own
         section instead of extending the title."""
@@ -194,6 +239,64 @@ class TestLabelTreatment:
         contents = _parse_and_segment(json_result)
 
         assert contents.detected_title == "The Actual Paper Title"
+
+    def test_disclaimer_and_manuscript_number_above_the_title_are_not_the_title(
+        self, mock_wtpsplit
+    ):
+        """A cover-sheet review disclaimer labelled doc_title above the actual
+        title must not capture detected_title and become the title section."""
+        json_result = [
+            [
+                _region(
+                    0,
+                    "doc_title",
+                    "Disclaimer: This is an unedited manuscript accepted for publication.",
+                    bbox=[100, 60, 900, 95],
+                ),
+                _region(
+                    1,
+                    "paragraph_title",
+                    "Manuscript Number: JMED-2026-0412",
+                    bbox=[100, 110, 500, 130],
+                ),
+                _region(
+                    2,
+                    "doc_title",
+                    "Sleep Deprivation Impairs Memory Consolidation in Adults",
+                    bbox=[100, 180, 900, 215],
+                ),
+                _region(3, "text", "Body text.", bbox=[100, 250, 900, 290]),
+            ]
+        ]
+        contents = _parse_and_segment(json_result)
+
+        assert contents.detected_title == "Sleep Deprivation Impairs Memory Consolidation in Adults"
+
+    async def test_disclaimer_above_the_title_is_not_typed_as_the_title(self, mock_wtpsplit):
+        """A cover-sheet disclaimer labelled doc_title on page 1 must not be
+        captured as detected_title or bypass section classification as TITLE."""
+        from bibr.paper_contents import CanonicalSection
+        from bibr.pipeline.stages.post_parse import _classify_sections
+
+        disclaimer = (
+            "Disclaimer: This accepted manuscript and its contents are confidential "
+            "and intended for peer review only."
+        )
+        title = "Ventricular Remodelling and Arrhythmic Risk in Non-Ischaemic Cardiomyopathy"
+        json_result = [
+            [
+                _region(0, "doc_title", disclaimer, bbox=[100, 60, 900, 120]),
+                _region(1, "doc_title", title, bbox=[100, 360, 900, 420]),
+                _region(2, "text", "Body text.", bbox=[100, 450, 900, 500]),
+            ]
+        ]
+        contents = _parse_and_segment(json_result)
+        await _classify_sections(contents, layout_hints=None, no_llm=True, llm_client=None)
+
+        assert contents.detected_title == title
+        by_header = {section.header: section for section in contents.sections}
+        assert by_header[disclaimer].section_type == CanonicalSection.UNKNOWN
+        assert by_header[title].section_type == CanonicalSection.TITLE
 
     @pytest.mark.parametrize(
         ("kicker", "title"),

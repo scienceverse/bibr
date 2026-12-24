@@ -579,6 +579,7 @@ FRONT_MATTER_FURNITURE_LABELS = frozenset(
         "original research",
         "research article",
         "short communication",
+        "to cite this article",
         "you may also like",
     }
 )
@@ -709,17 +710,18 @@ def is_author_metadata_heading(text: str) -> bool:
     return _AUTHOR_METADATA_HEADING_RE.match(_heading_key(text).strip(" .")) is not None
 
 
+def is_cover_sheet_label(text: str) -> bool:
+    """Whether a line is a cover-sheet label ("Running title: ...", "Disclaimer: ...")."""
+    return _SECTION_FURNITURE_RE.match(_heading_key(text).strip(" .")) is not None
+
+
 def is_section_furniture_heading(text: str) -> bool:
     """Whether a heading is a cover-sheet label or an author-metadata label.
 
     Neither opens body text. The classifier answers UNKNOWN for a cover-sheet
     label and FOOTNOTE for an author-metadata label.
     """
-    key = _heading_key(text).strip(" .")
-    return (
-        _SECTION_FURNITURE_RE.match(key) is not None
-        or _AUTHOR_METADATA_HEADING_RE.match(key) is not None
-    )
+    return is_cover_sheet_label(text) or is_author_metadata_heading(text)
 
 
 @dataclass

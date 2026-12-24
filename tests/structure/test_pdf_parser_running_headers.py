@@ -736,3 +736,192 @@ def test_long_repeated_region_without_geometry_is_kept():
     parser._mark_running_headers()
 
     assert not {(1, 0), (2, 0)} & parser._running_header_regions
+
+
+def _headed_pages(opening, heads):
+    """A page with a title, then one page for each (label, content, x, y) at its top."""
+    pages = [[_heading("doc_title", opening, y=60), _text("The opening text.")]]
+    for number, (label, content, x, y) in enumerate(heads, start=2):
+        head = {"label": label, "content": content, "bbox_2d": [x, y, x + 140, y + 15]}
+        pages.append([head, _text(f"Body text of page {number} runs on.")])
+    return pages
+
+
+def _headers(pages):
+    return [section.header for section in PDFParser(pages).parse().sections[1:]]
+
+
+def test_running_head_boxed_as_a_heading_on_one_page_opens_no_section():
+    """It opens a header or a caption at the same place of the other pages."""
+    head = "Ford and Nadarevic"
+    lines = f"{head} \r\nJournal of Cognition"
+    pages = _headed_pages(
+        "Memory for Faces",
+        [
+            ("paragraph_title", head, 738, 47),
+            ("header", lines, 737, 46),
+            ("figure_title", lines, 737, 47),
+        ],
+    )
+
+    assert _headers(pages) == ["Memory for Faces"]
+
+
+@pytest.mark.parametrize("name", ["The Doctrine of Good Faith", "Study 1"])
+def test_heading_at_the_top_of_a_page_stays_when_later_running_heads_name_it(name):
+    """The running head stands over the line where the text starts."""
+    pages = _headed_pages(
+        "Property and Public Power",
+        [
+            ("paragraph_title", name, 50, 70),
+            ("header", name, 50, 45),
+            ("header", name, 50, 45),
+        ],
+    )
+
+    assert _headers(pages) == ["Property and Public Power", name]
+
+
+def test_heading_printed_once_more_in_the_margin_stays():
+    """A line on one other page is no running head."""
+    pages = _headed_pages(
+        "Memory for Faces",
+        [("paragraph_title", "Faces in the wild", 50, 46), ("header", "Faces in the wild", 50, 46)],
+    )
+
+    assert _headers(pages) == ["Memory for Faces", "Faces in the wild"]
+
+
+def test_title_behind_a_disclaimer_page_is_no_running_head():
+    title = "Memory for Faces"
+    pages = _headed_pages(
+        "Disclaimer: This is an unedited manuscript.", [("doc_title", title, 50, 60)]
+    )
+
+    assert _headers(pages)[-1] == title
+
+
+def test_title_in_the_place_of_the_running_heads_stays():
+    title = "Memory for Faces"
+    pages = _headed_pages(title, [("header", title, 50, 60), ("header", title, 50, 60)])
+
+    assert _headers(pages) == [title]
+
+
+def test_section_name_in_the_place_of_a_running_head_stays_a_heading():
+    pages = _headed_pages(
+        "Memory for Faces",
+        [("paragraph_title", "Methods", 50, 46), *[("header", "Methods", 50, 46)] * 3],
+    )
+
+    assert _headers(pages) == ["Memory for Faces", "Methods"]
+
+
+def test_copyright_line_is_not_a_heading():
+    parser = PDFParser(
+        [
+            [_heading("doc_title", "Memory for Faces", y=80), _text("The opening text.")],
+            [
+                _heading("paragraph_title", "Additional information", y=200),
+                _text("Correspondence should be addressed to the first author.", y=250),
+                _heading("paragraph_title", "© The Author(s) 2026", y=700),
+            ],
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[text] for text in parser.assembler.segmentable_texts])
+
+    assert [section.header for section in contents.sections[1:]] == [
+        "Memory for Faces",
+        "Additional information",
+    ]
+    assert contents.sentences[-1].text == "© The Author(s) 2026"
+
+
+@pytest.mark.parametrize(
+    ("printed", "header", "answer"),
+    [
+        ("Acknowledgements None.", "Acknowledgements", "None."),
+        ("Funding NA.", "Funding", "NA."),
+        ("Funding information None", "Funding information", "None"),
+        (
+            "Ethical approval and consent to participate Not applicable.",
+            "Ethical approval and consent to participate",
+            "Not applicable.",
+        ),
+    ],
+)
+def test_answer_printed_behind_a_heading_is_its_text(printed, header, answer):
+    parser = PDFParser(
+        [
+            [
+                _heading("paragraph_title", printed, y=200),
+                _heading("paragraph_title", "References", y=300),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[text] for text in parser.assembler.segmentable_texts])
+
+    assert [section.header for section in contents.sections[1:]] == [header, "References"]
+    assert [(s.section_id, s.text) for s in contents.sentences] == [
+        (contents.sections[1].section_id, answer)
+    ]
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "Reasons to choose None",
+        "When Informed Consent Is Not Required",
+        "ETHICS APPROVAL WAS NOT REQUIRED",
+        "Funding not available",
+        "Results Not Available",
+    ],
+)
+def test_heading_that_ends_like_an_answer_is_left_alone(printed):
+    contents = PDFParser([[_heading("paragraph_title", printed), _text("Body text.")]]).parse()
+
+    assert [section.header for section in contents.sections[1:]] == [printed]
+
+
+def _rows_of_a_page(sentences, boxed):
+    """The rows of a page whose text holds ``sentences``, with one of them boxed as a heading."""
+    parser = PDFParser(
+        [
+            [
+                _heading("paragraph_title", "Introduction", y=70),
+                _text(" ".join(sentences), y=110),
+                _heading("paragraph_title", boxed, y=300),
+                _text("The next paragraph runs on.", y=400),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[text] for text in parser.assembler.segmentable_texts])
+    return [sentence.text for sentence in contents.sentences]
+
+
+def test_pull_quote_is_read_once():
+    quote = (
+        "Managers across every industry repeatedly overlook how small frontline teams adapt "
+        "when strategy collides with daily reality."
+    )
+    rows = _rows_of_a_page(["First sentence here.", quote], quote)
+
+    assert rows == [f"First sentence here. {quote}", "The next paragraph runs on."]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "To what extent do early writers and later writers differ in their account of ownership?",
+        "Hypothesis 2: Early writers and later writers do not differ in their account of ownership.",
+        # Too short to be a quote; the text can hold the words by chance.
+        "Data access.",
+    ],
+)
+def test_line_over_its_own_text_is_kept_when_the_page_prints_it_before(line):
+    rows = _rows_of_a_page(["We had two aims.", line], line)
+
+    assert rows == [f"We had two aims. {line}", line, "The next paragraph runs on."]

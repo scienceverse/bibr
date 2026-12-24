@@ -1643,6 +1643,24 @@ _LATER_BODY_TYPES = frozenset(
 )
 
 
+def _names_introduction(header: str) -> bool:
+    """Whether a heading is that of the introduction itself, in any language bibr knows.
+
+    "1. Introduction", "Введение" and "Background and aims" are;
+    "Introduction to the models" and "Overview" head a part of it.
+    """
+    from bibr.structure.section_classifier import _classify_lookup
+    from bibr.utils.text import normalize_text
+
+    match = _OPENING_HEADING_RE.match(header)
+    if match is not None:
+        return re.match(r"\s+to\b", header[match.end() :], re.IGNORECASE) is None
+    return (
+        _classify_lookup(normalize_text(header)) == (CanonicalSection.INTRODUCTION, 1.0)
+        and _TOPICAL_INTRO_HEADING_RE.match(header) is None
+    )
+
+
 def _has_opening_introduction(contents: PaperContents) -> bool:
     """Whether a section that holds text already is the article's opening.
 
@@ -1988,8 +2006,9 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                 source_section_id = abs_section.section_id
                 break
 
-    # Case C: Sustained unheaded body prose in unheaded/synthetic/TITLE/Root sections
-    # before later body/references/post-body abstract (never steal printed non-title headings).
+    # Case C: Sustained unheaded body prose in unheaded/synthetic/TITLE/Root sections, or
+    # after a box of the first page, before later body/references/post-body abstract
+    # (never steal other printed non-title headings).
     if not intro_sents:
         front_page = _first_processed_page(contents)
         title_header = contents.detected_title
@@ -2023,7 +2042,11 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                     or (title_header is not None and sec.header == title_header)
                     or (
                         sec.section_type in (None, CanonicalSection.UNKNOWN)
-                        and (not (sec.header or "").strip() or sec.header_is_synthetic)
+                        and (
+                            not (sec.header or "").strip()
+                            or sec.header_is_synthetic
+                            or is_exact_front_matter_furniture(sec.header)
+                        )
                     )
                 )
             ]
@@ -2033,6 +2056,14 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                     for sent in front_rows.get(cand_sec.section_id, ())
                     if sent.text_id < effective_bound and sent.text_id not in protected_abstract_ids
                 ]
+                if is_exact_front_matter_furniture(cand_sec.header or ""):
+                    # A box on the first page ("To cite this article") holds the text
+                    # beside it; what the next pages print belongs to the article. A
+                    # label printed later heads its own text ("Open Access" over the
+                    # licence).
+                    if not any(sent.page_number == front_page for sent in cand_sents):
+                        continue
+                    cand_sents = [sent for sent in cand_sents if sent.page_number != front_page]
                 cleaned = _trim_front_matter_metadata(cand_sents)
                 # Keep only prose sentences (strip stray mid-page headers/metadata).
                 while cleaned and not _is_intro_prose_sentence(cleaned[0].text):
@@ -2101,7 +2132,13 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
         for sec in contents.sections[src_idx + 1 :]:
             if sec.section_id in populated_sids:
                 break
-            if sec.section_type == CanonicalSection.INTRODUCTION and sec.level > 0:
+            # A heading the model reads as introductory ("Experiment 1") is not printed
+            # over these rows.
+            if (
+                sec.section_type == CanonicalSection.INTRODUCTION
+                and sec.level > 0
+                and (sec.header_is_synthetic or _names_introduction(sec.header or ""))
+            ):
                 existing_empty_intro = sec
                 break
 

@@ -2661,6 +2661,76 @@ def test_positional_intro_fallback_populates_empty_intro_and_unheaded_root_befor
     assert sents2[6].section_id == 2
 
 
+def _pages_after_a_citation_box(box, next_heading, box_page=1):
+    """An opening without a heading that runs on under the label of a citation box."""
+    sections = [
+        PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"),
+        PaperSection(2, "ABSTRACT", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(3, box, 1, 0),
+        PaperSection(4, next_heading, 1, 0, CanonicalSection.INTRODUCTION, 0.8, "model"),
+        PaperSection(5, "METHOD", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    citation = "Perea, M., & Labusch, M. (2023). Paper Title. Journal of Cognition, 6(1), 53."
+    sentences = [
+        PaperSentence(1, "Readers tolerate small distortions of letters.", 2, 1, page_number=1),
+        PaperSentence(2, citation, 3, 2, page_number=box_page),
+        *(
+            PaperSentence(3 + i, _prose(i, "letter detectors"), 3, 3 + i, page_number=2)
+            for i in range(4)
+        ),
+        PaperSentence(7, "Eighty readers took part in the experiment.", 5, 7, page_number=3),
+    ]
+    return _make_contents(sections, sentences)
+
+
+@pytest.mark.parametrize(
+    "next_heading", ["Experiment 1", "INTRODUCTION TO THE MODELS", "Related work"]
+)
+def test_introduction_after_a_box_label_on_the_front_page_gets_its_own_section(next_heading):
+    """The citation box in the margin is read last on page 1, so an introduction
+    without a heading runs on under its label from page 2 on."""
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents = _pages_after_a_citation_box("TO CITE THIS ARTICLE:", next_heading)
+
+    _apply_positional_intro_fallback(contents)
+
+    assert [s.header for s in contents.sections] == [
+        "Paper Title",
+        "ABSTRACT",
+        "TO CITE THIS ARTICLE:",
+        "Introduction",
+        next_heading,
+        "METHOD",
+    ]
+    assert contents.sections[3].header_is_synthetic
+    intro = contents.sections[3].section_id
+    assert [s.section_id for s in contents.sentences] == [2, 3, intro, intro, intro, intro, 5]
+
+
+@pytest.mark.parametrize("heading", ["1. Introduction", "Introduction and aims", "Введение"])
+def test_introduction_without_text_gets_the_opening_printed_before_it(heading):
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents = _pages_after_a_citation_box("TO CITE THIS ARTICLE:", heading)
+
+    _apply_positional_intro_fallback(contents)
+
+    assert len(contents.sections) == 5
+    assert [s.section_id for s in contents.sentences] == [2, 3, 4, 4, 4, 4, 5]
+
+
+def test_text_of_a_box_on_a_later_page_is_not_an_introduction():
+    """ "Open Access" at the end of a commentary heads the licence."""
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents = _pages_after_a_citation_box("Open Access", "Experiment 1", box_page=2)
+
+    _apply_positional_intro_fallback(contents)
+
+    assert [s.section_id for s in contents.sentences] == [2, 3, 3, 3, 3, 3, 5]
+
+
 def test_long_multi_author_byline_check_is_linear_time():
     import time
 

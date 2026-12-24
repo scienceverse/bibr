@@ -69,6 +69,7 @@ def test_reads_the_funders_and_their_awards(statement, expected):
     "statement",
     [
         "",
+        "NA.",
         "This research received no external funding.",
         "The authors received no specific funding for this work. The funders had no role in "
         "study design, data collection and analysis.",

@@ -111,6 +111,25 @@ def test_float_ids_are_positions_in_document_order(demo_paper):
     ]
 
 
+def test_a_late_first_row_leaves_its_section_in_place(demo_paper):
+    """The order is that of the rows: an inserted row has a new, higher text_id."""
+    contents = demo_paper.contents
+    contents.sentences = [
+        PaperSentence(text_id=9, text="RESEARCH ARTICLE", section_id=1, paragraph_id=1),
+        PaperSentence(text_id=1, text="We measured the thing.", section_id=1, paragraph_id=2),
+        PaperSentence(text_id=2, text="It replicated prior work.", section_id=2, paragraph_id=3),
+    ]
+    contents.xrefs = []
+    contents.links = []
+    contents.equations = []
+    headers = [section.header for section in contents.sections if section.section_id in (1, 2)]
+
+    payload = _export_paper_payload(demo_paper)
+
+    assert [section["header"] for section in payload["section"]][:2] == headers
+    assert [row["section_id"] for row in payload["text"]] == [1, 1, 2]
+
+
 def test_section_ids_are_positions_in_document_order(demo_paper):
     """A section appended late (an unheaded abstract found after the body) is
     numbered where its text is, and links to sections follow."""

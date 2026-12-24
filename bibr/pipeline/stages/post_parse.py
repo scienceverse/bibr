@@ -889,7 +889,7 @@ async def _normalize_section_structure(
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
     _join_empty_abstract_heading(contents, populated_ids)
     enforce_imrad_order(contents.sections, populated_ids)
-    enforce_section_sanity(contents.sections)
+    enforce_section_sanity(contents.sections, populated_ids)
 
 
 def _attach_front_matter_resolution(
@@ -2459,6 +2459,16 @@ async def post_parse(
             from bibr.structure.statement_sections import section_labelled_statements
 
             section_labelled_statements(contents)
+
+            # The title and the authors are known now. They were read from the
+            # headings of the first page, so those could not change before.
+            from bibr.structure.page_labels import unsection_page_labels
+
+            unsection_page_labels(
+                contents,
+                paper_metadata.title,
+                [(author.given, author.family) for author in paper_metadata.authors],
+            )
 
             if cite_issues:
                 metadata_issues.extend(cite_issues)
