@@ -591,6 +591,12 @@ class TestRowsOfPrintedLines:
         unsure = [(0.0, 0.5), (0.27, third), (0.6, 0.7), (0.55, 0.66)]
         read = self._read(lines, rows, missed_columns=[1], unsure_columns=unsure)
         assert read == [["No. Study", "Findings"], ["1 Ames", findings]]
+        # Two words without a name reach over from the text on their left, three do not.
+        for count, columns in ((2, 2), (3, 3)):
+            lines = [(0.02, ["Risk", "", "Findings"])]
+            lines += [(0.12 + 0.05 * n, ["", "or" * (n < count), f"text {n}"]) for n in range(6)]
+            read = self._read(lines, rows, missed_columns=[1], unsure_columns=[(third, 2 * third)])
+            assert len(read[0]) == columns
 
     @pytest.mark.parametrize("between", [["Beach", "", "", "", ""], ["—", "—", "—", "—", "—"]])
     def test_a_few_words_or_signs_between_two_columns_are_not_a_column(self, between):

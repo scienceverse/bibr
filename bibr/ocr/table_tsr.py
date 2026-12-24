@@ -422,18 +422,24 @@ def _line_cells(line: Sequence[_Word], cols: Sequence[_Band]) -> dict[int, str]:
 
 
 def _add_unsure_columns(
-    cols: list[_Band], unsure: Sequence[_Band], words: Sequence[_Word]
+    cols: list[_Band], unsure: Sequence[_Band], words: Sequence[_Word], header_bottom: float
 ) -> list[_Band]:
-    """The sure columns, and those of the others that lie beside them and hold words of their own."""
+    """The sure columns, and those of the others that lie beside them and hold texts of their own."""
     found = list(cols)
-    centers = [(word[1] + word[3]) / 2.0 for word in words]
     for x0, x1, score in sorted(unsure, key=lambda col: -col[2]):
-        centers = [x for x in centers if not any(left <= x <= right for left, right, _ in found)]
-        beside = all(
-            min(x1, right) - max(x0, left) <= 0.2 * min(x1 - x0, right - left)
+        if any(
+            min(x1, right) - max(x0, left) > 0.2 * min(x1 - x0, right - left)
             for left, right, _ in found
-        )
-        if beside and any(x0 <= x <= x1 for x in centers):
+        ):
+            continue
+        own = [
+            (word[2] + word[4]) / 2.0
+            for word in words
+            if x0 <= (word[1] + word[3]) / 2.0 <= x1
+            and not any(left <= (word[1] + word[3]) / 2.0 <= right for left, right, _ in found)
+        ]
+        # One or two words without a name above them reach over from the column beside.
+        if len(own) > 2 or any(y < header_bottom for y in own):
             found.append((x0, x1, score))
     return sorted(found)
 
@@ -632,7 +638,7 @@ def decode_table_objects(
 
     header_bottom = max((h[3] for h in col_hdrs), default=0.0)
     in_rows = [w for w in words_rel if rows[0][0] <= (w[2] + w[4]) / 2.0 <= rows[-1][1]]
-    cols = _add_unsure_columns(cols, unsure_cols, in_rows)
+    cols = _add_unsure_columns(cols, unsure_cols, in_rows, header_bottom)
     cols = _add_missed_columns(cols, words_rel, header_bottom)
     rows, note = _rows_of_lines(rows, words_rel, cols, header_bottom)
     in_note = {id(w) for w in note}
