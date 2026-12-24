@@ -296,14 +296,9 @@ def _center_y(words: Sequence[_Word]) -> float:
 
 
 def _exponent_above_index(a: _Word, b: _Word, line_y: float, full_h: float) -> bool:
-    """Whether two words are the exponent and the index behind one letter, as in "ηp²"."""
-    upper, lower = sorted((a, b), key=lambda w: w[2])
-    return (
-        upper[0].isdigit()
-        and max(len(upper[0]), len(lower[0])) <= 2
-        and _center_y([upper]) < line_y - 0.15 * full_h
-        and _center_y([lower]) > line_y + 0.15 * full_h
-    )
+    """Whether two marks are the exponent and the index behind one letter, as in "ηp²"."""
+    upper, lower = sorted((_center_y([a]), _center_y([b])))
+    return upper < line_y - 0.15 * full_h and lower > line_y + 0.15 * full_h
 
 
 def _above_or_below(word: _Word, line: Sequence[_Word], line_y: float, full_h: float) -> bool:
@@ -359,8 +354,11 @@ def _word_lines(words: Sequence[_Word]) -> list[list[_Word]]:
     if not words:
         return []
     heights = [max(1e-4, w[4] - w[2]) for w in words]
-    # Half of a short cell's words can be marks. A bracket can be as high as several lines.
-    full_h = max(h for h in heights if h <= 1.8 * _median(heights))
+    # A lone sign can be a bracket as high as several lines.
+    full_h = max(
+        (h for w, h in zip(words, heights, strict=True) if len(w[0]) > 1 or w[0].isalnum()),
+        default=max(heights),
+    )
     small_h = _MARK_HEIGHT * full_h
     lines = _lines_by_center([w for w, h in zip(words, heights, strict=True) if h >= small_h])
     small = _lines_by_center([w for w, h in zip(words, heights, strict=True) if h < small_h])
@@ -435,12 +433,7 @@ def _add_unsure_columns(
             for left, right, _ in found
         ):
             continue
-        own = [
-            (word[2] + word[4]) / 2.0
-            for word in words
-            if x0 <= (word[1] + word[3]) / 2.0 <= x1
-            and not any(left <= (word[1] + word[3]) / 2.0 <= right for left, right, _ in found)
-        ]
+        own = [_center_y([word]) for word in words if x0 <= (word[1] + word[3]) / 2.0 <= x1]
         # One or two words without a name above them reach over from the column beside.
         if len(own) > 2 or any(y < header_bottom for y in own):
             found.append((x0, x1, score))
@@ -588,13 +581,12 @@ def _count_header_rows(
     while count < len(rows) - 1:
         first, *names = (text.strip() for text in texts[count])
         above = [text.strip() for row in texts[:count] for text in row[1:] if text.strip()]
-        below = [text for row in texts[count + 1 : count + 3] for text in row[1:]]
         if (
             not names
             or not all(names)
             or (first and not all(map(_COLUMN_NUMBER_RE.fullmatch, above)))
             or any(ch.isdigit() for name in names for ch in name)
-            or not any(map(_is_numeric_cell, below))
+            or not any(map(_is_numeric_cell, texts[count + 1][1:]))
         ):
             break
         count += 1
@@ -640,8 +632,7 @@ def decode_table_objects(
         return TablePrediction(rebuilt=None)
 
     header_bottom = max((h[3] for h in col_hdrs), default=0.0)
-    in_rows = [w for w in words_rel if rows[0][0] <= (w[2] + w[4]) / 2.0 <= rows[-1][1]]
-    cols = _add_unsure_columns(cols, unsure_cols, in_rows, header_bottom)
+    cols = _add_unsure_columns(cols, unsure_cols, words_rel, header_bottom)
     cols = _add_missed_columns(cols, words_rel, header_bottom)
     rows, note = _rows_of_lines(rows, words_rel, cols, header_bottom)
     in_note = {id(w) for w in note}

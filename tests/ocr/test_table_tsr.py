@@ -323,7 +323,7 @@ class TestLinesOfACell:
             ),
             # A bracket is as high as the lines it holds together, and they stay three lines.
             (
-                [("{", 1, 10, 3, 44), ("Mean", 5, 10, 20, 20), ("(SD)", 4, 22, 20, 32)]
+                [("{", 1, 10, 3, 44), ("Mean", 10, 10, 20, 20), ("(SD)", 4, 22, 9, 32)]
                 + [("range", 6, 34, 30, 44)],
                 "Mean { (SD) range",
                 None,
@@ -347,6 +347,22 @@ class TestLinesOfACell:
                 "Sorgin health centre",
                 None,
             ),
+            # "in" belongs to "juicy", so "one" above it cannot. "means" stands under "I".
+            (
+                [("one", 16, 3, 22, 10), ("juicy", 1, 13, 14, 23), ("in", 16, 13, 19, 20)],
+                "one juicy in",
+                None,
+            ),
+            ([("Group", 10, 10, 22, 20), ("I", 6, 10, 8, 20), ("means", 1, 22, 13, 29)],)
+            + ("I Group means", None),
+            # A sign with more than one character is no bracket.
+            (
+                [("sr", 1, 13, 6, 18), ("2", 6, 8, 8, 12), ("(%)", 10, 10, 18, 20)],
+                "sr 2 (%)",
+                None,
+            ),
+            # Words of this size are not marks.
+            ([("Mean", 10, 10, 20, 20), ("run", 1, 22, 8, 29.5)], "Mean run", None),
             # Two lines stay two lines, also when the second is set smaller.
             ([("Mean", 5, 10, 20, 20), ("(SD)", 1, 22, 20, 29)], "Mean (SD)", None),
             (
@@ -593,6 +609,10 @@ class TestRowsOfPrintedLines:
             lines, rows, missed_columns=[0, 1], unsure_columns=[(third, 2 * third), (0.0, third)]
         )
         assert read == [["No.", "Study", "Findings"], ["1", "Ames", findings]]
+        # The surest first, and that is the last one in _table().
+        unsure = [(0.0, 0.65), (third, 2 * third), (0.0, third)]
+        read = self._read(lines, rows, missed_columns=[0, 1], unsure_columns=unsure)
+        assert read == [["No.", "Study", "Findings"], ["1", "Ames", findings]]
         # Not one that lies over a sure one, nor one without words of its own.
         unsure = [(0.0, 0.5), (0.27, third), (0.6, 0.7), (0.55, 0.66)]
         read = self._read(lines, rows, missed_columns=[1], unsure_columns=unsure)
@@ -610,6 +630,19 @@ class TestRowsOfPrintedLines:
         lines += [(0.12 + 0.1 * n, [f"Place {n}", t, f"{n}.5"]) for n, t in enumerate(between)]
         rows = [(0.1 * n, 0.1 * n + 0.1) for n in range(6)]
         assert {len(row) for row in self._read(lines, rows, missed_columns=[1])} == {2}
+
+    def test_words_that_reach_into_a_gap_make_no_column(self):
+        columns = [(0.0, 0.25), (0.5, 0.75), (0.75, 1.0)]
+        dets = [(1, 0.99, (x0, 0.0, x1, 1.0)) for x0, x1 in columns]
+        dets += [(2, 0.99, (0.0, n / 10, 1.0, (n + 1) / 10)) for n in range(5)]
+        words = [
+            (text, x0, n / 10 + 0.02, x1, n / 10 + 0.06)
+            for n in range(5)
+            for text, x0, x1 in (("Patients", 0.02, 0.2), ("treated", 0.22, 0.35))
+            + (("12", 0.6, 0.65), ("15", 0.8, 0.85))
+        ]
+        grid = decode_table_objects(table_objects(dets), words).rebuilt.grid
+        assert grid == [["Patients treated", "12", "15"]] * 5
 
     @pytest.mark.parametrize("missed", [0, 1])
     def test_a_note_below_the_table_stands_in_a_row_of_its_own(self, missed):
