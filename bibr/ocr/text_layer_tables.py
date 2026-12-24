@@ -99,6 +99,9 @@ _ROW_CENTRE_TOLERANCE = 0.5
 # ends a word even where the text layer has no space. Tight glyph boxes leave
 # a third of a height between digits ("1" is narrow), so this is wider.
 _WORD_GAP = 0.8
+# Between two digits a word ends at this share of a digit's own height. The box of a
+# "1" is narrow: the two of "11" stand up to 0.82 apart, two columns of numbers 1.5 or more.
+_DIGIT_GAP = 1.0
 # Two chars whose boxes agree within this many layout units are one glyph (a ligature).
 _SAME_GLYPH_TOLERANCE = 0.05
 # A glyph that shares at least this share of its height, or of the word's if that is
@@ -230,7 +233,10 @@ def _words(
                         y1 - y0, current.y1 - current.y0
                     )
             gap = x0 - current.x1
-            if not same_line or gap > _WORD_GAP * width or gap < -_WORD_GAP * width:
+            limit = _WORD_GAP * width
+            if ch.isdigit() and current.text[-1].isdigit():
+                limit = max(limit, _DIGIT_GAP * (y1 - y0) * width / height)
+            if not same_line or gap > limit or gap < -_WORD_GAP * width:
                 current = None
                 current_runs = None
         script = (

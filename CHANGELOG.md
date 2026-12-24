@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Numbers with "11" in a table stay whole. In some fonts the two ones stand far
+  apart, and bibr read "0.311" as "0.31 1" and "11.4" as "1 1.4". This concerned
+  about one table in 40, in journals of Dove, BMC and SpringerOpen.
+
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they

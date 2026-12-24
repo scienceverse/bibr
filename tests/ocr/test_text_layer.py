@@ -1475,6 +1475,39 @@ def test_table_words_keep_baseline_punctuation_attached_to_tall_glyphs():
     assert [w.text for w in _words(chars, height=5.9, width=5.4)] == ["0.19", ".05"]
 
 
+def test_table_words_keep_two_ones_together_among_low_letters():
+    from bibr.ocr.text_layer_tables import _words
+
+    # The glyphs of "(11.3)" in a Dove paper. The narrow boxes of the ones leave 5.3 units
+    # between them, more than the 4.8 at which a word ends in this table.
+    chars = [
+        ("(", 549.2, 420.7, 552.5, 430.1),
+        ("1", 555.3, 420.8, 556.5, 427.8),
+        ("1", 561.8, 420.8, 563.1, 427.8),
+        (".", 566.3, 426.7, 567.9, 427.9),
+        ("3", 569.4, 420.7, 574.1, 427.9),
+        (")", 575.3, 420.7, 578.5, 430.1),
+    ]
+    assert [w.text for w in _words(chars, height=6.54, width=5.98)] == ["(11.3)"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "start", "words"),
+    [
+        ("1", "1", 561.8, ["11"]),
+        ("1", "1", 563.5, ["1", "1"]),
+        ("l", "l", 561.8, ["l", "l"]),
+        ("1", "l", 561.8, ["1", "l"]),
+    ],
+    ids=["one number", "next column", "letters", "digit and letter"],
+)
+def test_table_words_give_only_digits_the_wider_gap(first, second, start, words):
+    from bibr.ocr.text_layer_tables import _words
+
+    chars = [(first, 555.3, 420.8, 556.5, 427.8), (second, start, 420.8, start + 1.3, 427.8)]
+    assert [w.text for w in _words(chars, height=6.54, width=5.98)] == words
+
+
 def test_detached_decimal_point_only_joins_in_numeric_cells():
     from bibr.ocr.text_layer_tables import _cell_text
 
