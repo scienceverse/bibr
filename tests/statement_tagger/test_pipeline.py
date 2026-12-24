@@ -12,6 +12,7 @@ from bibr.exceptions import ModelOverrideError
 from bibr.extract.field_decisions import field_decisions_of
 from bibr.extract.integrity_statements import (
     apply_integrity_resolution,
+    has_word_of,
     resolve_integrity_statements,
 )
 from bibr.models import PaperMetadata
@@ -580,6 +581,21 @@ def test_the_ethics_statement_is_cut_out_of_a_methods_paragraph(before, after):
     )
     chosen = [resolution.candidates[i] for i in resolution.selected_indices("ethics_statement")]
     assert chosen[0].text_ids == tuple(range(3, 3 + len(statement)))
+
+
+@pytest.mark.parametrize(
+    ("text", "on_ethics"),
+    [
+        ("Data were handled under Regulation (EU) 2016/679.", True),
+        ("The study followed the General Data Protection Regulation.", True),
+        ("Dutch law asks for no review of such a study.", True),
+        ("All recordings were de-identified.", True),
+        ("We studied the regulation of emotion.", False),
+        ("They were students of Medicine, Law, Engineering or History.", False),
+    ],
+)
+def test_words_that_make_a_sentence_one_on_ethics(text, on_ethics):
+    assert has_word_of("ethics_statement", text) is on_ethics
 
 
 @pytest.mark.parametrize(

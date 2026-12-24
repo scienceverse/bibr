@@ -132,11 +132,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 **Figures and tables**
 
 - Captions of figures in PDFs are read to their end. A caption printed in two columns
-  under its figure is one caption, and a note under it ("Note.", "Panel A:") and the
-  paragraphs that go through its panels ("(A) …", "(B) …") are part of it. Before, the
-  second part went to the body text or the footnotes. A label on a line of its own
-  ("FIGURE 7") stays with its caption when the layout model takes that line for a note,
-  a heading or text.
+  under its figure is one caption, and the sentences under its title, a note ("Note.",
+  "Panel A:") and the paragraphs that go through its panels ("(A) …", "(B) …") are part
+  of it. Before, the second part went to the body text or the footnotes. A label on a
+  line of its own ("FIGURE 7") stays with its caption when the layout model takes that
+  line, or both, for a note, a heading or text.
 - More figures in PDFs have their caption. bibr finds it when it stands in the
   margin, when the layout model takes it for body text or a note, and when the legend
   is on the page before or after ("See legend on previous page"). The figures on the
@@ -156,9 +156,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 **Words and signs**
 
 - A word that a PDF breaks at a line end is joined or keeps its hyphen as the rest of
-  the paper prints it: "microrobots", "neuroimage", but "pro-angiogenic". Before, only
-  a dictionary decided, which knows few names and technical terms. This needs the
-  PDF's text layer. Where the paper does not print the word a second time, "-related",
+  the paper prints it: "microrobots", "neuroimage", but "pro-angiogenic". A plural is
+  spelt like its singular. Before, only a dictionary decided, which knows few names and
+  technical terms. This needs the PDF's text layer. Where the paper does not print the word a second time, "-related",
   "-induced" and similar endings usually keep their hyphen.
 - Signs that some publishers' fonts name wrongly or not at all are read as they are
   printed: Greek letters, `·`, `→` and `=` in journals of the Royal Society of
@@ -173,7 +173,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ("eRects" for "effects").
 - A raised citation number after a full stop ("sites.16 Country") ends its sentence.
   Before, some of these sentences were joined to the next one, and the number could
-  start the next sentence or stand in a row of its own.
+  start the next sentence or stand in a row of its own. A sentence no longer ends inside
+  a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
 - Icons and other glyphs without a meaning are dropped from titles, headings,
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
 

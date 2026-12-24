@@ -714,7 +714,7 @@ def _find_candidates(
             in_press = bool(_IN_PRESS_RE.search(sub))
             years = list(_YEAR_RE.finditer(sub))
             # Without a year only the whole name says enough.
-            undated = ()
+            undated: tuple[str, ...] = ()
             if no_date := _NO_DATE_RE.search(sub):
                 undated = _listed_whole_name(sub[: no_date.start()], whole_names, least=1)
             if not years and not in_press and not undated:

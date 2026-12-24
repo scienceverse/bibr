@@ -93,8 +93,9 @@ _SIDE_BOTTOM_TOLERANCE = 40.0
 _FLOAT_SPAN_TOLERANCE = 15.0
 _FLOAT_MAX_GAP = 60.0
 _FIGURE_MIN_OVERLAP = 0.2
-# Below fragment: directly under the caption and mostly overlapping it.
-_BELOW_MIN_GAP = -6.0
+# Below fragment: directly under the caption and mostly overlapping it. The boxes of two
+# lines printed close together overlap by up to a small letter's height.
+_BELOW_MIN_GAP = -8.0
 _BELOW_MAX_GAP = 20.0
 _BELOW_MIN_OVERLAP = 0.6
 # A note printed at its figure, away from the caption.
@@ -188,6 +189,8 @@ def find_caption_continuations(
       and the fragment reads on in lowercase;
     * **legend:** X is a figure's caption and the regions under it explain the
       figure's panels, one after the other (see ``_Page.legend``);
+    * **sentences:** X is a figure's title and the caption region under it
+      holds the sentences that explain the figure (see ``_Page.sentences``);
     * **note:** X is a figure's caption and the region under it, or at the
       figure, is its note (see ``_Page.note``).
 
@@ -381,6 +384,21 @@ class _Page:
                     notes.append(index)
         return notes[0] if len(notes) == 1 else None
 
+    def sentences(self, caption: int, caption_box: Box) -> int | None:
+        """The sentences under a figure's title, boxed as a caption of their own.
+
+        They start at the title's left edge, below the figure. Over another figure
+        such a text is the title of that one.
+        """
+        if opening_label(self.texts[caption], "figure") is None:
+            return None
+        index = self.below(caption_box, _TERMINAL_RE.search, _CAPTION_LABELS)
+        if index is None or not self.figures_at(caption_box)[0]:
+            return None
+        box = self.boxes[index]
+        aligned = abs(box[0] - caption_box[0]) <= _FLOAT_SPAN_TOLERANCE
+        return index if aligned and not self.figures_at(box)[1] else None
+
     def legend(self, caption: int, caption_box: Box) -> list[int]:
         """The paragraphs directly under a figure's caption that go through its panels.
 
@@ -451,7 +469,13 @@ class _Page:
                 if len(joined) >= _MAX_CHAIN or _TERMINAL_RE.search(caption_text):
                     break
                 index = self.below(caption_box, _starts_lowercase)
-            if legend := self.legend(caption, caption_box):
+            legend = self.legend(caption, caption_box)
+            if not legend and (index := self.sentences(caption, caption_box)) is not None:
+                joined.append(index)
+                self.claimed.add(index)
+                caption_box, caption_text = self.boxes[index], self.texts[index]
+                legend = self.legend(caption, caption_box)
+            if legend:
                 joined += legend
                 caption_box = self.boxes[legend[-1]]
                 caption_text = self.texts[legend[-1]]

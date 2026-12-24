@@ -3113,10 +3113,10 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     notes = [] if references_from_notes else _get_caption_and_note_sentences(sentences, sections)
     if notes:
         proven = {"reference_label"}
-        for marker in ("bracket_marker", "superscript_marker"):
-            rows_with = {c.text_id for c in numeric if c.accepted and marker in c.evidence}
+        for style in ("bracket_marker", "superscript_marker"):
+            rows_with = {c.text_id for c in numeric if c.accepted and style in c.evidence}
             if len(rows_with) >= _MIN_FALLBACK_STYLE_HITS:
-                proven.add(marker)
+                proven.add(style)
         note_styles = _numeric_styles(notes) if styles_by_id else {}
         in_notes = _numeric_candidates(
             notes, valid_citation_numbers, printed_numeric_ids, note_styles

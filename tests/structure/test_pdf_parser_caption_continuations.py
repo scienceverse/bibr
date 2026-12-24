@@ -120,6 +120,27 @@ def test_bare_label_boxed_apart_from_its_caption_is_its_first_line(label):
     assert [section.header for section in contents.sections if section.level > 0] == []
 
 
+@pytest.mark.parametrize("captioned", [False, True])
+def test_label_and_title_both_boxed_as_notes_caption_the_figure_without_one(captioned):
+    page = [
+        _region(0, "chart", bbox=[84, 81, 908, 364], image_b64="fig"),
+        _region(1, "vision_footnote", "FIGURE 2", [99, 367, 144, 377]),
+        _region(2, "vision_footnote", "Risk factors for infection.", [99, 375, 536, 389]),
+        _region(3, "text", _PARAGRAPH, [77, 427, 490, 527]),
+    ]
+    if captioned:
+        page.insert(1, _region(4, "figure_title", "FIGURE 2 Risk factors.", [99, 60, 536, 74]))
+
+    contents, _body, notes = _parse([page])
+
+    (figure,) = contents.figures
+    if captioned:
+        assert figure.caption == "FIGURE 2 Risk factors."
+    else:
+        assert (figure.label, figure.caption) == ("2", "FIGURE 2\nRisk factors for infection.")
+        assert not notes
+
+
 @pytest.mark.parametrize(
     ("over", "under"),
     [
@@ -445,6 +466,48 @@ def test_the_note_under_a_figure_caption_is_part_of_it(label, note):
     (figure,) = contents.figures
     assert figure.caption == f"{_TITLE}\n{note}"
     assert body == notes == []
+
+
+_SENTENCES = "Nominal 95% prediction intervals of the fitted curves. Red points were left out."
+
+
+def test_the_sentences_under_a_figure_title_belong_to_the_caption():
+    """Two boxes around lines printed close together overlap a little."""
+    page = [
+        _region(0, "image", bbox=[155, 138, 855, 721], image_b64="fig"),
+        _region(1, "figure_title", _TITLE, [94, 733, 427, 746]),
+        _region(2, "figure_title", _SENTENCES, [93, 739, 914, 818]),
+        _region(3, "text", _PARAGRAPH, [93, 840, 498, 910]),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == f"{_TITLE}\n{_SENTENCES}"
+    assert body == [_PARAGRAPH]
+
+
+@pytest.mark.parametrize(
+    ("text", "box", "next_figure"),
+    [
+        ("Appendix E\nTextiles and Clothing", [94, 748, 427, 778], None),
+        (_SENTENCES, [300, 748, 914, 778], None),
+        (_SENTENCES, [94, 748, 914, 778], [94, 785, 914, 950]),
+    ],
+    ids=["heading", "indented", "title of the next figure"],
+)
+def test_other_caption_regions_under_a_figure_title_stay_apart(text, box, next_figure):
+    page = [
+        _region(0, "image", bbox=[155, 138, 855, 721], image_b64="fig"),
+        _region(1, "figure_title", _TITLE, [94, 733, 427, 746]),
+        _region(2, "figure_title", text, box),
+    ]
+    if next_figure:
+        page.append(_region(3, "image", bbox=next_figure, image_b64="next"))
+
+    contents, _body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == _TITLE
 
 
 _PANEL_TEXTS = [

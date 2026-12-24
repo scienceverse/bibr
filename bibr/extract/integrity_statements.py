@@ -620,11 +620,13 @@ _FIELD_WORD = {
     "ethics_statement": re.compile(
         r"\b(?:ethic\w*|approv\w*|consent\w*|assent\w*|waive[drs]?|exempt\w*|committees?|"
         r"review boards?|irb|iacuc|helsinki|permi(?:ts?|ssions?|tted)|licen[cs]\w*|"
-        r"authori[sz]\w*|regulations?|legislation|directives?|laws?|(?-i:Act)|"
+        r"authori[sz]\w*|regulations|protection regulation|regulation(?=\s*(?:\(|no\b|eu\b|\d))|"
+        r"legislation|directives?|(?<!, )laws?(?!,)|(?-i:Act)|"
         r"(?:arrive|nih|national|international|institutional|local|relevant) guidelines?|"
         r"in (?:accordance|agreement|compliance|line) with|compl(?:y|ied|ies|iance)|"
         r"animal (?:care|welfare|protection)|care and use|informed (?:about|of|that)|"
         r"voluntar(?:y|ily)|withdraw|agree(?:d|ing)|signed(?!\W+rank)|debrief\w*|anonym\w*|"
+        r"de-?identif\w*|"
         r"(?:could|can|might) identify|identifiable (?:data|information)|confidential\w*|privacy|"
         r"made aware|kept private|at any (?:time|moment|point),? without)\b",
         re.IGNORECASE,
@@ -1262,12 +1264,12 @@ def answers_by_label(rows: list[PaperSentence]) -> dict[str, PaperSentence]:
                     for f, p in _STATEMENT_LABEL.items()
                     if (m := p.match(label)) and m.end() == len(label)
                 ),
-                None,
+                "",
             )
             for label in map(str.strip, labels)
         ]
         answers = [other for other in rows[index + 1 :] if other.section_id == row.section_id]
-        if None not in fields and len(set(fields)) == len(answers) == len(fields):
+        if all(fields) and len(set(fields)) == len(answers) == len(fields):
             return dict(zip(fields, answers, strict=True))
     return {}
 

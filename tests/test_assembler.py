@@ -213,3 +213,23 @@ def test_append_normalizes_unicode_to_nfc():
     assembler = DocumentAssembler()
     assembler.append("Garci\u0301a", None, 1, True)
     assert assembler.entries[0].text == "García"
+
+
+@pytest.mark.parametrize(
+    ("segments", "expected"),
+    [
+        # Inside a word: the model breaks where no space is printed.
+        (["We used Huatuo", "GPT-o1 here. ", "It ran."], ["We used HuatuoGPT-o1 here.", "It ran."]),
+        # The letter of a panel opens the sentence behind it.
+        (
+            ["(D) ", "Response times. ", "(E) ", "Accuracy."],
+            ["(D) Response times.", "(E) Accuracy."],
+        ),
+        # Every other limit stays.
+        (["Results ", "We found 3 ", "of 4."], ["Results", "We found 3", "of 4."]),
+        (["It ended.", "Then it began."], ["It ended.", "Then it began."]),
+    ],
+    ids=["inside a word", "panel letters", "between words", "behind a full stop"],
+)
+def test_a_limit_inside_a_word_or_behind_a_panel_letter_is_no_sentence_limit(segments, expected):
+    assert _emitted("".join(segments), segments, None) == expected

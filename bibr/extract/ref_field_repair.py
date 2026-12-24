@@ -1177,7 +1177,7 @@ _IN_BEFORE_EDITORS_RE = re.compile(r"[,.]?\s+[Ii]n:?\s*$")
 
 def _rule_title_in_work(fields: dict[str, Any], text: str) -> bool:
     """End a title where the work that holds the paper is named, and make that the container."""
-    title, editors = fields.get("title"), fields.get("editors")
+    title, editors = fields.get("title"), fields.get("editors") or ""
     if fields.get("container") or not isinstance(title, str):
         return False
     if match := _TITLE_IN_WORK_RE.fullmatch(title.strip()):
@@ -1185,7 +1185,7 @@ def _rule_title_in_work(fields: dict[str, Any], text: str) -> bool:
         return True
     # "Reading, in A. Kell (Ed.), The Handbook": the editors were taken out, and
     # the words before and behind them read as one title.
-    at = text.find(editors) if isinstance(editors, str) and editors else -1
+    at = text.find(editors) if editors else -1
     cue = _IN_BEFORE_EDITORS_RE.search(text, max(0, at - 8), at) if at > 0 else None
     if cue is None or title in text:
         return False
@@ -1227,6 +1227,26 @@ def _rule_page_not_issue(fields: dict[str, Any], text: str) -> bool:
         return False
     fields["first_page"], fields["issue"] = issue, None
     return True
+
+
+def _rule_open_bracket(fields: dict[str, Any], text: str) -> bool:
+    """Close the bracket that ends a title or the name of the work around it.
+
+    The tagger can stop right before it: "Isolates in Bogotá (2009-2014" in
+    "Isolates in Bogotá (2009-2014). PLoS One".
+    """
+    changed = False
+    for name in ("title", "container"):
+        for opening, closing in ("()", "[]"):
+            value = fields.get(name)
+            if (
+                isinstance(value, str)
+                and value.count(opening) == value.count(closing) + 1
+                and value + closing in text
+            ):
+                fields[name] = value + closing
+                changed = True
+    return changed
 
 
 _TITLE_STOP_RE = re.compile(r"(?:[a-zß-öø-ÿ]{4}|[)\]”\"’?!])\.$")
@@ -1272,7 +1292,7 @@ def _rule_url_date_tail(fields: dict[str, Any], _text: str) -> bool:
     match = _URL_DATE_TAIL_RE.search(url) if isinstance(url, str) else None
     if match is None:
         return False
-    fields["url"] = url[: match.start()]
+    fields["url"] = match.string[: match.start()]
     return True
 
 
@@ -1706,6 +1726,7 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("container_after_quote_or_before_vol", _rule_container_after_quote_or_before_vol),
     ("volume_not_page", _rule_volume_not_page),
     ("page_not_issue", _rule_page_not_issue),
+    ("open_bracket", _rule_open_bracket),
     ("title_closing_stop", _rule_title_closing_stop),
     ("editorial_note", _rule_editorial_note),
 )

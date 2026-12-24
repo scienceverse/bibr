@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from bibr.paper_contents import (
     CanonicalSection,
@@ -29,7 +29,7 @@ from bibr.utils.text import normalize_text
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from bibr.paper_contents import PaperContents
+    from bibr.paper_contents import PaperContents, PaperFigure, PaperTable, PaperURLLink
 
 logger = logging.getLogger(__name__)
 
@@ -204,10 +204,9 @@ def _front_labels(
     abstract = (
         opening if opening and known[opening.section_id] == CanonicalSection.ABSTRACT else None
     )
+    floats: list[PaperFigure | PaperTable] = [*contents.figures, *contents.tables]
     media = {
-        section_id
-        for item in (*contents.figures, *contents.tables)
-        for section_id in (item.section_id, item._body_section_id)
+        section_id for item in floats for section_id in (item.section_id, item._body_section_id)
     }
     labels: list[PaperSection] = []
     clear = True
@@ -275,7 +274,8 @@ def _print_as_row(contents: PaperContents, section: PaperSection, target_id: int
     else:
         paragraph_id = max((s.paragraph_id for s in sentences), default=0) + 1
     # Paragraph ids follow the reading order, so the later ones move up by one.
-    for item in (*sentences, *contents.links):
+    numbered: list[PaperSentence | PaperURLLink] = [*sentences, *contents.links]
+    for item in numbered:
         if item.paragraph_id is not None and item.paragraph_id >= paragraph_id:
             item.paragraph_id += 1
     row = PaperSentence(
@@ -293,13 +293,14 @@ def _print_as_row(contents: PaperContents, section: PaperSection, target_id: int
 def _dissolve(contents: PaperContents, section: PaperSection, target_id: int) -> None:
     """Remove a section; what it holds goes to section ``target_id``."""
     old = section.section_id
-    for item in (
+    held: list[Any] = [
         *contents.sentences,
         *contents.links,
         *contents.region_summaries,
         *contents.figures,
         *contents.tables,
-    ):
+    ]
+    for item in held:
         if item.section_id == old:
             item.section_id = target_id
         if getattr(item, "_body_section_id", None) == old:
@@ -354,8 +355,10 @@ def unsection_page_labels(
         page = section.provenance[0].page_no
         rows = rows_of.get(section.section_id, [])
         previous = sections[at - 1]
-        pages = [prov.page_no for prov in previous.provenance]
-        pages += [row.page_number for row in rows_of.get(previous.section_id, [])]
+        pages = {prov.page_no for prov in previous.provenance}
+        pages |= {
+            row.page_number for row in rows_of.get(previous.section_id, []) if row.page_number
+        }
         # The byline can stand right over an introduction without a heading.
         opens_text = (
             page == first_page

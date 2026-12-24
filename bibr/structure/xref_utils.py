@@ -689,6 +689,26 @@ _CITED_AFTER_RE = re.compile(
     r"[^\s.,;)]*,?\s*(?:with\s+permission\b|(?:(?:of|in|from|by)\s+)?(?:\[\d|refs?\b)"
     r"|(?:of|in|from|by)\s+[A-Z][\w’'-]+\s+(?:et\s+al\b|(?:and|&)\s+[A-Z]|\(\d))"
 )
+# The label right behind "taken from", and behind it the other work or a page of it:
+# "Taken from Fig. 2, Levy et al. (2013)", "taken from Fig. 4 (p. 11)".
+_TAKEN_FROM_RE = re.compile(
+    r"\b(?:adapted|adopted|copied|modified|redrawn|reprinted|reproduced|taken)\s+from\s+$",
+    re.IGNORECASE,
+)
+_WORK_BEHIND_RE = re.compile(
+    r"[^\s.,;)]*,?\s*(?:\(pp?\.\s*\d|[A-Z][\w’'-]+"
+    r"(?:\s+et\s+al\b|(?:\s+(?:and|&)\s+[A-Z][\w’'-]+)?,?\s+\(?(?:19|20)\d\d))"
+)
+
+
+def _is_cited_label(text: str, start: int, end: int) -> bool:
+    """Whether the label at *start* to *end* names a figure or table of another work."""
+    return bool(
+        _CITED_BEFORE_RE.search(text, max(0, start - 300), start)
+        or _CITED_AFTER_RE.match(text, end)
+        or _TAKEN_FROM_RE.search(text, max(0, start - 40), start)
+        and _WORK_BEHIND_RE.match(text, end)
+    )
 
 
 def detect_caption_xrefs(contents: PaperContents) -> list[PaperXref]:
@@ -711,12 +731,14 @@ def detect_caption_xrefs(contents: PaperContents) -> list[PaperXref]:
         contents.figures,
         captions=list(captions.values()),
     )
-    return [
-        xref
-        for xref in found
-        if (text := captions[xref.text_id].text)
-        and own.get(captions[xref.text_id].section_id) != (xref.xref_type, xref.xref_id)
-        and not _OPENING_WORDS_RE.fullmatch(text, 0, xref.start)
-        and not _CITED_BEFORE_RE.search(text, max(0, xref.start - 300), xref.start)
-        and not _CITED_AFTER_RE.match(text, xref.end)
-    ]
+    kept = []
+    for xref in found:
+        caption = captions[xref.text_id]
+        start, end = xref.start or 0, xref.end or 0
+        if (
+            own.get(caption.section_id) != (xref.xref_type, xref.xref_id)
+            and not _OPENING_WORDS_RE.fullmatch(caption.text, 0, start)
+            and not _is_cited_label(caption.text, start, end)
+        ):
+            kept.append(xref)
+    return kept

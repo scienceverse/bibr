@@ -80,6 +80,12 @@ class TestHyphenEvidenceOfTheDocument:
         words = count_printed_words("anti-tumor, anti-tumor and antitumor activity")
         assert fix_ocr_artifacts("anti\x02tumor", printed_words=words) == "anti-tumor"
 
+    def test_a_plural_is_spelt_like_its_singular(self):
+        words = count_printed_words("one re-operation, a re-operation and few reoperations")
+        assert fix_ocr_artifacts("two re\x02operations", printed_words=words) == "two re-operations"
+        words = count_printed_words("few re-operations")
+        assert fix_ocr_artifacts("one re\x02operation", printed_words=words) == "one re-operation"
+
     def test_no_evidence_leaves_the_dictionary_rule(self):
         words = count_printed_words("off-line and offline")
         assert fix_ocr_artifacts("off\x02line", printed_words=words) == "offline"

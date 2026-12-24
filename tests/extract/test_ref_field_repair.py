@@ -136,6 +136,36 @@ def test_the_number_behind_a_colon_is_a_page(printed, issue, page):
     assert (fields.get("issue"), fields.get("first_page")) == (issue, page)
 
 
+# --- open_bracket ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("title", "text", "expected"),
+    [
+        (
+            "Isolates in Bogotá (2009-2014",
+            "Lara M. Isolates in Bogotá (2009-2014). PLoS One. 2016;11:e1.",
+            "Isolates in Bogotá (2009-2014)",
+        ),
+        (
+            "Sleep in shift workers [in Czech",
+            "Novák J. Sleep in shift workers [in Czech]. Praha; 2004.",
+            "Sleep in shift workers [in Czech]",
+        ),
+        # The print closes it later, or never.
+        (
+            "Isolates in Bogotá (2009",
+            "Lara M. Isolates in Bogotá (2009 to 2014). PLoS One.",
+            "Isolates in Bogotá (2009",
+        ),
+        ("Trials (part two)", "Lara M. Trials (part two)). PLoS One.", "Trials (part two)"),
+    ],
+)
+def test_a_bracket_the_print_closes_right_behind_a_title_is_closed(title, text, expected):
+    fields, _ = _repair({"title": title}, text)
+    assert fields["title"] == expected
+
+
 # --- closing_stop ------------------------------------------------------------------
 
 

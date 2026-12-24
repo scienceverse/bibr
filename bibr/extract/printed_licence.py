@@ -83,7 +83,9 @@ _OTHER_THING = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_END = re.compile(r"(?<=[.;]) (?=[\"“(©]?[A-ZÀ-Ý©])")
-_NOT_READ = frozenset({"reference", "reference_content", "figure_title", "table_title", "chart_title"})
+_NOT_READ = frozenset(
+    {"reference", "reference_content", "figure_title", "table_title", "chart_title"}
+)
 
 
 def _plain(text: str) -> str:
@@ -154,20 +156,25 @@ def _in_region(text: str, *, outer_page: bool = True) -> _Licence | None:
         named = _named(sentence)
         # "To view a copy of this licence, visit http://creativecommons.org/..."
         rest = " ".join(sentences[k + 1 :])
-        if named is None and _THIS_WORK.search(sentence) and re.search(r"licen[sc]e", sentence, re.I):
+        if (
+            named is None
+            and _THIS_WORK.search(sentence)
+            and re.search(r"licen[sc]e", sentence, re.I)
+        ):
             named = _named(rest[:400]) if rest else None
         if named is None:
             continue
-        if named.version is None and (more := _URL.search(rest)) and more.group("version"):
-            if (more.group("kind") or "").lower() == named.kind:
-                named = named._replace(version=more.group("version"))
+        more = _URL.search(rest) if named.version is None else None
+        if more and more["version"] and (more["kind"] or "").lower() == named.kind:
+            named = named._replace(version=more["version"])
         return named
     return None
 
 
 def _linked_version(kind: str, page: int, links: Sequence[Mapping[str, Any]]) -> str | None:
     """The version in the links to this kind of licence: on the same page, else in the paper."""
-    on_page, elsewhere = set(), set()
+    on_page: set[str] = set()
+    elsewhere: set[str] = set()
     for link in links:
         m = _URL.search(str(link.get("uri") or ""))
         if m and m.group("version") and (m.group("kind") or "").lower() == kind:
@@ -193,7 +200,11 @@ def read_printed_licence(
     for number, regions in enumerate(pages):
         page, outer = first_page + number, number < 2 or number >= len(pages) - 2
         for region in regions:
-            get = region.get if isinstance(region, Mapping) else lambda n, r=region: getattr(r, n, None)
+            get = (
+                region.get
+                if isinstance(region, Mapping)
+                else lambda n, r=region: getattr(r, n, None)
+            )
             text = str(get("content") or "")
             if not _NAMES_CC.search(text) and "creativecommons" not in text.lower():
                 continue
@@ -202,8 +213,11 @@ def read_printed_licence(
             if named := _in_region(_plain(text), outer_page=outer):
                 version = named.version or _linked_version(named.kind, page, links)
                 return _label(named._replace(version=version))
-    badges = {_named(str(k.get("uri") or "")) for k in links if k.get("page") == first_page}
-    badges.discard(None)
+    badges = {
+        named
+        for link in links
+        if link.get("page") == first_page and (named := _named(str(link.get("uri") or "")))
+    }
     return _label(badges.pop()) if len(badges) == 1 else None
 
 

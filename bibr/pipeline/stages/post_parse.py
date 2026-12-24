@@ -783,7 +783,8 @@ def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int
     printed, added = abstracts
     held_ids = (
         populated_ids
-        | {item._body_section_id for item in (*contents.figures, *contents.tables)}
+        | {figure._body_section_id for figure in contents.figures}
+        | {table._body_section_id for table in contents.tables}
         | {section.parent_section_id for section in contents.sections}
     )
     if (

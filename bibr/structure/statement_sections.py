@@ -162,8 +162,10 @@ def statement_place(
     """
     if not is_declarations_heading(source.header or ""):
         while (
-            parent := sections.get(source.parent_section_id)
-        ) is not None and parent.section_type in _ARTICLE_TYPES:
+            source.parent_section_id is not None
+            and (parent := sections.get(source.parent_section_id)) is not None
+            and parent.section_type in _ARTICLE_TYPES
+        ):
             source = parent
         if source.level > 0:
             return source.level, source.parent_section_id

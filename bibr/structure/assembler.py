@@ -74,6 +74,32 @@ def _break_after_citations(text: str, segments: list[str], styled: str | None) -
     return [text[start:end] for start, end in pairwise(sorted(breaks))]
 
 
+# The letter of a figure's panel, which opens a sentence: "(D)", "E.", "b".
+_PANEL_LETTER_RE = re.compile(r"\(?[A-Za-z][).,]?")
+
+
+def _mend_cuts(text: str, segments: list[str]) -> list[str]:
+    """Join what a limit inside a word or behind the letter of a panel cut apart.
+
+    The sentence model sets such a limit now and then: "Huatuo|GPT-o1 is a model",
+    "(D) | Response times by group."
+    """
+    mended: list[str] = []
+    end = 0
+    for segment in filter(None, map(str.strip, segments)):
+        start = text.find(segment, end)
+        if start < 0:
+            mended.append(segment)
+            continue
+        inside_word = start == end and text[end - 1 : end].isalnum() and segment[0].isalnum()
+        if mended and (inside_word or _PANEL_LETTER_RE.fullmatch(mended[-1])):
+            mended[-1] += text[end:start] + segment
+        else:
+            mended.append(segment)
+        end = start + len(segment)
+    return mended
+
+
 @dataclass
 class DeferredText:
     """One deferred paragraph awaiting sentence segmentation.
@@ -293,10 +319,7 @@ class DocumentAssembler:
                 # it was printed on, not the page the paragraph started on.
                 cursor = 0
                 segments = _break_after_citations(entry.text, next(seg_iter), styled_source(entry))
-                for segment in segments:
-                    segment = segment.strip()
-                    if not segment:
-                        continue
+                for segment in _mend_cuts(entry.text, segments):
                     segment_entry = entry
                     if entry.page_spans:
                         found = entry.text.find(segment, cursor)

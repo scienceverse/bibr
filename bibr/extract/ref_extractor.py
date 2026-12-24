@@ -660,11 +660,11 @@ def _in_column_order(ref_df: pd.DataFrame, contents: PaperContents) -> pd.DataFr
     ordered: list[int] = []
     for _page, group in groupby(rows, key=lambda row: row[0]):
         page_rows = list(group)
-        page_boxes = [box for _, box, _ in page_rows if box]
+        page_boxes = {position: box for _, box, position in page_rows if box}
         if len(page_boxes) == len(page_rows) and (
-            max(box[0] for box in page_boxes) < min(box[2] for box in page_boxes)
+            max(box[0] for box in page_boxes.values()) < min(box[2] for box in page_boxes.values())
         ):
-            page_rows.sort(key=lambda row: row[1][1])
+            page_rows.sort(key=lambda row: page_boxes[row[2]][1])
         ordered.extend(position for _, _, position in page_rows)
     return ref_df.iloc[ordered]
 
@@ -1790,7 +1790,7 @@ def _map_rows_between_neighbours(
     opening words with another entry without a row before the same neighbour: in
     a list without titles the only row that fits can be that of a later work.
     """
-    index = {text_id: i for i, text_id in enumerate(text_ids)}
+    index: dict[int | None, int] = {text_id: i for i, text_id in enumerate(text_ids)}
     # How far each reference may reach: up to the next one that has a row.
     ends = [len(rows)] * len(refs)
     for n in range(len(refs) - 1, 0, -1):

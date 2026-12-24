@@ -577,10 +577,15 @@ def _printed_hyphen(
     knows neither the names nor the terms of a field ("neuro|image"). But the
     titles in a *reference* list have each their own spelling, so there one
     "metaanalysis" does not join "meta|analysis". A name ("Heck|mann") is the
-    same in all of them.
+    same in all of them. In the author's own text a plural is spelt like its
+    singular: "re-operation" settles "re|operations".
     """
-    whole = printed_words.get(_spelling(before + after), 0)
-    hyphenated = printed_words.get(_spelling(f"{before}-{after}"), 0)
+
+    def printed(word: str) -> int:
+        forms = [word] if reference else [word, word[:-1] if word.endswith("s") else f"{word}s"]
+        return sum(printed_words.get(_spelling(form), 0) for form in forms)
+
+    whole, hyphenated = printed(before + after), printed(f"{before}-{after}")
     if whole == hyphenated or (whole == 1 and hyphenated == 0 and reference and before.islower()):
         return None
     return hyphenated > whole
