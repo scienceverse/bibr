@@ -6,6 +6,129 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**When you upgrade**
+
+- Papers in the OCR cache are read again once.
+
+### Fixed
+
+**Sections and headings**
+
+- The Introduction stays whole when a box or a margin column ("Highlights",
+  "Key points", "Keywords") is printed beside it. The text after the box was filed
+  under the box. An introduction without a heading gets its own section when it
+  follows a box such as "To cite this article" on the first page.
+- **Labels of the page are no longer sections.** An article type or a badge printed
+  around the title ("RESEARCH ARTICLE", "Open Access"), an author's name and the
+  line with the dates of submission ("Received: … / Accepted: …") stood in
+  `section`, mostly without text, in about half of 112 recent papers. Such a line is
+  now a row in `text`. Affiliations printed under the names stay in the section for
+  affiliations.
+- A running head or a copyright line that the layout model takes for a heading no
+  longer cuts a section in two. A disclaimer on a cover sheet is not taken for the
+  title.
+- Headings are spelled as printed when a PDF cuts them into pieces ("DATA AVA ILAB
+  IL ITY STATEMENT") or repeats them with the number of the outline ("4Conclusions
+  4. Conclusions"). A title that breaks after a slash is joined without a space.
+- An answer in the line of its heading ("Funding None.") is the text of that
+  section. A pull quote that repeats a sentence of its page is read once.
+
+**Statements**
+
+- Statements printed below a heading "Declarations" are its subsections instead of
+  standing beside it. "Author contributions" and "Acknowledgments" printed as the
+  first words of a paragraph get their own section, headed by the label as printed.
+  Statements that close a subsection of the discussion or an appendix stand at the
+  level of the discussion or appendix, not inside it.
+- Statements hold less text that does not belong to them. The address of the
+  corresponding author is no longer read as a funding or interest statement. A
+  "Disclosure" that says only that the funder had no role, or that the account is
+  honest, is not joined to the "Conflicts of Interest" beside it. An ethics statement
+  printed inside a methods paragraph, and a funding statement printed inside the
+  acknowledgments, come without the sentences around them.
+- More statements are found: "Data, code, and materials availability" after the
+  reference list, approvals by an animal care and use committee, and labels printed
+  in a column of their own ("Financial support: Conflict of interest:"). Informed
+  consent named as one topic of a list is no ethics statement.
+- Standard mode reads the funder and the number in "USDA-ARS center project
+  6026-10700-001-000D" and "GSK study identifier: [218585]". A number from a source
+  it does not recognise ("a fellowship (CD-5678) from ...") is no longer given to the
+  funder named in the sentence before.
+
+**References and citations**
+
+- Reference lists keep every entry. In 112 recent papers bibr finds all 5,999
+  references of the publishers' files (11 were missing), adds one entry too many
+  instead of 14, and points every reference to its row in the text. A date of access
+  or the number of the next entry no longer sticks to a DOI or a link.
+- The reference list of a PDF whose pages are turned (`/Rotate`) is read as it is
+  shown.
+- More citations are linked to their reference. Citations of the forms "Zeni et al.,
+  (2020)", "Vorms and colleagues (2022)", "Perea et al.'s (2018)", "Arnheim
+  (1954/2004)" and "(Lee, 2015a; 2015b)" are read, a book without authors is found by
+  its editors, and an organisation by its whole name, also with "n.d.", or by its
+  initials. A citation that a page break cuts in two is linked, and a reference whose
+  number could not be read takes the one between its neighbours' numbers.
+- Citations in figure and table captions and in footnotes are linked for PDF, Word
+  and web pages too: by author and year, in square brackets, as raised numbers, and
+  as "ref. 12". Numbers in parentheses are not read there.
+- Fewer links to a wrong reference. Powers of ten ("[10−4, 10−1]"), values ("SE =
+  [3, 3, 3]"), list labels ("groups: [1] A, [2] B"), numbered names ("IPV1, IPV2"),
+  the numbers in a compound's name and the compound numbers of a review are no
+  citations. Of two works by the same first author in one year, the citation goes to
+  the one whose authors come in the order named.
+
+**Authors**
+
+- More affiliations and e-mail addresses. Affiliation lists at the end of an article
+  that narrow columns break up are read as one list, a marker that cannot be read no
+  longer drops the affiliations after it, and an address printed beside, below or
+  above a name goes to that author. In the same 112 papers 40 authors get an
+  affiliation they lacked and 15 a complete one, and 14 addresses are new; none is
+  lost.
+- The corresponding author of Springer papers is taken from the envelope printed
+  beside the name.
+
+**Figures and tables**
+
+- Captions of figures in PDFs are read to their end. A caption printed in two columns
+  under its figure is one caption, and a note under it ("Note.", "Panel A:") is part
+  of it. Before, the second part went to the body text or the footnotes.
+- More figures in PDFs have their caption. bibr finds it when it stands in the
+  margin, when the layout model takes it for body text or a note, and when the legend
+  is on the page before or after ("See legend on previous page"). The figures on the
+  last pages of a manuscript take their captions from the list of legends before
+  them.
+- On a page where figures and captions take turns, bibr sees whether the captions
+  stand above or below their figures, and gives each caption the figure on that side.
+- Lists of abbreviations and of additional files are text, one entry per paragraph,
+  not tables. A piece of a figure is no longer exported as a table. In the 112 papers
+  5 tables have no label, 34 before.
+- Parts of one table on several pages are joined when their columns fit. A label or a
+  title printed apart from its table is found, a line of body text beside a title is
+  no longer added to it, and a heading inside a table is not repeated in the body.
+- A page of charts whose panels are marked with single letters is no longer taken for
+  a scan.
+
+**Words and signs**
+
+- A word that a PDF breaks at a line end is joined or keeps its hyphen as the rest of
+  the paper prints it: "microrobots", "neuroimage", but "pro-angiogenic". Before, only
+  a dictionary decided, which knows few names and technical terms. This needs the
+  PDF's text layer. Where the paper does not print the word a second time, "-related",
+  "-induced" and similar endings usually keep their hyphen.
+- Signs that some publishers' fonts name wrongly or not at all are read as they are
+  printed: Greek letters, `·`, `→` and `=` in journals of the Royal Society of
+  Chemistry, brackets, `+`, `=` and `−` in some Nature journals, `±` and `−` in
+  Hindawi journals, `≥` and `©` in PDFs with Advent's fonts.
+- Joined letters such as "ff" are read when a font gives another letter for them
+  ("eRects" for "effects").
+- A raised citation number after a full stop ("sites.16 Country") ends its sentence.
+  Before, some of these sentences were joined to the next one, and the number could
+  start the next sentence or stand in a row of its own.
+- Icons and other glyphs without a meaning are dropped from titles, headings,
+  abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
+
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they
