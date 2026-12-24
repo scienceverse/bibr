@@ -69,6 +69,9 @@ _MISSED_COLUMN_SHARE = 0.4
 _MARK_HEIGHT = 0.72
 # A table that holds less of its words than this is refused.
 _MIN_KEPT_SHARE = 0.80
+# A table without a header is a list when this share of its lines are entries. In the lists that
+# were tried it is 0.68 to 1, in the other tables at most 0.6.
+_MIN_ENTRY_SHARE = 2 / 3
 _Word = tuple[str, float, float, float, float]
 _Band = tuple[float, float, float]
 # A printed row inside a row of the model: its lines, and its numbers by column.
@@ -511,19 +514,48 @@ def _goes_on(
     )
 
 
+def _entries_of_a_list(
+    bands: Sequence[tuple[float, float]], cells: Sequence[dict[int, str]], ncols: int
+) -> list[_Band]:
+    """A row for each entry of a list, such as one of abbreviations, or none for another table.
+
+    The model takes many entries of a list for one row or misses them. But in a list most lines
+    fill all columns, and with texts.
+    """
+    full = [n for n, line in enumerate(cells) if len(line) == ncols > 1 and line[0][0] != "("]
+    entries = [
+        n
+        for n in full
+        if not cells[n][0][0].islower()
+        and not any(_is_numeric_cell(text) for col, text in cells[n].items() if col)
+    ]
+    if len(entries) < _MIN_ENTRY_SHARE * len(cells):
+        return []
+    starts = sorted({0, *full, len(cells)})
+    return [(bands[a][0], bands[b - 1][1], 1.0) for a, b in pairwise(starts)]
+
+
 def _add_missed_rows(
     rows: list[_Band],
     bands: Sequence[tuple[float, float]],
     cells: Sequence[dict[int, str]],
     ncols: int,
-    header_bottom: float,
+    header: tuple[float, float],
 ) -> list[_Band]:
     """The model's rows and those it has missed: lines that touch no row.
 
-    Before and after all rows stand notes, so a line is only a row there when most columns
-    have a number. Between two rows it is one, unless it goes on from the row above or in the
-    row below. The header does not go on in the first row.
+    Those in the model's *header* are its row of names. Before and after all rows stand notes, so
+    a line is only a row there when most columns have a number. Between two rows it is one, unless
+    it goes on from the row above or in the row below. The header does not go on in the first row.
     """
+    header_top, header_bottom = header
+    names = [
+        (y0, y1)
+        for y0, y1 in bands
+        if y1 <= rows[0][0] and header_top <= (y0 + y1) / 2.0 <= header_bottom
+    ]
+    if names:
+        rows = [(names[0][0], names[-1][1], 0.0), *rows]
     in_rows = [
         [n for n, (y0, y1) in enumerate(bands) if y0 < bottom and y1 > top]
         for top, bottom, _ in rows
@@ -645,7 +677,7 @@ def _divide_joined_rows(
 
 
 def _rows_of_lines(
-    rows: list[_Band], words: Sequence[_Word], cols: Sequence[_Band], header_bottom: float
+    rows: list[_Band], words: Sequence[_Word], cols: Sequence[_Band], header: tuple[float, float]
 ) -> tuple[list[_Band], list[_Word]]:
     """The model's rows, corrected with the lines that are printed, and the words of a note below them."""
     if not words:
@@ -653,8 +685,11 @@ def _rows_of_lines(
     lines = _lines_by_center(words)
     bands = [(_median([w[2] for w in line]), _median([w[4] for w in line])) for line in lines]
     cells = [_line_cells(line, cols) for line in lines]
-    rows = _add_missed_rows(rows, bands, cells, len(cols), header_bottom)
-    rows = _divide_joined_rows(rows, bands, cells, header_bottom) or rows
+    has_header = header[1] > 0.0
+    if not has_header and (entries := _entries_of_a_list(bands, cells, len(cols))):
+        return entries, []
+    rows = _add_missed_rows(rows, bands, cells, len(cols), header)
+    rows = _divide_joined_rows(rows, bands, cells, header[1]) or rows
     note = [line for line, (top, _) in zip(lines, bands, strict=True) if top >= rows[-1][1]]
     return rows, [word for line in note for word in line]
 
@@ -735,10 +770,11 @@ def decode_table_objects(
     if not rows or not cols:
         return TablePrediction(rebuilt=None)
 
+    header_top = min((h[1] for h in col_hdrs), default=0.0)
     header_bottom = max((h[3] for h in col_hdrs), default=0.0)
     cols = _add_unsure_columns(cols, unsure_cols, words_rel, header_bottom)
     cols = _add_missed_columns(cols, words_rel, header_bottom)
-    rows, note = _rows_of_lines(rows, words_rel, cols, header_bottom)
+    rows, note = _rows_of_lines(rows, words_rel, cols, (header_top, header_bottom))
     in_note = {id(w) for w in note}
     table_words = [w for w in words_rel if id(w) not in in_note]
     markup: dict[int, str | None] = {}

@@ -415,6 +415,8 @@ class TestRowsOfPrintedLines:
 
     @staticmethod
     def _table(lines, rows, *, header=0.1, height=0.04, missed_columns=(), unsure_columns=()):
+        """The table that is read from *lines* with boxes of the model for *rows* and the *header*."""
+        header = header if isinstance(header, tuple) else (0.0, header)
         n = len(lines[0][1])
         found = [i for i in range(n) if i not in missed_columns]
         dets = [(1, 0.99, (i / n, 0.0, (i + 1) / n, 1.0)) for i in found]
@@ -422,7 +424,7 @@ class TestRowsOfPrintedLines:
             (1, 0.2 + i / 100, (x0, 0.0, x1, 1.0)) for i, (x0, x1) in enumerate(unsure_columns)
         ]
         dets += [(2, 0.99, (0.0, top, 1.0, bottom)) for top, bottom in rows]
-        dets.append((3, 0.99, (0.0, 0.0, 1.0, header)))
+        dets.append((3, 0.99, (0.0, header[0], 1.0, header[1])))
         words = [
             (text, (col + 0.1) / n, y, (col + 0.6) / n, y + height)
             for y, texts in lines
@@ -778,7 +780,44 @@ class TestRowsOfPrintedLines:
             (0.52, _C),
         ]
         rows = [(0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
-        assert self._read(lines, rows, header=0.4) == [*(t for _, t in lines[1:]), ["Appendix"] * 3]
+        read = self._read(lines, rows, header=(0.3, 0.4))
+        assert read == [*(t for _, t in lines[1:]), ["Appendix"] * 3]
+
+    def test_names_of_columns_without_a_row_are_the_header(self):
+        lines = [
+            (0.12, ["", "Mean", ""]),
+            (0.15, ["Group", "", "p"]),
+            (0.18, ["", "(SD)", ""]),
+            (0.32, ["Duration", "", ""]),
+            (0.42, _A),
+            (0.52, _C),
+        ]
+        table = self._table(lines, [(0.4, 0.5), (0.5, 0.6)], header=(0.1, 0.24))
+        assert table.grid == [["Group", "Mean (SD)", "p"], ["Duration", "", ""], _A, _C]
+        assert table.html.count("<th>") == 3
+
+    @pytest.mark.parametrize(
+        ("header", "last", "is_list"),
+        # Not below a header, nor when a number leaves fewer than two thirds as entries.
+        [(0.0, "Interval", True), (0.1, "Interval", False), (0.0, "0.95", False)],
+    )
+    def test_each_entry_of_a_list_is_a_row(self, header, last, is_list):
+        # Among them a title, a text and a name of two lines, and a name with a small letter.
+        entries = [["Names", ""], ["AIC", "Akaike"], ["", "criterion"], ["aBIC", "adjusted"]]
+        entries += [["(new)", "one"], ["BIC", "Bayesian"], ["CI", last], ["SD", "Deviation"]]
+        entries += [["SE", "Error"], ["RR", "Risk"], ["OR", "Odds"], ["HR", "Hazard"]]
+        # A second line can stand nearer to the entry below it.
+        lines = [(0.02 + 0.08 * n + 0.02 * (n == 2), entry) for n, entry in enumerate(entries)]
+        read = self._read(lines, [(0.0, 0.08), (0.08, 1.0)], header=header)
+        if is_list:
+            joined = [["AIC", "Akaike criterion"], ["aBIC (new)", "adjusted one"]]
+            assert read == [entries[0], *joined, *entries[5:]]
+        else:
+            assert len(read) == 2
+
+    def test_a_text_in_one_column_is_no_list(self):
+        lines = [(0.02 + 0.1 * n, [f"Line {n}"]) for n in range(6)]
+        assert len(self._read(lines, [(0.0, 0.3), (0.3, 0.6)], header=0.0)) == 2
 
     @pytest.mark.parametrize("missed", [0, 1, 2, 3])
     def test_a_column_that_the_model_missed_is_added(self, missed):
