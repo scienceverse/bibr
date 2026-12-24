@@ -59,6 +59,9 @@ _PART_HEADINGS: frozenset[str] = frozenset(
         "methodology",
         "materials and methods",
         "materials & methods",
+        # Cell Press.
+        "star methods",
+        "star★methods",
         "experimental",
         "experimental section",
         "results",
@@ -858,6 +861,16 @@ def body_numbered_section_ids(sections: list[PaperSection]) -> frozenset[int]:
     )
 
 
+def body_section_numbers(sections: list[PaperSection]) -> dict[int, tuple[int | str, ...]]:
+    """The body section number of each heading printed with one, by section id
+    ("2.3" -> (2, 3))."""
+    return {
+        section_id: number.path
+        for section_id, number in _document_section_numbers(sections).items()
+        if number.kind in _BODY_NUMBER_KINDS
+    }
+
+
 def assign_hierarchy_from_top_level(
     sections: list[PaperSection],
     scope_ids: dict[int, int] | None = None,
@@ -941,9 +954,10 @@ def assign_hierarchy_from_top_level(
                 last_body = sec
             continue
 
-        if sec.section_id in markers:
+        if sec.section_id in markers and (number is None or len(number.path) == 1):
             # Study marker header ("Study 2"): a level-1 scope opener. A
-            # numbered one ("2 Study 1") is the numbered parent of 2.1.
+            # numbered one ("2 Study 1") is the numbered parent of 2.1, and
+            # "3.1 Study 1" is a subsection of 3 like any other.
             sec.level = 1
             sec.parent_section_id = 0
             last_body = sec

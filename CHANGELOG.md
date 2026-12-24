@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**When you upgrade**
+
+- Papers in the OCR cache are read again once.
+
+### Fixed
+
+- **Headings nest as they are printed.** In a paper without section numbers bibr put
+  every heading between two parts on level 2: the subsections of "Participants"
+  stood beside it, and the "Method" and "Results" of each study beside "Study 1".
+  bibr now reads the level from the type a heading is set in: its size, its weight,
+  italics and capitals. That needs a PDF with a text layer. Scans, and papers that
+  number their headings, are read as before.
+- A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
+  of that part, not a part of its own.
+- A statement on the use of AI ("Generative AI statement", "Declaration of generative AI
+  and AI-assisted technologies in the writing process") is end matter
+  (`section_type` `endnote`). Some were filed as part of the methods or the discussion.
+
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they

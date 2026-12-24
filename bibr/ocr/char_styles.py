@@ -25,6 +25,7 @@ import logging
 import math
 import re
 from _ctypes import CFuncPtr
+from collections import Counter
 from collections.abc import Callable, Iterable
 
 from bibr.ocr import _pdfium_bulk
@@ -48,6 +49,16 @@ _BOLD_NAME_RE = re.compile(
     r"|[-_,.](?:bd|b|bi|medi|mediital)$"
     r"|^cm(?:bx|b|bxti|bxsl|ssbx|mib)\d"
 )
+# The weights a font name states between regular (4) and black (8). "Semibold"
+# is looked for before "bold", which it contains.
+_WEIGHT_NAMES = (
+    (8, re.compile(r"black|heavy|extrabold|ultra(?!light)")),
+    (6, re.compile(r"semi-?bold|semibd|demi")),
+    (7, re.compile(r"bold|[-_,.](?:bd|b|bi)$")),
+    (5, re.compile(r"medium|[-_.]md")),
+)
+_REGULAR_WEIGHT = 4
+_BOLD_WEIGHT = 6
 # The glyph beside a script must be this much larger than it.
 _SCRIPT_SIZE_RATIO = 0.85
 _SUP_RISE = 0.15
@@ -102,6 +113,93 @@ def font_name_style(name: str) -> int:
     if _BOLD_NAME_RE.search(lowered):
         style |= BOLD
     return style
+
+
+def font_weight(name: str, style: int) -> int:
+    """A font's weight on a scale from 4 (regular) to 8 (black).
+
+    The name tells apart what a bold flag cannot: journals set "Methods" in a
+    bold and "Participants" in a semibold cut of the same family. A font that is
+    bold by its flags alone (*style*, see :func:`font_name_style`) counts as 6.
+    """
+    lowered = _SUBSET_PREFIX_RE.sub("", name).lower()
+    named = next((weight for weight, pattern in _WEIGHT_NAMES if pattern.search(lowered)), None)
+    if style & BOLD:
+        return max(named or 0, _BOLD_WEIGHT)
+    return named or _REGULAR_WEIGHT
+
+
+def dominant_type(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    *,
+    cache: dict[int, tuple[float, int, bool]] | None = None,
+) -> tuple[float, int, bool] | None:
+    """The type most letters in *box* are set in: size, weight and whether it is upright.
+
+    *box* is left, bottom, right, top in PDF points, *boxes* the tight box of
+    every char of the page. The size is the one on the page, the font size times
+    the scale of the text matrix: many producers set every font at 1 pt and
+    scale it. For the weight see :func:`font_weight`. *cache* keeps the types of
+    the page's text objects between calls. None where the box holds no letter.
+    Never raises.
+    """
+    try:
+        return _dominant_type(textpage, box, boxes, {} if cache is None else cache)
+    except Exception:  # noqa: BLE001 - the type only refines the level of a heading
+        logger.debug("Could not read the type of a text box", exc_info=True)
+        return None
+
+
+def _dominant_type(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    cache: dict[int, tuple[float, int, bool]],
+) -> tuple[float, int, bool] | None:
+    import pypdfium2 as pdfium
+
+    raw = pdfium.raw
+    handle = textpage.raw
+    left, bottom, right, top = box
+    name_buf = ctypes.create_string_buffer(256)
+    flags = ctypes.c_int(0)
+    matrix = raw.FS_MATRIX()
+
+    def char_type(index: int) -> tuple[float, int, bool]:
+        address = ctypes.cast(raw.FPDFText_GetTextObject(handle, index), ctypes.c_void_p).value or 0
+        known = cache.get(address) if address else None
+        if known is not None:
+            return known
+        flags.value = 0
+        length = raw.FPDFText_GetFontInfo(handle, index, name_buf, 256, ctypes.byref(flags))
+        name = name_buf.value.decode("latin-1", "replace") if 0 < length <= 256 else ""
+        style = font_name_style(name)
+        if flags.value & _FLAG_ITALIC:
+            style |= ITALIC
+        if flags.value & _FLAG_FORCE_BOLD or raw.FPDFText_GetFontWeight(handle, index) >= 600:
+            style |= BOLD
+        size = float(raw.FPDFText_GetFontSize(handle, index))
+        if raw.FPDFText_GetMatrix(handle, index, ctypes.byref(matrix)):
+            size *= math.sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c)) or 1.0
+        found = (round(size, 1), font_weight(name, style), not style & ITALIC)
+        if address:
+            cache[address] = found
+        return found
+
+    letters: Counter[tuple[float, int, bool]] = Counter()
+    for index, glyph in enumerate(boxes):
+        if (
+            glyph is None
+            or not bottom <= (glyph[1] + glyph[3]) / 2 <= top
+            or not left <= (glyph[0] + glyph[2]) / 2 <= right
+        ):
+            continue
+        code = raw.FPDFText_GetUnicode(handle, index)
+        if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF and chr(code).isalnum():
+            letters[char_type(index)] += 1
+    return letters.most_common(1)[0][0] if letters else None
 
 
 def page_char_styles(

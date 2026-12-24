@@ -53,6 +53,18 @@ def test_numbered_heading_level_is_its_depth():
     assert sec.parent_section_id == 0
 
 
+def test_a_study_with_a_dotted_number_is_a_subsection():
+    """ "3.1 Study 1" belongs to "3 Results"; "2 Study 1" opens a part."""
+    secs = [
+        _section(1, "3 Experiments", CanonicalSection.RESULTS, True),
+        _section(2, "3.1 Study 1", CanonicalSection.RESULTS, True),
+        _section(3, "3.2 Study 2", CanonicalSection.RESULTS, True),
+        _section(4, "4 Study 3", CanonicalSection.RESULTS, True),
+    ]
+    assign_hierarchy_from_top_level(secs, marker_ids={2, 3, 4})
+    assert [(s.level, s.parent_section_id) for s in secs] == [(1, 0), (2, 1), (2, 1), (1, 0)]
+
+
 def test_top_level_resets_recent_anchor():
     secs = [
         _section(1, "Method", CanonicalSection.METHODS, True),

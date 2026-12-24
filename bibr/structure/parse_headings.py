@@ -374,6 +374,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         bbox: list | None = None,
         *,
         from_ocr: bool = True,
+        print_style: tuple[float, int, bool] | None = None,
     ) -> None:
         """Create a new PaperSection from a heading region."""
         self._expire_pending_table_label_fragment()
@@ -570,6 +571,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             header=text,
             level=level,
             parent_section_id=parent_id,
+            print_style=print_style,
             provenance=[Provenance(page_no=page_number, bbox=bbox_tuple)],
         )
         self.sections.append(section)

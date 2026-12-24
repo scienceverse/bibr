@@ -75,6 +75,9 @@ class OcrRegionResult:
     font_weight: int | float | str | None = None
     font_bold: bool | None = None
     is_italic: bool | None = None
+    # The type a heading is set in: size in points, weight 4-8 and whether it is
+    # upright (bibr.ocr.char_styles.dominant_type). It gives the heading's level.
+    print_style: tuple[float, int, bool] | None = None
     page_w: float | None = None
     page_h: float | None = None
     # Containment-correct region bbox in PDF points (bottom-left origin, y-up),
@@ -175,6 +178,7 @@ class OcrRegionResult:
             font_weight=layout.get("_font_weight"),
             font_bold=layout.get("_font_bold"),
             is_italic=layout.get("_is_italic"),
+            print_style=layout.get("_print_style"),
             page_w=layout.get("_page_w"),
             page_h=layout.get("_page_h"),
             bbox_pdf_pts=layout.get("_bbox_pdf_pts"),
@@ -211,6 +215,7 @@ class OcrRegionResult:
             font_weight=d.get("_font_weight"),
             font_bold=d.get("_font_bold"),
             is_italic=d.get("_is_italic"),
+            print_style=tuple(d["_print_style"]) if d.get("_print_style") else None,
             page_w=d.get("_page_w"),
             page_h=d.get("_page_h"),
             bbox_pdf_pts=d.get("_bbox_pdf_pts"),
@@ -248,6 +253,8 @@ class OcrRegionResult:
             out["_font_bold"] = self.font_bold
         if self.is_italic is not None:
             out["_is_italic"] = self.is_italic
+        if self.print_style is not None:
+            out["_print_style"] = list(self.print_style)
         if self.page_w is not None:
             out["_page_w"] = self.page_w
         if self.page_h is not None:

@@ -1613,6 +1613,7 @@ _ROMAN_NUMERAL_RE = re.compile(
     r"(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3})|(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})"
 )
 
+_HEADING_LABELS = frozenset({"doc_title", "paragraph_title"})
 _FONT_SAMPLE_SIZE = 15
 _FONT_BBOX_TOLERANCE = 5.0  # PDF points
 # Line breaks, space and tab carry no glyph metrics to sample.
@@ -1857,6 +1858,17 @@ def _attach_bbox_pdf_pts(
         ]
 
 
+def _char_boxes(textpage, n_chars: int) -> list[tuple[float, float, float, float] | None]:
+    """The tight box of every char of a page; None where pdfium has none."""
+    boxes: list[tuple[float, float, float, float] | None] = []
+    for index in range(n_chars):
+        try:
+            boxes.append(textpage.get_charbox(index))
+        except Exception:  # noqa: BLE001 - as in _sample_font_metadata_in_bbox
+            boxes.append(None)
+    return boxes
+
+
 def _sample_page_font_metadata(
     textpage,
     crop_box: tuple[float, float, float, float],
@@ -1869,20 +1881,30 @@ def _sample_page_font_metadata(
     """Attach per-region font metadata sampled from an already-open textpage.
 
     Sets ``_font_size`` / ``_font_weight`` / ``_font_bold`` / ``_is_italic`` on
-    regions with a ``bbox_2d`` and at least one measurable character. Operates
+    regions with a ``bbox_2d`` and at least one measurable character, and on
+    headings ``_print_style``, the type they are set in. Operates
     on a caller-provided (lock-held) textpage; does not open or lock anything.
     """
+    from bibr.ocr.char_styles import dominant_type
+
     codes = page_cache.get("codes") if page_cache is not None else None
     boxes = page_cache.get("boxes") if page_cache is not None else None
     font_obj_cache: dict[int, tuple[int, bool]] = {}
     font_buf = ctypes.create_string_buffer(256)
     flags_c = ctypes.c_int(0)
     flags_ref = ctypes.byref(flags_c)
+    types: dict[int, tuple[float, int, bool]] = {}
     for region in regions:
         bbox = region.get("bbox_2d")
         if not bbox:
             continue
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
+        if region.get("label") in _HEADING_LABELS:
+            if boxes is None or len(boxes) != n_chars:
+                boxes = _char_boxes(textpage, n_chars)
+            style = dominant_type(textpage, (left, bottom, right, top), boxes, cache=types)
+            if style is not None:
+                region["_print_style"] = style
         med_h, weight, is_italic = _sample_font_metadata_in_bbox(
             textpage,
             n_chars,

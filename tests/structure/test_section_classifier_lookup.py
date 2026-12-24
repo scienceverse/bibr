@@ -14,6 +14,8 @@ Together these prevent silent regressions if either layer is removed.
 
 from __future__ import annotations
 
+import pytest
+
 from bibr.paper_contents import CANONICAL_SECTION_ALIASES, CanonicalSection
 from bibr.structure.section_classifier import (
     _classify_lookup,
@@ -31,6 +33,41 @@ def test_classify_lookup_is_case_insensitive():
 
     sec, score = _classify_lookup("Statistical Methods")
     assert sec in {CanonicalSection.METHODS}  # longest substring wins
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Generative AI statement",
+        "GENERATIVE AI USE",
+        "AI Declaration",
+        "AI-Assisted Tools Declaration",
+        "2.14 AI use declaration",
+        "AI disclosure statement",
+        "Declaration of AI",
+        "Declaration of generative AI and AI-assisted technologies in the writing process",
+        "Declaration on the use of artificial intelligence tools",
+        "Disclosure of the Use of Generative AI",
+        "Use of generative artificial intelligence in manuscript preparation",
+    ],
+)
+def test_a_statement_on_the_use_of_ai_is_end_matter(header: str):
+    assert classify_header(header) == (CanonicalSection.ENDNOTE, 1.0)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "AI use anxiety",
+        "Types and Purposes of AI Use",
+        "Use of AI tools",
+        "Attitudes toward the declaration of generative AI",
+        "Public statements about AI in the news",
+        "AI-based simulated patients",
+    ],
+)
+def test_ai_as_a_topic_is_not_a_statement(header: str):
+    assert classify_header(header)[0] != CanonicalSection.ENDNOTE
 
 
 def test_classify_lookup_uses_compiled_regex():

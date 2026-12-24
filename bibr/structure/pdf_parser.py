@@ -1829,7 +1829,14 @@ class PDFParser(HeadingHandlersMixin):
                 # _handle_heading); a heading demoted or dropped there leaves
                 # a barrier the carry-over can cross only in lowercase.
                 self._mark_carry_over_barrier()
-                self._handle_heading(effective_label, content, page_number, bbox, from_ocr=from_ocr)
+                self._handle_heading(
+                    effective_label,
+                    content,
+                    page_number,
+                    bbox,
+                    from_ocr=from_ocr,
+                    print_style=region.print_style,
+                )
 
             elif treatment == "section_hint":
                 self._flush_carry_over()

@@ -628,6 +628,7 @@ async def _classify_sections(
     layout-hint overrides, and scoped hierarchy assignment. Mutates
     ``contents``. Study-scope ids are transient locals — never serialized."""
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.heading_styles import nest_by_print
     from bibr.structure.section_classifier import (
         classify_headers_batch,
         classify_headers_batch_async,
@@ -755,6 +756,8 @@ async def _classify_sections(
     # the same IMRaD 1-2 shape as the PDF path (output uniformity by design —
     # see specs/2026-06-15-docx-hierarchy-flattening-issue.md).
     assign_hierarchy_from_top_level(contents.sections, scope_ids=scope_ids, marker_ids=set(markers))
+    # The type a heading is printed in shows levels its name and order cannot.
+    nest_by_print(contents.sections, marker_ids=set(markers))
     if structured_abstract is not None:
         abstract, labels = structured_abstract
         for section in labels:

@@ -90,6 +90,9 @@ CANONICAL_SECTION_ALIASES = {
         "methodology",
         "experimental",
         "materials and methods",
+        # Cell Press.
+        "star methods",
+        "star★methods",
         "materials & methods",
         "experimental section",
         "experimental design",
@@ -776,6 +779,11 @@ class PaperSection:
     # authoritative (like a numbered heading) and not overwrite it. Never
     # serialized (json_export builds SectionExport from named fields).
     outline_level_authoritative: bool = False
+    # Transient, never serialized: the type the heading is set in, read from the
+    # PDF text layer as (size in points, weight 4-8, upright). None for a heading
+    # OCR read and for formats without pages. Consumed by ``nest_by_print`` in
+    # ``heading_styles.py``.
+    print_style: tuple[float, int, bool] | None = None
     provenance: list[Provenance] = field(default_factory=list)
     children: list[PaperSection] = field(default_factory=list, repr=False, compare=False)
     # Internal provenance: an inferred label is not text printed in the document.

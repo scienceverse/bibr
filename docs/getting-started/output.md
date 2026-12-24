@@ -133,6 +133,8 @@ not printed, or that the rules cannot tell from the rest, is `null`.
 
 **`section`** gives each heading a `section_type` such as `intro`, `method`,
 `results` or `references`. A subsection points to its parent via `parent_section_id`.
+From a PDF, the `level` of a heading comes from its section number or, where it has
+none, from the size, weight and case it is printed in.
 
 ```json
 {"section_id": 4, "header": "2. Methods", "level": 1, "parent_section_id": null,
