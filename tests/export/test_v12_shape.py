@@ -584,10 +584,12 @@ def test_empty_strings_export_as_null(demo_paper):
     from bibr.export.json_export import _export_paper_payload
 
     demo_paper.metadata.authors[0].given = ""
+    demo_paper.metadata.authors[0].email = ""
     demo_paper.contents.sections[1].header = ""
     demo_paper.contents.equations[0].df = ""
     payload = _export_paper_payload(demo_paper)
     assert payload["author"][0]["given"] is None
+    assert payload["author"][0]["email"] is None
     assert payload["section"][0]["header"] is None
     assert payload["stat"][0]["df"] is None
 

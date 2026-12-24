@@ -8,6 +8,7 @@ import copy
 import hashlib
 from dataclasses import FrozenInstanceError
 from importlib import import_module
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,8 +38,9 @@ def _section(
     *,
     section_type: CanonicalSection = CanonicalSection.UNKNOWN,
     bbox: tuple[float, float, float, float] | None = None,
+    page: int = 1,
 ) -> PaperSection:
-    provenance = [Provenance(page_no=1, bbox=bbox)] if bbox is not None else []
+    provenance = [Provenance(page_no=page, bbox=bbox)] if bbox is not None else []
     return PaperSection(
         section_id=section_id,
         header=header,
@@ -295,6 +297,47 @@ def test_first_page_byline_survives_a_mistyped_section(section_type, byline):
 
     assert byline in texts
     assert "Body text that belongs to the same mistyped section." not in texts
+
+
+def test_a_byline_shaped_heading_on_a_later_page_does_not_hide_the_first_pages_byline():
+    module = _front_matter_module()
+    byline = "Nora Lind, David Holm, Priya Nair"
+    contents = _contents(
+        [_paragraph(1, byline, paragraph_id=1, section_id=1, bbox=(90.0, 170.0, 380.0, 205.0))],
+        sections=[
+            _section(0, "Root"),
+            _section(1, "Author List", section_type=CanonicalSection.ACKNOWLEDGMENT),
+            _section(2, "Clinical Perspective", page=7, bbox=(90.0, 100.0, 900.0, 120.0)),
+        ],
+    )
+
+    candidates = module.collect_front_matter_candidates(contents)
+
+    assert [c.page for c in candidates if "byline" in c.roles] == [1, 7]
+    assert byline in [candidate.raw_text for candidate in candidates]
+
+
+@pytest.mark.parametrize("label", ["text", "paragraph_title"])
+def test_names_on_a_cover_sheet_are_no_byline_when_page_2_prints_one(label):
+    module = _front_matter_module()
+    box = (90.0, 170.0, 380.0, 205.0)
+    staff, byline = "Jan Smit, Lia Berg, Tom Hale", "Nora Lind, David Holm, Priya Nair"
+    heading = _section(2, byline, page=2, bbox=box)
+    contents = _contents(
+        [
+            _paragraph(1, staff, paragraph_id=1, section_id=1, bbox=box),
+            _paragraph(2, byline, paragraph_id=2, section_id=0, bbox=box, page=2),
+        ][: 2 if label == "text" else 1],
+        sections=[
+            _section(0, "Root"),
+            _section(1, "University Library", section_type=CanonicalSection.OPEN_DATA),
+            *([] if label == "text" else [heading]),
+        ],
+    )
+
+    candidates = module.collect_front_matter_candidates(contents)
+
+    assert [c.raw_text for c in candidates if "byline" in c.roles] == [byline]
 
 
 def test_mistyped_section_byline_is_ignored_off_the_first_page():
@@ -3159,3 +3202,46 @@ def test_generated_section_label_is_not_rendered_as_printed_front_matter():
     abstract.header_is_synthetic = False
     resolution, _ = _front_matter_module().resolve_front_matter(contents)
     assert "Abstract" in render_block_context(resolution)
+
+
+def test_lines_of_one_column_are_read_from_top_to_bottom():
+    """The layout order ran affiliation 4 across affiliations 3 and 5."""
+    module = _front_matter_module()
+    right = (560.0, 100.0, 900.0, 180.0)
+    printed = [
+        ("doc_title", "Seasonal patterns in community health across five clinics", 60.0),
+        ("text", "Ada Reed1,2, Ben Cole3,4, Cara Diaz4,5", 108.0),
+        ("text", "1 Department of Biology, Northfield University, Northfield, USA", 140.0),
+        ("text", "2 School of Public Health, Riverdale University, Riverdale, USA", 158.0),
+        ("text", "3 Center for Genomics, Westbridge Institute, Westbridge, USA", 176.0),
+        ("text", "4 National Health Research Institute, Division of Epidemiology,", 194.0),
+        ("text", "Clinical Epidemiology Campus, Oakridge, MD 20801, United States", 212.0),
+        ("text", "5 Department of Medicine, Eastlake Hospital, Eastlake, USA", 230.0),
+        # The top of the next column is read after the first one, and so is the next page.
+        ("text", "Received 4 May 2026. The clinics are named in the supplement.", None),
+        ("text", "Ada Reed and Ben Cole share first authorship.", 20.0),
+    ]
+    boxes = [right if top is None else (72.0, top, 520.0, top + 14.0) for _, _, top in printed]
+    read = [0, 1, 3, 2, 5, 4, 7, 6, 8, 9]
+    rows = [(*printed[n][:2], boxes[n], 1 + (n == 9)) for n in read]
+    contents = _contents(
+        [
+            _paragraph(n, text, paragraph_id=n, bbox=box, label=label, page=page)
+            for n, (label, text, box, page) in enumerate(rows, start=1)
+        ],
+        region_summaries=[
+            RegionSummary(page=page, index=n, label=label, bbox=box, section_id=0, content=text)
+            for n, (label, text, box, page) in enumerate(rows)
+        ],
+    )
+    candidates = module.collect_front_matter_candidates(contents)
+    assert [candidate.raw_text for candidate in candidates] == [text for _, text, _ in printed]
+
+
+def test_a_front_matter_row_without_a_box_keeps_its_place():
+    low, no_box, high = (
+        SimpleNamespace(page=1, bbox=box)
+        for box in ((72.0, 50.0, 520.0, 64.0), None, (72.0, 20.0, 520.0, 34.0))
+    )
+    rows = _front_matter_module()._down_each_column([low, no_box, high])
+    assert rows == [high, low, no_box]

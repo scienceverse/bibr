@@ -102,6 +102,8 @@ class OcrRegionResult:
     # A text-layer header/footer whose box cuts a printed line, so its text
     # may end mid-token (native_text._box_cuts_a_line).
     native_text_edge_cut: bool | None = None
+    # An envelope is drawn at the region's left edge (bibr.ocr.envelope_icons).
+    envelope: bool | None = None
     # "text_layer" for a formula read from the PDF text layer by the
     # text-layer backend (bibr.ocr.text_layer): plain text, not LaTeX.
     formula_source: str | None = None
@@ -184,6 +186,7 @@ class OcrRegionResult:
             native_text_candidate=layout.get("_native_text_candidate"),
             native_text_rejection_reason=layout.get("_native_text_rejection_reason"),
             native_text_edge_cut=layout.get("_native_text_edge_cut"),
+            envelope=layout.get("_envelope"),
             formula_source=layout.get("_formula_source"),
             text_layer_kind=layout.get("_text_layer_kind"),
             styled=layout.get("_styled") if layout.get("_native_text_used") else styled,
@@ -221,6 +224,7 @@ class OcrRegionResult:
             native_text_rejection_reason=d.get("_native_text_rejection_reason"),
             ocr_consensus=d.get("_ocr_consensus"),
             native_text_edge_cut=d.get("_native_text_edge_cut"),
+            envelope=d.get("_envelope"),
             formula_source=d.get("_formula_source"),
             text_layer_kind=d.get("_text_layer_kind"),
             styled=d.get("_styled"),
@@ -268,6 +272,8 @@ class OcrRegionResult:
             out["_ocr_consensus"] = self.ocr_consensus
         if self.native_text_edge_cut is not None:
             out["_native_text_edge_cut"] = self.native_text_edge_cut
+        if self.envelope is not None:
+            out["_envelope"] = self.envelope
         if self.formula_source is not None:
             out["_formula_source"] = self.formula_source
         if self.text_layer_kind is not None:

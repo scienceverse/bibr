@@ -7,6 +7,8 @@ The cases below are modelled on real tester and development papers (synthetic
 institutions where the real text is not needed).
 """
 
+import re
+
 import pandas as pd
 import pytest
 
@@ -219,6 +221,18 @@ def test_llm_markers_emails_and_marker_only_parts_are_dropped():
     CoreMetadataExtractor._normalize_author_affiliations(authors, frame)
 
     assert authors[0].affiliation == "Department of Psychology, Example University, Rome, Italy"
+
+
+def test_a_remark_of_the_model_is_no_affiliation():
+    frame = _frame((1, "Ann Lee1, Bo Yang2"), (1, "Note Institute, Lake University, York, UK"))
+    authors = [
+        _author(1, "Ann", "Lee", "(Note: Paper just says '1' - wait, no affiliation is listed)"),
+        _author(2, "Bo", "Yang", "Note Institute, Lake University, York, UK"),
+    ]
+
+    CoreMetadataExtractor._normalize_author_affiliations(authors, frame)
+
+    assert [a.affiliation for a in authors] == ["", "Note Institute, Lake University, York, UK"]
 
 
 def test_variants_of_one_institution_are_one_row():
@@ -1491,3 +1505,277 @@ def test_parse_affiliation_strips_leading_symbol_prefixed_roles():
     assert p2["city"] == "Manchester"
     assert p2["country"] == "UK"
     assert p2["department"] is None
+
+
+def _numbered(byline: str, *rows: tuple[int, str | None, str], front: str = "") -> list[str]:
+    """What the authors of *byline* ("Ada Kell1, Bo Lund2") get from (page, section, text) rows."""
+    names = [re.sub(r"[\d,]", "", name).split() for name in re.split(r", (?=[A-Z])| and ", byline)]
+    authors = [_author(n, *name) for n, name in enumerate(names, start=1)]
+    kinds = {"Footnote 1": "footnote", "References": "references", "Study sites": "method"}
+    # The classifier takes the list for an acknowledgment as well.
+    kinds["Acknowledgments"] = kinds["Author information"] = "acknowledgment"
+    frame = _headed_frame(
+        (1, "title", "A Study of Tides", byline),
+        (1, "title", "A Study of Tides", front),
+        *((page, kinds.get(name, "unknown"), name, text) for page, name, text in rows),
+    )
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
+    return [author.affiliation for author in authors]
+
+
+_LAKE = "Lake University, Oslo, Norway"
+_HILL = "Hill College, Leeds, UK"
+_BAY = "Bay Hospital, Bergen, Norway"
+
+
+def test_a_house_number_behind_a_comma_is_not_the_next_marker():
+    street = "West Institute, Level 1, 8 Harbour Street, Perth, WA 6009, Australia"
+    byline = "Ada Kell1, Bo Lund2 and Cy Moe8"
+    rows = [(1, None, f"1 {street}"), (1, None, f"2 {_HILL}"), (1, None, f"8 {_BAY}")]
+    assert _numbered(byline, *rows) == [street, _HILL, _BAY]
+    # A list set in one line counts up by one behind its commas, also when its first marker is
+    # on another line. Behind a semicolon any number is a marker.
+    assert _numbered("Ada Kell1 and Bo Lund2", (1, None, f"1 {_LAKE}, 2 {_HILL}")) == [_LAKE, _HILL]
+    rows = [(1, None, "1 Lake University,"), (1, None, f"Oslo, Norway, 2 {_HILL}")]
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == ["Lake University", _HILL]
+    assert _numbered("Ada Kell1 and Bo Lund3", (1, None, f"1 {_LAKE}; 3 {_HILL}")) == [_LAKE, _HILL]
+
+
+@pytest.mark.parametrize("second", ["2 icddr,b, Dhaka, Bangladesh", "2 İzmir University, Turkey"])
+def test_an_unrecognised_marker_does_not_hide_the_ones_after_it(second):
+    line = f"1 {_LAKE}, {second}, 3 {_HILL}, 4 {_BAY}"
+    byline = "Ada Kell1, Bo Lund2, Cy Moe3 and Di Roth4"
+    assert _numbered(byline, (1, None, line))[1:] == ["", _HILL, _BAY]
+    # Where the text has lost marker 2, only the one after it goes with it.
+    line = line.replace(second, second[2:])
+    assert _numbered(byline, (1, None, line))[1:] == ["", "", _BAY]
+
+
+@pytest.mark.parametrize(
+    "institution",
+    [
+        "2nd Department of Medicine, Lake University, Oslo, Norway",
+        "3R Imaging Network, Oslo, Norway",
+    ],
+)
+@pytest.mark.parametrize("page", [1, 9])
+def test_an_institution_that_opens_with_a_figure_is_defined_by_the_number_before_it(
+    institution, page
+):
+    rows = [(page, "Author details", f"1 {_HILL}"), (page, "Author details", f"2 {institution}")]
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == [_HILL, institution]
+
+
+def test_an_ordinal_in_a_street_defines_nothing():
+    street = "Institute of Seas, 2 3rd Ring Road, Beijing, China"
+    rows = [(1, None, f"1 {street}"), (1, None, f"2 {_HILL}")]
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == [street, _HILL]
+
+
+def test_an_end_of_article_list_that_narrow_columns_broke_up_is_read_whole():
+    byline = "Ada Kell1, Bo Lund2, Cy Moe3, Di Roth4 and Ed Voss5"
+    rows = [
+        f"1 {_LAKE}",
+        "2CAS Key Laboratory of Tides, Institute of Seas, Qingdao, China",
+        "3 Hill College,",
+        "Leeds, UK",
+        _BAY,  # printed "4 Bay Hospital, ..."
+        "5 Nord University, School of Fisheries,",
+        "Bergen, Norway",
+        "Publisher's Note",
+        "The publisher remains neutral with regard to claims in maps, Norway",
+    ]
+    assert _numbered(byline, *((9, "Author details", row) for row in rows)) == [
+        _LAKE,
+        "CAS Key Laboratory of Tides, Institute of Seas, Qingdao, China",
+        _HILL,
+        _BAY,
+        "Nord University, School of Fisheries, Bergen, Norway",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "affiliations"),
+    [
+        # Two rows for one lost number, and a remark below the last definition.
+        (
+            [f"1 {_LAKE}", _HILL, _BAY, "3 Nord University, Bergen, Norway", "All rights reserved"],
+            [_LAKE, "", "Nord University, Bergen, Norway"],
+        ),
+        # What comes behind "GA" is no part of it, and "All rights reserved" is no place.
+        (
+            ["1 University of Georgia, Athens, GA", "Received 4 May", f"2 {_HILL}"]
+            + ["3 Bay Hospital,", "All rights reserved"],
+            ["University of Georgia, Athens, GA", _HILL, "Bay Hospital"],
+        ),
+        # A row in place of definition 2 that is not a whole affiliation.
+        ([f"1 {_LAKE}", "Hosted by Hill College", f"3 {_BAY}"], [_LAKE, "", _BAY]),
+        ([f"1 {_LAKE}", "Printed in Leeds, UK", f"3 {_BAY}"], [_LAKE, "", _BAY]),
+        # The name of the institution opens with a figure.
+        (["3SC Institute, Bergen, Norway", f"1 {_LAKE}", f"2 {_HILL}"], [_LAKE, _HILL, ""]),
+        # Text of another section below the heading: a definition takes three more rows at most.
+        (
+            ["1 Department of", *["tides, waves,"] * 3, _LAKE, f"2 {_HILL}", f"3 {_BAY}"],
+            ["", _HILL, _BAY],
+        ),
+        # The row without a marker is the rest of "Bay University Hospital".
+        (
+            ["1 Department of Seas, Bay University", "Hospital, Bergen, Norway", f"3 {_HILL}"],
+            ["Department of Seas, Bay University", "", _HILL],
+        ),
+        # A definition that ends in a country is whole, whatever follows its comma.
+        (
+            [
+                f"1 {_LAKE},",
+                "Received: 4 May 2026",
+                f"2 {_HILL}",
+                "3D models were made at a school",
+            ],
+            [_LAKE, _HILL, ""],
+        ),
+    ],
+)
+def test_a_row_without_a_marker_is_not_guessed(rows, affiliations):
+    byline = "Ada Kell1, Bo Lund2 and Cy Moe3"
+    assert _numbered(byline, *((9, "Author details", row) for row in rows)) == affiliations
+
+
+def test_a_row_in_place_of_two_definitions_is_neither():
+    rows = [(9, "Author details", text) for text in (f"1 {_LAKE}", _HILL, f"4 {_BAY}")]
+    assert _numbered("Ada Kell1, Bo Lund2 and Cy Moe4", *rows) == [_LAKE, "", _BAY]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        ["1 Lake University,", "12", "Oslo, Norway"],  # around a page number
+        ["1 Department of", "Seas, Lake University,", "Oslo, Norway"],
+    ],
+)
+@pytest.mark.parametrize("heading", ["Author details", "Author information"])
+def test_a_definition_that_breaks_off_goes_on_in_the_rows_before_the_next_marker(broken, heading):
+    rows = [(9, heading, text) for text in (*broken, f"2 {_HILL}")]
+    whole = " ".join(row for row in broken if row != "12")[2:]
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == [whole, _HILL]
+
+
+def test_rows_without_a_marker_count_only_under_the_heading_of_the_list():
+    rows = [(9, "Acknowledgments", f"1 {_LAKE}"), (9, "Acknowledgments", _HILL)]
+    rows.append((9, "Acknowledgments", f"3 {_BAY}"))
+    assert _numbered("Ada Kell1, Bo Lund2 and Cy Moe3", *rows) == [_LAKE, "", _BAY]
+
+
+def test_definitions_taken_for_footnotes_belong_to_the_list_on_their_page():
+    rows = [(9, "Author details", f"1 {_LAKE}"), (9, "Footnote 1", f"2 {_HILL}")]
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == [_LAKE, _HILL]
+    rows[1] = (5, "Footnote 1", f"2 {_HILL}")
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == [_LAKE, ""]
+
+
+@pytest.mark.parametrize(
+    ("note", "second"),
+    [
+        (f"1 {_BAY}", _HILL),  # a number that the list defines
+        ("2 See Kell, Tides, Oxford University Press, Oxford, 1999.", ""),
+        ("2 The tides were measured by Hill College, Leeds, UK.", ""),
+        ("Visitors to the 2 Hill College, Leeds, UK", ""),
+    ],
+)
+def test_a_footnote_of_the_text_beside_the_list_is_no_affiliation(note, second):
+    rows = [(9, "Author details", f"1 {_LAKE}"), (9, "Footnote 1", note)]
+    if second:
+        rows.append((9, "Author details", f"2 {second}"))
+    assert _numbered("Ada Kell1 and Bo Lund2", *rows) == [_LAKE, second]
+
+
+_POINTER = "Full list of author information is available at the end of the article"
+_WORKS = [
+    (8, "References", "1 Kell A. Tides of Norway. Oslo: University Press; 2020."),
+    (8, "References", "2 Institute of Seas. Report on tides. Bergen, Norway; 2021."),
+    (8, "References", "3 Moe C. Tides at school. Sea 2020;4:1-9."),
+]
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "For numbered affiliations see end of article",
+        "A full list of affiliations appears at the end of the paper",
+        _POINTER,
+        "Extended author information available on the last page of the article",
+    ],
+)
+@pytest.mark.parametrize("section", ["References", "© The Author(s) 2026"])
+def test_a_front_page_pointer_leads_to_a_list_under_no_heading(pointer, section):
+    byline = "Ada Kell1, Bo Lund2 and Cy Moe3"
+    rows = [*_WORKS, *((9, section, f"{n} {x}") for n, x in enumerate((_LAKE, _HILL, _BAY), 1))]
+    assert _numbered(byline, *rows, front=pointer) == [_LAKE, _HILL, _BAY]
+    assert _numbered(byline, *rows) == ["", "", ""]
+    # One row that cannot be read leaves its own author open. Without the last one the rows
+    # are no list for this byline.
+    rows[4] = (9, section, "ii ???")
+    assert _numbered(byline, *rows, front=pointer) == [_LAKE, "", _BAY]
+    assert _numbered(byline, *rows[:5], front=pointer) == ["", "", ""]
+
+
+def test_a_list_under_no_heading_is_read_almost_whole_or_not_at_all():
+    def listed(*definitions):
+        rows = [(9, "References", f"{n} {x}") for n, x in enumerate(definitions, 1)]
+        return [*_WORKS, *((*row[:2], "ii ???") if "?" in row[2] else row for row in rows)]
+
+    four = "Ada Kell1, Bo Lund2, Cy Moe3 and Di Roth4"
+    assert _numbered(four, *listed(_LAKE, _HILL, _BAY), front=_POINTER) == [""] * 4
+    five = f"{four}, Ed Voss5"
+    assert _numbered(five, *listed(_LAKE, "?", _HILL, "?", _BAY), front=_POINTER) == [""] * 5
+
+
+def test_a_list_under_no_heading_ends_where_its_count_does():
+    byline = "Ada Kell1, Bo Lund2 and Cy Moe3"
+    rows = [
+        *_WORKS,
+        *((9, "References", f"{n} {x}") for n, x in enumerate((_LAKE, _HILL, _BAY), 1)),
+    ]
+    rows.append((9, "References", "2 Nord University, Bergen, Norway"))
+    assert _numbered(byline, *rows, front=_POINTER) == [_LAKE, _HILL, _BAY]
+    rows[4:5] = [(9, "References", "The journal is open."), (9, "References", "Rights reserved.")]
+    assert _numbered(byline, *rows, front=_POINTER) == ["", "", ""]
+
+
+def test_other_numbered_rows_are_not_the_list_a_pointer_announces():
+    byline = "Ada Kell1, Bo Lund2 and Cy Moe3"
+    assert _numbered(byline, *_WORKS, front=_POINTER) == ["", "", ""]
+    # Study sites, printed ahead of the references or, as in Nature, behind them.
+    sites = [(7, "Study sites", f"{n} {x}") for n, x in enumerate((_BAY, _HILL, _LAKE), 1)]
+    centres = [(page, "Centres", text) for page, _, text in sites]
+    assert _numbered(byline, *centres, *_WORKS, front=_POINTER) == ["", "", ""]
+    assert _numbered(byline, *_WORKS, *sites, front=_POINTER) == ["", "", ""]
+    # A list under its own heading is the one, also when a definition is missing.
+    listed = [(9, "Author details", f"1 {_LAKE}"), (9, "Author details", f"2 {_HILL}")]
+    assert _numbered(byline, *_WORKS, *listed, *centres, front=_POINTER) == [_LAKE, _HILL, ""]
+    # That heading on page 1 is over the pointer itself, not over a list.
+    front = (1, "Author details", "The authors work at sea.")
+    assert _numbered(byline, front, *_WORKS, *centres, front=_POINTER) == [_BAY, _HILL, _LAKE]
+
+
+def test_a_pointer_leads_to_a_footnote_with_the_whole_list():
+    # Every number is accounted for, so the addresses need no country.
+    note = "1 University of Georgia, Athens, GA; 2 Hill College, Boston, MA"
+    byline = "Ada Kell1 and Bo Lund2"
+    georgia, hill = "University of Georgia, Athens, GA", "Hill College, Boston, MA"
+    assert _numbered(byline, (5, "Footnote 1", note), front=_POINTER) == [georgia, hill]
+    # It fills only what a list under its own heading leaves open, and one number is no list.
+    listed = (9, "Author details", f"1 {_LAKE}")
+    assert _numbered(byline, (5, "Footnote 1", note), listed, front=_POINTER) == [_LAKE, hill]
+    note = (5, "Footnote 1", f"1 {_LAKE}")
+    assert _numbered("Ada Kell1 and Bo Lund1", note, front=_POINTER) == ["", ""]
+
+
+def test_a_comment_that_repeats_its_byline_over_the_addresses_defines_the_numbers():
+    rows = [
+        (3, "Ada Kell1 & Bo Lund1,2", f"1 {_LAKE}"),
+        (3, "Ada Kell1 & Bo Lund1,2", f"2 {_HILL}"),
+    ]
+    assert _numbered("Ada Kell and Bo Lund", *rows) == [_LAKE, f"{_LAKE}; {_HILL}"]
+    # A heading that names one author of two is not the byline.
+    rows = [(3, "Ada Kell1", text) for _, _, text in rows]
+    assert _numbered("Ada Kell and Bo Lund", *rows) == ["", ""]

@@ -1777,6 +1777,7 @@ class PDFParser(HeadingHandlersMixin):
                 ocr_backend=(region.ocr_consensus or {}).get("chosen_backend"),
                 read_as=region.text_layer_kind,
                 native_text_edge_cut=bool(region.native_text_used and region.native_text_edge_cut),
+                envelope=bool(region.envelope and content and content.count("@") == 1),
             )
             self.region_summaries.append(region_summary)
             self._source_region_index = len(self.region_summaries) - 1

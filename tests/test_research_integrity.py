@@ -686,6 +686,25 @@ async def test_affiliation_whitespace_and_none_string_coercion():
     assert aff.country is None  # "null" string coerced
 
 
+async def test_affiliation_parts_hold_no_line_breaks():
+    contents = _contents([(1, "Intro", CanonicalSection.INTRODUCTION, ["Hi."])])
+    metadata = PaperMetadata(doi="", title="T", authors=[_author(1, "A", "One", "Univ X; Univ Y")])
+    result = ResearchIntegrityLLM.model_validate(
+        {
+            "affiliations": [
+                # The model writes the break out, or copies the one of the page.
+                {"index": 1, "department": r"Department of Biology,\nDivision of Genetics"},
+                {"index": 2, "department": "School of Medicine,\r\nSection of Immunology"},
+            ]
+        }
+    )
+    await _run_structured(contents, metadata, result)
+    assert [a.department for a in metadata.affiliations] == [
+        "Department of Biology, Division of Genetics",
+        "School of Medicine, Section of Immunology",
+    ]
+
+
 async def test_affiliation_output_order_follows_input_not_llm():
     contents = _contents([(1, "Intro", CanonicalSection.INTRODUCTION, ["Hi."])])
     metadata = PaperMetadata(doi="", title="T", authors=[_author(1, "A", "One", "Univ X; Univ Y")])

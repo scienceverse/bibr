@@ -336,3 +336,11 @@ def test_native_rejection_provenance_roundtrips_losslessly():
     assert serialized["_native_text_rejection_reason"] == "private_use"
     assert serialized["_raw_ocr_content"] == raw_ocr
     assert OcrRegionResult.from_dict(serialized) == region
+
+
+@pytest.mark.parametrize("mark", [None, True])
+def test_a_drawn_envelope_survives_the_page_cache(mark):
+    """Without the mark a paper read again would lose its corresponding author."""
+    layout = {"label": "footnote", "_envelope": mark}
+    region = OcrRegionResult.from_layout_region(layout, slot_idx=0, content="ada@west.edu")
+    assert OcrRegionResult.from_dict(region.to_dict()).envelope is mark

@@ -505,11 +505,13 @@ def _keep_unparsed(metadata: PaperMetadata, rule: str, skip: Collection[str] = (
 
 
 def _clean_component(value: str | None) -> str | None:
-    """Strip a parsed affiliation component; empty-after-strip → ``None``."""
+    """A parsed affiliation component on one line; empty-after-strip → ``None``.
+
+    The LLM copies the page's line breaks, some of them written out as "\\n".
+    """
     if value is None:
         return None
-    stripped = value.strip()
-    return stripped or None
+    return re.sub(r"(?:\\[rn]|\s)+", " ", value).strip() or None
 
 
 def _build_affiliations(

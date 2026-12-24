@@ -2382,6 +2382,17 @@ class TestRegionMetaLayoutBbox:
         assert contents.page_sizes == {1: (612.0, 792.0)}
         assert sent.provenance[0].bbox == (100.0, 200.0, 900.0, 250.0)
 
+    def test_a_drawn_envelope_is_kept_for_a_region_with_one_address(self, mock_wtpsplit):
+        texts = [
+            "Ada Kell\nada@west.edu",
+            "Bea Moss\nbea@west.edu",
+            "Ivo Marn ivo@west.edu, Tea Roth tea@west.edu",
+        ]
+        regions = [_region(n, "footnote", text) for n, text in enumerate(texts)]
+        regions[0]["_envelope"] = regions[2]["_envelope"] = True
+        contents = _parse_and_segment([regions])
+        assert [region.envelope for region in contents.region_summaries] == [True, False, False]
+
     def test_no_page_size_without_the_native_pass(self, mock_wtpsplit):
         region = _region(0, "text", "Hello world.", bbox=[100, 200, 900, 250])
         contents = _parse_and_segment([[region]])

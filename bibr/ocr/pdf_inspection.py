@@ -19,6 +19,7 @@ from bibr.extract.pdf_doi_evidence import (
 from bibr.input.consolidate_text import count_printed_words
 from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
+from bibr.ocr.envelope_icons import mark_envelopes
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
     _attach_bbox_pdf_pts,
@@ -234,6 +235,12 @@ def inspect_pdf(
                     page_heights[page_index] = float(height)
                     crop_box = _page_crop_box(page)
                     rotation = _page_rotation(page)
+                    # Address lists stand on the first page or at the paper's end.
+                    if page_index in (0, doc_len - 1):
+                        try:
+                            mark_envelopes(page, regions, crop_box, rotation)
+                        except Exception as exc:  # noqa: BLE001 - best-effort component
+                            component_errors[f"envelopes:{page_index}"] = _error_text(exc)
                     if (
                         include_ref_geometry
                         or collect_doi_page

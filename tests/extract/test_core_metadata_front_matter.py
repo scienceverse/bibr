@@ -238,6 +238,29 @@ def test_author_grounding_reports_empty_and_strict_prefix_as_missing():
 
 
 @pytest.mark.parametrize(
+    ("line", "probation", "accused"),
+    [
+        ("E-mail: asmith@univ.edu, Alice Smith", {"byline_probation"}, False),
+        ("* Correspondence: Alice Smith", {"byline_probation"}, False),
+        ("Alice Smith, Carol Other", {"byline_probation"}, True),
+        # A row that is a byline without probation counts whatever it opens with.
+        ("Correspondence: Alice Smith, Carol Other", set(), True),
+    ],
+)
+def test_a_contact_line_taken_for_the_byline_accuses_no_coauthor(line, probation, accused):
+    from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
+
+    candidate = _candidate("c1", line, roles=frozenset({"byline", *probation}), text_ids=(2,))
+    authors = [_author(1, "Alice", "Smith"), _author(2, "Bob", "Jones")]
+
+    issues = assess_author_grounding(authors, build_byline_group(_resolution(candidate)))
+
+    codes = {issue.code for issue in issues}
+    assert ("VAL_AUTHOR_UNGROUNDED" in codes) == accused
+    assert ("VAL_AUTHOR_UNCHECKED" in codes) != accused
+
+
+@pytest.mark.parametrize(
     ("byline", "authors"),
     [
         (
@@ -2358,3 +2381,39 @@ def test_block_context_sidebar_rows_need_their_label():
         "Published work shows a gap.",
         "Copyright 2026 Arslan et al.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("cell", "caption", "page", "email"),
+    [
+        ("Address for correspondence: Ada Kell, West College. E-mail: tides7@west.edu", None, 1, 1),
+        ("Address for correspondence: Ada Kell, West College. E-mail: tides7@west.edu", None, 2, 0),
+        ("Address for correspondence: Ada Kell. E-mail: tides7@west.edu", "Table 1. Labs", 1, 0),
+        ("Ada Kell, West College, tides7@west.edu", None, 1, 0),
+    ],
+)
+def test_a_framed_correspondence_note_read_as_a_table_names_the_author(cell, caption, page, email):
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.paper_contents import PaperTable
+
+    contents = _paper_contents([(1, "A Study of Tides", 0), (2, "Ada Kell and Bea Moss", 0)])
+    contents.tables = [
+        PaperTable(
+            table_id=1,
+            section_id=9,
+            tbl_html="",
+            page_number=page,
+            caption=caption,
+            # A cell that spans two columns is in the grid twice.
+            df=pd.DataFrame([["", "", "Submitted: 14 Apr. 2026"]], columns=[cell, cell, "Dates"]),
+        )
+    ]
+    title = _candidate("c1", "A Study of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", "Ada Kell and Bea Moss", roles=frozenset({"byline"}), text_ids=(2,))
+    authors = [_author(1, "Ada", "Kell"), _author(2, "Bea", "Moss")]
+    extractor = CoreMetadataExtractor(
+        contents, file_hash="t", front_matter_resolution=_resolution(title, byline)
+    )
+    extractor._email_harvester.harvest(authors)
+    assert authors[0].email == ("tides7@west.edu" if email else None)
+    assert [a.corresponding for a in authors] == [bool(email), False]

@@ -639,7 +639,7 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 # LLM guess a title or an abstract.
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
-    r"manuscript (?:number|no|id)|authors?|corresponding authors?|disclaimer)\s*(?::.*)?$"
+    r"manuscript (?:number|no|id)|author(?:s|\(s\))?|corresponding authors?|disclaimer)\s*(?::.*)?$"
     r"|^responsible editor\b"
 )
 
@@ -909,6 +909,9 @@ class RegionSummary:
     # A text-layer region whose box cuts a printed line (its text may end
     # mid-token); see bibr.ocr.native_text._box_cuts_a_line.
     native_text_edge_cut: bool = False
+    # A region with one e-mail address and an envelope drawn at its left edge; see
+    # bibr.ocr.envelope_icons.
+    envelope: bool = False
 
 
 @dataclass

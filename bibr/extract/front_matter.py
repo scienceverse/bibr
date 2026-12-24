@@ -16,6 +16,7 @@ import re
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 from bibr.paper_contents import (
@@ -988,6 +989,33 @@ def _page_head_draft(
         byline_probation=True,
         follows_region=follows_region,
     )
+
+
+def _printed_above(draft: _CandidateDraft, other: _CandidateDraft) -> bool:
+    """Whether *draft* stands wholly above *other* in the same column of their page."""
+    if draft.bbox is None or other.bbox is None:
+        return False
+    left, _, right, bottom = draft.bbox
+    other_left, other_top, other_right, _ = other.bbox
+    shared = min(right, other_right) - max(left, other_left)
+    return bottom <= other_top and shared >= 0.5 * min(right - left, other_right - other_left) > 0
+
+
+def _down_each_column(drafts: list[_CandidateDraft]) -> list[_CandidateDraft]:
+    """*drafts* in the order the layout reads them, with each column read downwards.
+
+    The layout can swap two lines of an affiliation list, which cuts the affiliation between
+    them in two. Drafts side by side keep their order: which column comes first is the
+    layout's to say.
+    """
+    ordered: list[_CandidateDraft] = []
+    for _, page in groupby(drafts, key=lambda draft: draft.page):
+        rows: list[_CandidateDraft] = []
+        for draft in page:
+            below = (n for n, earlier in enumerate(rows) if _printed_above(draft, earlier))
+            rows.insert(next(below, len(rows)), draft)
+        ordered += rows
+    return ordered
 
 
 def _place_after_their_titles(
@@ -1987,12 +2015,19 @@ def _with_byline_probation(
     candidates = _collect_candidates(
         contents, allow_byline_probation=False, policy=policy, use_model=use_model
     )
-    allow_byline_probation = not any("byline" in candidate.roles for candidate in candidates)
+    first_page = _first_page(contents)
+    # Probation admits rows of the first page only. A heading further back that is shaped like
+    # a byline ("Clinical Perspective") says nothing about that page. A later paragraph can be
+    # the byline behind a cover sheet, and so can a heading on the second page.
+    allow_byline_probation = not any(
+        "byline" in candidate.roles
+        and ("heading" not in candidate.roles or (candidate.page or 0) <= (first_page or 1) + 1)
+        for candidate in candidates
+    )
     if allow_byline_probation:
         candidates = _collect_candidates(
             contents, allow_byline_probation=True, policy=policy, use_model=use_model
         )
-    first_page = _first_page(contents)
     # A name printed above the title joins only a first page that prints no
     # byline ahead of its abstract, whichever pass found the page's bylines:
     # bylines found only past the abstract (a keyword line, a body heading that
@@ -2071,6 +2106,7 @@ def _collect_candidates(
     # source rows; in that case preserve parser/source order for every draft.
     if drafts and all(draft.region_order is not None for draft in drafts):
         drafts.sort(key=lambda draft: (*draft.region_order, draft.source_order))  # type: ignore[misc]
+        drafts = _down_each_column(drafts)
     else:
         drafts.sort(key=_source_sort_key)
     if followers:
