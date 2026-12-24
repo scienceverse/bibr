@@ -23,10 +23,10 @@ column name.
 - Standard mode finds the rows and columns of tables with another model,
   [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl). It looks at the whole page, the
   old one only at the cut-out table. All words and numbers still come from the PDF.
-  In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 18.0% of the tables now
-  have a number in the wrong row, or a wrong row or column name; in 0.10.0 it was
-  30.5%. We also used these papers to improve the reading. In 300 other papers it is
-  15.6% instead of 25.8%.
+  In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 13% of the tables now have
+  a number in the wrong row, or a wrong row or column name; in 0.10.0 it was 26%. We
+  also used these papers to improve the reading. In 300 other papers, the share fell
+  from 24% to 14%.
 - bibr corrects the model where the printed words show more than it found. It adds
   missed rows and columns, divides rows that share a box, and counts all lines of a
   header as header rows. Raised and lowered marks stay with the word they belong to.

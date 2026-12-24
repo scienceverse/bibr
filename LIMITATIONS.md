@@ -128,11 +128,11 @@ right as well in 191 of the 300 papers in standard mode, and in 56 with GROBID.
   `--ocr` or `--xl` it was a little over a third.
 - **Tables since then.** All numbers here are from 0.10.0. After it, standard mode got a
   new table model. On the same papers, 96% of the numbers then have the right neighbour,
-  and 39% of the papers with tables have a number in the wrong row or under a wrong
-  column name. We also used these papers to improve the new version, but the gain holds:
-  in 300 other papers from July to October 2026, the share of tables with a wrong row,
-  row name or column name fell from 26% to 16%. Two numbers from neighbouring rows can
-  still end up in one cell.
+  and 13% of the tables have a number in the wrong row, or a wrong row or column name; in
+  0.10.0 it was 26%. We also used these papers to improve the new version, but the gain
+  holds: in 300 other papers from July to October 2026, the share fell from 24% to 14%.
+  In 2 to 5% more of the tables, only a number reads differently than in the publisher's
+  version. Two numbers from neighbouring rows can still end up in one cell.
 - **Which mode?** For born-digital PDFs, start with standard mode. `--ocr` and
   `--xl` keep the rows and column names of tables together better, and `--xl` is
   better at corresponding authors and affiliations. Scans need `--ocr` or `--xl`.
@@ -249,7 +249,7 @@ development papers the smaller models score lower than the 27B; see
 | Scanned papers | Scans and image-only PDFs, read with bibr's own OCR | 🟡 Good | Answer key; sealed test for simulated scans, now public | With 0.10.0, 58 of 76 real scans from 1914 to 1999 pass with `--ocr`, and 60 with `--xl` and the 4B. Of 90 papers turned into image-only scans, 89 pass either way. bibr was checked on these scans before. Dec 2026. 80.0% of 80 real scans from before 2000 pass with the 15 October build and the 4B (GROBID: 23.8%). On 6 October, an earlier build with the 27B passed 82.5%, including all 8 scans with no text layer at all, where GROBID passed none. When 90 of the sealed-test papers were turned into image-only scans, bibr passed 94.4%, about the same as on the originals; GROBID can't read image-only PDFs. Slower than born-digital PDFs. Oct 2026 |
 | Body text and headings | The running text, its headings and how they nest | 🟡 Good | New papers; answer key | On the 300 new papers, 94% of the headings were found, 86% of the given headings were right, and 99% of the text of the paragraphs was there. Dec 2026. Sections recovered 0.81, headings found 0.85, nesting right 0.89. Oct 2026 |
 | Section types | Labels sections as introduction, methods, results and so on | 🟡 Good in English · ⚪ Not measured again in other languages | Answer key, earlier model | 88% of sections typed right on 119 papers with the classifier of bibr 0.7.1, which was weak in other languages. Since 0.9.5, bibr has a new, multilingual classifier, which has not been scored on these papers yet. Oct 2026 |
-| Tables | Finds each table and its caption | 🟡 Good | New papers; answer key, not yet checked by people | On the new papers, 98% of the tables were found, and 93% of the given tables were right. 94% of the numbers in tables were found under the right column name. 96% of the captions were at least 90% the same as the publisher's. Dec 2026. An earlier test on other papers: tables found 0.92 F1, captions 0.56 similarity. Oct 2026. Cell structure in standard mode: 0.877 (TEDS) on 281 tables in 76 papers. Dec 2026 |
+| Tables | Finds each table and its caption | 🟡 Good | New papers; answer key, not yet checked by people | On the new papers, 98% of the tables were found, and 93% of the given tables were right. 94% of the numbers in tables were found under the right column name. 96% of the captions were at least 90% the same as the publisher's. Dec 2026. An earlier test on other papers: tables found 0.92 F1, captions 0.56 similarity. Oct 2026. Cell structure in standard mode: 0.888 (TEDS) on 281 tables in 76 papers. Dec 2026 |
 | Figures | Finds each figure and its caption | 🟡 Good | Answer key, not yet checked by people | Figures found: 0.88 F1. Captions 0.73 similarity. Oct 2026 |
 | Equations | Equation regions and their text | ⚪ Not measured | None yet | Exported, no answer key |
 | In-text citations | Links "(Smith, 2020)" to the right reference | 🟡 Good | New papers; answer key | On the 300 new papers, 96% of the citations were found, and 98% of the given ones were right. Links to tables and figures are harder: see the table of the release check above. Dec 2026 |
