@@ -414,9 +414,9 @@ With `--regions` (`include_regions=true` in the API),
   stood inside a table.
 - Some fonts name the wrong character, and bibr does not warn about it. A minus or ±
   can come out as `�`, so `r = −0.87` becomes `r = �0.87` (14 of the new papers,
-  nearly all of it in two). In one paper every `=` became `5`, so `N = 674` reads
-  `N 5 674`; in two χ² became `c2`; and in two a minus stands before powers of ten
-  that have none (`5 × 10⁴` became `5× -104`).
+  most of it in one). In one paper every `=` became `5`, so `N = 674` reads
+  `N 5 674`; in two, χ² became `c²` or `c2`; and in two a minus stands before powers
+  of ten that have none (`5 × 10⁴` became `5× -104`).
 - A heading printed at the start of its paragraph ("Participants. We recruited …")
   stays in the paragraph. Only the labels of statements and of the reference list
   become sections of their own.
