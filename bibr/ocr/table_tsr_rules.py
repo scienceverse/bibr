@@ -1,8 +1,7 @@
-"""Conservative PDF ruling-line checks for TATR's upright, normalized grid."""
+"""What the printed lines of a table say about its header (upright, as shares of the table's box)."""
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from collections.abc import Sequence
 
 from bibr.ocr.table_headers import _is_concise_header_row, _is_numeric_cell, _is_numeric_data_row
@@ -153,40 +152,3 @@ def refine_header(
                 continue
             recovered.append(span)
     return boundary, recovered
-
-
-def confirms_grid(
-    grid: Sequence[Sequence[str]],
-    words: Sequence[_Word],
-    h_rules: Sequence[RulingLine],
-    v_rules: Sequence[RulingLine],
-) -> bool:
-    """Require a complete rectangular lattice and match every PDF word to its cell."""
-    if not words or len(grid) < 3 or len(h_rules) != len(grid) + 1:
-        return False
-    if len(grid[0]) < 2 or len(v_rules) != len(grid[0]) + 1:
-        return False
-    xs = sorted(line.x0 for line in v_rules)
-    ys = sorted(line.y0 for line in h_rules)
-    if any(abs(h.x0 - xs[0]) > 0.01 or abs(h.x1 - xs[-1]) > 0.01 for h in h_rules):
-        return False
-    if any(abs(v.y0 - ys[0]) > 0.01 or abs(v.y1 - ys[-1]) > 0.01 for v in v_rules):
-        return False
-    assigned: dict[tuple[int, int], list[_Word]] = {}
-    for word in words:
-        _, x0, y0, x1, y1 = word
-        c, r = bisect_right(xs, x0) - 1, bisect_right(ys, y0) - 1
-        if not (0 <= c < len(xs) - 1 and 0 <= r < len(ys) - 1):
-            return False
-        if x1 > xs[c + 1] or y1 > ys[r + 1]:
-            return False
-        assigned.setdefault((r, c), []).append(word)
-    from bibr.ocr.table_tsr import join_cell_words
-
-    for r, row in enumerate(grid):
-        if len(row) != len(xs) - 1 or not any(row):
-            return False
-        for c, cell in enumerate(row):
-            if join_cell_words(assigned.get((r, c), ())) != cell:
-                return False
-    return True

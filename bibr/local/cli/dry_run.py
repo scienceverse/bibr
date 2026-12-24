@@ -58,8 +58,8 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "scienceverse/bibr-layout-onnx": "0.13 GB",
     # Pix2Text MFR 1.5 ONNX display-formula specialist (encoder + merged KV-cache decoder).
     "strangelab/pix2text-mfr-1.5-onnx-cache": "120 MB",
-    # TATR v1.1 FP32 ONNX table-structure specialist (onnx/model.onnx).
-    "Xenova/table-transformer-structure-recognition-v1.1-all": "116 MB",
+    # AE3-TL page model, FP32 ONNX table-structure specialist.
+    "APEXE3HQ/ae3-tl": "124 MB",
     # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
     # jhu-clsp/mmBERT two-head multilingual section classifiers (v6 ONNX).
@@ -498,7 +498,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    "table specialist (TATR v1.1)",
+                    "table specialist (AE3-TL)",
                     _hub_or_local(Settings.ocr.table_specialist_model_id),
                 )
             )

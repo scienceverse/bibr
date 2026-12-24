@@ -225,12 +225,20 @@ table and formula values to `table_tsr` and `formula_latex`.
 **Formula and table recognition.** On eligible text-layer pages,
 `bibr/pipeline/ocr_specialists.py` can upgrade display formulas to LaTeX
 and refine table structure. A failed batch gets a second attempt one
-region at a time. If a specialist is unavailable or a crop or prediction
-still fails, bibr keeps the affected region's text-layer reading and
-adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
+formula or page at a time. If a specialist is unavailable or a crop or
+prediction still fails, bibr keeps the affected region's text-layer reading
+and adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
 the serving cache skip the affected paper. Other papers in the batch
 remain eligible. A prediction rejected by the quality checks is a
 completed decision and can be cached.
+
+The table model (`bibr/ocr/table_tsr.py`) looks at the image of a page that
+has a table and says where the rows, columns, header and merged cells are. It
+does not read text: every word and number comes from the PDF. bibr corrects
+the model's rows with the printed lines. A row that the model missed is added,
+and two printed rows in one box are divided. The table rebuilt from glyph
+positions stays when the model finds no rows and columns, or when its table
+would lose words.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the

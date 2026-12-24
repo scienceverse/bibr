@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from bibr.ocr.formula_mfr import Pix2TextMfrRecognizer
     from bibr.ocr.profiles import OcrRuntimeIdentity
     from bibr.ocr.registry import OcrBackendCandidate
-    from bibr.ocr.table_tsr import TatrTableRecognizer
+    from bibr.ocr.table_tsr import TableRecognizer
     from bibr.pipeline.context import RunConfig
 
 logger = logging.getLogger(__name__)
@@ -178,7 +178,7 @@ class ResourceManager:
         self._formula_mfr: Pix2TextMfrRecognizer | None = None
         self._formula_mfr_resolved = False
         self._formula_mfr_lock = threading.Lock()
-        self._table_tsr: TatrTableRecognizer | None = None
+        self._table_tsr: TableRecognizer | None = None
         self._table_tsr_resolved = False
         self._table_tsr_lock = threading.Lock()
         self._ocr: OcrBackend | None = None
@@ -1028,19 +1028,19 @@ class ResourceManager:
             if getattr(self._settings.ocr, "table_specialist", "auto") == "off":
                 return None
             from bibr.ocr.table_tsr import (
-                TATR_DEFAULT_MODEL_ID,
-                TATR_DEFAULT_REVISION,
-                TatrTableRecognizer,
+                TSR_DEFAULT_MODEL_ID,
+                TSR_DEFAULT_REVISION,
+                TableRecognizer,
             )
 
             model_id = getattr(
-                self._settings.ocr, "table_specialist_model_id", TATR_DEFAULT_MODEL_ID
+                self._settings.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID
             )
             revision = getattr(
-                self._settings.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION
+                self._settings.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION
             )
             try:
-                rec = TatrTableRecognizer(
+                rec = TableRecognizer(
                     model_id=model_id,
                     revision=revision,
                     device=self.device,

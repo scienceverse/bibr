@@ -1159,19 +1159,19 @@ class OcrOptions(_BibrSettings):
     )
     table_specialist: Literal["auto", "off"] = Field(
         "auto",
-        description="Lightweight local ONNX table-structure recognizer used with the text-layer "
-        'backend: "auto" (default, lazy-loads and auto-downloads TATR v1.1 FP32 on demand when '
-        "a PDF contains tables, snapping exact PDF words into predicted cells behind an "
-        "arbitration gate and degrading to geometry-rebuilt tables if offline before first fetch) "
-        'or "off" (rebuild tables from text-layer glyph positions only).',
+        description="Local ONNX model that finds the rows and columns of tables, used with the "
+        'text-layer backend: "auto" (default) downloads and loads AE3-TL when a PDF has tables '
+        "and puts the words of the text layer into the cells it finds, or rebuilds tables from "
+        "glyph positions alone when the model is not available; "
+        '"off" always rebuilds them from glyph positions.',
     )
     table_specialist_model_id: str = Field(
-        "Xenova/table-transformer-structure-recognition-v1.1-all",
-        description="HF Hub repo id (or local directory/file path) holding onnx/model.onnx for "
-        "the local table-structure specialist.",
+        "APEXE3HQ/ae3-tl",
+        description="HF Hub repo id (or local directory/file path) of the AE3-TL page model "
+        "(ONNX) for the local table-structure specialist.",
     )
     table_specialist_revision: str = Field(
-        "76c3afa174a0f36bafa9438934f57dcdb6e486a5",
+        "d48bccd05164f70bdb6442476c6d4da93569ab08",
         description="HF Hub revision (commit SHA or branch) of OCR_TABLE_SPECIALIST_MODEL_ID "
         "to load. Pinned so a Hub push cannot change table structure output; 'main' tracks head.",
     )

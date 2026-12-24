@@ -21,6 +21,7 @@ from bibr.processing_warnings import ProcessingWarning, WarningCode
 if TYPE_CHECKING:
     from PIL.Image import Image
 
+    from bibr.ocr.table_tsr import TableObject
     from bibr.pipeline.context import PipelineContext
     from bibr.pipeline.state import FileState
 
@@ -319,45 +320,52 @@ class _Table:
     image: Image
     meta: dict
 
+    @property
+    def turn(self) -> int:
+        return int(self.meta.get("turn") or 0)
 
-def _prepare_tables(
-    batch: list[_Table], result: _SpecialistRun
-) -> list[tuple[_Table, Image, list[tuple[str, float, float, float, float]]]]:
-    """Cut the tables out of the page images and place their words and rules on the crops."""
+
+def _read_table(table: _Table, objects: list[TableObject]) -> str:
+    """Build the table from what the model found on its page and say which reading was kept."""
     from bibr.ocr.table_tsr import (
-        crop_table_image_with_norm_box,
+        decode_table_objects,
         normalize_rules_to_crop,
         normalize_words_to_crop,
+        objects_in_table,
+        padded_table_box,
+        reason_to_keep_text_layer,
     )
+    from bibr.ocr.text_layer_tables import RebuiltTable
 
-    prepared: list[tuple[_Table, Image, list[tuple[str, float, float, float, float]]]] = []
-    for cand in batch:
-        tsr_meta = cand.meta
-        try:
-            cand.image.load()
-            turn = int(tsr_meta.get("turn") or 0)
-            crop, exact_norm = crop_table_image_with_norm_box(
-                cand.image, tsr_meta["crop_bbox"], turn, pad_px=4
-            )
-            for axis in ("h_rules", "v_rules"):
-                tsr_meta[axis + "_rel"] = normalize_rules_to_crop(
-                    tsr_meta.get(axis, ()), exact_norm, turn
-                )
-            words_rel = normalize_words_to_crop(tsr_meta["words_turned"], exact_norm, turn)
-            prepared.append((cand, crop, words_rel))
-        except Exception as exc:  # noqa: BLE001 — retain the rebuilt table for this run
-            cand.region["_tsr_gate"] = "error"
-            cand.region.pop("_text_layer_table_tsr_meta", None)
-            result.error(cand.file, cand.page_num, "crop", exc)
-    return prepared
+    region, meta, turn = table.region, table.meta, table.turn
+    box = padded_table_box(meta["crop_bbox"], table.image.size)
+    words = normalize_words_to_crop(meta["words_turned"], box, turn)
+    prediction = decode_table_objects(
+        objects_in_table(objects, box, turn),
+        words,
+        words_html=meta.get("words_html"),
+        h_rules_rel=normalize_rules_to_crop(meta.get("h_rules", ()), box, turn),
+        v_rules_rel=normalize_rules_to_crop(meta.get("v_rules", ()), box, turn),
+    )
+    text_layer = RebuiltTable(
+        str(region.get("content") or ""),
+        region["_text_layer_table_rows"],
+        int(region.get("_text_layer_table_header_rows") or 0),
+    )
+    reason = reason_to_keep_text_layer(prediction, text_layer, words)
+    if reason is not None or prediction.rebuilt is None:
+        return f"reject:{reason}"
+    region["content"] = prediction.rebuilt.html
+    region["_text_layer_table_rows"] = prediction.rebuilt.grid
+    region["_text_layer_table_header_rows"] = prediction.rebuilt.header_rows
+    region["_text_layer_kind"] = "table_tsr"
+    return "accept"
 
 
 async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -> set[int]:
-    """Refine text-layer tables with TATR v1.1 and return IDs of incomplete files."""
-    from bibr.ocr.table_tsr import arbitrate_table_structure
-    from bibr.ocr.text_layer_tables import RebuiltTable
-
-    candidates: list[_Table] = []
+    """Refine text-layer tables with the table model and return IDs of incomplete files."""
+    # The model reads a whole page, so the tables of a page share one run.
+    pages: dict[tuple[int, int, int], list[_Table]] = {}
     for fs, page_num, regions, image in _eligible_pages(pending):
         for region in regions:
             if not region.get("_text_layer_table") or region.get("_text_layer_kind") == "table_tsr":
@@ -369,71 +377,58 @@ async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -
                 and meta.get("crop_bbox")
                 and region.get("_text_layer_table_rows")
             ):
-                candidates.append(_Table(fs, page_num, region, image, meta))
+                table = _Table(fs, page_num, region, image, meta)
+                pages.setdefault((id(fs), page_num, table.turn), []).append(table)
 
-    if not candidates:
+    if not pages:
         return set()
     ensure_tsr = getattr(ctx.resources, "ensure_table_tsr", None)
     recognizer = await asyncio.to_thread(ensure_tsr) if callable(ensure_tsr) else None
     if recognizer is None:
-        return {id(c.file) for c in candidates}
+        return {id(tables[0].file) for tables in pages.values()}
 
     result = _SpecialistRun("Table structure")
 
-    def _run_batch(batch: list[_Table]) -> None:
-        prepared = _prepare_tables(batch, result)
-        batch_items = []
-        for cand, crop, words_rel in prepared:
-            item: tuple[Any, ...] = (crop, words_rel, cand.meta.get("words_html"))
-            if cand.meta["h_rules_rel"] or cand.meta["v_rules_rel"]:
-                item += (cand.meta["h_rules_rel"], cand.meta["v_rules_rel"])
-            batch_items.append(item)
-        preds = result.batch_predictions(recognizer, batch_items)
-        for idx, (cand, crop, words_rel) in enumerate(prepared):
-            fs, region, tsr_meta = cand.file, cand.region, cand.meta
-            if preds is not None:
-                pred = preds[idx]
-            else:
+    def _failed(table: _Table, step: str, exc: Exception) -> None:
+        table.region["_tsr_gate"] = "error"
+        table.region.pop("_text_layer_table_tsr_meta", None)
+        result.error(table.file, table.page_num, step, exc)
+
+    def _run_batch(batch: list[list[_Table]]) -> None:
+        readable = []
+        for tables in batch:
+            try:
+                tables[0].image.load()
+                readable.append(tables)
+            except Exception as exc:  # noqa: BLE001 — retain the rebuilt tables for this run
+                for table in tables:
+                    _failed(table, "page image", exc)
+        found = result.batch_predictions(recognizer, [(t[0].image, t[0].turn) for t in readable])
+        for idx, tables in enumerate(readable):
+            try:
+                objects = (
+                    found[idx]
+                    if found is not None
+                    else recognizer.recognize(tables[0].image, tables[0].turn)
+                )
+            except Exception as exc:  # noqa: BLE001 — a failure on one page keeps its text-layer tables
+                for table in tables:
+                    _failed(table, "inference", exc)
+                continue
+            for table in tables:
                 try:
-                    extras = {
-                        key: tsr_meta[key]
-                        for key in ("words_html", "h_rules_rel", "v_rules_rel")
-                        if tsr_meta.get(key)
-                    }
-                    pred = recognizer.recognize(crop, words_rel, **extras)
-                except Exception as exc:  # noqa: BLE001 — single table failure keeps text-layer fallback
-                    region["_tsr_gate"] = "error"
-                    region.pop("_text_layer_table_tsr_meta", None)
-                    result.error(fs, cand.page_num, "inference", exc)
+                    gate = _read_table(table, objects)
+                except Exception as exc:  # noqa: BLE001 — a single table keeps its text-layer reading
+                    _failed(table, "decoding", exc)
                     continue
+                table.region["_tsr_gate"] = gate
+                table.region.pop("_text_layer_table_tsr_meta", None)
+                result.decision(table.file, gate == "accept")
 
-            tl_rebuilt = RebuiltTable(
-                str(region.get("content") or ""),
-                region["_text_layer_table_rows"],
-                int(region.get("_text_layer_table_header_rows") or 0),
-            )
-            chosen, reason, used_tsr = arbitrate_table_structure(
-                tl_rebuilt,
-                pred,
-                words_rel=words_rel,
-                n_h_rules=int(tsr_meta.get("n_h_rules") or 0),
-                tl_has_spans=bool(tsr_meta.get("tl_has_spans")),
-                h_rules_rel=tsr_meta["h_rules_rel"],
-                v_rules_rel=tsr_meta["v_rules_rel"],
-            )
-            region["_tsr_gate"] = reason
-            region.pop("_text_layer_table_tsr_meta", None)
-            result.decision(fs, used_tsr)
-            if used_tsr:
-                region["content"] = chosen.html
-                region["_text_layer_table_rows"] = chosen.grid
-                region["_text_layer_table_header_rows"] = chosen.header_rows
-                region["_text_layer_kind"] = "table_tsr"
-
-    # Up to two waves of four CPU workers. Release each batch's crops before
-    # preparing the next, even on a table-heavy document.
-    for start in range(0, len(candidates), 8):
-        await asyncio.to_thread(_run_batch, candidates[start : start + 8])
+    # One wave of up to four CPU workers at a time, even in a file with many tables.
+    groups = list(pages.values())
+    for start in range(0, len(groups), 4):
+        await asyncio.to_thread(_run_batch, groups[start : start + 4])
     result.report()
     for fs in pending:
         if id(fs) in result.touched:

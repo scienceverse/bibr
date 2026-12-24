@@ -291,16 +291,16 @@ def _key(
         and getattr(effective.ocr, "table_specialist", "off") == "auto"
     ):
         from bibr.ocr.table_tsr import (
-            TATR_DEFAULT_MODEL_ID,
-            TATR_DEFAULT_REVISION,
-            TATR_NORMALIZER_VERSION,
+            TSR_DEFAULT_MODEL_ID,
+            TSR_DEFAULT_REVISION,
+            TSR_NORMALIZER_VERSION,
         )
 
-        tsr_id = getattr(effective.ocr, "table_specialist_model_id", TATR_DEFAULT_MODEL_ID)
-        tsr_rev = getattr(effective.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION)
+        tsr_id = getattr(effective.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID)
+        tsr_rev = getattr(effective.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION)
         parts.append(
             f"table_specialist={effective.ocr.table_specialist}:"
-            f"{tsr_id}@{tsr_rev}:{TATR_NORMALIZER_VERSION}"
+            f"{tsr_id}@{tsr_rev}:{TSR_NORMALIZER_VERSION}"
         )
     # Scan-path consensus rewrites scanned regions. Appended only when it is
     # on, so turning it on does not invalidate the entries of runs without it.

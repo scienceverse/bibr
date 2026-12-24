@@ -34,7 +34,7 @@ preload_from_hub:
   - scienceverse/bibr-statement-tagger-v2 onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 2c6cf05ab6f120a3accdec7db77df041eae66173
   - scienceverse/bibr-layout-onnx onnx/bibr_onnx.json,onnx/model.onnx 4b2f0ed6ff146a92f59bace402c0666e636d80aa
   - strangelab/pix2text-mfr-1.5-onnx-cache decoder_model_merged.onnx,encoder_model.onnx,tokenizer.json 876b9db2c04562782a112fa036f8e2abec20e431
-  - Xenova/table-transformer-structure-recognition-v1.1-all onnx/model.onnx 76c3afa174a0f36bafa9438934f57dcdb6e486a5
+  - APEXE3HQ/ae3-tl weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx d48bccd05164f70bdb6442476c6d4da93569ab08
   - segment-any-text/sat-6l-sm config.json,model_optimized.onnx d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905
 ---
 

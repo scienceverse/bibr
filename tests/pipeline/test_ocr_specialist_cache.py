@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from bibr.ocr.formula_mfr import MfrPrediction
-from bibr.ocr.table_tsr import TatrPrediction
+from bibr.ocr.table_tsr import TableObject
 from bibr.ocr.text_layer_tables import RebuiltTable
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.stages.ocr import OcrStage
@@ -16,7 +16,13 @@ from tests.pipeline.test_ocr_cache import _ctx, _fs, _ocr_rm
 
 _FORMULA = MfrPrediction("y = a + bx", "y = a + bx", n_tokens=6, hit_eos=True)
 _TABLE = RebuiltTable("<table><tr><th>A</th></tr><tr><td>1</td></tr></table>", [["A"], ["1"]], 1)
-_PREDICTION = TatrPrediction(_TABLE, n_rows=2, n_cols=1, header_rows=1, char_coverage=1.0)
+# A column, two rows and the header, as shares of the page.
+_OBJECTS = [
+    TableObject(1, 0.99, 0.1, 0.4, 0.9, 0.6),
+    TableObject(2, 0.99, 0.1, 0.4, 0.9, 0.5),
+    TableObject(2, 0.99, 0.1, 0.5, 0.9, 0.6),
+    TableObject(3, 0.99, 0.1, 0.4, 0.9, 0.5),
+]
 _UPGRADED = ["formula_latex", "table_tsr"]
 _PLAIN = ["formula_plain", "table_rebuilt"]
 
@@ -68,7 +74,7 @@ def _context(tmp_path, *names):
     formula = ctx.resources.ensure_formula_mfr.return_value
     table = ctx.resources.ensure_table_tsr.return_value
     formula.recognize.return_value = _FORMULA
-    table.recognize.return_value = _PREDICTION
+    table.recognize.return_value = _OBJECTS
     return ctx, formula, table
 
 
@@ -92,11 +98,11 @@ async def test_cache_retries_only_unrecovered_specialist_errors_after_batch_fail
         _FORMULA,
         MfrPrediction("x{", "x{", n_tokens=2, hit_eos=True),
     ]
-    # A decoded prediction with no rows is a deliberate quality rejection.
+    # A page on which the model finds no table is a decision, not an error.
     table.recognize.side_effect = [
-        RuntimeError("internal detail") if failure == "table" else _PREDICTION,
-        _PREDICTION,
-        TatrPrediction(None, failed=True),
+        RuntimeError("internal detail") if failure == "table" else _OBJECTS,
+        _OBJECTS,
+        [],
     ]
     await OcrStage().run(ctx)
     assert formula.recognize_batch.call_count == table.recognize_batch.call_count == 1
@@ -127,7 +133,7 @@ async def test_cache_retries_only_unrecovered_specialist_errors_after_batch_fail
     ("crop", "first"),
     [
         ("bibr.ocr.formula_mfr.crop_excluding_formula_numbers", ["formula_plain", "table_tsr"]),
-        ("bibr.ocr.table_tsr.crop_table_image_with_norm_box", ["formula_latex", "table_rebuilt"]),
+        ("bibr.ocr.table_tsr.padded_table_box", ["formula_latex", "table_rebuilt"]),
     ],
 )
 async def test_cache_retries_specialist_crop_failure(tmp_path, crop, first):
@@ -170,7 +176,7 @@ async def test_bad_image_does_not_prevent_other_files_from_finishing(tmp_path):
 async def test_incomplete_batch_is_retried_before_predictions_can_shift_between_files(tmp_path):
     ctx, formula, table = _context(tmp_path, "first", "second")
     formula.recognize_batch.return_value = [MfrPrediction("x{", "x{", n_tokens=2, hit_eos=True)]
-    table.recognize_batch.return_value = [TatrPrediction(None, failed=True)]
+    table.recognize_batch.return_value = [[]]
     await OcrStage().run(ctx)
     assert formula.recognize.call_count == table.recognize.call_count == 2
     assert _readings(ctx) == [_UPGRADED, _UPGRADED]

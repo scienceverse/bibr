@@ -1,9 +1,7 @@
-"""Unit and integration tests for Phase 3 TATR v1.1 FP32 gated table-structure specialist."""
+"""The table model's boxes, the rows and columns made of them, and the stage that runs the model."""
 
 from __future__ import annotations
 
-import re
-from html import escape, unescape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -17,17 +15,18 @@ from bibr.local.cli import dry_run
 from bibr.local.cli.run_config import ResolvedRunConfig
 from bibr.ocr.profiles import text_layer_identity
 from bibr.ocr.table_tsr import (
-    TATR_DEFAULT_MODEL_ID,
-    TatrPrediction,
-    arbitrate_table_structure,
-    crop_table_image_with_norm_box,
-    decode_tatr_predictions,
+    TSR_DEFAULT_MODEL_ID,
+    TSR_MODEL_FILE,
+    TableObject,
+    TableRecognizer,
+    decode_table_objects,
     normalize_words_to_crop,
-    resolve_tatr_model_file,
-    retag_table_header_rows,
-    tatr_model_cached,
+    objects_in_table,
+    padded_table_box,
+    reason_to_keep_text_layer,
+    resolve_table_model_file,
 )
-from bibr.ocr.text_layer_tables import RebuiltTable
+from bibr.ocr.text_layer_tables import RebuiltTable, _turn
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.ocr_cache import _key as ocr_cache_key
 from bibr.pipeline.ocr_specialists import run_table_specialist
@@ -35,35 +34,19 @@ from bibr.processing_warnings import ProcessingWarning, WarningCode
 from evaluation.table_metrics import check_html_contents_consistency
 
 
-def _cells(html: str) -> list[list[str]]:
-    return [
-        [unescape(cell) for cell in re.findall(r"<t[dh]>(.*?)</t[dh]>", row)]
-        for row in re.findall(r"<tr>(.*?)</tr>", html)
-    ]
-
-
-def _make_tatr_outputs(
+def table_objects(
     detections: list[tuple[int, float, tuple[float, float, float, float]]],
-    *,
-    n_queries: int = 125,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Build synthetic ``(logits, boxes)`` tensors from ``(cls_id, prob, (x0, y0, x1, y1))``."""
-    logits = np.full((1, n_queries, 7), -10.0, dtype=np.float32)
-    logits[0, :, 6] = 10.0  # default no-object
-    boxes = np.zeros((1, n_queries, 4), dtype=np.float32)
-    for i, (cls_id, _prob, (x0, y0, x1, y1)) in enumerate(detections):
-        logits[0, i, :] = -10.0
-        logits[0, i, cls_id] = 10.0
-        boxes[0, i] = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0]
-    return logits, boxes
+) -> list[TableObject]:
+    """The model's objects from ``(class, score, (x0, y0, x1, y1))``."""
+    return [TableObject(cls, score, *box) for cls, score, box in detections]
 
 
-class TestTatrDecodingAndGuards:
+class TestDecoding:
     def test_decode_multi_row_header_span_and_numeric_header_guard(self):
         # 4 rows x 3 cols:
         #   Row 0: "" | Treatment (colspan=2)
         #   Row 1: Var | Mean | SD
-        #   Row 2: MF  | −20.4 [−40.5, −0.2] | −1.04 [−2.02, −0.01]a  (TATR falsely overlaps col_hdr -> guarded!)
+        #   Row 2: MF  | −20.4 [−40.5, −0.2] | −1.04 [−2.02, −0.01]a  (header box falsely overlaps it -> guarded!)
         #   Row 3: PF  | −13.8 [−27.6, 0]    | −0.69 [−1.34, 0]a
         dets = [
             # 3 columns
@@ -100,17 +83,15 @@ class TestTatrDecodingAndGuards:
             ("[−1.34,", 0.77, 0.80, 0.88, 0.92),
             ("0]a", 0.89, 0.80, 0.96, 0.92),
         ]
-        logits, boxes = _make_tatr_outputs(dets)
-        pred = decode_tatr_predictions(logits, boxes, words)
+        pred = decode_table_objects(table_objects(dets), words)
 
-        assert not pred.failed and pred.rebuilt is not None
+        assert pred.rebuilt is not None
         assert (pred.n_rows, pred.n_cols, pred.header_rows) == (4, 3, 2)
         assert pred.has_spans is True
         assert '<th colspan="2">Treatment</th>' in pred.rebuilt.html
         assert pred.rebuilt.grid[0] == ["", "Treatment", "Treatment"]
         assert pred.rebuilt.grid[1] == ["Var", "Mean", "SD"]
         assert pred.rebuilt.grid[2][0] == "MF"
-        assert pred.char_coverage == 1.0
 
         # Flattened contents vs HTML consistency must be 1.0!
         from bibr.ocr.table_headers import flatten_header_levels
@@ -159,8 +140,7 @@ class TestTatrDecodingAndGuards:
             ("12.0", 0.42, 0.84, 0.54, 0.95),
             ("14.0", 0.78, 0.84, 0.90, 0.95),
         ]
-        logits, boxes = _make_tatr_outputs(dets)
-        pred = decode_tatr_predictions(logits, boxes, words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
         assert "rowspan=" not in pred.rebuilt.html
         assert '<td colspan="3">Subgroup analysis sites</td>' in pred.rebuilt.html
@@ -196,8 +176,7 @@ class TestTatrDecodingAndGuards:
             ("0.8", 0.40, 0.80, 0.50, 0.92),
             ("0.1", 0.75, 0.80, 0.85, 0.92),
         ]
-        logits, boxes = _make_tatr_outputs(dets)
-        pred = decode_tatr_predictions(logits, boxes, words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
         assert "<tr></tr>" not in pred.rebuilt.html
         assert "rowspan=" not in pred.rebuilt.html
@@ -252,199 +231,266 @@ class TestTatrDecodingAndGuards:
         blank = pd.DataFrame(rows, columns=["", "", "", ""])
         assert [len(p) for p in _continuation_pieces(first, blank)] == [1, 1]
 
-    def test_crop_and_word_normalization_aligns_upright_and_rotated(self):
-        img = Image.new("RGB", (500, 1000), "white")
-        crop, exact_norm = crop_table_image_with_norm_box(
-            img, [100, 200, 900, 600], turn=0, pad_px=4
-        )
-        assert crop.size == (408, 408)
-        words = normalize_words_to_crop([("hello", 500.0, 400.0, 520.0, 420.0)], exact_norm, turn=0)
-        assert 0.48 <= words[0][1] <= 0.52 and 0.48 <= words[0][2] <= 0.52
 
-        crop_rot, exact_rot = crop_table_image_with_norm_box(
-            img, [100, 200, 900, 600], turn=1, pad_px=0
-        )
-        assert crop_rot.size == (400, 400)
-        assert exact_rot == (100.0, 200.0, 900.0, 600.0)
+class TestPlaceOnThePage:
+    def test_the_padded_box_keeps_its_margin_and_stays_on_the_page(self):
+        assert padded_table_box([100, 200, 900, 600], (500, 1000)) == (92.0, 196.0, 908.0, 604.0)
+        assert padded_table_box([2, 0, 999, 1000], (500, 1000)) == (0.0, 0.0, 1000.0, 1000.0)
+
+    @pytest.mark.parametrize("turn", [-1, 0, 1])
+    def test_boxes_and_words_of_a_turned_table_meet(self, turn):
+        table = (100.0, 200.0, 900.0, 600.0)
+        printed = (300.0, 250.0, 500.0, 450.0)
+        # The model sees the turned page and gives shares of it.
+        _, *seen = _turn(("", *printed), turn) if turn else ("", *printed)
+        on_page = TableObject(1, 0.9, *(v / 1000.0 for v in seen))
+        [found] = objects_in_table([on_page], table, turn)
+        [word] = normalize_words_to_crop([("a", *seen)], table, turn)
+        assert found[2:] == pytest.approx(word[1:])
+        assert found[:2] == (1, 0.9)
+
+    def test_only_objects_that_lie_mostly_in_the_table_belong_to_it(self):
+        table = (0.0, 0.0, 1000.0, 500.0)
+        inside = TableObject(2, 0.9, 0.1, 0.30, 0.9, 0.54)
+        other_table = TableObject(2, 0.9, 0.1, 0.46, 0.9, 0.60)
+        empty = TableObject(2, 0.9, 0.1, 0.30, 0.1, 0.30)
+        found = objects_in_table([inside, other_table, empty], table)
+        assert [round(o.y0, 6) for o in found] == [0.6]
 
 
-class TestArbitrationGateAndRetag:
-    def _tl(self, rows: int = 4, cols: int = 3, hdr: int = 1) -> RebuiltTable:
-        grid = [[f"r{r}c{c}" for c in range(cols)] for r in range(rows)]
-        return self._grid(grid, hdr)
+class TestRowsOfPrintedLines:
+    """Three columns; each line is (y, texts); rows are the model's boxes."""
 
     @staticmethod
-    def _grid(grid: list[list[str]], hdr: int = 1) -> RebuiltTable:
-        head = "".join(
-            "<tr>" + "".join(f"<th>{escape(c)}</th>" for c in row) + "</tr>" for row in grid[:hdr]
-        )
-        body = "".join(
-            "<tr>" + "".join(f"<td>{escape(c)}</td>" for c in row) + "</tr>" for row in grid[hdr:]
-        )
-        return RebuiltTable(f"<table><thead>{head}</thead><tbody>{body}</tbody></table>", grid, hdr)
-
-    def test_only_overlapping_empty_boxes_are_removed_and_header_span_survives(self):
-        tl = self._grid(
-            [["", "Study", ""], ["Group", "n", "p"], ["A", "15", "0.02"], ["B", "18", "0.12"]],
-            hdr=2,
-        )
+    def _read(lines, rows, *, header=0.0, height=0.04):
+        dets = [(1, 0.99, (i / 3, 0.0, (i + 1) / 3, 1.0)) for i in range(3)]
+        dets += [(2, 0.99, (0.0, top, 1.0, bottom)) for top, bottom in rows]
+        if header:
+            dets.append((3, 0.99, (0.0, 0.0, 1.0, header)))
         words = [
-            (cell, col / 3 + 0.02, y, col / 3 + 0.20, y + 0.05)
-            for row, y in zip(tl.grid, [0.05, 0.25, 0.48, 0.86], strict=True)
-            for col, cell in enumerate(row)
-            if cell
+            (text, col / 3 + 0.02, y, col / 3 + 0.20, y + height)
+            for y, texts in lines
+            for col, text in enumerate(texts)
+            if text
         ]
-        for overlap in (False, True):
-            bounds = [(0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1)]
-            if overlap:
-                bounds[2:] = [(0.4, 0.69), (0.56, 0.82), (0.69, 1)]
-            dets = [(1, 0.99, (i / 3, 0, (i + 1) / 3, 1)) for i in range(3)]
-            dets.extend((2, 0.99, (0, lo, 1, hi)) for lo, hi in bounds)
-            dets += [(3, 0.99, (0, 0, 1, 0.4)), (5, 0.99, (0.34, 0, 1, 0.2))]
-            pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
-            assert pred.n_rows == 5 and pred.overlapping_empty_rows == overlap
-            chosen, _, used = arbitrate_table_structure(tl, pred, words_rel=words)
-            assert used and chosen.header_rows == 2 and 'colspan="2"' in chosen.html
-            assert chosen.html.count("<tr>") == len(chosen.grid) == (4 if overlap else 5)
-            assert chosen.grid[-1] == ["B", "18", "0.12"]
-            ruled, _, _ = arbitrate_table_structure(tl, pred, words_rel=words, n_h_rules=6)
-            assert ruled is pred.rebuilt
+        pred = decode_table_objects(table_objects(dets), words)
+        return pred.rebuilt.grid
 
-    def test_preserve_complete_measurements_when_the_pdf_grid_splits_a_cell(self):
-        head = ["Group", "n (%)", "p"]
-        tl = self._grid([head, ["A", "20", "0.02"], ["", "(50%)", ""], ["B", "15", "0.04"]])
-        detected = self._grid(
-            [head, ["A", "20 (50%)", "0.02"], [""] * 3, [""] * 3, ["B", "15", "0.04"]]
-        )
-        pred = TatrPrediction(detected, 5, 3, 1, char_coverage=1.0, overlapping_empty_rows=True)
-        words = [(row[1], 0.4, i / 4, 0.5, i / 4 + 0.08) for i, row in enumerate(tl.grid)]
-        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
-        assert len(chosen.grid) == 3 and chosen.grid[1] == ["A", "20 (50%)", "0.02"]
+    def test_two_printed_rows_in_one_box_are_divided(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.22, ["B", "15.1", "0.04"]),
+            (0.32, ["C", "18.3", "0.12"]),
+            (0.42, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5)]
+        assert self._read(lines, rows, header=0.1) == [texts for _, texts in lines]
 
-    def test_gate_rejects_failed_saturated_coverage_drop_and_oversplit(self):
-        tl = self._tl(rows=4, cols=3, hdr=1)
-        words = [(f"r{r}c{c}", 0.1, 0.1, 0.2, 0.2) for r in range(4) for c in range(3)]
-
-        # Failed
-        chosen, reason, used = arbitrate_table_structure(
-            tl, TatrPrediction(None, failed=True), words_rel=words
-        )
-        assert chosen == tl and reason == "reject:failed" and not used
-
-        # Query saturated (120/125 >= 0.92 * 125)
-        pred_sat = TatrPrediction(
-            tl, n_rows=4, n_cols=3, header_rows=1, n_raw_preds=120, n_queries=125, char_coverage=1.0
-        )
-        chosen, reason, used = arbitrate_table_structure(tl, pred_sat, words_rel=words)
-        assert reason == "reject:query_saturated" and not used
-
-        # Char coverage drop
-        pred_cov = TatrPrediction(
-            tl, n_rows=4, n_cols=3, header_rows=1, n_raw_preds=20, char_coverage=0.80
-        )
-        chosen, reason, used = arbitrate_table_structure(tl, pred_cov, words_rel=words)
-        assert reason == "reject:char_coverage_drop" and not used
-
-        # Narrow unruled wrapped-prose oversplit (4 -> 8 rows on 3-col table with 2 h-rules)
-        tl_big = self._tl(rows=8, cols=3, hdr=1)
-        pred_split = TatrPrediction(
-            tl_big, n_rows=8, n_cols=3, header_rows=1, n_raw_preds=20, char_coverage=1.0
-        )
-        chosen, reason, used = arbitrate_table_structure(
-            tl, pred_split, words_rel=words, n_h_rules=2
-        )
-        assert reason == "reject:wrapped_prose_oversplit" and not used
-
-    def test_agreement_fast_path_adopts_header_count_or_spans(self):
-        tl = self._tl(rows=4, cols=3, hdr=1)
-        words = [(f"r{r}c{c}", 0.1, 0.1, 0.2, 0.2) for r in range(4) for c in range(3)]
-
-        # Same shape, no spans -> keeps exact tl cell text, promotes header_rows 1 -> 2.
-        pred_hdr2 = TatrPrediction(
-            self._tl(rows=4, cols=3, hdr=2),
-            n_rows=4,
-            n_cols=3,
-            header_rows=2,
-            has_spans=False,
-            n_raw_preds=10,
-            char_coverage=1.0,
-        )
-        chosen, reason, used = arbitrate_table_structure(tl, pred_hdr2, words_rel=words)
-        assert used and reason == "accept:fast_path_agree"
-        assert chosen.header_rows == 2
-        assert chosen.grid == tl.grid
-        assert chosen.html.count("<th>") == 6
-
-        # Same shape, TATR adds spans that tl lacked -> adopts TATR table.
-        tsr_spanned = RebuiltTable(
-            '<table><thead><tr><th>r0c0</th><th colspan="2">Span</th></tr></thead><tbody><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr><tr><td>g</td><td>h</td><td>i</td></tr></tbody></table>',
-            [["r0c0", "Span", "Span"], ["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]],
-            1,
-        )
-        pred_span = TatrPrediction(
-            tsr_spanned,
-            n_rows=4,
-            n_cols=3,
-            header_rows=1,
-            has_spans=True,
-            n_raw_preds=10,
-            char_coverage=1.0,
-        )
-        chosen2, reason2, used2 = arbitrate_table_structure(
-            tl, pred_span, words_rel=words, tl_has_spans=False
-        )
-        assert used2 and reason2 == "accept:fast_path_spans" and chosen2 == tsr_spanned
-
-        # Direct helper test
-        retagged = retag_table_header_rows(tl, 2)
-        assert retagged.header_rows == 2 and retagged.html.count("<th>") == 6
+    def test_a_cell_with_two_values_on_purpose_stays_one(self):
+        # Every row has the mean and, below it, the median.
+        lines = [
+            (0.02, ["Group", "Score", "p"]),
+            (0.12, ["Age", "12.5", "0.02"]),
+            (0.18, ["(years)", "13.0", ""]),
+            (0.32, ["Weight", "70.1", "0.04"]),
+            (0.38, ["(kg)", "69.0", ""]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)]
+        grid = self._read(lines, rows, header=0.1)
+        assert grid[1:] == [
+            ["Age (years)", "12.5 13.0", "0.02"],
+            ["Weight (kg)", "70.1 69.0", "0.04"],
+        ]
 
     @pytest.mark.parametrize(
-        ("read", "detected", "empty_rows", "takes_the_models"),
+        ("second", "joined"),
         [
-            # The end of a long name was given to the next column.
-            (["Group", "Mean score P", "value"], ["Group", "Mean score", "P value"], 0, True),
-            (["Group", "Mean score P", "value"], ["Group", "Mean score", "P value"], 2, True),
-            # The same words in every column, in another order.
-            (["Group", "Mean χ 2", "P value"], ["Group", "Mean 2 χ", "P value"], 0, False),
-            # The model lost a word.
-            (["Group", "Mean score P", "value"], ["Group", "Mean", "P value"], 0, False),
+            (["(years)", "(4.1)", ""], ["Age (years)", "12.5 (4.1)", "0.02"]),
+            (["", "14.8", ""], ["Age", "12.5 14.8", "0.02"]),
         ],
     )
-    def test_a_header_word_goes_to_the_column_the_model_gives_it(
-        self, read, detected, empty_rows, takes_the_models
-    ):
-        rows = [["A", "12.5", "0.02"], ["B", "15.1", "0.04"], ["C", "18.3", "0.12"]]
-        tl = self._grid([read, *rows])
-        model = self._grid([detected, *([[""] * 3] * empty_rows), *rows])
-        pred = TatrPrediction(
-            model, len(model.grid), 3, 1, char_coverage=1.0, overlapping_empty_rows=empty_rows > 0
-        )
-        words = [
-            (cell, col / 3 + 0.02, y / 4, col / 3 + 0.2, y / 4 + 0.08)
-            for y, row in enumerate(tl.grid)
-            for col, cell in enumerate(row)
+    def test_the_second_line_of_a_row_stays_with_it(self, second, joined):
+        # An interval in brackets, and a line without a name of its own.
+        lines = [
+            (0.02, ["Group", "Score", "p"]),
+            (0.12, ["Age", "12.5", "0.02"]),
+            (0.18, second),
+            (0.32, ["B", "15.1", "0.04"]),
+            (0.42, ["C", "18.3", "0.12"]),
+            (0.52, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, header=0.1)[1] == joined
+
+    def test_the_rest_of_a_value_that_breaks_after_a_sign_stays_with_it(self):
+        lines = [
+            (0.02, ["Group", "Score", "p"]),
+            (0.12, ["Peak", "868.8 ±", "0.02"]),
+            (0.18, ["power", "85.8", ""]),
+            (0.32, ["B", "15.1", "0.04"]),
+            (0.42, ["C", "18.3", "0.12"]),
+            (0.52, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, header=0.1)[1] == ["Peak power", "868.8 ± 85.8", "0.02"]
+
+    def test_a_header_of_two_lines_is_not_divided(self):
+        lines = [
+            (0.02, ["Year", "2019", "2020"]),
+            (0.08, ["n", "120", "130"]),
+            (0.22, ["A", "12.5", "14.8"]),
+            (0.32, ["B", "15.1", "16.2"]),
+            (0.42, ["C", "18.3", "19.4"]),
+            (0.52, ["D", "19.8", "20.1"]),
+        ]
+        rows = [(0.0, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, header=0.2)[0] == ["Year n", "2019 120", "2020 130"]
+
+    def test_a_row_that_the_model_missed_is_added(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.22, ["B with a", "15.1", "0.04"]),
+            (0.27, ["long name", "", ""]),
+            (0.42, ["C", "18.3", "0.12"]),
+            (0.52, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.4, 0.5)]
+        assert self._read(lines, rows, header=0.1)[1:] == [
+            ["A", "12.5", "0.02"],
+            ["B with a long name", "15.1", "0.04"],
+            ["C", "18.3", "0.12"],
+            ["D", "19.8", "0.31"],
         ]
 
-        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
+    def test_a_note_below_the_table_makes_no_row(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.22, ["B", "15.1", "0.04"]),
+            (0.42, ["Note.", "n = 120", "in all"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)]
+        assert [row[0] for row in self._read(lines, rows, header=0.1)] == ["Group", "A", "B"]
 
-        head = detected if takes_the_models else read
-        assert chosen.grid == [head, *rows]
-        assert _cells(chosen.html) == [head, *rows]
+    def test_a_row_without_text_is_dropped(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.32, ["B", "15.1", "0.04"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)]
+        assert self._read(lines, rows, header=0.1) == [texts for _, texts in lines]
 
 
-class TestTsrModelResolutionConfigAndOcrStage:
-    def test_resolve_local_paths_and_offline_fallback(self, tmp_path, monkeypatch):
-        assert resolve_tatr_model_file(str(tmp_path), None) is None
-        assert not tatr_model_cached(str(tmp_path), None)
+class TestWhichReadingIsKept:
+    _WORDS = [
+        (f"r{r}c{c}", c / 3, r / 4, c / 3 + 0.1, r / 4 + 0.1) for r in range(4) for c in range(3)
+    ]
 
-        onnx_dir = tmp_path / "onnx"
-        onnx_dir.mkdir()
-        model_file = onnx_dir / "model.onnx"
-        model_file.write_bytes(b"stub")
-        assert resolve_tatr_model_file(str(tmp_path), None) == model_file
-        assert resolve_tatr_model_file(str(model_file), None) == model_file
-        assert tatr_model_cached(str(tmp_path), None)
+    def _choice(self, *, rows=4, cols=3, notes=()):
+        """Boxes for the first *rows* and *cols* only; the text layer has all words."""
+        words = [*self._WORDS, *notes]
+        dets = [(1, 0.99, (c / 3, 0.0, (c + 1) / 3 - 0.2, 1.0)) for c in range(cols)]
+        dets += [(2, 0.99, (0.0, r / 4, 1.0, r / 4 + 0.12)) for r in range(rows)]
+        grid = [[f"r{r}c{c}" for c in range(3)] for r in range(4)]
+        if notes:
+            grid.append([" ".join(w[0] for w in notes), "", ""])
+        text_layer = RebuiltTable("<table></table>", grid, 1)
+        prediction = decode_table_objects(table_objects(dets), words)
+        return reason_to_keep_text_layer(prediction, text_layer, words)
+
+    def test_the_model_is_trusted_when_it_has_all_words(self):
+        assert self._choice() is None
+
+    def test_no_grid(self):
+        assert self._choice(rows=0) == "no_grid"
+        assert self._choice(rows=1) == "no_grid"
+
+    def test_a_missing_column_loses_words(self):
+        assert self._choice(cols=2) == "words_lost"
+
+    def test_a_note_below_the_last_row_is_no_loss(self):
+        notes = [("Notes", 0.0, 0.93, 0.2, 0.96), ("on" * 20, 0.0, 0.97, 0.9, 1.0)]
+        assert self._choice(notes=notes) is None
+
+
+class TestPageModel:
+    def _recognizer(self, monkeypatch, tmp_path, *, outputs=None, run=None):
+        """A recogniser whose ONNX session is a stand-in with the given outputs."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"stub")
+        outputs = outputs or {"logits": ["batch", 300, 16], "boxes": ["batch", 300, 4]}
+        session = SimpleNamespace(
+            get_outputs=lambda: [SimpleNamespace(name=n, shape=s) for n, s in outputs.items()],
+            get_inputs=lambda: [SimpleNamespace(name="images")],
+            run=run,
+        )
+        monkeypatch.setattr(
+            "bibr.utils.onnx_providers.create_session", lambda *a, **kw: (session, "cpu")
+        )
+        return TableRecognizer(model_id=str(model), revision=None)
+
+    def test_another_kind_of_model_is_refused(self, monkeypatch, tmp_path):
+        # TATR, the table model up to bibr 0.10.0, has other classes and reads cut-out tables.
+        with pytest.raises(ValueError, match="not an AE3-TL page model"):
+            self._recognizer(
+                monkeypatch,
+                tmp_path,
+                outputs={"logits": ["batch", 125, 7], "pred_boxes": ["batch", 125, 4]},
+            )
+
+    def test_each_page_becomes_a_square_and_its_objects_shares_of_it(self, monkeypatch, tmp_path):
+        seen = []
+
+        def run(names, feed):
+            assert names == ["logits", "boxes"]
+            seen.append(feed["images"])
+            logits = np.full((1, 300, 16), -8.0, dtype=np.float32)
+            boxes = np.zeros((1, 300, 4), dtype=np.float32)
+            boxes[0, 5] = [0.5, 0.25, 0.8, 0.1]
+            logits[0, 5, 2] = 3.0  # a row that is also the heading of a group
+            logits[0, 5, 4] = 0.5
+            logits[0, 6, 1] = -0.1  # just below one half
+            logits[0, 7, 10] = 5.0  # a row of a turned table
+            return [logits, boxes]
+
+        rec = self._recognizer(monkeypatch, tmp_path, run=run)
+        page = Image.new("L", (850, 1100), 255)
+        [first, second] = rec.recognize_batch([(page, 0), (page, 0)])
+        assert first == second == rec.recognize(page)
+        assert [obj.cls for obj in first] == [2, 4]
+        assert first[0].score == pytest.approx(0.953, abs=1e-3)
+        assert first[0][2:] == pytest.approx((0.1, 0.2, 0.9, 0.3))
+        assert all(x.shape == (1, 3, 768, 768) and x.dtype == np.float32 for x in seen)
+        assert all(x.min() == x.max() == 1.0 for x in seen)
+
+    @pytest.mark.parametrize(("turn", "corner"), [(0, (0, 0)), (1, (0, -1)), (-1, (-1, 0))])
+    def test_a_turned_page_stands_upright_for_the_model(self, turn, corner):
+        page = Image.new("RGB", (600, 800), "white")
+        page.paste((255, 0, 0), (0, 0, 60, 80))
+        pixels = TableRecognizer.preprocess(page, turn)[0]
+        assert pixels[:, corner[0], corner[1]].tolist() == [1.0, 0.0, 0.0]
+        # The layout's own turn moves the same corner to the same place.
+        if turn:
+            _, x0, y0, _, _ = _turn(("", 0.0, 0.0, 100.0, 100.0), turn)
+            assert (int(y0 > 500), int(x0 > 500)) == (-corner[0], -corner[1])
+
+
+class TestModelFileAndSettings:
+    def test_local_paths_and_a_missing_download(self, tmp_path, monkeypatch):
+        assert resolve_table_model_file("", None) is None
+        assert resolve_table_model_file(str(tmp_path), None) is None
+
+        plain = tmp_path / "model.onnx"
+        plain.write_bytes(b"stub")
+        assert resolve_table_model_file(str(tmp_path), None) == plain
+        assert resolve_table_model_file(str(plain), None) == plain
+        pinned = tmp_path / TSR_MODEL_FILE
+        pinned.parent.mkdir()
+        pinned.write_bytes(b"stub")
+        assert resolve_table_model_file(str(tmp_path), None) == pinned
 
         from bibr.utils import hf_cache
 
@@ -453,8 +499,9 @@ class TestTsrModelResolutionConfigAndOcrStage:
             "hf_download_or_cached",
             lambda *a, **kw: (_ for _ in ()).throw(OSError("offline")),
         )
-        monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
-        assert resolve_tatr_model_file(TATR_DEFAULT_MODEL_ID, "0" * 40) is None
+        for offline in (True, False):
+            monkeypatch.setattr(hf_cache, "hub_offline", lambda offline=offline: offline)
+            assert resolve_table_model_file(TSR_DEFAULT_MODEL_ID, "0" * 40) is None
 
     def test_settings_cache_key_and_dry_run_specs(self, monkeypatch):
         assert OcrOptions().table_specialist == "auto"
@@ -486,185 +533,153 @@ class TestTsrModelResolutionConfigAndOcrStage:
         )
         monkeypatch.setattr(Settings.ocr, "table_specialist", "auto")
         specs_on = dict(dry_run._dry_run_model_specs(rcfg, "geom", "ner", needs_ocr=True))
-        assert specs_on.get("table specialist (TATR v1.1)") == TATR_DEFAULT_MODEL_ID
+        assert specs_on.get("table specialist (AE3-TL)") == TSR_DEFAULT_MODEL_ID
 
         monkeypatch.setattr(Settings.ocr, "table_specialist", "off")
         specs_off = dict(dry_run._dry_run_model_specs(rcfg, "geom", "ner", needs_ocr=True))
-        assert "table specialist (TATR v1.1)" not in specs_off
+        assert "table specialist (AE3-TL)" not in specs_off
 
-    async def test_ocr_stage_table_specialist_upgrade_warning_cleanup_and_lazy_skip(self):
-        # 1. Zero-table paper never loads TATR.
-        rm_skip = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=None))
-        ctx_skip = SimpleNamespace(settings=GlobalSettings(), resources=rm_skip, scratch={})
-        fs_plain = SimpleNamespace(
-            path=Path("prose.pdf"),
-            layout_results=[[{"label": "text", "content": "Hello", "_native_text_used": True}]],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[],
-        )
-        await run_table_specialist(ctx_skip, [fs_plain])
-        rm_skip.ensure_table_tsr.assert_not_called()
 
-        # 2. Table paper upgraded by TATR -> read_as="table_tsr", warning dropped, meta popped.
-        upgraded = RebuiltTable(
-            '<table><thead><tr><th></th><th colspan="2">Arm</th></tr><tr><th>Var</th><th>Mean</th><th>SD</th></tr></thead><tbody><tr><td>Age</td><td>30</td><td>4</td></tr></tbody></table>',
-            [["", "Arm", "Arm"], ["Var", "Mean", "SD"], ["Age", "30", "4"]],
-            2,
+_BOX = (100.0, 100.0, 900.0, 400.0)
+# Columns, rows, the header and a merged header cell, as shares of the table's box.
+_ARM = [
+    (1, 0.99, (0.00, 0.00, 0.31, 1.00)),
+    (1, 0.99, (0.31, 0.00, 0.68, 1.00)),
+    (1, 0.99, (0.68, 0.00, 1.00, 1.00)),
+    (2, 0.99, (0.00, 0.00, 1.00, 0.15)),
+    (2, 0.99, (0.00, 0.15, 1.00, 0.33)),
+    (2, 0.99, (0.00, 0.33, 1.00, 0.53)),
+    (3, 0.95, (0.00, 0.00, 1.00, 0.33)),
+    (5, 0.95, (0.31, 0.00, 1.00, 0.15)),
+]
+_ARM_GRID = [["", "Arm", "Arm"], ["Var", "Mean", "SD"], ["Age", "30", "4"]]
+
+
+def _on_page(detections, box=_BOX):
+    """Objects as the model gives them: shares of the whole page."""
+    x, y, width, height = box[0], box[1], box[2] - box[0], box[3] - box[1]
+    return [
+        TableObject(
+            cls,
+            score,
+            (x + x0 * width) / 1000.0,
+            (y + y0 * height) / 1000.0,
+            (x + x1 * width) / 1000.0,
+            (y + y1 * height) / 1000.0,
         )
-        pred = TatrPrediction(
-            upgraded,
-            n_rows=3,
-            n_cols=3,
-            header_rows=2,
-            has_spans=True,
-            n_raw_preds=12,
-            char_coverage=1.0,
+        for cls, score, (x0, y0, x1, y1) in detections
+    ]
+
+
+def _table_region(top=100.0, *, turn=0):
+    """A table that the text layer read with one header row; its box starts at *top*."""
+    words = [
+        ("Arm", 500.0, 10.0, 560.0, 30.0),
+        ("Var", 120.0, 60.0, 180.0, 80.0),
+        ("Mean", 400.0, 60.0, 480.0, 80.0),
+        ("SD", 700.0, 60.0, 740.0, 80.0),
+        ("Age", 120.0, 120.0, 180.0, 140.0),
+        ("30", 400.0, 120.0, 440.0, 140.0),
+        ("4", 700.0, 120.0, 720.0, 140.0),
+    ]
+    return {
+        "label": "table",
+        "task_type": "table",
+        "bbox_2d": [100, int(top), 900, int(top) + 300],
+        "content": "<table><tr><td>Var</td><td>Mean</td><td>SD</td></tr></table>",
+        "_native_text_used": True,
+        "_text_layer_table": True,
+        "_text_layer_kind": "table_rebuilt",
+        "_text_layer_table_rows": [["Arm Var", "Mean", "SD"], ["Age", "30", "4"]],
+        "_text_layer_table_header_rows": 1,
+        "_text_layer_table_tsr_meta": {
+            "words_turned": [(t, x0, y0 + top, x1, y1 + top) for t, x0, y0, x1, y1 in words],
+            "crop_bbox": [100.0, top, 900.0, top + 300.0],
+            "turn": turn,
+        },
+    }
+
+
+def _paper(*pages, warnings=()):
+    return SimpleNamespace(
+        path=Path("paper.pdf"),
+        layout_results=[list(regions) for regions in pages],
+        page_images=[Image.new("RGB", (600, 800), "white") for _ in pages],
+        page_indices=list(range(len(pages))),
+        pdf_inspection=SimpleNamespace(
+            pages=[SimpleNamespace(index=i, text_layer_ok=True) for i in range(len(pages))]
+        ),
+        warnings=list(warnings),
+    )
+
+
+def _stage(recognizer):
+    resources = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=recognizer))
+    return SimpleNamespace(settings=GlobalSettings(), resources=resources, scratch={})
+
+
+class TestTableStage:
+    async def test_a_paper_without_tables_does_not_load_the_model(self):
+        ctx = _stage(None)
+        text = {"label": "text", "content": "Hello", "_native_text_used": True}
+        assert await run_table_specialist(ctx, [_paper([text])]) == set()
+        ctx.resources.ensure_table_tsr.assert_not_called()
+
+    async def test_the_models_table_replaces_the_rebuilt_one_and_its_warning(self):
+        region = _table_region()
+        rebuilt = ProcessingWarning(
+            WarningCode.TEXT_LAYER_TABLE_REBUILT,
+            "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model",
         )
-        rm = SimpleNamespace(
-            ensure_table_tsr=MagicMock(
-                return_value=SimpleNamespace(recognize=lambda crop, words: pred)
-            )
-        )
-        ctx = SimpleNamespace(settings=GlobalSettings(), resources=rm, scratch={})
-        tbl_region = {
-            "label": "table",
-            "task_type": "table",
-            "bbox_2d": [100, 100, 900, 400],
-            "content": "<table><thead><tr><th>Var</th><th>Mean</th><th>SD</th></tr></thead><tbody><tr><td>Age</td><td>30</td><td>4</td></tr></tbody></table>",
-            "_native_text_used": True,
-            "_text_layer_table": True,
-            "_text_layer_kind": "table_rebuilt",
-            "_text_layer_table_rows": [["Var", "Mean", "SD"], ["Age", "30", "4"]],
-            "_text_layer_table_header_rows": 1,
-            "_text_layer_table_tsr_meta": {
-                "words_turned": [
-                    ("Arm", 500.0, 110.0, 560.0, 130.0),
-                    ("Var", 120.0, 160.0, 180.0, 180.0),
-                    ("Mean", 400.0, 160.0, 480.0, 180.0),
-                    ("SD", 700.0, 160.0, 740.0, 180.0),
-                    ("Age", 120.0, 220.0, 180.0, 240.0),
-                    ("30", 400.0, 220.0, 440.0, 240.0),
-                    ("4", 700.0, 220.0, 720.0, 240.0),
-                ],
-                "crop_bbox": [100.0, 100.0, 900.0, 400.0],
-                "turn": 0,
-                "n_h_rules": 3,
-                "tl_has_spans": False,
-            },
-        }
-        fs = SimpleNamespace(
-            path=Path("table.pdf"),
-            layout_results=[[tbl_region]],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[
-                ProcessingWarning(
-                    WarningCode.TEXT_LAYER_TABLE_REBUILT,
-                    "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model",
-                )
-            ],
-        )
-        await run_table_specialist(ctx, [fs])
-        assert tbl_region["_text_layer_kind"] == "table_tsr"
-        assert tbl_region["_text_layer_table_header_rows"] == 2
-        assert tbl_region["_text_layer_table_rows"] == upgraded.grid
-        assert "_text_layer_table_tsr_meta" not in tbl_region
+        fs = _paper([region], warnings=[rebuilt])
+        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: _on_page(_ARM)))
+        assert await run_table_specialist(ctx, [fs]) == set()
+        assert region["_text_layer_kind"] == "table_tsr"
+        assert region["_tsr_gate"] == "accept"
+        assert region["_text_layer_table_header_rows"] == 2
+        assert region["_text_layer_table_rows"] == _ARM_GRID
+        assert '<th colspan="2">Arm</th>' in region["content"]
+        assert "_text_layer_table_tsr_meta" not in region
         assert not fs.warnings
 
-        # 3. Offline missing model -> only the candidate file must be retried.
-        rm_off = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=None))
-        ctx_off = SimpleNamespace(settings=GlobalSettings(), resources=rm_off, scratch={})
-        tbl_region2 = dict(tbl_region)
-        tbl_region2["_text_layer_kind"] = "table_rebuilt"
-        tbl_region2["_text_layer_table_tsr_meta"] = {
-            "words_turned": [("Var", 120.0, 160.0, 180.0, 180.0)],
-            "crop_bbox": [100.0, 100.0, 900.0, 400.0],
-            "turn": 0,
-            "n_h_rules": 0,
-            "tl_has_spans": False,
-        }
-        fs_off = SimpleNamespace(
-            path=Path("offline.pdf"),
-            layout_results=[[tbl_region2]],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[],
-        )
-        assert await run_table_specialist(ctx_off, [fs_off]) == {id(fs_off)}
+    async def test_a_page_without_a_grid_keeps_the_rebuilt_table(self):
+        region = _table_region()
+        before = region["content"]
+        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: []))
+        # This is a decision, so the paper is complete and can be cached.
+        assert await run_table_specialist(ctx, [_paper([region])]) == set()
+        assert region["_tsr_gate"] == "reject:no_grid"
+        assert (region["_text_layer_kind"], region["content"]) == ("table_rebuilt", before)
+        assert "_text_layer_table_tsr_meta" not in region
 
-    async def test_preprocess_lut_bit_exact_and_uses_recognize_batch(self):
-        from bibr.ocr.table_tsr import _IMAGENET_MEAN, _IMAGENET_STD, TatrTableRecognizer
+    async def test_a_missing_model_leaves_the_paper_incomplete(self):
+        fs = _paper([_table_region()])
+        assert await run_table_specialist(_stage(None), [fs]) == {id(fs)}
 
-        arr = np.arange(400 * 800 * 3, dtype=np.uint8).reshape(400, 800, 3)
-        img = Image.fromarray(arr, mode="RGB")
-        got = TatrTableRecognizer.preprocess(img)
-        ref = np.ascontiguousarray(
-            np.transpose(
-                (arr.astype(np.float32) / 255.0 - _IMAGENET_MEAN) / _IMAGENET_STD,
-                (2, 0, 1),
-            )[None, ...]
+    async def test_the_tables_of_a_page_share_one_run_of_the_model(self):
+        both = [*_on_page(_ARM), *_on_page(_ARM, (100.0, 550.0, 900.0, 850.0))]
+        rec = SimpleNamespace(
+            recognize=MagicMock(return_value=both),
+            recognize_batch=MagicMock(side_effect=lambda pages: [both for _ in pages]),
         )
-        assert np.array_equal(got, ref)
+        upper, lower = _table_region(), _table_region(550.0)
+        await run_table_specialist(_stage(rec), [_paper([upper, lower])])
+        assert rec.recognize.call_count == 1
+        assert upper["_text_layer_table_rows"] == lower["_text_layer_table_rows"] == _ARM_GRID
 
-        upgraded = RebuiltTable(
-            "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
-            [["A", "B"], ["1", "2"]],
-            1,
-        )
-        pred = TatrPrediction(
-            upgraded, n_rows=2, n_cols=2, header_rows=1, n_raw_preds=6, char_coverage=1.0
-        )
-        batch_calls: list[int] = []
+        # Several pages go to the model together, four at a time.
+        regions = [_table_region() for _ in range(6)]
+        await run_table_specialist(_stage(rec), [_paper(*([r] for r in regions))])
+        assert [len(call.args[0]) for call in rec.recognize_batch.call_args_list] == [4, 2]
+        assert rec.recognize.call_count == 1
+        assert all(r["_text_layer_table_rows"] == _ARM_GRID for r in regions)
 
-        def _rec_batch(items):
-            batch_calls.append(len(items))
-            return [pred for _ in items]
-
-        rec = SimpleNamespace(recognize=MagicMock(), recognize_batch=_rec_batch)
-        rm = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=rec))
-        ctx = SimpleNamespace(settings=GlobalSettings(), resources=rm, scratch={})
-        regs = [
-            {
-                "label": "table",
-                "task_type": "table",
-                "bbox_2d": [100, 100 + i * 350, 900, 400 + i * 350],
-                "content": upgraded.html,
-                "_native_text_used": True,
-                "_text_layer_table": True,
-                "_text_layer_kind": "table_rebuilt",
-                "_text_layer_table_rows": upgraded.grid,
-                "_text_layer_table_header_rows": 1,
-                "_text_layer_table_tsr_meta": {
-                    "words_turned": [
-                        ("A", 150.0, 120.0 + i * 350, 200.0, 150.0 + i * 350),
-                        ("B", 550.0, 120.0 + i * 350, 600.0, 150.0 + i * 350),
-                        ("1", 150.0, 220.0 + i * 350, 200.0, 250.0 + i * 350),
-                        ("2", 550.0, 220.0 + i * 350, 600.0, 250.0 + i * 350),
-                    ],
-                    "crop_bbox": [100.0, 100.0 + i * 350, 900.0, 400.0 + i * 350],
-                    "turn": 0,
-                    "n_h_rules": 2,
-                    "tl_has_spans": False,
-                },
-            }
-            for i in range(2)
-        ]
-        fs = SimpleNamespace(
-            path=Path("two_tables.pdf"),
-            layout_results=[regs],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[],
+    async def test_an_upright_and_a_turned_table_need_two_runs(self):
+        rec = SimpleNamespace(recognize=MagicMock(return_value=[]))
+        await run_table_specialist(
+            _stage(rec), [_paper([_table_region(), _table_region(550.0, turn=1)])]
         )
-        await run_table_specialist(ctx, [fs])
-        assert batch_calls == [2]
-        rec.recognize.assert_not_called()
-        assert [r["_text_layer_kind"] for r in regs] == ["table_tsr", "table_tsr"]
+        assert [call.args[1] for call in rec.recognize.call_args_list] == [0, 1]
 
 
 class TestRowspanAndStackedContinuationStability:
@@ -702,7 +717,7 @@ class TestRowspanAndStackedContinuationStability:
             ("6.4", 0.40, 0.84, 0.52, 0.95),
             ("10.5", 0.75, 0.84, 0.88, 0.95),
         ]
-        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
         assert (pred.n_rows, pred.n_cols, pred.header_rows) == (3, 3, 1)
         assert "rowspan=" not in pred.rebuilt.html
@@ -733,7 +748,7 @@ class TestRowspanAndStackedContinuationStability:
             ("(0.02)", 0.40, 0.75, 0.55, 0.88),
             ("(0.04)", 0.75, 0.75, 0.90, 0.88),
         ]
-        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
         assert pred.n_rows == 3
         assert pred.rebuilt.grid[2] == ["", "(0.02)", "(0.04)"]
@@ -776,7 +791,7 @@ class TestRowspanAndStackedContinuationStability:
             ("(0.50)", 0.42, 0.88, 0.55, 0.96),
             ("(0.80)", 0.76, 0.88, 0.88, 0.96),
         ]
-        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
         assert pred.n_rows == 7
         assert pred.rebuilt.grid[3] == ["Size", "0.56", "0.78"]

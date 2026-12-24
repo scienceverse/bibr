@@ -1,4 +1,4 @@
-"""PDF geometry and conservative ruling-line evidence for TATR."""
+"""What the printed lines of a table say about its header."""
 
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,30 +8,21 @@ from PIL import Image
 
 from bibr.config import GlobalSettings
 from bibr.ocr.table_tsr import (
-    TatrPrediction,
-    TatrTableRecognizer,
-    arbitrate_table_structure,
-    crop_table_image_with_norm_box,
-    decode_tatr_predictions,
+    TableObject,
+    decode_table_objects,
     normalize_rules_to_crop,
     normalize_words_to_crop,
+    padded_table_box,
 )
-from bibr.ocr.text_layer_tables import (
-    RebuiltTable,
-    RulingLine,
-    _turn,
-    _turn_rule,
-    build_table_structure,
-)
+from bibr.ocr.text_layer_tables import RulingLine, _turn, _turn_rule, build_table_structure
 from bibr.pipeline.ocr_specialists import run_table_specialist
 from tests.ocr.test_phase1_tables_and_math_fonts import _placed
-from tests.ocr.test_table_tsr import _make_tatr_outputs
+from tests.ocr.test_table_tsr import table_objects
 
 
 @pytest.mark.parametrize("turn", [-1, 0, 1])
-def test_rule_rotation_uses_the_same_padded_crop_as_the_words(turn):
-    bbox = (102, 310, 700, 663)
-    _, norm = crop_table_image_with_norm_box(Image.new("RGB", (817, 1056)), bbox, turn)
+def test_rule_rotation_uses_the_same_padded_box_as_the_words(turn):
+    norm = padded_table_box((102, 310, 700, 663), (817, 1056))
     line = RulingLine("h", 110, 400, 660, 400)
     word = ("A", 110, 400, 660, 411)
     if turn:
@@ -76,7 +67,7 @@ def _v(x):
 
 
 def _boxes(rows=4, cols=3, header=1, spans=()):
-    return _make_tatr_outputs(
+    return table_objects(
         [
             *((1, 1, (i / cols, 0, (i + 1) / cols, 1)) for i in range(cols)),
             *((2, 1, (0, i / rows, 1, (i + 1) / rows)) for i in range(rows)),
@@ -111,10 +102,10 @@ _RULES = [_h(0.01), _h(0.25, 0.35, 0.97), _h(0.5), _h(0.99)]
 
 def test_booktabs_recovers_a_tier_and_its_centered_spanner_preserving_markup():
     words = _example()
-    plain = decode_tatr_predictions(*_boxes(), words)
+    plain = decode_table_objects(_boxes(), words)
     assert plain.header_rows == 2 and not plain.has_spans
-    pred = decode_tatr_predictions(
-        *_boxes(),
+    pred = decode_table_objects(
+        _boxes(),
         words,
         h_rules_rel=_RULES,
         words_html=["Tria<sup>l</sup>", *[None] * (len(words) - 1)],
@@ -124,11 +115,6 @@ def test_booktabs_recovers_a_tier_and_its_centered_spanner_preserving_markup():
     assert '<th colspan="2">Tria<sup>l</sup></th>' in pred.rebuilt.html
     assert pred.rebuilt.html.count("Tria") == 1
     assert pred.rebuilt.grid[1:] == plain.rebuilt.grid[1:]
-    assert pred.char_coverage == 1
-    assert (
-        arbitrate_table_structure(plain.rebuilt, pred, words_rel=words, h_rules_rel=_RULES)[0]
-        == pred.rebuilt
-    )
 
 
 def test_booktabs_recovers_multi_word_centered_spanner_across_columns():
@@ -139,7 +125,7 @@ def test_booktabs_recovers_multi_word_centered_spanner_across_columns():
         ("Group", 0.68, 0.08, 0.83, 0.17),
         *_words(grid),
     ]
-    pred = decode_tatr_predictions(*_boxes(), words, h_rules_rel=_RULES)
+    pred = decode_table_objects(_boxes(), words, h_rules_rel=_RULES)
     assert pred.header_rows == 2
     assert pred.has_spans
     assert pred.rebuilt.grid[0] == ["", "Treatment Group", "Treatment Group"]
@@ -156,13 +142,13 @@ def test_midrule_corrects_one_extra_tier_with_a_repeated_measurement_column():
         ]
     )
     outputs = _boxes(cols=4, header=2)
-    assert decode_tatr_predictions(*outputs, words).header_rows == 2
-    assert decode_tatr_predictions(*outputs, words, h_rules_rel=[_h(0.25)]).header_rows == 1
+    assert decode_table_objects(outputs, words).header_rows == 2
+    assert decode_table_objects(outputs, words, h_rules_rel=[_h(0.25)]).header_rows == 1
 
 
 def test_names_below_column_numbers_reach_the_header_of_the_table():
     words = _words([["", "(1)", "(2)"], ["VARIABLES", "N", "mean"], ["lnA", "638.0", "0.6"]])
-    assert decode_tatr_predictions(*_boxes(rows=3), words).header_rows == 2
+    assert decode_table_objects(_boxes(rows=3), words).header_rows == 2
 
 
 @pytest.mark.parametrize(
@@ -188,9 +174,9 @@ def test_ambiguous_evidence_preserves_the_original_decoding(case):
     elif case == "long":
         words[1] = ("Long prose sentence " * 4, *words[1][1:])
     outputs = _boxes(spans=spans)
-    assert decode_tatr_predictions(
-        *outputs, words, h_rules_rel=h, v_rules_rel=v
-    ) == decode_tatr_predictions(*outputs, words)
+    assert decode_table_objects(
+        outputs, words, h_rules_rel=h, v_rules_rel=v
+    ) == decode_table_objects(outputs, words)
 
 
 @pytest.mark.parametrize(
@@ -209,109 +195,50 @@ def test_partial_rule_alone_does_not_authorize_a_span(case):
         spans = [(0, 0, 0.66, 0.25)]
     elif case == "no_children":
         words.pop(3)
-    pred = decode_tatr_predictions(*_boxes(header=2, spans=spans), words, h_rules_rel=h)
+    pred = decode_table_objects(_boxes(header=2, spans=spans), words, h_rules_rel=h)
     assert pred.header_rows == 2
     assert pred.has_spans == bool(spans)
     assert pred.rebuilt.grid[0][-2:] != ["Trial", "Trial"]
 
 
-@pytest.mark.parametrize(("rows", "cols"), [(4, 2), (3, 3), (2, 2)])
-def test_complete_grid_vetoes_mismatch_only_when_every_word_matches(rows, cols):
-    grid = [["Item", "Mean"], ["X", "1.2"], ["Y", "2.1"]]
-    words = _words(grid)
-    tl = RebuiltTable("original", grid, 1)
-    pred = decode_tatr_predictions(*_boxes(rows=rows, cols=cols), words)
-    h, v = [_h(i / 3) for i in range(4)], [_v(i / 2) for i in range(3)]
+@pytest.mark.parametrize("batch_works", [True, False])
+async def test_the_stage_brings_the_rules_of_each_table_to_its_decoding(batch_works):
+    """Nine pages, one table each. Without a working batch every page is read alone."""
+    left, top, width, height = 100, 100, 800, 400
 
-    def decide():
-        return arbitrate_table_structure(tl, pred, words_rel=words, h_rules_rel=h, v_rules_rel=v)
+    def on_page(x0, y0, x1, y1):
+        return left + x0 * width, top + y0 * height, left + x1 * width, top + y1 * height
 
-    assert decide() == (tl, "reject:ruled_grid", False)
-    h[1] = _h(1 / 3, 0.2)
-    assert decide()[2]
-    h[1] = _h(1 / 3)
-    words[0] = ("Other", *words[0][1:])
-    assert decide()[2]
-
-
-def test_complete_grid_handles_wrapped_multiline_cells():
-    grid = [["Item", "Mean"], ["Long label", "1.2"], ["Y", "2.1"]]
-    words = [
-        ("Item", 0.10, 0.08, 0.40, 0.20),
-        ("Mean", 0.60, 0.08, 0.90, 0.20),
-        # Wrapped cell where second line sits further left than first line.
-        ("Long", 0.18, 0.37, 0.40, 0.47),
-        ("label", 0.10, 0.50, 0.36, 0.60),
-        ("1.2", 0.60, 0.42, 0.85, 0.55),
-        ("Y", 0.15, 0.75, 0.30, 0.88),
-        ("2.1", 0.60, 0.75, 0.85, 0.88),
+    objects = [TableObject(*o[:2], *(v / 1000 for v in on_page(*o[2:]))) for o in _boxes()]
+    regions = [
+        {
+            "_text_layer_table": True,
+            "_native_text_used": True,
+            "_text_layer_table_rows": [["Item", "Trial Mean", "SD"], ["X", "5.2", "1.1"]],
+            "_text_layer_table_tsr_meta": {
+                "crop_bbox": [left, top, left + width, top + height],
+                "words_turned": [(text, *on_page(*box)) for text, *box in _example()],
+                "h_rules": [RulingLine("h", *on_page(r.x0, r.y0, r.x1, r.y1)) for r in rules],
+                "v_rules": [],
+            },
+        }
+        for rules in [_RULES] * 8 + [[]]
     ]
-    tl = RebuiltTable("original", grid, 1)
-    pred = decode_tatr_predictions(*_boxes(rows=4, cols=2), words)
-    h, v = [_h(i / 3) for i in range(4)], [_v(i / 2) for i in range(3)]
-    assert arbitrate_table_structure(tl, pred, words_rel=words, h_rules_rel=h, v_rules_rel=v) == (
-        tl,
-        "reject:ruled_grid",
-        False,
-    )
-
-
-def test_recognizer_carries_rules_through_single_and_batch():
-    rec = TatrTableRecognizer.__new__(TatrTableRecognizer)
-    rec._loaded = True
-    rec._session = Mock(spec=["run"])
-    rec._session.run.return_value = _boxes()
-    rec._device = "cpu"
-    rec._input_name = "pixel_values"
-    crop, words = Image.new("RGB", (100, 80)), _example()
-    first = rec.recognize(crop, words, h_rules_rel=_RULES)
-    assert first.has_spans
-    batch = rec.recognize_batch([(crop, words, None, _RULES, []), (crop, words)])
-    assert batch[0] == first
-    assert not batch[1].has_spans
-    # Also exercise the sequential defer_shrink path (used on CUDA and low-core CPU hosts).
-    rec._device = "cuda"
-    seq_batch = rec.recognize_batch([(crop, words, None, _RULES, []), (crop, words)])
-    assert seq_batch == batch
-
-
-async def test_stage_crops_the_page_image_and_falls_back_from_batch_with_rules():
-    page = Image.linear_gradient("L").resize((827, 1169)).convert("RGB")
-    box = [100, 100, 500, 300]
-    region = {
-        "_text_layer_table": True,
-        "_native_text_used": True,
-        "_text_layer_table_rows": [["A"], ["1"]],
-        "_text_layer_table_tsr_meta": {
-            "crop_bbox": box,
-            "words_turned": [("A", 140, 110, 180, 130)],
-            "h_rules": [_h(150, 105, 495)],
-            "v_rules": [RulingLine("v", 180, 110, 180, 290)],
-        },
-    }
     fs = SimpleNamespace(
-        page_indices=[1],
-        page_images=[page],
-        layout_results=[
-            [
-                dict(region, _text_layer_table_tsr_meta=region["_text_layer_table_tsr_meta"].copy())
-                for _ in range(9)
-            ]
-        ],
+        page_indices=list(range(9)),
+        page_images=[Image.new("RGB", (1000, 1000), "white") for _ in regions],
+        layout_results=[[region] for region in regions],
+        warnings=[],
     )
     rec = Mock()
-    rec.recognize_batch.side_effect = ValueError()
-    rec.recognize.return_value = TatrPrediction(None, failed=True)
+    rec.recognize.return_value = objects
+    rec.recognize_batch.side_effect = lambda pages: [objects] * (len(pages) if batch_works else 1)
     ctx = SimpleNamespace(
         resources=SimpleNamespace(ensure_table_tsr=lambda: rec), settings=GlobalSettings()
     )
-    await run_table_specialist(ctx, [fs])
-    assert len(rec.recognize_batch.call_args.args[0]) == 8
-    assert rec.recognize.call_count == 9
-    crop, norm = crop_table_image_with_norm_box(page, box)
-    assert rec.recognize.call_args.args[0] == crop == page.crop((79, 113, 418, 355))
-    for axis in ("h_rules", "v_rules"):
-        assert rec.recognize.call_args.kwargs[axis + "_rel"] == normalize_rules_to_crop(
-            region["_text_layer_table_tsr_meta"][axis], norm
-        )
-    assert all(r["_tsr_gate"] == "reject:failed" for r in fs.layout_results[0])
+    assert await run_table_specialist(ctx, [fs]) == set()
+    assert [len(call.args[0]) for call in rec.recognize_batch.call_args_list] == [4, 4]
+    assert rec.recognize.call_count == (1 if batch_works else 9)
+    assert all(region["_tsr_gate"] == "accept" for region in regions)
+    spanned = ['<th colspan="2">Trial</th>' in region["content"] for region in regions]
+    assert spanned == [True] * 8 + [False]
