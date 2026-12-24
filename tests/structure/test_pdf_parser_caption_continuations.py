@@ -6,6 +6,8 @@ synthetic.
 
 from __future__ import annotations
 
+import pytest
+
 from bibr.structure.pdf_parser import PDFParser
 
 _PARAGRAPH = (
@@ -125,6 +127,405 @@ def test_capitalised_heading_under_an_unfinished_caption_is_not_joined():
     contents, _body, _notes = _parse([page])
 
     assert contents.figures[0].caption == "Figure D5: A larger woven basket"
+
+
+_LEFT_COLUMN = [87, 480, 487, 560]
+_RIGHT_COLUMN = [512, 480, 912, 558]
+
+
+@pytest.mark.parametrize(
+    "first_half",
+    ["Fig. 1 Setup of the trial. a Overview of", "Fig. 1 Setup of the trial. a Overview."],
+    ids=["mid-sentence", "finished sentence"],
+)
+def test_second_column_under_a_figure_narrower_than_the_caption_joins_it(first_half):
+    """The figure is centred over a caption that is set in two full columns."""
+    second_half = "The object. b Timing of the stimuli"
+    page = [
+        _region(0, "image", bbox=[220, 100, 780, 465], image_b64="fig"),
+        _region(1, "figure_title", first_half, _LEFT_COLUMN),
+        _region(2, "figure_title", second_half, _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == f"{first_half}\n{second_half}"
+    assert body == []
+
+
+def test_a_second_column_taken_for_body_text_joins_when_the_sentence_reads_on():
+    page = [
+        _region(0, "image", bbox=[220, 100, 780, 465], image_b64="fig"),
+        _region(1, "text", "Fig. 1 | Setup. a Training works best when it falls in", _LEFT_COLUMN),
+        _region(2, "text", "the window. b Timing of the stimuli.", _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption.endswith("falls in\nthe window. b Timing of the stimuli.")
+    assert body == []
+
+
+@pytest.mark.parametrize(
+    ("first_half", "second_half"),
+    [
+        ("Fig. 1 | Setup. a, Overview of the task.", "b, Timing of the stimuli in a trial."),
+        ("Fig. 1 Cell viability. Cells were treated with", "DMSO as control. Bars show errors."),
+        ("Fig. 1 Exported data. The box marks the time value", "(14987 ms). It is subtracted."),
+    ],
+    ids=["next panel letter", "sentence stops at a small word", "bracket"],
+)
+def test_a_second_column_taken_for_body_text_joins_without_a_small_letter(first_half, second_half):
+    page = [
+        _region(0, "chart", bbox=[90, 100, 910, 465], image_b64="fig"),
+        _region(1, "figure_title", first_half, _LEFT_COLUMN),
+        _region(2, "text", second_half, _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == f"{first_half}\n{second_half}"
+    assert body == []
+
+
+@pytest.mark.parametrize(
+    "paragraph",
+    ["2. Participants completed four blocks of trials.", "C. elegans worms were grown on plates."],
+    ids=["numbered list", "species"],
+)
+def test_a_paragraph_that_opens_like_a_panel_or_a_number_stays_body(paragraph):
+    title = "Fig. 1 Setup. A Overview. B Timing"
+    page = [
+        _region(0, "chart", bbox=[90, 100, 910, 465], image_b64="fig"),
+        _region(1, "figure_title", title, _LEFT_COLUMN),
+        _region(2, "text", paragraph, _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == title
+    assert body == [paragraph]
+
+
+def test_the_next_column_of_the_text_beside_a_table_title_stays_body():
+    """A wide table ends above the title of the next one, and the text under that table
+    goes on at the head of the next column (10.1186/s40359-026-05611-1, p. 6)."""
+    title = "Table 4 Differences between coefficients across"
+    page = [
+        _region(0, "table", _TABLE, [90, 348, 904, 497]),
+        _region(1, "figure_title", title, [89, 550, 456, 564]),
+        _region(2, "table", _TABLE, [90, 570, 488, 737]),
+        _region(3, "text", "Results were unchanged, with distress", [88, 804, 491, 913]),
+        _region(4, "text", "remaining a significant correlate.", [505, 547, 906, 577]),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.tables[1].caption == title
+    assert body == ["Results were unchanged, with distress remaining a significant correlate."]
+
+
+def test_a_second_column_that_names_graph_a_stays_in_the_caption():
+    """ "Graph A" can open the caption of another float, "graph A shows" cannot."""
+    first_half = "Fig. 1 Growth in both media, where"
+    second_half = "graph A shows the first medium and graph B the second."
+    page = [
+        _region(0, "image", bbox=[90, 100, 910, 465], image_b64="fig"),
+        _region(1, "figure_title", first_half, _LEFT_COLUMN),
+        _region(2, "figure_title", second_half, _RIGHT_COLUMN),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == f"{first_half}\n{second_half}"
+
+
+_PANELS = [
+    ("image", "", [90, 100, 480, 465]),
+    ("image", "", [520, 100, 910, 465]),
+]
+
+
+def test_second_column_that_reads_on_under_a_row_of_panels_joins_the_caption():
+    """No panel reaches over the gap between the columns; the sentence does."""
+    page = [
+        *(
+            _region(i, label, text, box, image_b64="fig")
+            for i, (label, text, box) in enumerate(_PANELS)
+        ),
+        _region(2, "figure_title", "Fig. 1 Mean reaction time in the first and the", _LEFT_COLUMN),
+        _region(3, "figure_title", "second experiment. Bars show errors", _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption.endswith("the\nsecond experiment. Bars show errors")
+    assert body == []
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("Fig. 1 Survival of the treated group.", "Survival curves of the control group"),
+        ("Fig. 1 The square before the fire", "The same square five years later"),
+        ("Fig. 1 Synthesis of the", "Scheme 2 Synthesis of the second compound"),
+    ],
+    ids=["finished caption", "title without a full stop", "another kind of float"],
+)
+def test_the_unnumbered_caption_of_a_figure_beside_another_stays_apart(left, right):
+    page = [
+        *(
+            _region(i, label, text, box, image_b64="fig")
+            for i, (label, text, box) in enumerate(_PANELS)
+        ),
+        _region(2, "figure_title", left, _LEFT_COLUMN),
+        _region(3, "figure_title", right, _RIGHT_COLUMN),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == left
+
+
+def test_body_text_under_the_second_of_two_figures_stays_body():
+    """The figures end at the gap between the columns: each has a column of its own."""
+    title = "Figure 1. Distribution of lesion sizes across cohorts"
+    paragraph = "in the second experiment, participants completed four blocks of trials."
+    page = [
+        *(
+            _region(i, label, text, box, image_b64="fig")
+            for i, (label, text, box) in enumerate(_PANELS)
+        ),
+        _region(2, "figure_title", title, _LEFT_COLUMN),
+        _region(3, "text", paragraph, _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == title
+    assert paragraph in body
+
+
+def test_short_body_paragraph_beside_a_column_wide_caption_stays_body():
+    """The figure spans the page, its title only the left column. The title has no
+    full stop, but the capitalised paragraph beside it does not go on from it."""
+    title = "Figure 1. Distribution of lesion sizes across cohorts"
+    paragraph = "In the second experiment, participants completed four blocks of trials."
+    page = [
+        _region(0, "image", bbox=[80, 80, 920, 450], image_b64="fig"),
+        _region(1, "figure_title", title, [80, 460, 480, 520]),
+        _region(2, "text", _PARAGRAPH, [80, 540, 480, 700]),
+        _region(3, "text", paragraph, [510, 460, 920, 530]),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == title
+    assert paragraph in body
+
+
+_TITLE = "Figure 1 Change in total score from intake to discharge"
+
+
+@pytest.mark.parametrize(
+    ("label", "note"),
+    [
+        ("figure_title", "Note: Negative values indicate improvement."),
+        ("text", "Notes. Error bars represent the standard error."),
+        ("text", "Panel A: Scores by group. Panel B: Scores by age."),
+        ("vision_footnote", "Mean score by year of training, before and after the course."),
+    ],
+)
+def test_the_note_under_a_figure_caption_is_part_of_it(label, note):
+    page = [
+        _region(0, "image", bbox=[90, 100, 900, 440], image_b64="fig"),
+        _region(1, "figure_title", _TITLE, [90, 450, 600, 465]),
+        _region(2, label, note, [90, 467, 900, 500]),
+    ]
+
+    contents, body, notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == f"{_TITLE}\n{note}"
+    assert body == notes == []
+
+
+def test_a_joined_caption_keeps_the_styles_of_all_its_parts():
+    parser = PDFParser(
+        [
+            [
+                _region(0, "image", bbox=[90, 100, 900, 440], image_b64="fig"),
+                _region(1, "figure_title", _TITLE, [90, 450, 600, 465])
+                | {"_styled": _TITLE.replace("Figure 1", "<b>Figure 1</b>")},
+                _region(2, "vision_footnote", "Note. Bars show errors.", [90, 467, 900, 500])
+                | {"_styled": "<i>Note</i>. Bars show errors."},
+            ]
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [])
+    parser.create_content_sections(contents)
+
+    (caption,) = contents.sentences
+    assert "<b>Figure 1</b>" in caption.styled_source
+    assert "<i>Note</i>" in caption.styled_source
+
+
+@pytest.mark.parametrize(
+    ("caption", "label", "note"),
+    [
+        (f"{_TITLE}.", "vision_footnote", "Mean score by year of training."),
+        (_TITLE, "vision_footnote", "* Present address: Example University."),
+        (_TITLE, "text", "Mean score by year of training."),
+        ("Table 1 Change in total score", "vision_footnote", "Note: Values are means."),
+    ],
+    ids=["finished caption", "marked footnote", "body text", "table"],
+)
+def test_other_text_under_a_caption_is_not_its_note(caption, label, note):
+    page = [
+        _region(0, "image", bbox=[90, 100, 900, 440], image_b64="fig"),
+        _region(1, "figure_title", caption, [90, 450, 600, 465]),
+        _region(2, label, note, [90, 467, 900, 500]),
+    ]
+
+    _contents, body, notes = _parse([page])
+
+    assert note in [*body, *notes]
+
+
+@pytest.mark.parametrize(
+    ("note_box", "is_note"),
+    [([225, 442, 775, 480], True), ([120, 442, 880, 480], False)],
+    ids=["as wide as the figure", "as wide as the page"],
+)
+def test_a_note_in_the_body_text_is_no_wider_than_the_figure(note_box, is_note):
+    title = "Figure 1. The graph G and its minimal spanning tree."
+    note = "Note. The converse of Theorem 2.3 fails for infinite graphs."
+    page = [
+        _region(0, "image", bbox=[250, 100, 490, 400], image_b64="left"),
+        _region(1, "image", bbox=[510, 100, 750, 400], image_b64="right"),
+        _region(2, "figure_title", title, [250, 410, 600, 425]),
+        _region(3, "text", note, note_box),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == (f"{title}\n{note}" if is_note else title)
+    assert body == ([] if is_note else [note])
+
+
+_BESIDE_THE_FIGURE = [600, 380, 900, 440]
+
+
+def _title_over_a_figure(title, label, note, box):
+    return [
+        _region(0, "figure_title", title, [90, 100, 600, 115]),
+        _region(1, "chart", bbox=[90, 135, 580, 440], image_b64="fig"),
+        _region(2, label, note, box),
+    ]
+
+
+@pytest.mark.parametrize(
+    "box", [_BESIDE_THE_FIGURE, [90, 450, 580, 490]], ids=["beside the figure", "under the figure"]
+)
+def test_the_note_at_the_figure_under_a_title_belongs_to_the_caption(box):
+    note = "Mean score by year of training, before and after the course."
+
+    contents, body, notes = _parse([_title_over_a_figure(_TITLE, "vision_footnote", note, box)])
+
+    (figure,) = contents.figures
+    assert figure.caption == f"{_TITLE}\n{note}"
+    assert body == notes == []
+
+
+@pytest.mark.parametrize(
+    ("title", "label", "note", "box"),
+    [
+        (f"{_TITLE}.", "vision_footnote", "Mean score by year of training.", _BESIDE_THE_FIGURE),
+        (_TITLE, "vision_footnote", "* Present address: Example University.", _BESIDE_THE_FIGURE),
+        (_TITLE, "text", "Mean score by year of training.", _BESIDE_THE_FIGURE),
+        (_TITLE, "vision_footnote", "Doe et al. Example Journal", [740, 380, 900, 440]),
+    ],
+    ids=["finished caption", "marked footnote", "body text", "further away"],
+)
+def test_other_text_at_a_figure_is_not_its_note(title, label, note, box):
+    contents, body, notes = _parse([_title_over_a_figure(title, label, note, box)])
+
+    assert contents.figures[0].caption == title
+    assert note in [*body, *notes]
+
+
+_TABLE = "| Test | Result |\n|---|---|\n| Bartlett | p < .001 |"
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [_region(3, "table", _TABLE, [600, 135, 900, 375])],
+        [_region(3, "vision_footnote", "Scores range from 0 to 40.", [90, 450, 580, 490])],
+    ],
+    ids=["nearer to a table", "one of two"],
+)
+def test_a_note_at_a_figure_that_may_not_be_its_own_stays_a_note(others):
+    note = "Mean score by year of training, before and after the course."
+    page = _title_over_a_figure(_TITLE, "vision_footnote", note, _BESIDE_THE_FIGURE)
+
+    contents, _body, _notes = _parse([[*page, *others]])
+
+    assert contents.figures[0].caption == _TITLE
+
+
+@pytest.mark.parametrize("over_the_first", [True, False])
+def test_the_note_of_the_next_figure_is_not_given_to_the_caption_over_it(over_the_first):
+    """Captions stand below their figures here: a figure stands over the first
+    caption, or a caption under the second figure."""
+    note = "Error bars show one standard deviation of the mean"
+    page = [
+        _region(1, "figure_title", "Fig. 1 Study area and sampling sites", [100, 410, 500, 425]),
+        _region(2, "image", bbox=[100, 450, 900, 800], image_b64="2"),
+    ]
+    if over_the_first:
+        page.insert(0, _region(0, "image", bbox=[100, 60, 900, 400], image_b64="1"))
+        page.append(_region(3, "vision_footnote", note, [100, 806, 600, 820]))
+    else:
+        title = "Fig. 2 Yield of wheat by treatment."
+        page.append(_region(3, "figure_title", title, [100, 806, 500, 818]))
+        page.append(_region(4, "vision_footnote", note, [100, 822, 600, 835]))
+
+    contents, _body, notes = _parse([page])
+
+    assert not any(note in (figure.caption or "") for figure in contents.figures)
+    assert notes == [note]
+
+
+@pytest.mark.parametrize(
+    ("first_half", "second_half", "native", "caption"),
+    [
+        ("Fig. 1 An over-", "view of the trial", True, "Fig. 1 An overview of the trial"),
+        (
+            "Fig. 1 Six months of follow-",
+            "up in both arms",
+            False,
+            "Fig. 1 Six months of follow-up in both arms",
+        ),
+        ("Fig. 1 Count of T-", "Bet cells by group", True, "Fig. 1 Count of T-Bet cells by group"),
+    ],
+    ids=["wrapped word", "hyphen that OCR read", "hyphen before a capital"],
+)
+def test_a_hyphen_between_two_columns(first_half, second_half, native, caption):
+    """In native text, the hyphen at the end of a region is pdfium's mark of a wrapped
+    word. OCR does not mark a wrapped word, so its hyphen can be a printed one."""
+    page = [
+        _region(0, "image", bbox=[220, 100, 780, 465], image_b64="fig"),
+        _region(1, "figure_title", first_half, _LEFT_COLUMN) | {"_native_text_used": native},
+        _region(2, "figure_title", second_half, _RIGHT_COLUMN) | {"_native_text_used": native},
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    assert contents.figures[0].caption.replace("\n", "") == caption
 
 
 def test_two_captions_side_by_side_stay_apart():

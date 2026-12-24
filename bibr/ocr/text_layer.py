@@ -598,11 +598,13 @@ def _snapped_caption_box(
             ):
                 return [min(bbox[0], x0 - 1.0), y0 - 1.0, max(bbox[2], x1 + 1.0), bbox[3]]
         return None
-    caption_size = inside[start][2]
+    _, label_box, caption_size = inside[start]
+    # Text beside the label is on the caption's first line, however tall its letters are.
     kept = [
         line
-        for k, line in enumerate(inside)
-        if k >= start or line[2] >= _CAPTION_SMALL_FONT_RATIO * caption_size
+        for line in inside
+        if line[1][3] > (label_box[1] + label_box[3]) / 2
+        or line[2] >= _CAPTION_SMALL_FONT_RATIO * caption_size
     ]
     if len(kept) == len(inside):
         return None

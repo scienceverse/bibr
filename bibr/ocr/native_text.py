@@ -1312,10 +1312,11 @@ def _resolve_region_hyphens(
 ) -> str:
     """Resolve PDFium's line-end hyphens before the control-character gate.
 
-    Internal STX marks have both word fragments available. At a text region's
-    end, keep the hyphen for the join with the next region ("ro-" / "bust").
+    Internal STX marks have both word fragments available. At a text or caption
+    region's end, keep the hyphen for the join with the next region ("ro-" /
+    "bust"), which can be the caption's second column.
     """
-    if label == "text":
+    if label in ("text", "figure_title"):
         end = text.rstrip()
         if end.endswith("\x02") and end[-2:-1].isalpha():
             text = end[:-1] + "-"

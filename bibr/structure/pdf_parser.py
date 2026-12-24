@@ -27,6 +27,7 @@ The per-region treatment handlers live in cohesive mixins:
 the ``_process_page`` dispatch, and running-header marking.
 """
 
+import itertools
 import logging
 import re
 from collections.abc import Sequence
@@ -66,6 +67,8 @@ from bibr.paper_contents import (
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DocumentAssembler
 from bibr.structure.caption_continuations import find_caption_continuations, is_caption_permalink
+from bibr.structure.caption_matcher import box_gap
+from bibr.structure.float_labels import OTHER_FLOAT_CAPTION_RE, opening_label
 from bibr.structure.floats_normalize import (
     merge_figure_panels_with_remap,
     merge_table_continuations_with_remap,
@@ -161,6 +164,18 @@ _BODY_TEXT_LABELS: frozenset[str] = frozenset({"text", "content", "vertical_text
 # Layout labels of reference entries and lists: their text gets the line-break repairs that
 # are written for a printed reference (see ``fix_ocr_artifacts``).
 _REFERENCE_LABELS: frozenset[str] = frozenset({"reference", "reference_content"})
+
+# Layout labels that a figure caption can carry instead of ``figure_title``.
+_CAPTION_LIKE_LABELS: frozenset[str] = frozenset(
+    {"text", "content", "footnote", "vision_footnote", "footer"}
+)
+# All that a caption says when its legend is on another page: "Fig. 2 (See legend
+# on previous page.)", "FIGURE 1 | Legend on next page."
+_LEGEND_ELSEWHERE_RE = re.compile(
+    r"^.{4,30}?\(?(?:see\s+)?(?:legend|caption)\s+(?:is\s+)?on\s+(?:the\s+)?"
+    r"(?P<side>next|following|previous|preceding)\s+page\.?\)?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 # Max normalized length of a body region treated as a candidate running
 # header. Furniture (banners, footers, watermarks) is short; a real paragraph
@@ -351,12 +366,18 @@ class PDFParser(HeadingHandlersMixin):
         # already covers is shadowed (see ``_mark_reference_envelopes``).
         self._shadowed_reference_regions: set[tuple[int, int]] = set()
         self._reference_entries: set[tuple[int, int]] = set()
+        # Body and note regions that are the caption of a figure next to them
+        # (see ``_mark_unmarked_figure_captions``).
+        self._unmarked_figure_captions: set[tuple[int, int]] = set()
         # Caption regions continued by other regions (a second column, a title
         # under a bare label), and those continuation regions, which dispatch
         # skips: each caption is parsed as one region (see
         # ``_mark_caption_continuations``).
         self._caption_continuation_parts: dict[tuple[int, int], list[tuple[int, int]]] = {}
         self._caption_continuation_regions: set[tuple[int, int]] = set()
+        # Captions that only name the page of the legend, which is their one
+        # continuation (see ``_find_legends_elsewhere``).
+        self._legends_elsewhere: set[tuple[int, int]] = set()
 
     # ------------------------------------------------------------------
     # Public API
@@ -443,6 +464,7 @@ class PDFParser(HeadingHandlersMixin):
         # ``paragraph_title``.
         self._mark_reference_envelopes()
         self._mark_running_headers()
+        self._mark_unmarked_figure_captions()
         self._mark_caption_continuations()
 
         for page_idx, page_regions in enumerate(self.json_result):
@@ -1379,6 +1401,54 @@ class PDFParser(HeadingHandlersMixin):
                 len(self._shadowed_reference_regions),
             )
 
+    def _mark_unmarked_figure_captions(self) -> None:
+        """Find figure captions among the body and note regions.
+
+        Some publishers set no mark after the label ("Fig. 3 Survival curves"), so
+        the text alone could be a sentence. It is a caption when it stands next to
+        a figure that has no caption region, or anywhere on such a figure's page
+        when that page has no other caption, and no caption region of the paper
+        prints its label.
+        """
+        labels = {
+            opening_label(region.content, "figure")
+            for regions in self.json_result
+            for region in regions
+            if region.label == "figure_title"
+        }
+        for page_idx, regions in enumerate(self.json_result):
+            boxed = [
+                (region_idx, region.label, box, region.content)
+                for region_idx, region in enumerate(regions)
+                if (box := bbox_to_tuple(region.bbox_2d)) is not None
+            ]
+            captions = [
+                box
+                for _, label, box, text in boxed
+                if label == "figure_title"
+                and (opening_label(text, "figure") or OTHER_FLOAT_CAPTION_RE.match(text.strip()))
+            ]
+            waiting = [
+                box
+                for _, label, box, text in boxed
+                if (label in ("image", "chart") or (label == "table" and not text.strip()))
+                and all(box_gap(box, caption) > self._NEARBY_LABEL_GAP for caption in captions)
+            ]
+            openers = [
+                (region_idx, box)
+                for region_idx, label, box, text in boxed
+                if label in _CAPTION_LIKE_LABELS
+                and len(text.split()) > 2
+                and opening_label(text, "figure") not in {None, *labels}
+            ]
+            alone = bool(waiting) and not captions and len(openers) == 1
+            self._unmarked_figure_captions.update(
+                (page_idx, region_idx)
+                for region_idx, box in openers
+                if alone
+                or any(box_gap(box, figure) <= self._NEARBY_LABEL_GAP for figure in waiting)
+            )
+
     def _mark_caption_continuations(self) -> None:
         """Find regions that continue an explicit caption (a split caption).
 
@@ -1398,10 +1468,60 @@ class PDFParser(HeadingHandlersMixin):
             lambda text: bool(
                 self._TABLE_CAPTION_RE.match(text) or self._FIGURE_CAPTION_RE.match(text)
             ),
+            self._unmarked_figure_captions,
         )
+        for key, legend in self._find_legends_elsewhere().items():
+            self._legends_elsewhere.add(key)
+            self._caption_continuation_parts[key] = [
+                legend,
+                *self._caption_continuation_parts.pop(legend, []),
+            ]
         self._caption_continuation_regions = {
             key for keys in self._caption_continuation_parts.values() for key in keys
         }
+
+    def _find_legends_elsewhere(self) -> dict[tuple[int, int], tuple[int, int]]:
+        """Map each caption that only says "Legend on next page" to that legend.
+
+        A figure that fills its page has its legend on the page before or after.
+        The legend opens with the same label, whatever layout took it for. It stays
+        where it is when it is the one figure caption of a page and stands at a
+        figure there: then the figure takes two pages.
+        """
+
+        def captions_a_figure(legend: tuple[int, int]) -> bool:
+            page = self.json_result[legend[0]]
+            box = bbox_to_tuple(page[legend[1]].bbox_2d)
+            return (
+                box is not None
+                and sum(page_idx == legend[0] for page_idx, _ in captions) == 1
+                and any(
+                    region.label in ("image", "chart")
+                    and (figure := bbox_to_tuple(region.bbox_2d)) is not None
+                    and box_gap(box, figure) <= self._NEARBY_LABEL_GAP
+                    for region in page
+                )
+            )
+
+        captions = {
+            (page_idx, region_idx): (label, _LEGEND_ELSEWHERE_RE.match(region.content))
+            for page_idx, regions in enumerate(self.json_result)
+            for region_idx, region in enumerate(regions)
+            if (label := opening_label(region.content, "figure"))
+        }
+        legends = {}
+        for (page_idx, region_idx), (label, pointer) in captions.items():
+            if pointer is None:
+                continue
+            page = page_idx + (1 if pointer["side"].lower() in ("next", "following") else -1)
+            found = [
+                key
+                for key, (other, elsewhere) in captions.items()
+                if key[0] == page and other == label and elsewhere is None
+            ]
+            if len(found) == 1 and not captions_a_figure(found[0]):
+                legends[(page_idx, region_idx)] = found[0]
+        return legends
 
     def _page_has_float_kind(self, page_idx: int, kinds: set[str]) -> bool:
         """True when *page_idx* (0-based) contains a layout region in *kinds*."""
@@ -1431,6 +1551,15 @@ class PDFParser(HeadingHandlersMixin):
             return False
         return self._page_has_float_kind(page_idx, kinds)
 
+    def _caption_regions(self, key: tuple[int, int]) -> list[OcrRegionResult]:
+        """The regions that print a caption: its own, unless that only names the
+        page of the legend, and those that continue it."""
+        own = [] if key in self._legends_elsewhere else [key]
+        return [
+            self.json_result[page_idx][region_idx]
+            for page_idx, region_idx in own + self._caption_continuation_parts.get(key, [])
+        ]
+
     def _joined_caption_region(
         self, key: tuple[int, int], content: str, bbox: list | None
     ) -> tuple[str, list | None]:
@@ -1438,18 +1567,20 @@ class PDFParser(HeadingHandlersMixin):
         parts = self._caption_continuation_parts.get(key)
         if not parts:
             return content, bbox
-        page_idx, region_idx = key
-        regions = [self.json_result[page_idx][region_idx]]
-        regions.extend(self.json_result[part_page][part_idx] for part_page, part_idx in parts)
-        # Joined as lines, so a word wrapped across the columns is mended like
-        # any line wrap.
-        joined = fix_ocr_artifacts(
-            "\n".join(region.content.strip() for region in regions),
-            reference=False,
-            links=self._link_targets,
-        )
+        regions = self._caption_regions(key)
+        joined = regions[0].content.strip()
+        for region, following in itertools.pairwise(regions):
+            text = following.content.strip()
+            if region.native_text_used and re.search(r"[^\W\d_]-$", joined) and text[:1].islower():
+                # In native text, a hyphen at the end of a region was pdfium's mark of a
+                # wrapped word (``native_text._resolve_region_hyphens``). Put back, it
+                # mends the word like one that is wrapped inside a region.
+                joined = f"{joined[:-1]}\x02{text}"
+            else:
+                joined += f"\n{text}"
+        joined = fix_ocr_artifacts(joined, reference=False, links=self._link_targets)
         boxes = [box for region in regions if (box := bbox_to_tuple(region.bbox_2d)) is not None]
-        if boxes:
+        if boxes and key not in self._legends_elsewhere:
             bbox = [
                 min(box[0] for box in boxes),
                 min(box[1] for box in boxes),
@@ -1460,14 +1591,12 @@ class PDFParser(HeadingHandlersMixin):
 
     def _joined_caption_styled(self, key: tuple[int, int]) -> str | None:
         """The styled source of a caption region joined with its continuations."""
-        page_idx, region_idx = key
-        regions = [self.json_result[page_idx][region_idx]]
-        regions.extend(
-            self.json_result[part_page][part_idx]
-            for part_page, part_idx in self._caption_continuation_parts.get(key) or ()
-        )
         return join_styled(
-            [(region.content.strip(), self._region_styled(region)) for region in regions], "\n"
+            [
+                (region.content.strip(), self._region_styled(region))
+                for region in self._caption_regions(key)
+            ],
+            "\n",
         )
 
     @staticmethod
@@ -1481,20 +1610,24 @@ class PDFParser(HeadingHandlersMixin):
     def _styled_for_text(self, text: str, page: int | None) -> str | None:
         """The styled source of the region that printed *text* (a caption or a
         note, which keep no provenance): the first styled region on *page*
-        whose text holds *text* or is held by it; None when there is none."""
+        whose text holds *text*, or else is held by it, as the parts of a joined
+        caption are; None when there is none."""
         from bibr.utils.inline_markup import plain_text
 
         needle = " ".join(text.split())
         if not needle:
             return None
+        part = None
         for (region_page, _box), (content, styled) in self._region_styles.items():
             if styled is None or (page is not None and region_page != page):
                 continue
             for candidate in (content, plain_text(styled)):
                 hay = " ".join(candidate.split())
-                if needle in hay or (len(hay) > 20 and hay in needle):
+                if needle in hay:
                     return styled
-        return None
+                if part is None and len(hay) > 20 and hay in needle:
+                    part = styled
+        return part
 
     def _recover_declaration_box(
         self, region: OcrRegionResult, page: int, bbox: list | None, region_meta: dict | None
@@ -1829,8 +1962,9 @@ class PDFParser(HeadingHandlersMixin):
                 # "Table S1") is safe to promote; ordinary statistical notes
                 # remain footnotes.
                 treatment = "table_caption"
-            elif effective_label in ("vision_footnote", "footnote") and self._is_footnote_caption(
-                page_idx, content.strip()
+            elif key in self._unmarked_figure_captions or (
+                effective_label in ("vision_footnote", "footnote")
+                and self._is_footnote_caption(page_idx, content.strip())
             ):
                 treatment = "caption"
             dispatch_treatment = (

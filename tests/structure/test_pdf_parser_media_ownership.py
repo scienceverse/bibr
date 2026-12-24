@@ -1903,3 +1903,113 @@ def test_continued_td_only_spanner_header_table_strips_all_repeated_header_rows(
     assert table.tbl_html.count("Mean") == 1
     assert "Alpha" in table.tbl_html
     assert "Beta" in table.tbl_html
+
+
+def test_a_legend_list_below_the_figures_captions_each_of_them():
+    from bibr.structure.pdf_parser import PDFParser
+
+    pages = [
+        [
+            _region(0, "image", bbox=[100, 60, 900, 220], image_b64="fig1"),
+            _region(1, "image", bbox=[100, 240, 900, 400], image_b64="fig2"),
+            _region(2, "image", bbox=[100, 420, 900, 580], image_b64="fig3"),
+            _region(3, "figure_title", "Figure 1. First condition.", bbox=[100, 600, 900, 630]),
+            _region(4, "figure_title", "Figure 2. Second condition.", bbox=[100, 640, 900, 670]),
+            _region(5, "figure_title", "Figure 3. Third condition.", bbox=[100, 680, 900, 710]),
+        ]
+    ]
+
+    figures = PDFParser(pages).parse().figures
+
+    assert [(figure.caption, figure.image_b64) for figure in figures] == [
+        ("Figure 1. First condition.", "fig1"),
+        ("Figure 2. Second condition.", "fig2"),
+        ("Figure 3. Third condition.", "fig3"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("label", "figure_box", "caption_box"),
+    [
+        ("image", [290, 110, 700, 869], [100, 867, 311, 881]),
+        ("table", [70, 700, 440, 810], [740, 700, 920, 800]),
+    ],
+    ids=["a short line under a centred figure", "in the margin, far from the figure"],
+)
+def test_the_last_figure_and_the_last_caption_of_a_page_belong_together(
+    label, figure_box, caption_box
+):
+    from bibr.structure.pdf_parser import PDFParser
+
+    caption = "Figure 1. Example stimuli of both experiments."
+    page = [
+        _region(0, label, bbox=figure_box),
+        _region(1, "figure_title", caption, bbox=caption_box),
+    ]
+
+    (figure,) = PDFParser([page]).parse().figures
+
+    assert (figure.label, figure.caption) == ("1", caption)
+
+
+_PROSE = "Outcomes were recorded at every scheduled visit by staff unaware of the allocation. "
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        [("text", _PROSE * 4, [520, 220, 900, 900])],
+        [("table", "| A | B |\n|---|---|\n| 1 | 2 |", [520, 400, 900, 700])],
+        [
+            ("image", "", [520, 350, 900, 550]),
+            ("figure_title", "Figure 3. Hazard ratios.", [520, 560, 900, 580]),
+        ],
+    ],
+    ids=["text", "table", "another figure and its caption"],
+)
+def test_a_caption_takes_no_figure_across_what_is_printed_between_them(between):
+    """The one figure without a caption is a portrait in the other column."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    caption = "Figure 2. Yield of wheat by treatment."
+    page = [
+        _region(0, "figure_title", caption, bbox=[100, 820, 480, 840]),
+        _region(1, "image", bbox=[600, 60, 800, 200], image_b64="portrait"),
+        *(
+            _region(i, label, text, bbox=box, image_b64="other" if label == "image" else None)
+            for i, (label, text, box) in enumerate(between, start=2)
+        ),
+    ]
+
+    figures = PDFParser([page]).parse().figures
+
+    assert {figure.image_b64: figure.caption for figure in figures}.get("portrait") is None
+
+
+@pytest.mark.parametrize(
+    ("figure_box", "captions"),
+    [
+        ([600, 700, 660, 760], ["Figure 2. Yield of wheat by treatment."]),
+        (
+            [560, 600, 900, 900],
+            ["Figure 2. Yield of wheat by treatment.", "Figure 3. Yield of rye by treatment."],
+        ),
+    ],
+    ids=["an icon", "one figure for two captions"],
+)
+def test_a_caption_takes_no_figure_far_from_it_that_may_not_be_its_own(figure_box, captions):
+    """Layout did not find the figure of a caption, and nothing stands between."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    pages = [
+        [_region(0, "text", _PROSE, bbox=[100, 60, 900, 90])],
+        [
+            *(
+                _region(i, "figure_title", caption, bbox=[100, 100 + 40 * i, 480, 130 + 40 * i])
+                for i, caption in enumerate(captions)
+            ),
+            _region(len(captions), "image", bbox=figure_box, image_b64="other"),
+        ],
+    ]
+
+    assert not any(figure.caption for figure in PDFParser(pages).parse().figures)

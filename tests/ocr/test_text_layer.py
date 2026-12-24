@@ -283,6 +283,30 @@ def test_caption_box_drops_figure_text_above_the_caption():
     assert read.layout_results[0][0]["bbox_2d"] == caption["bbox_2d"]
 
 
+def test_a_hyphen_at_the_end_of_a_caption_region_stays_for_its_next_column():
+    from bibr.ocr.native_text import _resolve_region_hyphens
+
+    text = "Fig. 1 Partici\x02pants and over\x02"
+
+    assert _resolve_region_hyphens(text, "figure_title") == "Fig. 1 Participants and over-"
+
+
+def test_caption_box_keeps_the_text_beside_the_label():
+    """Pdfium can end the line after a label. The words beside it reach higher than its
+    capitals, and most of their letters are lower."""
+    from types import SimpleNamespace
+
+    from bibr.ocr.text_layer import _snapped_caption_box
+
+    label = ("FIGURE 6", (77.0, 906.0, 141.0, 913.0), 7.0)
+    beside = ("| Legend on next page.", (155.0, 905.0, 290.0, 915.0), 5.0)
+    axis = ("Time (s)", (100.0, 890.0, 150.0, 897.0), 5.0)
+    page = SimpleNamespace(lines=[label, beside, axis])
+
+    assert _snapped_caption_box(page, [72, 902, 297, 916]) is None
+    assert _snapped_caption_box(page, [72, 888, 297, 916]) == [76.0, 904.0, 291.0, 916.0]
+
+
 def test_caption_without_a_caption_start_reads_the_whole_box():
     pdf = build_pdf(
         [PageSpec(text("Mean scores", 72, 440, size=7) + text("Notes on the data.", 72, 420))]
@@ -881,6 +905,22 @@ def test_a_stray_stamp_over_a_scan_is_low_coverage():
 
     assert read.pages[0].reason == "low_coverage"
     assert [region["content"] for region in read.layout_results[0]] == ["", ""]
+
+
+def test_a_page_of_lettered_charts_is_no_scan():
+    """Each panel letter is a region with one glyph; they outnumber the other text."""
+    caption = "Fig. 4 (See legend on next page.)"
+    contents, regions = text(caption, 72, 100), [_region("figure_title", _box(70, 98, 225, 110))]
+    for index, letter in enumerate("ABCDEFGHIJKL"):
+        x, y = 72 + 160 * (index % 3), 700 - 140 * (index // 3)
+        contents += text(letter, x, y)
+        regions.append(_region("figure_title", _box(x - 2, y - 3, x + 12, y + 13)))
+        regions.append(_region("chart", _box(x, y - 100, x + 130, y - 5), task="skip"))
+
+    read = read_text_layer(build_pdf([PageSpec(contents)]), [regions])
+
+    assert read.pages[0].ok
+    assert read.layout_results[0][0]["content"] == caption
 
 
 @pytest.mark.parametrize(

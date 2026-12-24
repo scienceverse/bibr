@@ -346,3 +346,57 @@ def test_a_figure_split_across_a_page_break_keeps_its_first_panel():
     }
 
     assert figures == {"1": ["1a", "1b"], "2": ["f2"]}
+
+
+def _parts_by_label(page):
+    return {
+        figure.label: [part.image_b64 for part in figure.parts]
+        for figure in PDFParser([page]).parse().figures
+    }
+
+
+def _two_row_panels(name, first, top):
+    boxes = [[100, 0, 480, 110], [520, 0, 900, 110], [100, 125, 480, 235], [520, 125, 900, 235]]
+    return [
+        _region(first + i, "image", bbox=[x0, top + y0, x1, top + y1], image_b64=f"{name}{i}")
+        for i, (x0, y0, x1, y1) in enumerate(boxes)
+    ]
+
+
+_ALL_PANELS = {name: [f"{name}{i}" for i in range(4)] for name in "12"}
+
+
+def test_stacked_figures_with_their_captions_above_keep_their_own_panels():
+    page = [
+        _region(0, "figure_title", "Figure 1. Upper figure.", [100, 50, 900, 80]),
+        *_two_row_panels("1", 1, 90),
+        _region(5, "figure_title", "Figure 2. Lower figure.", [100, 355, 900, 385]),
+        *_two_row_panels("2", 6, 395),
+    ]
+
+    assert _parts_by_label(page) == _ALL_PANELS
+
+
+def test_stacked_figures_with_their_captions_below_keep_their_own_panels():
+    """The upper row of the second figure is closer to the first figure's caption."""
+    page = [
+        *_two_row_panels("1", 0, 50),
+        _region(4, "figure_title", "Figure 1. Upper figure.", [100, 310, 900, 340]),
+        *_two_row_panels("2", 5, 350),
+        _region(9, "figure_title", "Figure 2. Lower figure.", [100, 610, 900, 640]),
+    ]
+
+    assert _parts_by_label(page) == _ALL_PANELS
+
+
+def test_panels_are_grouped_when_the_next_caption_stands_beside_another_figure():
+    """The side legend under the first caption does not make a legend list of the two."""
+    page = [
+        _region(0, "chart", bbox=[80, 60, 480, 250], image_b64="1a"),
+        _region(1, "chart", bbox=[500, 60, 920, 250], image_b64="1b"),
+        _region(2, "figure_title", "Figure 1. Both plots.", [80, 260, 920, 290]),
+        _region(3, "figure_title", "Figure 2. Another plot.", [80, 310, 300, 450]),
+        _region(4, "chart", bbox=[385, 305, 920, 640], image_b64="2"),
+    ]
+
+    assert _parts_by_label(page) == {"1": ["1a", "1b"], "2": ["2"]}
