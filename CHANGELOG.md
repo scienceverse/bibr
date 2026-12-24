@@ -18,8 +18,9 @@ New installations work again: those of bibr 0.9.5 made since 15 December 2026
 fail on every paper, because they get `tokenizers` 1.0.0.
 
 Of 300 new papers, 98.0% passed our check of title, DOI, author names and reference
-list in standard mode (bibr 0.9.5: 94.3%), and 87.7% had no mistake in any of the four
-(82.0%). No main measure became clearly worse. All results are on the
+list in standard mode (bibr 0.9.5: 94.3%). In 87.7%, the title, the DOI and all author
+names were right and no reference was missing or extra (82.0%). No main measure became
+clearly worse. All results are on the
 [limitations page](LIMITATIONS.md#on-300-new-papers).
 
 **When you upgrade**

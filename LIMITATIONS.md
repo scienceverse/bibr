@@ -113,14 +113,20 @@ share of papers without any mistake says more:
 | In-text citations | 300 | 20.0 | 45.7 | 46.3 |
 | Title, DOI, author names and reference list together | 300 | 23.0 | 87.7 | 88.3 |
 
+A missing or extra item counts as a mistake here. For the reference list, details inside
+a reference do not count: the title, the year and all surnames of every reference were
+right as well in 191 of the 300 papers in standard mode, and in 56 with GROBID.
+
 - **What to check.** bibr is good enough to find, sort and screen papers without
   checking each one. Look a single value up in the paper before you rely on it, above
   all a number from a table, an affiliation, or a claim that a reference is never
   cited.
 - **Rows of tables.** The tables above do not test whether a number stands in the
   right row. In a separate count, 93% of the numbers in standard mode had the right
-  neighbour in their row, and 97% with `--ocr` and `--xl`. Two numbers from
-  neighbouring rows can end up in one cell.
+  neighbour in their row, and 97% with `--ocr` and `--xl`. About half of the papers
+  with tables have at least one number in the wrong row or under a wrong column name; with
+  `--ocr` or `--xl` it is a little over a third. Two numbers from neighbouring rows can
+  end up in one cell.
 - **Which mode?** For born-digital PDFs, start with standard mode. `--ocr` and
   `--xl` keep the rows and column names of tables together better, and `--xl` is
   better at corresponding authors and affiliations. Scans need `--ocr` or `--xl`.
@@ -128,7 +134,8 @@ share of papers without any mistake says more:
   figures, such as forest plots, and give them as tables without a number. The XML has
   figures only as pictures, so those numbers and p-values count as wrong in the tables
   above. Without such tables, 99% of the numbers in tables are right with `--ocr` and
-  `--xl`, and 98% in standard mode.
+  `--xl`, and 98% in standard mode. p-values from figures can also turn up in the text,
+  as footnotes, so more papers have a mistake there.
 - **GROBID** ran as its full image, without consolidation (its look-up in Crossref).
   It passed 3 of the 52 Frontiers papers, because it lists the handling editor and
   reviewers as authors. Without those papers it passed 159 of 248 (64.1%), and bibr
@@ -224,7 +231,7 @@ development papers the smaller models score lower than the 27B; see
 
 | Part | What it does | Rating | How we know | Latest result |
 |---|---|---|---|---|
-| Whole paper | Title, DOI, author names and reference list all clear their thresholds | 🟢 Strong | New papers; sealed test, now public | 98.0% of the 300 new papers (GROBID 0.9.1: 54.0%); without any mistake in the four, 87.7% (23.0%). Dec 2026. An earlier build in XL mode: 91.0% of 200 recent behavioural-science papers and 91.0% of 100 from 8 other fields, published July to October 2026 and kept out of development (GROBID 0.9.0: 61.5% and 63.0%). With bibr extract 4B, against the publishers' JATS XML checked against the PDF. Papers, answer key and per-paper scores: [bibr JATS benchmark](https://github.com/scienceverse/bibr-jats-eval). bibr's lead is in the front matter; references were roughly a tie, with GROBID slightly ahead on journal, volume and pages. The papers are English, open-access articles from selected journals, not a random sample, and GROBID failed every Frontiers paper because it lists the handling editor and reviewers as authors. On 200 social-science papers from our development sets, the 15 October build with the 4B passed 91.0% (GROBID 0.9.1: 52.5%). On 6 October, an earlier build with the 27B passed 96.0% of them, and 89.1% of 192 papers across fields (46.4%). Oct 2026 |
+| Whole paper | Title, DOI, author names and reference list all clear their thresholds | 🟢 Strong | New papers; sealed test, now public | 98.0% of the 300 new papers (GROBID 0.9.1: 54.0%); title, DOI and all author names right and no reference missing or extra, 87.7% (23.0%). Dec 2026. An earlier build in XL mode: 91.0% of 200 recent behavioural-science papers and 91.0% of 100 from 8 other fields, published July to October 2026 and kept out of development (GROBID 0.9.0: 61.5% and 63.0%). With bibr extract 4B, against the publishers' JATS XML checked against the PDF. Papers, answer key and per-paper scores: [bibr JATS benchmark](https://github.com/scienceverse/bibr-jats-eval). bibr's lead is in the front matter; references were roughly a tie, with GROBID slightly ahead on journal, volume and pages. The papers are English, open-access articles from selected journals, not a random sample, and GROBID failed every Frontiers paper because it lists the handling editor and reviewers as authors. On 200 social-science papers from our development sets, the 15 October build with the 4B passed 91.0% (GROBID 0.9.1: 52.5%). On 6 October, an earlier build with the 27B passed 96.0% of them, and 89.1% of 192 papers across fields (46.4%). Oct 2026 |
 | Title and DOI | The paper's own title and DOI | 🟢 Strong | New papers; answer key | Title right 99.0%, DOI 99.7%, on the 300 new papers. Dec 2026. Title exactly right 98.4%, DOI 100%, on 192 papers. Oct 2026 |
 | Author names | Every author's full name. The order, and where a name splits into given name and surname, are not scored | 🟢 Strong | New papers; answer key | 0.99 F1 on the 300 new papers. In 16 of them a name splits in another place than the publisher's, and in one the first author stands fifth. Dec 2026. 0.99 F1 on 192 papers. Oct 2026 |
 | Abstract | The abstract text | 🟢 Strong | New papers; answer key | 0.96 text overlap (ROUGE-L) on 296 of the new papers. Dec 2026. 0.94 on 178 papers. Oct 2026 |
@@ -536,9 +543,12 @@ Known caveats:
 - A column name can be wrong. Where narrow headers stand close together, a word can
   end up in the name of the next column. On the [new papers](#on-300-new-papers),
   standard mode found 93% of the printed numbers under the right column name.
-- A whole table can be missing. This happened in 13 of the 252 new papers with numbered
-  tables in standard mode, and in 20 with `--ocr` or `--xl`. Compare the number of
+- A whole table can be missing. This happened in 6 of the 252 new papers with numbered
+  tables in standard mode, and in 4 with `--ocr` or `--xl`. Compare the number of
   tables with the paper.
+- With `--ocr` and `--xl`, `Table 1` can come out as `Table I`. This happened in 11 of
+  the 12 new papers from Dove Medical Press (DOIs that begin with 10.2147). The links
+  from the text to that table are then lost.
 - About one table in eleven has no number (`label`) in standard mode, and one in seven
   with `--ocr` or `--xl`. Many of these are boxes, lists or figures, not tables.
 - Figure exports preserve detected figure regions/captions, but bibr does not

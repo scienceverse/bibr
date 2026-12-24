@@ -21,8 +21,9 @@ on its own.
 > **Alpha.** Expect bugs and uneven extraction quality, and check important fields against
 > the paper. On [300 new open-access papers](https://bibr.org/limitations/#on-300-new-papers),
 > 98% passed our check of title, DOI, author names and reference list with bibr 0.10.0,
-> and 88% had no mistake in any of the four. Affiliations, corresponding authors, ethics
-> statements and the numbers in tables need a closer look: see
+> and in 88% the title, the DOI and all author names were right and no reference was
+> missing or extra. Affiliations, grant numbers, in-text citations and the numbers in
+> tables need a closer look: see
 > [where bibr is strong and where it isn't](https://bibr.org/limitations/). Evaluation is
 > strongest for English-language social-science papers. The
 > [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), an earlier test of
