@@ -555,6 +555,7 @@ class PDFParser(HeadingHandlersMixin):
             sentence_counter=self._sentence_counter,
             paragraph_counter=self._paragraph_counter,
             on_sentence=self._detect_urls,
+            styled_source=self._styled_source,
         )
         # Styles are keyed by the postprocessed region's box. Once attached,
         # restore the physical boxes so a link in the gap between columns

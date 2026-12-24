@@ -959,7 +959,7 @@ def _page_char_records(
         except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
             return -1.0
 
-    has_map_error = pdfium_c.FPDFText_HasUnicodeMapError
+    is_hyphen = pdfium_c.FPDFText_IsHyphen
     math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font)
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     n_chars = textpage.count_chars()
@@ -1051,8 +1051,9 @@ def _page_char_records(
             code_unit = math_signs[i]
         consumed = 1
         unmapped_minus = False
-        # pdfium's line-end hyphen is code 2 as well, but without a map error.
-        unmapped_stx = code_unit == 0x02 and is_real_tp and has_map_error(raw_handle, i) == 1
+        # pdfium's line-end hyphen is code 2 as well, and a font's table can give another
+        # glyph that code: an accent then read as a hyphen inside a word.
+        unmapped_stx = code_unit == 0x02 and is_real_tp and is_hyphen(raw_handle, i) != 1
         if bulk is not None:
             box0 = char_boxes[i]
         elif is_real_tp:
@@ -1307,6 +1308,7 @@ def _resolve_region_hyphens(
     label: str | None,
     records: list[tuple[str, float, float, bool]] | None = None,
     links: LinkTargets | None = None,
+    printed_words: Mapping[str, int] | None = None,
 ) -> str:
     """Resolve PDFium's line-end hyphens before the control-character gate.
 
@@ -1322,6 +1324,7 @@ def _resolve_region_hyphens(
         reference=label in _REFERENCE_LABELS,
         links=links,
         printed_capitals=_printed_capitals(text, records),
+        printed_words=printed_words,
     )
 
 
@@ -2184,6 +2187,7 @@ def _fill_page_regions_from_textpage(
     page=None,
     page_cache: PageTextCache | None = None,
     links=None,
+    document_words: Mapping[str, int] | None = None,
 ) -> None:
     """Pre-fill eligible regions' ``content`` from an already-open textpage.
 
@@ -2196,6 +2200,8 @@ def _fill_page_regions_from_textpage(
     computed ONCE and reused across every region on the page, avoiding
     O(regions × chars) pdfium calls. A caller that already built them from
     *textpage* (the document layer does) passes them as *records*.
+    *document_words* are the words of all pages, to settle line-end hyphens by
+    (:func:`~bibr.input.consolidate_text.count_printed_words`).
     """
     cache: PageTextCache = {} if page_cache is None else page_cache
     if records is None:
@@ -2251,7 +2257,9 @@ def _fill_page_regions_from_textpage(
         if not native_text:
             continue
         if "\x02" in native_text:
-            native_text = _resolve_region_hyphens(native_text, label, records, links)
+            native_text = _resolve_region_hyphens(
+                native_text, label, records, links, document_words
+            )
         if label in _CITATION_CRITICAL_NATIVE_LABELS and _PRIVATE_USE_RE.search(native_text):
             region["_native_text_candidate"] = native_text
             region["_native_text_rejection_reason"] = _PRIVATE_USE_REJECTION_REASON

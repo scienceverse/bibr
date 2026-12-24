@@ -198,6 +198,55 @@ def test_native_filled_region_is_kept():
     assert read.filled == {"text": 1}
 
 
+@pytest.mark.parametrize("label", ["doc_title", "paragraph_title", "abstract", "vision_footnote"])
+def test_private_use_code_points_are_dropped_from_a_region_the_native_pass_filled(label):
+    """That pass sets only body text and references aside for them."""
+    pdf = (FIXTURES / "native_text_sample.pdf").read_bytes()
+    region = _region(label, [50, 50, 950, 950])
+    region.update(content="Aims \ue0a1 and \ue123ndings", _native_text_used=True)
+
+    read = read_text_layer(pdf, [[region]])
+
+    assert read.layout_results[0][0]["content"] == "Aims  and ndings"
+    assert (read.private_use_dropped, read.private_use_inside) == (2, 1)
+    assert WarningCode.TEXT_LAYER_PRIVATE_USE_DROPPED in [w.code for w in read.warnings]
+    # A second read counts them once.
+    again = read_text_layer(pdf, read.layout_results)
+    assert (again.private_use_dropped, again.private_use_inside) == (2, 1)
+
+
+def test_a_filled_region_of_private_use_code_points_alone_is_empty():
+    pdf = build_pdf([PageSpec(_lines(_PROSE[:3]))])
+    icon = _region("paragraph_title", _box(60, 500, 100, 520))
+    icon.update(content="\ue0a1 \ue0a2 \ue0a3", _native_text_used=True)
+
+    read = read_text_layer(pdf, [[_region("text", _paragraph_box(3)), icon]])
+
+    assert read.layout_results[0][1]["content"] == ""
+    assert read.unread == {"paragraph_title": 1}
+
+
+def test_each_page_is_read_before_the_next_is_loaded(monkeypatch):
+    """All pages of a long scan at once would take gigabytes."""
+    from bibr.ocr import text_layer
+
+    steps = []
+    for name in ("_load_page", "_read_page"):
+        step = getattr(text_layer, name)
+
+        def spy(*args, _name=name, _step=step, **kwargs):
+            steps.append(_name)
+            return _step(*args, **kwargs)
+
+        monkeypatch.setattr(text_layer, name, spy)
+    pdf = build_pdf([PageSpec(_lines(_PROSE[:3])), PageSpec(_lines(_PROSE[:3]))])
+
+    read = read_text_layer(pdf, [[_region("text", _paragraph_box(3))] for _ in range(2)])
+
+    assert read.filled == {"text": 2}
+    assert steps == ["_load_page", "_read_page"] * 2
+
+
 def test_page_indices_map_layout_to_absolute_pages():
     pdf = build_pdf([PageSpec(text("First page text", 72, 700)), PageSpec(_lines(_PROSE[:2]))])
 

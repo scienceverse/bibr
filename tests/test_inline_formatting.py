@@ -364,6 +364,36 @@ def test_pdf_sentences_carry_text_layer_and_ocr_formatting():
     assert formatted["A plain paragraph."] is None
 
 
+def test_a_pdf_sentence_ends_after_its_raised_citation_number():
+    """The PDF parser knows the formatting from the regions, across which the text is joined."""
+    parser = PDFParser(
+        [
+            [
+                _region("Introduction", [100, 50, 900, 80], label="paragraph_title"),
+                _region(
+                    "The groups were recruited within the",
+                    [100, 100, 900, 300],
+                    native=True,
+                ),
+                _region(
+                    "same UK sites.16 Country-specific approval was given.",
+                    [100, 310, 900, 400],
+                    styled="same UK sites.<sup>16</sup> Country-specific approval was given.",
+                    native=True,
+                ),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    _segment(parser, contents)
+    assert _formatted(_export(contents)) == {
+        "The groups were recruited within the same UK sites.16": (
+            "The groups were recruited within the same UK sites.<sup>16</sup>"
+        ),
+        "Country-specific approval was given.": None,
+    }
+
+
 @pytest.mark.parametrize("backend", ["native", "text-layer"])
 def test_pdfium_hyphen_at_a_region_boundary_retains_text_and_styles(backend):
     """PDFium can return a line-end hyphen as STX even in a born-digital PDF."""
@@ -429,6 +459,23 @@ def test_jats_inline_markup_reaches_text_title_and_abstract():
     assert payload["metadata"]["abstract_formatted"] == (
         "Flies (<i>n</i> = 40) slept more. Effects were large."
     )
+
+
+def test_a_jats_sentence_ends_after_its_raised_citation_number():
+    parser = JatsParser(
+        b"<article><body><sec><title>Methods</title><p>Groups were recruited within UK sites."
+        b"<sup><xref ref-type='bibr'>16</xref></sup> Country-specific approval was given in"
+        b" SPSS ver.26 Armonk.</p></sec></body></article>"
+    )
+    contents = parser.parse()
+    _segment(parser, contents)
+    payload = _export(contents, suffix=".xml", mime="application/xml", kind="xml")
+    assert _formatted(payload) == {
+        "Groups were recruited within UK sites.16": (
+            "Groups were recruited within UK sites.<sup>16</sup>"
+        ),
+        "Country-specific approval was given in SPSS ver.26 Armonk.": None,
+    }
 
 
 def test_metadata_formatting_keys_are_omitted_without_formatting():

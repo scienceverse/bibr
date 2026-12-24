@@ -188,6 +188,11 @@ region whose OCR request failed; the page then carries an
 Remaining regions use the selected OCR runtime.
 Disabling the bypass leaves metadata, outline, and geometry inspection available.
 
+A PDF does not say whether the hyphen at the end of a line belongs to the word.
+bibr reads the word as the rest of the document prints it, with a hyphen or
+without. Where the document does not tell, it asks a dictionary
+(`bibr/input/consolidate_text.py`).
+
 When a hyphenated word joins two regions on a page, bibr combines their
 formatting and exports one enclosing region. It keeps both original boxes
 for matching PDF annotations so that a link between columns cannot attach

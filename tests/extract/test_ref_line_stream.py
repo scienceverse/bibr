@@ -169,6 +169,37 @@ def test_stream_joins_an_entry_across_the_page_break():
         assert segmentation.text[start:end] == entry
 
 
+def test_a_word_cut_at_a_line_end_reads_as_the_document_prints_it():
+    """The dictionary knows neither word and keeps the hyphen of both."""
+    regions = [
+        (
+            1,
+            (45.0, 50.0, 560.0, 70.0),
+            "text",
+            "We built microrobots with a pro-angiogenic drug. Such microrobots are new.",
+        ),
+        (
+            1,
+            (45.0, 95.0, 560.0, 145.0),
+            "reference_content",
+            "Adams, P. (2001). Steering micro-\r\nrobots by light. Journal of Pro-\r\n"
+            "angiogenic Drugs, 1, 2-3.",
+        ),
+    ]
+    lines = [
+        _line("Adams, P. (2001). Steering micro-", 1, 50, 100),
+        _line("robots by light. Journal of Pro-", 1, 70, 115),
+        _line("angiogenic Drugs, 1, 2-3.", 1, 70, 130),
+    ]
+    contents = _contents(regions, lines)
+    ref_df = _ref_df(contents)
+    stream = build_line_stream(contents, ref_df[ref_df["text_id"] == 1])
+
+    assert list(segment_line_stream(stream).entries) == [
+        "Adams, P. (2001). Steering microrobots by light. Journal of Pro-angiogenic Drugs, 1, 2-3."
+    ]
+
+
 def test_region_without_text_layer_lines_is_read_from_its_row():
     regions = [
         (1, (45.0, 100.0, 560.0, 140.0), "reference_content", "Adams, P. (2001). Scanned.\nJ, 1."),

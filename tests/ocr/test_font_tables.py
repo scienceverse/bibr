@@ -282,9 +282,19 @@ def test_a_joined_glyph_without_a_character_is_read():
     assert _read(repaired_font_tables(pdf)) == "different"
 
 
+def test_a_joined_glyph_with_a_wrong_letter_is_read():
+    characters = {ord(ch): ch for ch in "ects"} | {0x0B: "R"}
+    pdf = _named_pdf(b"e\x0bects", b"11/f_f", _stream(_table(characters, digits=2)))
+    assert _read(pdf) == "eRects"
+
+    assert _read(repaired_font_tables(pdf)) == "effects"
+
+
 @pytest.mark.parametrize(
     ("names", "characters"),
     [
+        # Glyphs made of several that are one character of their own.
+        (b"1/a_e/s_s/hyphen_hyphen/exclam_equal", "æß–≠"),
         (b"1/f_i/one/two/three", "fa c"),
         # Nothing shows whether these names are true. The glyphs can well be spaces.
         (b"1/a/b", "  "),
@@ -343,6 +353,18 @@ def test_the_private_codes_of_chemistry_journals(name, text):
     pdf = _pdf(_table({1: "\ue103", 2: "\ue104", 3: "\ue09d"}, digits=2), [1, 2, 3], name)
 
     assert _read(repaired_font_tables(pdf)) == text
+
+
+def test_the_signs_that_hindawis_symbol_font_leaves_out():
+    """Its table has U+FFFD for some codes. They are TeX's places, counted from 1."""
+    signs = {1: "\ufffd", 3: "×", 7: "\ufffd", 0xBC: "=", 0xBD: "\ufffd"}
+    line = [1, 3, 7, 0xBC, 0xBD]
+    pdf = _pdf(_table(signs, digits=2), line, b"ABCDEF+TeX_CM_Maths_Symbols")
+
+    assert _read(repaired_font_tables(pdf)) == "−×±=\ufffd"
+
+    other = _pdf(_table(signs, digits=2), line, b"ABCDEF+CambriaMath")
+    assert repaired_font_tables(other) is other
 
 
 def test_a_new_table_is_as_short_as_one_with_ranges():

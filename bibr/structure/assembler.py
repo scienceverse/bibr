@@ -12,14 +12,66 @@ to segmented prose with :class:`bibr.input.sentence_offsets.SentenceIndex`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from bibr.paper_contents import PaperSentence, Provenance
 
+from bibr.utils.inline_markup import escape
 from bibr.utils.text import normalize_unicode
+
+# A number set directly after a full stop, before a capital or at the end of the text
+# ("UK sites.16 Country-specific approval").
+_NUMBER_AFTER_STOP_RE = re.compile(
+    r"(?<!\S)(?P<word>\S+?)[.!?][)”\"’]?(?P<number>(?P<first>\d{1,3})(?:\s?[,–-]\s?\d{1,3})*)"
+    r"(?:\s+(?=[“\"‘]?[A-ZÀ-ÖØ-Þ])|\s*$)"
+)
+# Words whose full stop ends no sentence: shortened ones, initials, and "M.Sc" or "e.g".
+_SHORTENED_WORD_RE = re.compile(
+    r"\W*(?:(?i:al|approx|cf|co|corp|dr|inc|jr|ltd|sr|vs)|[^\W\d_]|.*[^\W\d_]\..*)"
+)
+_FONT_TAG_RE = re.compile(r"</?[bi]>")
+
+
+def _break_after_citations(text: str, segments: list[str], styled: str | None) -> list[str]:
+    """*segments* of *text*, each sentence with the raised citation number set after it.
+
+    The segmenter reads "sites.16 Country" with no space after the full stop. It then
+    finds no break there, or one that gives the number to the next sentence. *styled* is
+    *text* with its formatting. Only a raised number is a citation: one on the line belongs
+    to the word before it ("SPSS ver.26 Armonk", "Exp.1 Group A").
+    """
+    if not styled or "<sup>" not in styled:
+        return segments
+    markup = _FONT_TAG_RE.sub("", styled)
+    numbers = []
+    for match in _NUMBER_AFTER_STOP_RE.finditer(text):
+        start = match.start("number")
+        before = escape(text[max(match.start(), start - 4) : start])
+        if (
+            not _SHORTENED_WORD_RE.fullmatch(match["word"])
+            and f"{before}<sup>{match['first']}" in markup
+        ):
+            numbers.append((start, match.end()))
+    if not numbers:
+        return segments
+    breaks = {len(text)}
+    cursor = 0
+    for segment in segments:
+        cursor = text.find(segment.strip(), cursor)
+        if cursor < 0:  # not a piece of the text as it stands
+            return segments
+        breaks.add(cursor)
+        cursor += len(segment.strip())
+    for start, end in numbers:
+        breaks.difference_update(range(start, end))
+        breaks.add(end)
+    return [text[start:end] for start, end in pairwise(sorted(breaks))]
 
 
 @dataclass
@@ -203,6 +255,7 @@ class DocumentAssembler:
         sentence_counter: int,
         paragraph_counter: int,
         on_sentence: Callable[[Any], None] | None = None,
+        styled_source: Callable[[DeferredText], str | None] = attrgetter("styled"),
     ) -> tuple[list[PaperSentence], int, int]:
         """Turn deferred entries into sentences via *sentence_factory*.
 
@@ -214,7 +267,8 @@ class DocumentAssembler:
         :class:`PaperSentence` (parser-specific fields live there). Every entry
         advances ``paragraph_counter`` — even one that yields no sentence — to
         preserve historical paragraph numbering. ``on_sentence`` runs once per
-        emitted sentence when provided.
+        emitted sentence when provided. ``styled_source(entry)`` is the entry's text
+        with its formatting, which tells raised citation numbers from others.
 
         Populates :attr:`last_text_id` (one slot per entry). Returns
         ``(sentences, next_sentence_counter, next_paragraph_counter)`` so the
@@ -238,7 +292,8 @@ class DocumentAssembler:
                 # Walk the joined text so each segment is attributed to the page
                 # it was printed on, not the page the paragraph started on.
                 cursor = 0
-                for segment in next(seg_iter):
+                segments = _break_after_citations(entry.text, next(seg_iter), styled_source(entry))
+                for segment in segments:
                     segment = segment.strip()
                     if not segment:
                         continue

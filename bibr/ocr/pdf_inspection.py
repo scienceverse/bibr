@@ -15,6 +15,7 @@ from bibr.extract.pdf_doi_evidence import (
     _printed_char_records,
     build_pdf_doi_evidence,
 )
+from bibr.input.consolidate_text import count_printed_words
 from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.native_text import (
@@ -510,6 +511,12 @@ def inspect_pdf(
 
     # Pure-Python post-processing runs after releasing the process-wide
     # pdfium_lock so C++ PDFium renders on other threads can overlap it.
+    document_words = count_printed_words(
+        "\n".join(
+            "".join(record[0] for record in records or ())
+            for *_, records, _cache, _targets, _chars, _ref, _links in pending_pages
+        )
+    )
     pending_pages.reverse()
     while pending_pages:
         (
@@ -552,6 +559,7 @@ def inspect_pdf(
                         page=None,
                         page_cache=fill_cache,
                         links=page_link_targets,
+                        document_words=document_words,
                     )
                 except Exception as exc:  # noqa: BLE001
                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
@@ -568,6 +576,7 @@ def inspect_pdf(
                         rotation=rotation,
                         records=records,
                         page_cache=fill_cache,
+                        document_words=document_words,
                     )
                 except Exception as exc:  # noqa: BLE001
                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
@@ -601,7 +610,9 @@ def inspect_pdf(
             )
 
     if text_layer is not None:
-        text_layer.process_pending(broken_lines_by_slot=broken_lines_by_slot)
+        text_layer.process_pending(
+            broken_lines_by_slot=broken_lines_by_slot, document_words=document_words
+        )
 
     pdf_doi_evidence: PdfDoiEvidence | None = None
     if not doi_evidence_failed and doi_raw_pages:

@@ -8,6 +8,7 @@ from bibr.input.consolidate_text import (
     clean_formula_text,
     clean_text_content,
     clean_text_content_late,
+    count_printed_words,
     fix_ocr_artifacts,
     strip_affiliation_markers,
     strip_inline_math,
@@ -54,6 +55,84 @@ class TestFixOcrArtifacts:
         assert fix_ocr_artifacts("（n=7）， participants") == "(n=7), participants"
 
 
+class TestHyphenEvidenceOfTheDocument:
+    """How the document prints a word inside its lines decides a line-end hyphen."""
+
+    @pytest.mark.parametrize("mark", ["\x02", "-\n", "\u2010\n"])
+    def test_a_word_printed_whole_elsewhere_joins(self, mark):
+        # The dictionary knows "neuro" and "image" and would keep the hyphen.
+        words = count_printed_words("Each neuroimage was read by two raters.")
+        text = f"with a neuro{mark}image of"
+        assert fix_ocr_artifacts(text) != "with a neuroimage of"
+        assert fix_ocr_artifacts(text, printed_words=words) == "with a neuroimage of"
+
+    @pytest.mark.parametrize("mark", ["\x02", "-\n"])
+    def test_a_word_printed_with_a_hyphen_elsewhere_keeps_it(self, mark):
+        # The dictionary knows "underestimated" as one word.
+        words = count_printed_words("It was under-estimated twice.")
+        assert fix_ocr_artifacts("we under\x02estimated it") == "we underestimated it"
+        text = f"we under{mark}estimated it"
+        assert fix_ocr_artifacts(text, printed_words=words) == "we under-estimated it"
+
+    def test_the_commoner_spelling_decides(self):
+        words = count_printed_words("anti-tumor, antitumor and Antitumor activity")
+        assert fix_ocr_artifacts("anti\x02tumor", printed_words=words) == "antitumor"
+        words = count_printed_words("anti-tumor, anti-tumor and antitumor activity")
+        assert fix_ocr_artifacts("anti\x02tumor", printed_words=words) == "anti-tumor"
+
+    def test_no_evidence_leaves_the_dictionary_rule(self):
+        words = count_printed_words("off-line and offline")
+        assert fix_ocr_artifacts("off\x02line", printed_words=words) == "offline"
+        assert fix_ocr_artifacts("self\x02management", printed_words=words) == "self-management"
+
+    def test_words_broken_at_a_line_end_are_no_evidence(self):
+        words = count_printed_words(
+            "a neuro\x02\r\nimage, neuro\ufffeimage, neuro-\nimage and so\u2010\r\ncalled"
+        )
+        assert not {"neuroimage", "neuro-image", "neuro", "image", "so-called"} & set(words)
+
+    def test_each_hyphen_of_a_chain_is_evidence(self):
+        words = count_printed_words("the state-of-the-art and COVID-19 tests")
+        assert (words["state-of"], words["of-the"], words["the-art"]) == (1, 1, 1)
+        assert words["COVID"] == 1
+
+    def test_a_soft_hyphen_after_a_printed_one_is_not_counted_with_it(self):
+        words = count_printed_words("anti-\u00adtumor, anti-\u00adtumor and antitumor activity")
+        assert (words["anti-tumor"], words["antitumor"]) == (2, 1)
+
+    def test_one_other_title_does_not_change_a_cited_title(self):
+        words = count_printed_words("A Review and Metaanalysis. Heckmann J.")
+        cited = "a review and meta\x02analysis"
+        assert fix_ocr_artifacts(cited, printed_words=words, reference=True).endswith(
+            "meta-analysis"
+        )
+        assert fix_ocr_artifacts(cited, printed_words=words, reference=False).endswith(
+            "metaanalysis"
+        )
+        # A name is printed the same way in every entry.
+        assert fix_ocr_artifacts("Heck\x02mann", printed_words=words, reference=True) == "Heckmann"
+        words = count_printed_words("microrobots and Microrobots")
+        assert (
+            fix_ocr_artifacts("micro-\nrobots", printed_words=words, reference=True)
+            == "microrobots"
+        )
+
+    def test_a_long_run_of_letters_is_counted_in_linear_time(self):
+        start = time.perf_counter()
+        assert count_printed_words("a" * 20_000) == {"a" * 20_000: 1}
+        assert time.perf_counter() - start < 0.5
+
+    def test_names_and_codes_count_as_printed(self):
+        words = count_printed_words("McDonald and ABCD")
+        assert fix_ocr_artifacts("Mc\x02Donald", printed_words=words) == "McDonald"
+        assert words["abcd"] == 0
+
+    def test_an_address_keeps_its_hyphen(self):
+        words = count_printed_words("The working paper")
+        text = "https://osf.io/work\x02ing/x"
+        assert fix_ocr_artifacts(text, printed_words=words) == "https://osf.io/work-ing/x"
+
+
 class TestStxSoftHyphen:
     """GLM-OCR marks line-end soft-hyphen positions with STX (\\x02).
 
@@ -61,6 +140,44 @@ class TestStxSoftHyphen:
     hyphen is a literal part of the identifier and must be restored
     (exp #2 judged failure: ``annurev-psych-113011-143750`` losing a hyphen).
     """
+
+    @pytest.mark.parametrize(
+        "compound", ["congruency-related", "monocyte-derived", "MOG-specific", "urease-containing"]
+    )
+    def test_a_term_before_a_participle_keeps_its_hyphen(self, compound):
+        # No dictionary knows the term, so its half alone proves nothing.
+        assert fix_ocr_artifacts(compound.replace("-", "\x02")) == compound
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            "intercor|related",
+            "autocor|related",
+            "immuno|sensitized",
+            "poly|sensitized",
+            "un|sensitized",
+            "hyper|sensitized",
+            "phylo|type",
+            "Haub|rich",
+        ],
+    )
+    def test_a_word_that_only_ends_like_a_compound_joins(self, word):
+        assert fix_ocr_artifacts(word.replace("|", "\x02")) == word.replace("|", "")
+
+    @pytest.mark.parametrize("compound", ["IFN-γ", "β-cyclodextrin", "RARα-mediated", "µ-opioid"])
+    def test_a_word_is_not_broken_between_two_alphabets(self, compound):
+        assert fix_ocr_artifacts(compound.replace("-", "\x02")) == compound
+
+    def test_a_greek_word_is_broken_like_any_other(self):
+        assert fix_ocr_artifacts("ανά\x02λυση") == "ανάλυση"
+
+    @pytest.mark.parametrize("word", ["immuno|reactive", "wet|lands"])
+    def test_a_word_the_dictionary_has_seen_whole_joins(self, word):
+        assert fix_ocr_artifacts(word.replace("|", "\x02")) == word.replace("|", "")
+
+    @pytest.mark.parametrize("word", ["vortex|ing", "missing|ness", "sustain|ment", "trac|ings"])
+    def test_an_ending_is_no_second_word(self, word):
+        assert fix_ocr_artifacts(word.replace("|", "\x02")) == word.replace("|", "")
 
     def test_stx_in_plain_word_joins_without_hyphen(self):
         assert fix_ocr_artifacts("off\x02line processing") == "offline processing"

@@ -109,6 +109,38 @@ _ADVP7DED_MAP: dict[int, int] = {
     0x0032: 0x2212,  # '2' -> '−'
 }
 
+# The Royal Society of Chemistry's Greek letters and signs, and one of the Journal of
+# Chiropractic Education's: only the codes that were compared with a printed page.
+_ADVPS3F4C13_MAP: dict[int, int] = {
+    0x006D: 0x00B5,  # 'm' -> 'µ', of units
+    0x0061: 0x03B1,  # 'a' -> 'α'
+    0x0062: 0x03B2,  # 'b' -> 'β'
+    0x0044: 0x0394,  # 'D' -> 'Δ'
+}
+_ADVPS4721B4_MAP: dict[int, int] = {
+    0x0061: 0x03B1,  # 'a' -> 'α'
+    0x0062: 0x03B2,  # 'b' -> 'β'
+    0x0064: 0x03B4,  # 'd' -> 'δ'
+    0x006C: 0x03BB,  # 'l' -> 'λ'
+    0x006E: 0x03BD,  # 'n' -> 'ν'
+    0x0071: 0x03B8,  # 'q' -> 'θ'
+    0x0073: 0x03C3,  # 's' -> 'σ'
+    0x0033: 0x03B5,  # '3' -> 'ε'
+}
+_ADVPS3EA34C_MAP: dict[int, int] = {
+    0x0063: 0x02D9,  # 'c' -> '˙', the dot of a radical
+}
+_ADVPS40C6FB_MAP: dict[int, int] = {
+    0x002F: 0x2192,  # '/' -> '→'
+}
+_ADVPS44A44B_MAP: dict[int, int] = {
+    0x0024: 0x00B7,  # '$' -> '·'
+    0x005D: 0x003D,  # ']' -> '=', a double bond
+}
+_ADVOT8817665D_MAP: dict[int, int] = {
+    0x0024: 0x2265,  # '$' -> '≥'
+}
+
 # Adobe's Symbol font (0x20 to 0xFE, see SYMBOL.TXT at unicode.org) and those made like it.
 # "SymbolStd-Medium" is another one, with Latin letters: ITC Symbol.
 _SYMBOL_FONT_RE = re.compile(r"symbol(?:mt|std)?(?:,.*)?|euclidsymbol(?:[,-].*)?|standardsym.*")
@@ -134,15 +166,23 @@ _SYMBOL_MAP: dict[int, int] = {
 }
 
 LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
+    "advmacmthsyn": _ADVP4C4E74_MAP,
+    "advot8817665d": _ADVOT8817665D_MAP,
     "advp4c4e74": _ADVP4C4E74_MAP,
     "advp4c4e46": _ADVP4C4E46_MAP,
     "advp6658": _ADVP6658_MAP,
     "advp7da6": _ADVP7DA6_MAP,
     "advp7ded": _ADVP7DED_MAP,
     "advp80675": _MATH_PI_MAP,
+    "advps3ea34c": _ADVPS3EA34C_MAP,
+    "advps3f4c13": _ADVPS3F4C13_MAP,
+    "advps40c6fb": _ADVPS40C6FB_MAP,
+    "advps44a44b": _ADVPS44A44B_MAP,
+    "advps4721b4": _ADVPS4721B4_MAP,
     "advps586b": _MATH_PI_MAP,
     "advpsmp13": _ADVPSMP13_MAP,
     "advpsunvgmp": _MATH_PI_MAP,
+    "macmthsyn": _ADVP4C4E74_MAP,
     "mathematicalpi-one": _MATH_PI_MAP,
     "mathematicalpi-four": _MATH_PI_MAP,
     "mathematicalpi-1": _MATH_PI_MAP,
@@ -185,11 +225,15 @@ _PI_FONT_RE = re.compile(r"(?:math|comm)[\w -]*pi")
 # the symbol font (OMS) and the accents of the roman font (OT1). Eight signs and
 # two accents were compared with the printed page. The other places below 32 are
 # TeX's; higher ones are printable codes, which the fixed maps cover.
+# Macmillan's symbol font in Nature's journals has the same names and codes, and the
+# names in Advent's Symbol font are the codes of Adobe's.
+TEX_SYMBOLS = "−·×∗÷⋄±∓⊕⊖⊗⊘⊙◯°•≍≡⊆⊇≤≥⪯⪰∼≈⊂⊃≪≫≺≻"
+_ADVENT_SYMBOLS = {**{f"C{n}": sign for n, sign in enumerate(TEX_SYMBOLS)}, "C138": "]"}
 _TEX_SIGNS: dict[str, dict[str, str]] = {
-    "advp4c4e74": {
-        **{f"C{n}": sign for n, sign in enumerate("−·×∗÷⋄±∓⊕⊖⊗⊘⊙◯°•≍≡⊆⊇≤≥⪯⪰∼≈⊂⊃≪≫≺≻")},
-        "C138": "]",
-    },
+    "advp4c4e74": _ADVENT_SYMBOLS,
+    "advmacmthsyn": _ADVENT_SYMBOLS,
+    "macmthsyn": _ADVENT_SYMBOLS,
+    "advpssym": {f"C{code}": sign for code, sign in _SYMBOLS.items()},
     "advp4c4e59": {f"C{18 + n}": accent for n, accent in enumerate("`´ˇ˘¯˚¸")},
 }
 

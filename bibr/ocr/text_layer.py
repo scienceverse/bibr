@@ -33,7 +33,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -241,6 +241,8 @@ class _PageText:
     # Vector horizontal/vertical ruling lines in 0..1000 layout space (for table rebuilding).
     ruling_lines: tuple[RulingLine, ...] = ()
     links: Any = field(default=None, repr=False, compare=False)
+    # The words of all pages read, set before the first region is.
+    document_words: Mapping[str, int] | None = field(default=None, repr=False, compare=False)
     # Detached image extents in PDF points, from the existing page object walk.
     image_boxes: list[tuple[float, float, float, float]] = field(
         default_factory=list, repr=False, compare=False
@@ -649,6 +651,19 @@ def _drop_private_use(text: str) -> tuple[str, int, int]:
     return "".join(kept), dropped, inside
 
 
+def _drop_filled_private_use(region: dict[str, Any]) -> None:
+    """Drop the private-use code points that the native pass left in a region it filled.
+
+    It sets body text and references aside for them, but not a title, a heading,
+    an abstract or a footnote.
+    """
+    text, dropped, inside = _drop_private_use(str(region.get("content") or ""))
+    if dropped:
+        region["content"] = text if text.strip() else ""
+        region["_private_use_dropped"] = dropped
+        region["_private_use_inside"] = inside
+
+
 def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     """Show rare unmapped glyphs as U+FFFD: (text, how many), or (text, 0) if none or too many.
 
@@ -1025,7 +1040,7 @@ def _fill_region(
         read_box = _snapped_caption_box(page, bbox, page_regions) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = _resolve_region_hyphens(text, label, page.records, page.links)
+        text = _resolve_region_hyphens(text, label, page.records, page.links, page.document_words)
     if not text.strip():
         return "empty"
     is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
@@ -1206,6 +1221,32 @@ def _blank(region: dict[str, Any]) -> None:
     region["_text_layer_unread"] = True
 
 
+def _document_words(doc: Any, page_indices: Sequence[int]) -> Mapping[str, int]:
+    """The words the pages print, to settle the line-end hyphens of each page by.
+
+    They are counted before the first page is read, in PDFium's own text of the pages:
+    reading every page twice as the regions need it would double the time, and keeping
+    all pages would take gigabytes in a long scan.
+    """
+    from bibr.input.consolidate_text import count_printed_words
+    from bibr.ocr.native_text import open_text_page
+    from bibr.ocr.utils import pdfium_lock
+
+    texts: list[str] = []
+    for page_index in page_indices:
+        with pdfium_lock:
+            page = doc[page_index]
+            try:
+                textpage = open_text_page(page)
+                try:
+                    texts.append(textpage.get_text_range())
+                finally:
+                    textpage.close()
+            finally:
+                page.close()
+    return count_printed_words("\n".join(texts))
+
+
 def read_text_layer(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
@@ -1234,6 +1275,7 @@ def read_text_layer(
     with pdfium_lock:
         doc = pypdfium2.PdfDocument(pdf_bytes)
     try:
+        document_words = _document_words(doc, indices[: len(layouts)])
         for slot, page_index in enumerate(indices):
             if slot >= len(layouts):
                 break
@@ -1250,6 +1292,7 @@ def read_text_layer(
                         for r in layouts[slot]
                     ),
                 )
+            page.document_words = document_words
             page._materialize(need_chars=has_tables)
             regions = layouts[slot]
             verdict = _read_page(page, regions, result, min_printable_ratio=min_printable_ratio)
@@ -1343,8 +1386,15 @@ class TextLayerStream:
             return
         self._pending.append((slot, page_index, text, stored_regions, copy_regions))
 
-    def process_pending(self, broken_lines_by_slot: dict[int, list[Any]] | None = None) -> None:
-        """Run the deferred pure-Python text-layer reading & gating outside ``pdfium_lock``."""
+    def process_pending(
+        self,
+        broken_lines_by_slot: dict[int, list[Any]] | None = None,
+        document_words: Mapping[str, int] | None = None,
+    ) -> None:
+        """Run the deferred pure-Python text-layer reading & gating outside ``pdfium_lock``.
+
+        *document_words* are the words of all pages, to settle line-end hyphens by.
+        """
         if self._failed or not self._pending:
             self._pending.clear()
             return
@@ -1354,6 +1404,7 @@ class TextLayerStream:
         pending.reverse()
         while pending:
             slot, page_index, text, regions, already_copied = pending.pop()
+            text.document_words = document_words
             try:
                 broken_lines = (
                     broken_lines_by_slot.get(slot) if broken_lines_by_slot is not None else None
@@ -1631,6 +1682,7 @@ def _read_page(
     failed_ids: set[int] = set()
     if page.char_count and not page.invisible:
         for region in readable:
+            _drop_filled_private_use(region)
             if region.get("_native_text_used") and region.get("content"):
                 outcomes[id(region)] = "filled"
                 continue

@@ -224,6 +224,17 @@ def test_advent_tex_fonts_are_read_by_name():
     assert chars == text
 
 
+@pytest.mark.parametrize("name", ["AdvMacMthSyN", "ABCDEF+MacMthSyN"])
+def test_macmillans_symbol_font_is_read_by_name_too(name):
+    line = ["a ", (0, "C0"), " b", (0, "C138"), " ", (0, "C24"), " 2"]
+
+    assert _read(_pdf([line], [(name, ["C0", "C138", "C24"])]))[0] == "a − b] ∼ 2"
+
+
+def test_advents_symbol_font_names_its_glyphs_by_the_codes_of_symbol():
+    assert _read(_pdf([[(0, "C211"), " 2026"]], [("AdvPSSym", ["C211"])]))[0] == "© 2026"
+
+
 def test_a_code_with_two_meanings_in_fonts_of_one_name_is_not_guessed():
     fonts = [
         ("ABCDEF+MathematicalPi-One", ["H11005", "H11001"]),
@@ -528,6 +539,23 @@ def test_which_fonts_are_math_fonts():
     ],
 )
 def test_the_newer_fonts_of_apa_journals(font, printed, signs):
+    assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
+
+
+@pytest.mark.parametrize(
+    ("font", "printed", "signs"),
+    [
+        ("AdvMacMthSyN", "ð1Þ¼½þ", "(1)=[+"),
+        ("MacMthSyN", "ðÞ", "()"),
+        ("AdvPS3F4C13", "mabD", "µαβΔ"),
+        ("AdvPS4721B4", "abdlnqs3", "αβδλνθσε"),
+        ("AdvPS3EA34C", "c", "˙"),
+        ("AdvPS40C6FB", "/", "→"),
+        ("AdvPS44A44B", "$]", "·="),
+        ("AdvOT8817665d", "$", "≥"),
+    ],
+)
+def test_the_fonts_of_nature_and_of_chemistry_journals(font, printed, signs):
     assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
 
 

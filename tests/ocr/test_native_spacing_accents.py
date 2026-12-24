@@ -9,10 +9,13 @@ StandardEncoding codes for the accents, centred on the letter.
 
 from __future__ import annotations
 
+import pypdfium2
 import pytest
 
-from bibr.ocr.native_text import get_native_text_in_bbox
+from bibr.ocr.native_text import fill_regions_from_native_text, get_native_text_in_bbox
 from bibr.ocr.pdf_inspection import inspect_pdf
+from bibr.ocr.text_layer import read_text_layer
+from tests.document._pdfs import serialize_pdf
 from tests.ocr.test_watermark_text import _bt, _pdf, _width
 
 _WHOLE_PAGE = [0.0, 0.0, 1000.0, 1000.0]
@@ -164,3 +167,76 @@ def test_space_after_a_word_final_accent_stays_before_a_link(word, link, expecte
     x = 72.0 + _width(word + "e", 12.0) + 3.5
 
     assert expected in _text(first + _name(_plain(link), x=x))
+
+
+def test_mismapped_tounicode_stx_accent_does_not_become_a_hyphen():
+    """A mid-word accent glyph mapped to U+0002 via ToUnicode is never a hyphen."""
+    size = 12.0
+    y = 700.0
+    x = 72.0
+    content = b""
+    for ch in "de":
+        content += _bt(ch, x, y, size=size)
+        x += _width(ch, size)
+    e_width = _width("e", size)
+    accent_x = (x - e_width) + (e_width - 333 / 1000.0 * size) / 2.0
+    content += b"BT /F2 12 Tf 1 0 0 1 %.2f %.2f Tm <41> Tj ET\n" % (accent_x, y)
+    for ch in "termin":
+        content += _bt(ch, x, y, size=size)
+        x += _width(ch, size)
+    content += _bt("e", x, y, size=size)
+    content += _bt("\xc2", x + (e_width - 333 / 1000.0 * size) / 2.0, y, size=size)
+    x += e_width
+    content += _bt(" dans le texte de cette etude sur la memoire.", x, y, size=size)
+
+    accent_glyph = b"333 0 60 600 280 780 d1\n60 600 220 180 re f\n"
+    cmap = (
+        b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        b"1 beginbfchar\n<41> <0002>\nendbfchar\nendcmap"
+    )
+    font_stx = (
+        b"<< /Type /Font /Subtype /Type3 /BaseFont /ABCDEF+CustomSerif "
+        b"/FontBBox [0 0 333 800] /FontMatrix [0.001 0 0 0.001 0 0] "
+        b"/CharProcs << /acute_x 6 0 R >> "
+        b"/Encoding << /Type /Encoding /Differences [65 /acute_x] >> "
+        b"/FirstChar 65 /LastChar 65 /Widths [333] /ToUnicode 8 0 R >>"
+    )
+    pdf_bytes = serialize_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 7 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            font_stx,
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(accent_glyph), accent_glyph),
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(cmap), cmap),
+        ]
+    )
+
+    doc = pypdfium2.PdfDocument(pdf_bytes)
+    try:
+        textpage = doc[0].get_textpage()
+        try:
+            raw = pypdfium2.raw
+            assert raw.FPDFText_GetUnicode(textpage.raw, 2) == 0x02
+            assert raw.FPDFText_IsHyphen(textpage.raw, 2) == 0
+            assert raw.FPDFText_HasUnicodeMapError(textpage.raw, 2) == 0
+        finally:
+            textpage.close()
+    finally:
+        doc.close()
+
+    regions = [[{"label": "text", "bbox_2d": _WHOLE_PAGE, "content": ""}]]
+    fill_regions_from_native_text(pdf_bytes, regions, min_chars=5)
+    text_layer = read_text_layer(
+        pdf_bytes, [[{"label": "text", "bbox_2d": _WHOLE_PAGE, "content": ""}]]
+    )
+
+    assert text_layer.pages[0].ok
+    tl_content = text_layer.layout_results[0][0]["content"]
+    assert "terminé" in tl_content
+    assert "dans le texte" in tl_content
+    assert "-" not in tl_content
+    assert "-" not in regions[0][0].get("content", "")
