@@ -469,6 +469,28 @@ def test_an_acknowledgment_inside_a_body_section_gets_a_section_of_its_own():
     ) not in codes
 
 
+def test_an_acknowledgment_under_declarations_is_a_subsection_of_it():
+    contents = _paper(
+        [
+            (1, "Discussion", 1, CanonicalSection.DISCUSSION, [("The results hold.", 1)]),
+            (
+                2,
+                "Declarations",
+                1,
+                CanonicalSection.UNKNOWN,
+                [("We thank the staff.", 2), ("Open access under a Creative Commons licence.", 3)],
+            ),
+        ]
+    )
+    statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
+    assert apply_section_statements(contents, statements, content_blocks(contents)) == [
+        "acknowledgment"
+    ]
+    added = contents.sections[3]
+    assert added.section_type == CanonicalSection.ACKNOWLEDGMENT
+    assert (added.level, added.parent_section_id) == (2, 2)
+
+
 def test_a_section_of_tagged_rows_only_is_retyped():
     contents = _paper(
         [

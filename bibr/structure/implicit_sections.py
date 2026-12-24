@@ -15,9 +15,18 @@ from typing import TYPE_CHECKING
 from bibr.clients.skipped import is_skipped
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.exceptions import ProcessingError
-from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
+from bibr.paper_contents import (
+    CANONICAL_SECTION_ALIASES,
+    CanonicalSection,
+    PaperContents,
+    PaperSection,
+    PaperSentence,
+    is_exact_front_matter_furniture,
+    is_section_furniture_heading,
+)
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.schemas import FrontMatterResult
+from bibr.structure.section_tree import _STATEMENT_TYPES, _is_panel_heading
 
 if TYPE_CHECKING:
     from bibr.clients.llm_protocol import LlmClient
@@ -624,6 +633,14 @@ def _rebuild_sections_text(contents: PaperContents, affected_sids: set[int]) -> 
     contents.invalidate_text_caches()
 
 
+def _is_masthead_label(section: PaperSection) -> bool:
+    """A label without a type of its own among the front matter ("ARTICLE HISTORY")."""
+    header = section.header or ""
+    return section.section_type in (None, CanonicalSection.UNKNOWN) and (
+        is_exact_front_matter_furniture(header) or is_section_furniture_heading(header)
+    )
+
+
 def _apply_boundaries(
     contents: PaperContents,
     result: FrontMatterResult,
@@ -690,17 +707,30 @@ def _apply_boundaries(
 
     # Sort front_matter by text_id for boundary slicing.
     fm_sorted = sorted(front_matter, key=lambda s: s.text_id)
-    # Sections that open at a printed heading already typed: a segment ends
-    # where one starts. The selected front-matter record can reach past such a
-    # heading (a case report's "OSSERVAZIONE PERSONALE" before its first body
-    # anchor), and the implicit Introduction must not take its rows.
-    printed_typed_ids = {
-        section.section_id
-        for section in contents.sections
-        if section.level > 0
-        and not section.header_is_synthetic
-        and section.section_type not in (None, CanonicalSection.UNKNOWN, CanonicalSection.TITLE)
-    }
+    # Sections that open at a printed heading: a segment ends where one starts.
+    # The selected front-matter record can reach past such a heading (a case
+    # report's "OSSERVAZIONE PERSONALE" before its first body anchor), and the
+    # implicit Introduction must not take its rows. A heading without a type
+    # ends the Introduction only: a structured abstract can have some inside
+    # ("Setting"). A masthead label ("ARTICLE HISTORY") ends nothing: the text
+    # after it is the article's.
+    typed_ids: set[int] = set()
+    untyped_ids: set[int] = set()
+    for section in contents.sections:
+        if (
+            section.level <= 0
+            or section.header_is_synthetic
+            or section.section_type == CanonicalSection.TITLE
+        ):
+            continue
+        if section.section_type not in (None, CanonicalSection.UNKNOWN):
+            typed_ids.add(section.section_id)
+        elif (
+            (section.header or "").strip()
+            and section.header != contents.detected_title
+            and not _is_masthead_label(section)
+        ):
+            untyped_ids.add(section.section_id)
 
     for i, seg in enumerate(result.segments):
         seg_start = seg.first_text_id
@@ -713,10 +743,11 @@ def _apply_boundaries(
         ]
         if not seg_sentences:
             continue
+        closing_ids = typed_ids | untyped_ids if seg.section_type == "intro" else typed_ids
         for k, sentence in enumerate(seg_sentences):
             if (
                 sentence.section_id != seg_sentences[0].section_id
-                and sentence.section_id in printed_typed_ids
+                and sentence.section_id in closing_ids
             ):
                 seg_sentences = seg_sentences[:k]
                 break
@@ -1060,17 +1091,35 @@ _FLOAT_INTERRUPTED_TYPES = frozenset(
 )
 
 
+# Front and back matter that can stand in the margin beside the opening of an article.
+_MARGIN_TYPES = _STATEMENT_TYPES | {
+    CanonicalSection.ABSTRACT,
+    CanonicalSection.KEYWORDS,
+    CanonicalSection.FOOTNOTE,
+}
+# The text of a framed box is a little narrower than the column it stands in, a
+# margin column under half as wide as the text beside it. The edges of a region
+# (layout space, 0-1000) vary by a few units from one paragraph to the next.
+_FULL_MEASURE = 0.97
+_MARGIN_MEASURE = 0.5
+_EDGE_TOLERANCE = 6
+
+
 # Contact lines that can run on from an author note. Not a bare digit run: a
 # sentence that cites "(World Health Organization, 2013)." is prose.
 _NOTE_CONTACT_RE = re.compile(
     r"@|\b(?:e-?mail|telephone|tel|phone|fax)\b\s*[:.]|\+\d[\d\s().-]{6,}", re.IGNORECASE
 )
 _SENTENCE_CLOSERS = ".?!\"'”’)]"
+# Citation numbers set behind the full stop ("symptoms.26–28"), not a decimal.
+_CITED_SENTENCE_END_RE = re.compile(r"[^\W\d_)\]”’%][)\]”’%]?[.?!]\d[\d,–-]*$")
 
 
 def _closes_its_sentence(text: str) -> bool:
     stripped = text.rstrip()
-    return bool(stripped) and stripped[-1] in _SENTENCE_CLOSERS
+    return bool(stripped) and (
+        stripped[-1] in _SENTENCE_CLOSERS or _CITED_SENTENCE_END_RE.search(stripped) is not None
+    )
 
 
 def _note_resume_index(rows: list[PaperSentence]) -> int | None:
@@ -1115,6 +1164,143 @@ def _first_alpha_is_lower(text: str) -> bool:
     return next((char.islower() for char in text if char.isalpha()), False)
 
 
+def _is_set_aside(section: PaperSection) -> bool:
+    """Whether a heading can stand beside the opening: a box, or a label of the margin."""
+    return (
+        section.section_type in _MARGIN_TYPES
+        or _is_panel_heading(section.header or "")
+        or _is_masthead_label(section)
+    )
+
+
+def _region_edges(sents: list[PaperSentence]) -> tuple[float, float]:
+    """Left edge and width of the widest region the sentences are printed in."""
+    edges = [(p.bbox[0], p.bbox[2] - p.bbox[0]) for s in sents for p in s.provenance if p.bbox]
+    return max(edges, key=lambda edge: edge[1], default=(0.0, 0.0))
+
+
+def _aside_resume_index(
+    rows: list[PaperSentence], before: PaperSentence, measure: float
+) -> int | None:
+    """Where the body goes on among the rows under a box or margin heading.
+
+    Print shows it in three ways: the next page opens with the body; the
+    sentence that ``before`` leaves open is finished after the box; or a
+    paragraph has the full measure of the column after narrower ones.
+    """
+    is_cut = not _closes_its_sentence(before.text)
+    is_list = _BULLET_LINE_RE.match(rows[0].text) is not None
+    is_narrow = 0 < _region_edges(rows[:1])[1] < _FULL_MEASURE * measure
+    next_page = _note_resume_index(rows)
+    for i in range(1, len(rows)):
+        previous, sent = rows[i - 1], rows[i]
+        if sent.paragraph_id == previous.paragraph_id:
+            continue
+        if i == next_page:
+            return i
+        if _BULLET_LINE_RE.match(sent.text):
+            continue
+        if is_cut and (
+            is_list or (_closes_its_sentence(previous.text) and _first_alpha_is_lower(sent.text))
+        ):
+            return i
+        left, width = _region_edges([sent])
+        if is_narrow and width >= _FULL_MEASURE * measure:
+            # A short paragraph before it that starts at the same edge is body text
+            # as well. If all of them do, nothing tells the box from the body.
+            while i > 0 and abs(_region_edges([rows[i - 1]])[0] - left) <= _EDGE_TOLERANCE:
+                i -= 1
+            return i or None
+    return None
+
+
+def _is_running_prose(rows: list[PaperSentence]) -> bool:
+    """Whether the rows after a float read as body text, not as more of the float."""
+    opening = rows[: _MIN_INTRO_TAIL_SENTS + 1]
+    return (
+        len(rows) >= _MIN_INTRO_TAIL_SENTS
+        and sum(len(sent.text.strip()) for sent in rows) >= _MIN_INTRO_TAIL_CHARS
+        and not any(_NOTE_CONTACT_RE.search(sent.text) for sent in opening)
+        # The first row may be the end of the sentence the float cut.
+        and sum(not _is_intro_prose_sentence(sent.text) for sent in opening) <= 1
+    )
+
+
+def resume_introduction_after_asides(contents: PaperContents) -> None:
+    """Give the Introduction back the text filed under a box or margin heading.
+
+    A box ("What this study adds") or a margin column (keywords, the article's
+    dates, statements) on the opening pages is read between two paragraphs of the
+    Introduction, and the last of its headings then holds the paragraphs that
+    follow, up to the next heading.
+    """
+    index_of = {id(sent): index for index, sent in enumerate(contents.sentences)}
+    rows_of: dict[int, list[PaperSentence]] = {}
+    for sent in contents.sentences:
+        rows_of.setdefault(sent.section_id, []).append(sent)
+    # End matter follows the body: only what the body goes on after was set into it.
+    last_body_index = max(
+        (
+            index_of[id(rows_of[section.section_id][-1])]
+            for section in contents.sections
+            if section.section_type in _LATER_BODY_TYPES and section.section_id in rows_of
+        ),
+        default=-1,
+    )
+    affected: set[int] = set()
+    introduction: PaperSection | None = None
+    for section in contents.sections:
+        if section.level <= 0 or section.synthetic_kind is not None:
+            continue
+        if not _is_set_aside(section):
+            # Any other heading ends the Introduction, with text of its own or not.
+            is_introduction = section.section_type == CanonicalSection.INTRODUCTION
+            introduction = section if is_introduction else None
+            continue
+        rows = rows_of.get(section.section_id, [])
+        if (
+            introduction is None
+            or len(rows) <= _MIN_INTRO_TAIL_SENTS
+            or index_of[id(rows[-1])] > last_body_index
+        ):
+            continue
+        read = [
+            sent
+            for sent in rows_of.get(introduction.section_id, [])
+            if index_of[id(sent)] < index_of[id(rows[0])]
+        ]
+        prose = [sent for sent in read if _is_intro_prose_sentence(sent.text)]
+        if not prose:
+            continue
+        left, measure = _region_edges(
+            [sent for sent in prose if sent.page_number == prose[-1].page_number]
+        )
+        if not _is_panel_heading(section.header or ""):
+            # "Informed consent" or "Open access" can head a part of the text as
+            # well: only a narrow column of its own is the margin.
+            own_left, own_width = _region_edges(rows[:1])
+            if (
+                not 0 < own_width < _MARGIN_MEASURE * measure
+                or abs(own_left - left) <= _EDGE_TOLERANCE
+            ):
+                continue
+        start = _aside_resume_index(rows, read[-1], measure)
+        if start is None or not _is_running_prose(rows[start:]):
+            continue
+        for sent in rows[start:]:
+            sent.section_id = introduction.section_id
+        rows_of[introduction.section_id] += rows[start:]
+        affected |= {section.section_id, introduction.section_id}
+        logger.info(
+            "Returned %d sentences after %r to section %d",
+            len(rows) - start,
+            section.header,
+            introduction.section_id,
+        )
+    if affected:
+        _rebuild_sections_text(contents, affected)
+
+
 def _contiguous_section_runs(
     sentences: list[PaperSentence],
 ) -> list[tuple[int, list[PaperSentence]]]:
@@ -1141,6 +1327,8 @@ def resume_body_after_floats(contents: PaperContents) -> None:
     the float interrupted.
     """
     from bibr.paper_contents import is_author_metadata_heading
+
+    resume_introduction_after_asides(contents)
 
     by_id = {section.section_id: section for section in contents.sections}
     index_of = {id(sentence): index for index, sentence in enumerate(contents.sentences)}
@@ -1245,14 +1433,7 @@ def resume_body_after_floats(contents: PaperContents) -> None:
             continue
         if is_early_summary_box and not _first_alpha_is_lower(tail[0].text):
             continue
-        opening = tail[: _MIN_INTRO_TAIL_SENTS + 1]
-        if (
-            len(tail) < _MIN_INTRO_TAIL_SENTS
-            or sum(len(sent.text.strip()) for sent in tail) < _MIN_INTRO_TAIL_CHARS
-            or any(_NOTE_CONTACT_RE.search(sent.text) for sent in opening)
-            # The first row may be the end of the sentence the float cut.
-            or sum(not _is_intro_prose_sentence(sent.text) for sent in opening) > 1
-        ):
+        if not _is_running_prose(tail):
             continue
         for sent in tail:
             sent.section_id = resumed.section_id
@@ -1412,6 +1593,30 @@ def _split_keywords_tail_for_intro(kw_sents: list[PaperSentence]) -> list[PaperS
     if sum(len(s.text.strip()) for s in tail) < _MIN_INTRO_TAIL_CHARS:
         return []
     return tail
+
+
+_CLOSING_LABEL_RE = re.compile(
+    rf"(?:{'|'.join(map(re.escape, CANONICAL_SECTION_ALIASES[CanonicalSection.DISCUSSION]))}):",
+    re.IGNORECASE,
+)
+
+
+def _split_panel_tail_for_intro(
+    rows: list[PaperSentence], abstract_ids: frozenset[int]
+) -> list[PaperSentence]:
+    """Return the headingless introduction printed after a box at the foot of a page.
+
+    The box ("Highlights", "Key messages") ends with its page; what the next page
+    opens with has no heading of its own and was filed under the box's.
+    """
+    start = _note_resume_index(rows)
+    if start is None:
+        return []
+    tail = [sent for sent in rows[start:] if sent.text_id not in abstract_ids]
+    # The last part of a structured abstract can run onto that page as well.
+    while tail and _CLOSING_LABEL_RE.match(tail[0].text):
+        tail = [sent for sent in tail if sent.paragraph_id != tail[0].paragraph_id]
+    return tail if _is_running_prose(tail) else []
 
 
 # Tiers that type a heading from what follows it or from what the model makes of
@@ -1679,8 +1884,8 @@ def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
 
 
 def _apply_positional_intro_fallback(contents: PaperContents) -> None:
-    """Deterministic fallback: split a headingless Introduction off the tail of
-    ABSTRACT, KEYWORDS, or unheaded front-matter prose when no opening Introduction exists."""
+    """Deterministic fallback: split a headingless Introduction off the tail of ABSTRACT,
+    KEYWORDS, unheaded front-matter prose or a box when no opening Introduction exists."""
     resolution = getattr(contents, "front_matter_resolution", None)
     if resolution is not None and resolution.selected_block_id is None:
         return
@@ -1704,8 +1909,8 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     intro_sents: list[PaperSentence] = []
     source_section_id: int | None = None
 
-    # A section can span more than one front-matter record. All four split
-    # rules may move only rows owned by the selected record before the body.
+    # A section can span more than one front-matter record. Cases A
+    # to C may move only rows owned by the selected record before the body.
     front_rows: dict[int, list[PaperSentence]] = {}
     for sent in contents.sentences:
         if allowed_text_ids is not None and sent.text_id not in allowed_text_ids:
@@ -1839,6 +2044,40 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
                     intro_sents = cleaned
                     source_section_id = cand_sec.section_id
                     break
+
+    # Case D: Headingless Introduction on the page after a box ("Highlights"), when
+    # nothing before the box opens the article. The title in a second language can
+    # end the selected record before the box, so here only the rows another record
+    # owns stay out.
+    if not intro_sents:
+        selected = {candidate.candidate_id for candidate in _selected_candidates(resolution)}
+        kept_out = protected_abstract_ids.union(
+            *(
+                candidate.text_ids
+                for candidate in getattr(resolution, "candidates", ())
+                if candidate.candidate_id not in selected
+            )
+        )
+        rows_of: dict[int, list[PaperSentence]] = {}
+        for sent in contents.sentences:
+            if first_body_text_id is None or sent.text_id < first_body_text_id:
+                rows_of.setdefault(sent.section_id, []).append(sent)
+        for section in contents.sections:
+            rows = rows_of.get(section.section_id)
+            if section.level <= 0 or not rows:
+                continue
+            if _is_panel_heading(section.header or ""):
+                intro_sents = _split_panel_tail_for_intro(rows, kept_out)
+                if intro_sents:
+                    source_section_id = section.section_id
+                    break
+            elif (
+                section.section_type != CanonicalSection.TITLE
+                and not _is_set_aside(section)
+                and any(_is_intro_prose_sentence(sent.text) for sent in rows)
+            ):
+                # The article is under way with a heading of its own.
+                break
 
     if not intro_sents or source_section_id is None:
         return

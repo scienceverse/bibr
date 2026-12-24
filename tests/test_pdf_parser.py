@@ -2508,3 +2508,96 @@ class TestTypedRegionSeam:
         c_typed = PDFParser(typed).parse()
         assert c_dict.detected_title == c_typed.detected_title == "A Title"
         assert [s.header for s in c_dict.sections] == [s.header for s in c_typed.sections]
+
+
+class TestPanelHeadingOrder:
+    def test_panel_heading_after_lower_same_column_text_owns_its_text(self):
+        """Lancet-style 'Research in context' panel where the layout model emits
+        the right column's body text before the heading directly above it."""
+        json_result = [
+            [
+                _region(
+                    0,
+                    "doc_title",
+                    "Early Screening for Atrial Fibrillation: a Randomised Trial",
+                    bbox=[50, 80, 950, 140],
+                ),
+                _region(1, "text", "Opening trial summary.", bbox=[50, 180, 950, 260]),
+            ],
+            [
+                _region(0, "paragraph_title", "Research in context", bbox=[50, 80, 480, 105]),
+                _region(
+                    1,
+                    "paragraph_title",
+                    "Evidence before this study",
+                    bbox=[50, 115, 480, 140],
+                ),
+                _region(
+                    2,
+                    "text",
+                    "We searched PubMed and Embase for randomised trials published before 2026.",
+                    bbox=[50, 145, 480, 300],
+                ),
+                # Right column out of sequence: body text emitted before the heading above it.
+                _region(
+                    3,
+                    "text",
+                    "Targeted screening should be considered for older adults at elevated stroke risk.",
+                    bbox=[510, 145, 950, 280],
+                ),
+                _region(
+                    4,
+                    "paragraph_title",
+                    "Implications of all the available evidence",
+                    bbox=[510, 115, 950, 140],
+                ),
+                _region(
+                    5, "paragraph_title", "Added value of this study", bbox=[50, 310, 480, 335]
+                ),
+                _region(
+                    6,
+                    "text",
+                    "This multicentre trial provides five-year clinical stroke outcomes.",
+                    bbox=[50, 340, 480, 440],
+                ),
+            ],
+        ]
+
+        contents = _parse_and_segment(json_result)
+        by_header = {
+            s.header: contents.sections_text.get(s.section_id, "") for s in contents.sections
+        }
+
+        assert by_header["Evidence before this study"] == (
+            "We searched PubMed and Embase for randomised trials published before 2026."
+        )
+        assert by_header["Implications of all the available evidence"] == (
+            "Targeted screening should be considered for older adults at elevated stroke risk."
+        )
+        assert by_header["Added value of this study"] == (
+            "This multicentre trial provides five-year clinical stroke outcomes."
+        )
+
+    @pytest.mark.parametrize("text_top", [120, 113])
+    def test_panel_listed_after_the_text_below_it_keeps_its_order(self, text_top):
+        """A box at the head of a column can be listed after the whole column; the
+        paragraph under the box is not the box's. The frames of a heading and its
+        text can overlap a little."""
+        json_result = [
+            [
+                _region(0, "paragraph_title", "Introduction", bbox=[50, 80, 480, 105]),
+                _region(1, "text", "Screening may lower stroke risk.", bbox=[50, 110, 480, 900]),
+                _region(2, "text", "It is still debated.", bbox=[510, 400, 950, 900]),
+                _region(3, "paragraph_title", "Key messages", bbox=[530, 90, 930, 115]),
+                _region(
+                    4, "text", "Screening lowered stroke risk.", bbox=[530, text_top, 930, 300]
+                ),
+            ],
+        ]
+
+        contents = _parse_and_segment(json_result)
+
+        assert [contents.sections_text.get(s.section_id) for s in contents.sections[1:]] == [
+            "Screening may lower stroke risk. It is still debated.",
+            "Screening lowered stroke risk.",
+        ]

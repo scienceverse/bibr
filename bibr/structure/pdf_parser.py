@@ -89,6 +89,7 @@ from bibr.structure.reference_boundaries import (
     bibliographic_entries,
     reference_footnotes,
 )
+from bibr.structure.section_tree import _is_panel_heading
 from bibr.structure.text_repair import (
     bbox_to_tuple,
     strip_markdown_emphasis,
@@ -422,6 +423,7 @@ class PDFParser(HeadingHandlersMixin):
             )
         )
 
+        self._order_panel_headings()
         # Identify running headers across pages so they do not break section
         # structure when the layout model labels them as ``doc_title`` or
         # ``paragraph_title``.
@@ -1161,6 +1163,45 @@ class PDFParser(HeadingHandlersMixin):
             if _opens_record_lead_in(row) or _RECORD_CONTACT_RE.search(row):
                 return True
         return False
+
+    def _order_panel_headings(self) -> None:
+        """Put the heading of a boxed panel in front of the text printed below it.
+
+        The layout model can list the second column of a panel ("Research in
+        context") from the bottom up. The text then goes to the heading of the
+        first column, and its own heading stands empty.
+        """
+        for page_idx, page in enumerate(self.json_result):
+            regions = list(page)
+            for heading in page:
+                box = bbox_to_tuple(heading.bbox_2d)
+                if (
+                    not box
+                    or (heading.native_label or heading.label) != "paragraph_title"
+                    or not _is_panel_heading(heading.content or "")
+                ):
+                    continue
+                at = next(i for i, region in enumerate(regions) if region is heading)
+                # Only what stands right below it: a body paragraph under the panel
+                # is rightly listed before the whole panel. The heading's region can
+                # reach a little into that of its text.
+                below = min(
+                    (
+                        (other[1], i)
+                        for i, region in enumerate(regions)
+                        if (other := bbox_to_tuple(region.bbox_2d))
+                        and 2 * other[1] >= box[1] + box[3]
+                        and 2 * (min(box[2], other[2]) - max(box[0], other[0]))
+                        >= min(box[2] - box[0], other[2] - other[0])
+                    ),
+                    default=(0.0, at),
+                )[1]
+                if (
+                    below < at
+                    and (regions[below].native_label or regions[below].label) in _BODY_TEXT_LABELS
+                ):
+                    regions.insert(below, regions.pop(at))
+            self.json_result[page_idx] = regions
 
     def _mark_reference_envelopes(self) -> None:
         """Shadow whichever of an aggregate reference box and its entries is redundant.

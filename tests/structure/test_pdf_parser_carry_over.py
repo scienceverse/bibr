@@ -415,6 +415,52 @@ def test_barrier_join_does_not_skip_a_page():
     ]
 
 
+def test_a_margin_column_does_not_run_on_into_the_next_pages_body():
+    """The keywords in the margin of page 1 end unterminated; page 2 opens with the
+    sentence the body column of page 1 left open."""
+    pages = [
+        [
+            {
+                "label": "paragraph_title",
+                "content": "Introduction",
+                "bbox_2d": [300, 500, 900, 530],
+            },
+            {
+                "label": "text",
+                "content": "Access depends on accommodations that are the primary mechanism for",
+                "bbox_2d": [300, 540, 900, 900],
+            },
+            {"label": "paragraph_title", "content": "Keywords", "bbox_2d": [90, 300, 200, 320]},
+            {
+                "label": "text",
+                "content": "disability; accessibility; medical students",
+                "bbox_2d": [90, 330, 250, 400],
+            },
+        ],
+        [
+            {
+                "label": "text",
+                "content": "equitable access to clinical training.",
+                "bbox_2d": [90, 60, 900, 120],
+            }
+        ],
+    ]
+    parser = PDFParser(pages)
+    parser.parse()
+    assert [e.text for e in parser.assembler.entries][1:] == [
+        "disability; accessibility; medical students",
+        "equitable access to clinical training.",
+    ]
+
+    # A margin column that goes on in the margin is still one paragraph.
+    pages[1][0]["bbox_2d"] = [90, 60, 250, 120]
+    parser = PDFParser(pages)
+    parser.parse()
+    assert [e.text for e in parser.assembler.entries][1:] == [
+        "disability; accessibility; medical students equitable access to clinical training."
+    ]
+
+
 def test_cross_page_join_without_barrier_may_skip_a_table_page():
     """Guard: main's rule is unchanged when no barrier region intervenes."""
     pages = _cross_page_pages()

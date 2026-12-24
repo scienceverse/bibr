@@ -124,8 +124,40 @@ def test_statement_under_another_statements_section_or_a_container_moves():
     assert sentences[4].section_id == 2  # already in a section of its type
     ethics = next(s for s in contents.sections if s.section_type == CanonicalSection.ETHICS)
     coi = next(s for s in contents.sections if s.section_type == CanonicalSection.COI)
-    assert (ethics.level, ethics.parent_section_id) == (1, 0)
+    # Both are printed under "Declarations", like the "Funding" heading there.
+    assert (ethics.level, ethics.parent_section_id) == (2, 1)
     assert (coi.level, coi.parent_section_id) == (2, 1)
+
+
+def test_run_in_statements_are_listed_under_the_declarations_heading_before_them():
+    """Springer prints the licence below the statements: the heading's own first row
+    comes last, and the heading was exported behind the statements it groups."""
+    from bibr.export.structure_ids import export_ids
+
+    sections = [
+        PaperSection(1, "Conclusion", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"),
+        PaperSection(2, "Declarations", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(3, "References", 1, 0, CanonicalSection.REFERENCES, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        _row(1, PROSE, 1, 1),
+        _row(2, "Competing interests: The authors declare none.", 2, 2),
+        _row(3, "Ethical approval: The regional committee approved the study.", 2, 3),
+        _row(4, "Open Access This article is licensed under a Creative Commons licence.", 2, 4),
+        _row(5, "Smith J. A trial. Lancet. 2020.", 3, 5),
+    ]
+    contents = _contents(sections, sentences)
+
+    assert section_labelled_statements(contents) == ["coi", "ethics"]
+
+    ids = export_ids(contents)
+    assert [(s.header, s.level, ids.section_id(s.parent_section_id)) for s in ids.sections] == [
+        ("Conclusion", 1, None),
+        ("Declarations", 1, None),
+        ("Competing interests", 2, 2),
+        ("Ethical approval", 2, 2),
+        ("References", 1, None),
+    ]
 
 
 @pytest.mark.parametrize(

@@ -336,10 +336,11 @@ def _document_order(
     descendant's, whichever comes first. A section with no text anywhere below
     it (a heading whose paragraphs went to its subsections, or the title once
     its sentences moved into a synthesized Abstract) stays right after the
-    section listed before it. The list is in reading order, with each section
-    ``implicit_sections`` synthesizes inserted where its text is, so an empty
-    heading keeps its place behind those; a section a stage appended (the
-    positional Abstract, added after the body) is put back by its text.
+    section listed before it, but never ahead of its parent. The list is in
+    reading order, with each section ``implicit_sections`` synthesizes inserted
+    where its text is, so an empty heading keeps its place behind those; a
+    section a stage appended (the positional Abstract, added after the body) is
+    put back by its text.
     """
     children: dict[int, list[PaperSection]] = {}
     for section in sections:
@@ -366,6 +367,9 @@ def _document_order(
     previous = 0
     for index, section in enumerate(sections):
         section_start = start(section, set())
-        previous = previous if section_start is None else section_start
+        if section_start is None:
+            previous = max(previous, keys.get(section.parent_section_id or 0, (0, 0))[0])
+        else:
+            previous = section_start
         keys[section.section_id] = (previous, index)
     return sorted(sections, key=lambda s: keys[s.section_id])

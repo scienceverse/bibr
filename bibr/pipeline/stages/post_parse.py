@@ -763,6 +763,45 @@ async def _classify_sections(
     _inherit_child_section_types(contents.sections)
 
 
+def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int]) -> None:
+    """Name the abstract by the heading in another language printed above it.
+
+    The parser opens an "Abstract" of its own for a region the layout model
+    labels abstract, unless the heading above it reads "Abstract" or "Summary".
+    Under "RIASSUNTO" the printed heading then stands empty beside it. With a
+    third abstract heading in the paper it is open whose text that is.
+    """
+    from bibr.paper_contents import CanonicalSection, is_foreign_abstract_heading
+
+    abstracts = [
+        section
+        for section in contents.sections
+        if section.level > 0 and section.section_type == CanonicalSection.ABSTRACT
+    ]
+    if len(abstracts) != 2:
+        return
+    printed, added = abstracts
+    held_ids = (
+        populated_ids
+        | {item._body_section_id for item in (*contents.figures, *contents.tables)}
+        | {section.parent_section_id for section in contents.sections}
+    )
+    if (
+        contents.sections.index(added) != contents.sections.index(printed) + 1
+        or not is_foreign_abstract_heading(printed.header or "")
+        or printed.section_id in held_ids
+        or not added.header_is_synthetic
+        or added.section_id not in populated_ids
+    ):
+        return
+    added.header = printed.header
+    added.header_is_synthetic = False
+    added.classification_source = printed.classification_source
+    added.classification_score = printed.classification_score
+    added.provenance = printed.provenance
+    contents.sections.remove(printed)
+
+
 async def _normalize_section_structure(
     contents: PaperContents,
     no_llm: bool,
@@ -780,11 +819,24 @@ async def _normalize_section_structure(
     passes run unconditionally (pure, no LLM). Mutates ``contents``.
     """
     from bibr.paper import enforce_imrad_order, enforce_section_sanity
-    from bibr.paper_contents import CanonicalSection
+    from bibr.paper_contents import CanonicalSection, is_box_heading
     from bibr.structure.implicit_sections import (
+        _BODY_TYPES,
         _demote_synthetic_non_imrad_abstract,
         resume_body_after_floats,
+        resume_introduction_after_asides,
     )
+
+    # A box ("Highlights") is no part of the body, whatever its text reads like.
+    opening_boxes = []
+    for section in contents.sections:
+        if is_box_heading(section.header or "") and section.section_type in _BODY_TYPES:
+            if section.section_type == CanonicalSection.INTRODUCTION:
+                opening_boxes.append(
+                    (section, section.classification_source, section.classification_score)
+                )
+            section.section_type = CanonicalSection.UNKNOWN
+            section.classification_source, section.classification_score = None, 0.0
 
     # Before the front matter is read: an opening cut by a page-foot author note
     # is one run of text again when the implicit Introduction is looked for.
@@ -801,6 +853,14 @@ async def _normalize_section_structure(
         )
     else:
         _demote_synthetic_non_imrad_abstract(contents)
+
+    # An Introduction found just now, without a heading, can be cut by a box too.
+    resume_introduction_after_asides(contents)
+    if not any(s.section_type == CanonicalSection.INTRODUCTION for s in contents.sections):
+        # The opening can still be filed under the box: its type says where.
+        for section, source, score in opening_boxes:
+            section.section_type = CanonicalSection.INTRODUCTION
+            section.classification_source, section.classification_score = source, score
 
     # Keep a front-matter TITLE section ahead of any opening ABSTRACT/INTRODUCTION
     # when front-matter splitting placed them before it.
@@ -827,6 +887,7 @@ async def _normalize_section_structure(
             contents.sections.insert(first_open_idx, title_sec)
 
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
+    _join_empty_abstract_heading(contents, populated_ids)
     enforce_imrad_order(contents.sections, populated_ids)
     enforce_section_sanity(contents.sections)
 

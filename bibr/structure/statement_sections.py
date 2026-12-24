@@ -16,6 +16,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from bibr.paper_contents import CanonicalSection, PaperSection
+from bibr.structure.section_tree import is_declarations_heading
 from bibr.utils import inline_markup
 
 if TYPE_CHECKING:
@@ -118,6 +119,18 @@ def _paragraphs(sentences: list[PaperSentence]) -> list[list[PaperSentence]]:
     return paragraphs
 
 
+def statement_place(source: PaperSection) -> tuple[int, int | None]:
+    """Level and parent of a section for a statement printed in ``source``.
+
+    Beside the section it is taken from, except for what is printed under a
+    heading that groups the statements ("Declarations"): there it is a
+    subsection, as a statement with a heading of its own is.
+    """
+    if source.level <= 0 or is_declarations_heading(source.header or ""):
+        return source.level + 1, source.section_id
+    return source.level, source.parent_section_id
+
+
 def section_labelled_statements(contents: PaperContents) -> list[str]:
     """Give an end-matter paragraph that opens with a statement label its section.
 
@@ -168,11 +181,12 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
     affected: set[int] = set()
     done: list[str] = []
     for paragraph, source, section_type, label in moves:
+        level, parent_section_id = statement_place(source)
         new = PaperSection(
             section_id=next_id,
             header=label,
-            level=max(1, source.level),
-            parent_section_id=source.parent_section_id if source.level > 0 else source.section_id,
+            level=level,
+            parent_section_id=parent_section_id,
             section_type=section_type,
             classification_score=1.0,
             classification_source=METHOD,

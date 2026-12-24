@@ -222,6 +222,36 @@ def test_a_heading_without_text_keeps_its_place(demo_paper):
     ]
 
 
+def test_a_parent_section_comes_before_its_children(demo_paper):
+    """A heading without text goes behind the section listed before it, but never
+    ahead of the section it belongs to."""
+    contents = demo_paper.contents
+    contents.sections = [
+        contents.sections[0],
+        PaperSection(1, "Introduction", 1, 0, section_type=CanonicalSection.INTRODUCTION),
+        PaperSection(2, "Aims", 1, 0, section_type=CanonicalSection.INTRODUCTION),
+        PaperSection(3, "Methods", 1, 0, section_type=CanonicalSection.METHODS),
+        PaperSection(4, "Results", 2, 2, section_type=CanonicalSection.RESULTS),
+    ]
+    contents.sentences = [
+        PaperSentence(text_id=1, text="Intro sentence.", section_id=1, paragraph_id=1),
+        PaperSentence(text_id=2, text="Methods sentence.", section_id=3, paragraph_id=2),
+        PaperSentence(text_id=3, text="Aims sentence.", section_id=2, paragraph_id=3),
+    ]
+    contents.xrefs = []
+    contents.links = []
+    contents.equations = []
+
+    payload = _export_paper_payload(demo_paper)
+
+    assert [(s["section_id"], s["header"], s["parent_section_id"]) for s in payload["section"]] == [
+        (1, "Introduction", None),
+        (2, "Methods", None),
+        (3, "Aims", None),
+        (4, "Results", 3),
+    ]
+
+
 def test_doi_candidates_name_export_sections(demo_paper):
     """A DOI read from a caption keeps its section_type but has no section; one
     read from the body names the body section's export id."""

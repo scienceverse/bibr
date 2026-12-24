@@ -668,6 +668,22 @@ _AUTHOR_METADATA_HEADING_RE = re.compile(
 )
 
 
+# More box headings, which the classifier is still asked about. The front-matter
+# record ends at the first heading typed as body: with no type here, it would run
+# on through the box into an article that opens without a heading. Once the
+# record is built, a body type is taken from them as well.
+_BOX_HEADINGS = frozenset(
+    {
+        "how this study might affect research, practice or policy",
+        "what is the central question of this study",
+        "what is the main finding and its importance",
+        "highlights",
+        "article highlights",
+        "key points",
+    }
+)
+
+
 def _heading_key(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
@@ -675,6 +691,17 @@ def _heading_key(text: str) -> str:
 def is_section_container_heading(text: str) -> bool:
     """Whether a heading only groups other sections (``SECTION_CONTAINER_HEADINGS``)."""
     return _heading_key(text).strip(" :.?!") in SECTION_CONTAINER_HEADINGS
+
+
+def is_foreign_abstract_heading(text: str) -> bool:
+    """Whether a heading is the abstract's name in another language ("RIASSUNTO")."""
+    names = _NON_ENGLISH_SECTION_ALIASES[CanonicalSection.ABSTRACT]
+    return _heading_key(text).strip(" :.") in names
+
+
+def is_box_heading(text: str) -> bool:
+    """Whether a heading opens a box that says what the paper adds (``_BOX_HEADINGS``)."""
+    return _heading_key(text).strip(" :.?!∙•") in _BOX_HEADINGS
 
 
 def is_author_metadata_heading(text: str) -> bool:

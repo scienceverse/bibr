@@ -359,6 +359,7 @@ def apply_section_statements(
     """
     from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
     from bibr.structure.section_classifier import classify_header
+    from bibr.structure.statement_sections import statement_place
 
     present = {section.section_type for section in contents.sections}
     sections = {section.section_id: section for section in contents.sections}
@@ -401,13 +402,12 @@ def apply_section_statements(
                 source.classification_score = score
                 changed = True
                 continue
+            level, parent_section_id = statement_place(source)
             new = PaperSection(
                 section_id=next_id,
                 header=_SYNTHETIC_HEADERS[section_type],
-                level=max(1, source.level),
-                parent_section_id=source.parent_section_id
-                if source.level > 0
-                else source.section_id,
+                level=level,
+                parent_section_id=parent_section_id,
                 section_type=section_type,
                 classification_score=score,
                 classification_source=METHOD,

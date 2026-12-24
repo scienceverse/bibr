@@ -7,6 +7,10 @@ Covers the numbered-prefix space collapse for letters, and
 
 from __future__ import annotations
 
+from itertools import zip_longest
+
+import pytest
+
 from bibr.paper_contents import CanonicalSection, PaperSection
 from bibr.structure.section_tree import (
     assign_hierarchy_from_top_level,
@@ -420,6 +424,69 @@ class TestAppendixNeedsARealAnchor:
         assert repair_appendix_hierarchy(secs) == set()
         assert secs[1].section_type == CanonicalSection.TITLE
         assert secs[1].classification_source == "title"
+
+    @pytest.mark.parametrize(
+        "headings",
+        [
+            # "A" is also the article.
+            ["A Priori Strategy"],
+            ["A gene controlling wing size"],
+            # Letter-spaced words, a running head read twice, names of species.
+            ["A U T H O R S", "F U N D I N G"],
+            ["J. Biol. Chem.", "J. Biol. Chem."],
+            ["C. elegans strains", "E. coli strains"],
+        ],
+    )
+    def test_headings_that_only_look_lettered_are_no_appendix(self, headings):
+        secs = [
+            _sec(1, "Introduction", CanonicalSection.INTRODUCTION, level=1),
+            _sec(2, "References", CanonicalSection.REFERENCES, level=1),
+            *(_sec(3 + i, heading) for i, heading in enumerate(headings)),
+        ]
+
+        assert repair_appendix_hierarchy(secs) == set()
+        assert {s.section_type for s in secs[2:]} == {CanonicalSection.UNKNOWN}
+
+    @pytest.mark.parametrize(
+        "roots, others",
+        [
+            (["A. Proofs"], []),
+            (["A Prompt Templates"], []),
+            # Headings without a letter stand between the appendices.
+            (["A Proofs", "B Training", "C Tables"], ["Proof of Theorem 1", "Settings"]),
+            (["A Proofs", "B R Code"], []),
+            # The first appendix, or one in the middle, was not read as a heading.
+            (["B. Training", "C. Tables"], []),
+            (["A. Proofs", "C. Tables"], []),
+            (["B Training"], ["B.1 Data"]),
+            (["Appendix", "C Tables"], ["Proofs"]),
+        ],
+    )
+    def test_lettered_appendices_after_the_references(self, roots, others):
+        headings = [h for pair in zip_longest(roots, others) for h in pair if h is not None]
+        secs = [
+            _sec(1, "Introduction", CanonicalSection.INTRODUCTION, level=1),
+            _sec(2, "References", CanonicalSection.REFERENCES, level=1),
+            *(_sec(3 + i, heading) for i, heading in enumerate(headings)),
+        ]
+
+        repair_appendix_hierarchy(secs)
+
+        appendices = [s for s in secs if s.section_type == CanonicalSection.APPENDIX]
+        assert [(s.header, s.level) for s in appendices] == [(root, 1) for root in roots]
+
+    def test_references_above_the_title_are_no_anchor(self):
+        # The end of the previous article, then an essay with lettered parts.
+        secs = [
+            _sec(1, "References", CanonicalSection.REFERENCES, level=1),
+            _sec(2, "The Study", CanonicalSection.TITLE, level=1),
+            _sec(3, "A. A gene controlling wing size"),
+            _sec(4, "B. Background and theory"),
+        ]
+        secs[1].classification_source = "title"
+
+        assert repair_appendix_hierarchy(secs) == set()
+        assert secs[2].section_type == CanonicalSection.UNKNOWN
 
 
 class TestTocAnchorGuard:
