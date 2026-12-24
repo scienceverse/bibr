@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, replace
+from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
 from bibr.extract.statement_scan import (
@@ -39,6 +40,8 @@ from bibr.utils.text import normalize_text
 from bibr.validation import IssueSeverity, ValidationIssue
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from bibr.models import PaperMetadata
     from bibr.paper_contents import PaperContents, PaperSection, PaperSentence
 
@@ -190,9 +193,13 @@ def _legacy_compile(*phrases: str) -> tuple[re.Pattern[str], ...]:
     return tuple(re.compile(r"\b" + phrase, re.IGNORECASE) for phrase in phrases)
 
 
+# "Data and materials availability", "Data, code, and materials availability".
+_JOINED_AVAILABILITY = r"(?:data|code)(?:(?:,\s*(?:and\s+)?|\s+and\s+)(?:data|code|software|materials?))+\s+availability"
+
 # Compatibility ("legacy") ownership, which legacy and shadow mode export: a
 # copy of each statement-typed section, else the first anchored row plus up to
-# two following rows of its section. The anchors are the pre-resolver ones; the
+# two following rows of its section, or its whole paragraph when the row opens
+# with the field's label. The anchors are the pre-resolver ones; the
 # copies are matched on whitespace-collapsed rows, bounded at publisher
 # furniture, licence blocks, the next label and thanks (the _legacy_* guards
 # below), and rendered from the final, late-cleaned sentence text.
@@ -218,12 +225,15 @@ _LEGACY_ANCHORS: dict[str, tuple[re.Pattern[str], ...]] = {
         r"irb approval",
         r"informed consent",
         r"complies with ethical",
+        r"animal care and use committee",
+        r"ethic(?:al|s) clearance (?:was|were|has been|had been)\b",
     ),
     "data_availability": _legacy_compile(
         r"data availability",
         r"data are available",
         r"data are openly available",
         r"code availability",
+        _JOINED_AVAILABILITY,
         r"materials are available",
         r"code (?:is|are) available",
     ),
@@ -300,12 +310,20 @@ _STATEMENT_LABEL_WORDS: dict[str, str] = {
         r"ethics approval and consent to participate|"
         r"human and animal rights(?: and informed consent)?|"
         r"institutional review board(?: statement)?|informed consent(?: statement)?|"
-        r"patient consent|human subjects|ethical considerations?"
+        r"consent to participate|patient consent|human subjects|ethical considerations?"
     ),
     "data_availability": (
         r"data (?:availability|sharing)|availability of data(?: and materials?)?|"
-        r"data and code availability|code availability|materials availability"
+        rf"{_JOINED_AVAILABILITY}|code availability|materials availability"
     ),
+}
+# The same for end matter that is a section only, no metadata field.
+_SECTION_LABEL_WORDS: dict[CanonicalSection, str] = {
+    CanonicalSection.AUTHOR_CONTRIBUTIONS: (
+        r"authors?['’]?s?\s+contributions?|contributors|authorship\s+contributions?|"
+        r"credit\s+author(?:ship)?(?:\s+contributions?)?"
+    ),
+    CanonicalSection.ACKNOWLEDGMENT: r"acknowledge?ments?",
 }
 _STATEMENT_LABEL: dict[str, re.Pattern[str]] = {
     field: re.compile(
@@ -382,14 +400,14 @@ _MAX_HEADING_LABEL_CHARS = 80
 _HEADING_NUMBER = re.compile(r"^\s*(?:\d+(?:[.-]\d+)*(?:[.-]\s*|\s+)|[IVX]+\.\s+)")
 # Rows that open other end matter (or are page furniture) end a statement copy.
 _END_MATTER_LABEL = re.compile(
-    r"^\W*(?:(?:patient )?consent for publication|patient and public involvement|"
-    r"provenance and peer review|transparency(?: declaration)?|acknowledg(?:e)?ments?|"
-    r"authors?'? contributions?|author's contributions?|contributors|credit authorship|"
+    rf"^\W*(?:{'|'.join(_SECTION_LABEL_WORDS.values())}|"
+    r"(?:patient )?consent for publication|patient and public involvement|"
+    r"provenance and peer review|transparency(?: declaration)?|"
     r"(?:corresponding authors?|author roles?)(?=\s*:)|"
     r"keywords?|key words|e-?mail|correspondence|how to cite|cite this article|"
     r"open access(?!\s+(?:funding|publication|fees?|charges?|costs?|was|is|has)\b)|"
     r"copyright(?=\s*(?:©|\(c\)|:|\d{4}|notice|holder))|abbreviations|supplementary (?:material|information|data)|orcid|"
-    r"article history|disclaimer|publisher'?s note|additional information|"
+    r"article history|disclaimer|publisher['’]?s note|additional information|"
     r"ai tool disclosure|use of (?:ai|artificial intelligence)|declaration of generative ai|"
     r"all rights reserved|no reuse allowed|the copyright holder)\b|^\W*©",
     re.IGNORECASE,
@@ -509,7 +527,12 @@ _LABEL_NOUN_ANCHORS = {
     "data_availability": re.compile(r"\b(?:data|code) availability", re.IGNORECASE),
 }
 _LABEL_NOUN_PATTERNS = frozenset(
-    {r"\bfinancial support", r"\bdata availability", r"\bcode availability"}
+    {
+        r"\bfinancial support",
+        r"\bdata availability",
+        r"\bcode availability",
+        rf"\b{_JOINED_AVAILABILITY}",
+    }
 )
 _FUNDING_RECIPIENT = re.compile(
     r"\b(?:we|our|us|the authors?|this (?:work|study|research|project|paper|article|"
@@ -527,6 +550,14 @@ _LEGACY_CONSENT_ACTION = re.compile(
     r"\b(?:obtained|obtain|provided|provide|gave|given|give|signed|sign|received|receive|"
     r"waived|required|sought|secured|documented|approved|consented|conforms?|accordance|"
     r"helsinki|voluntar\w*|collected|collect|taken|acquired)\b",
+    re.IGNORECASE,
+)
+# ... and in a list of topics ("differences in practice standards, licensure,
+# informed consent, and internet prescribing") a verb that is about consent.
+_CONSENT_AS_LIST_ITEM = re.compile(r",[^,.;:]+,\s+informed consent,?\s+(?:and|or)\s", re.IGNORECASE)
+_CONSENT_GIVEN = re.compile(
+    r"\b(?:obtain\w*|provid\w*|gave|given?|sign(?:ed)?|receiv\w*|waived|sought|secured|consented|"
+    r"(?:was|were|been) (?:\w+ )?(?:collected|documented|taken|acquired))\b",
     re.IGNORECASE,
 )
 # Statement-typed sections that are not that statement: the Lancet-style
@@ -551,6 +582,78 @@ _FIELD_HEADING_WORD = {
     ),
     "data_availability": re.compile(r"\b(?:data|code|materials?|availability)\b", re.IGNORECASE),
 }
+
+
+_BODY_TEXT_TYPES = frozenset(
+    {CanonicalSection.INTRODUCTION, CanonicalSection.METHODS, CanonicalSection.RESULTS}
+)
+# Where a statement is printed among other sentences of its paragraph.
+_RUNNING_TEXT_TYPES = {
+    "ethics_statement": _BODY_TEXT_TYPES,
+    "funding_statement": frozenset({CanonicalSection.ACKNOWLEDGMENT}),
+}
+# Where a paragraph without any word of the field was tagged by mistake.
+_OTHER_TEXT_TYPES = {
+    "funding_statement": _BODY_TEXT_TYPES | {CanonicalSection.COI},
+    "coi_statement": _BODY_TEXT_TYPES,
+    "ethics_statement": _BODY_TEXT_TYPES,
+}
+# Words a sentence that belongs to the statement may hold. The lists are wide on
+# purpose: a sentence without any of them may be left out, and a sentence too
+# many does less harm than a lost permit or interest. English only, see
+# ``_without_surrounding_text``. No list for data availability: its sentences
+# (what a file holds, how to get it) have no words of their own.
+_FIELD_WORD = {
+    "funding_statement": re.compile(
+        r"\b(?:fund\w*|grants?|support\w*|award\w*|sponsor\w*|financ\w*|fellow(?:s|ships?)?|"
+        r"scholarships?|stipends?|donat\w*|acknowledg\w*)\b",
+        re.IGNORECASE,
+    ),
+    "coi_statement": re.compile(
+        r"\b(?:interests?|conflicts?|compet\w*|declar\w*|disclos\w*|honorari\w*|fees?|grants?|"
+        r"stocks?|shares?|shareholders?|equity|royalt\w*|patents?|paid|payments?|receiv\w*|"
+        r"reimburs\w*|advis\w*|consult\w*|employ\w*|speakers?|board|invest(?:ors?|ments?)|"
+        r"founde[dr]\w*|own(?:s|ers?|ership)|inventors?|licen[cs]\w*|officers?|directors?|"
+        r"editors?|editorial|relationships?|support\w*)\b",
+        re.IGNORECASE,
+    ),
+    "ethics_statement": re.compile(
+        r"\b(?:ethic\w*|approv\w*|consent\w*|assent\w*|waive[drs]?|exempt\w*|committees?|"
+        r"review boards?|irb|iacuc|helsinki|permi(?:ts?|ssions?|tted)|licen[cs]\w*|"
+        r"authori[sz]\w*|regulations?|legislation|directives?|laws?|(?-i:Act)|"
+        r"(?:arrive|nih|national|international|institutional|local|relevant) guidelines?|"
+        r"in (?:accordance|agreement|compliance|line) with|compl(?:y|ied|ies|iance)|"
+        r"animal (?:care|welfare|protection)|care and use|informed (?:about|of|that)|"
+        r"voluntar(?:y|ily)|withdraw|agreed|signed(?!\W+rank)|debrief\w*|anonym\w*|"
+        r"confidential\w*|privacy)\b",
+        re.IGNORECASE,
+    ),
+}
+# A funder named without a word on money: "JR thanks the Coastal Trust", "AB
+# thanks Wellcome (203139)", "AB is a member of the DFG network".
+_FUNDER_LIKE = re.compile(
+    rf"{_NAMED_FUNDER_BODY.pattern}|{_SUPPORTED_BY_GRANT_ID.pattern}|\([^()]*\d{{4}}[^()]*\)|"
+    r"\b[A-Z]{3,}\b|(?i:stiftung|gemeinschaft|fondation|fondazione|fonds)\b"
+)
+_ENGLISH_TEXT = re.compile(r"\b(?:the|and)\b", re.IGNORECASE)
+# An e-mail address, or a numbered affiliation ("5 Institute of Sleep, Aarhus, Denmark").
+_ADDRESS = re.compile(r"\w@[\w-]+\.\w|^\d{1,2} [A-Z][^.:;()\d,]*(?:, [A-Z][^.:;()\d,]*)+$")
+# "Disclosure" heads the competing interests of many journals. Others print it
+# next to "Conflicts of Interest" for these: the account is honest, the funder
+# had no role, there is a preprint. A sentence that says more may tell an
+# interest and is kept ("JR runs Northwind and had full access to all the data").
+_DISCLOSURE_HEADING = re.compile(r"^(?:financial )?disclosures?(?: statement)?$", re.IGNORECASE)
+_AUTHOR_NAMED = (
+    r"(?:(?:[A-Z][\w.’'-]*|and|the|all|both|first|last|lead|senior|corresponding|authors?) )+"
+)
+_NO_INTEREST_TOLD = re.compile(
+    r"^(?!.*\b(?:but|paid|pays|employ\w*|fees?|stocks?|shares?|owns?)\b)(?:"
+    rf"{_AUTHOR_NAMED}(?:have |has )?(?:read and approved|had full access to all (?:of )?the data|"
+    r"affirms? that (?:this|the) manuscript is an honest)|"
+    r"No (?:funder|funding source|sponsor)\b[^,;]*\brole|"
+    r"The (?:funders?|funding sources?|sponsors?) (?:\w+ ){1,3}?no role|"
+    r"A preprint (?:of|version|has|is|was))\b"
+)
 
 
 @dataclass(frozen=True)
@@ -900,6 +1003,8 @@ def _legacy_ethics_declares(text: str) -> bool:
     matched = [pattern for pattern in _LEGACY_ANCHORS["ethics_statement"] if pattern.search(text)]
     if [pattern.pattern for pattern in matched] != [r"\binformed consent"]:
         return True
+    if _CONSENT_AS_LIST_ITEM.search(text) and not _CONSENT_GIVEN.search(text):
+        return False
     return bool(_LEGACY_CONSENT_ACTION.search(text))
 
 
@@ -962,10 +1067,21 @@ def _legacy_capture_at(
     sentence = rows[index]
     section = section_by_id.get(sentence.section_id)
     in_references = section is not None and section.section_type == CanonicalSection.REFERENCES
+    among_references = False
     if in_references:
         label = _REFERENCE_STATEMENT_LABEL[field].match(sentence.text)
         if not label or not _REFERENCE_STATEMENT_CUE[field].search(sentence.text[label.end() :]):
             return []
+        # A paragraph that opens with an end-matter label is no reference, and
+        # the sentences after the label are the statement's.
+        first = index
+        while first and _same_paragraph(rows[first - 1], sentence):
+            first -= 1
+        opening = rows[first]
+        among_references = not (
+            _STATEMENT_LABEL[field].match(opening.text)
+            or _opens_other_end_matter(field, opening.text)
+        )
     if not _LEGACY_ANCHOR_ANY[field].search(sentence.text):
         return []
     if not _legacy_anchor_row_passes(field, sentence.text):
@@ -975,14 +1091,21 @@ def _legacy_capture_at(
     )
 
     captured = [sentence]
-    for following in rows[index + 1 : index + 3]:
-        if in_references or following.section_id != sentence.section_id:
+    label_led = bool(_STATEMENT_LABEL[field].match(sentence.text))
+    for following in rows[index + 1 :]:
+        if among_references or following.section_id != sentence.section_id:
+            break
+        # Two more rows, or all that the paragraph holds after the label.
+        if not (label_led and _same_paragraph(following, sentence)) and (
+            in_references or len(captured) > 2
+        ):
             break
         if _legacy_categories_in(following.text) - {field}:
             break
         if _legacy_follow_stops(field, following.text):
             break
         captured.append(following)
+    captured = rows_of_statement(field, captured, section_by_id)
 
     joined = " ".join(row.text.strip() for row in captured if row.text.strip())
     if (
@@ -994,6 +1117,110 @@ def _legacy_capture_at(
     return captured if joined else []
 
 
+def _same_paragraph(row: PaperSentence, other: PaperSentence) -> bool:
+    return (row.section_id, row.paragraph_id) == (other.section_id, other.paragraph_id)
+
+
+def has_word_of(field: str, text: str) -> bool:
+    """Whether a text holds any word of the field; always true for data availability."""
+    words = _FIELD_WORD.get(field)
+    return words is None or bool(words.search(text))
+
+
+def rows_of_statement(
+    field: str, rows: list[PaperSentence], sections: dict[int, PaperSection]
+) -> list[PaperSentence]:
+    """A statement's rows, without the text around it in a paragraph of running text."""
+    kept: list[PaperSentence] = []
+    for (section_id, _), group in groupby(rows, key=lambda row: (row.section_id, row.paragraph_id)):
+        paragraph, section = list(group), sections.get(section_id)
+        if section is not None and section.section_type in _RUNNING_TEXT_TYPES.get(field, ()):
+            paragraph = _without_surrounding_text(field, paragraph)
+        kept += paragraph
+    return kept
+
+
+def _without_surrounding_text(field: str, rows: list[PaperSentence]) -> list[PaperSentence]:
+    """The rows of a paragraph from the first to the last with a word of the field.
+
+    A "Participants" paragraph tells who took part and how they were recruited
+    around the approval; an acknowledgment thanks people around the grant. A
+    paragraph that opens with the field's label, has no such word or is not in
+    English is left as it is.
+    """
+    texts = [_collapse_whitespace(row.text) for row in rows]
+    if _STATEMENT_LABEL[field].match(texts[0]) or not _ENGLISH_TEXT.search(" ".join(texts)):
+        return rows
+    own = [
+        index
+        for index, text in enumerate(texts)
+        if has_word_of(field, text) or (field == "funding_statement" and _FUNDER_LIKE.search(text))
+    ]
+    return rows[own[0] : own[-1] + 1] if own else rows
+
+
+def is_bare_address(field: str, rows: list[PaperSentence]) -> bool:
+    """Whether the rows hold an address and no word of the field."""
+    texts = [_collapse_whitespace(row.text) for row in rows]
+    return any(map(_ADDRESS.search, texts)) and not any(has_word_of(field, t) for t in texts)
+
+
+def is_other_text(field: str, section: PaperSection | None, rows: list[PaperSentence]) -> bool:
+    """Whether the rows are text of another section, without a word of the field."""
+    text = _collapse_whitespace(" ".join(row.text for row in rows))
+    return (
+        section is not None
+        and section.section_type in _OTHER_TEXT_TYPES.get(field, ())
+        and bool(_ENGLISH_TEXT.search(text))
+        and not has_word_of(field, text)
+    )
+
+
+def discloses_other_matter(
+    section: PaperSection | None, rows: list[PaperSentence], sections: Iterable[PaperSection]
+) -> bool:
+    """A "Disclosure" that tells no interest, where another section is headed by interests."""
+    return (
+        section is not None
+        and bool(rows)
+        and bool(_DISCLOSURE_HEADING.match(_heading_label(section.header)))
+        and all(_NO_INTEREST_TOLD.search(_collapse_whitespace(row.text)) for row in rows)
+        and any(
+            other.section_type == CanonicalSection.COI
+            and _FIELD_HEADING_WORD["coi_statement"].search(other.header or "")
+            for other in sections
+        )
+    )
+
+
+def answers_by_label(rows: list[PaperSentence]) -> dict[str, PaperSentence]:
+    """The answers of a box that prints its labels in one column and the answers in the next.
+
+    Read as text, the labels come first ("Financial support: Conflict of
+    interest:") and the answers after them in the same order. Only where the
+    section goes on with exactly one row per label.
+    """
+    for index, row in enumerate(rows):
+        *labels, rest = _collapse_whitespace(row.text).split(":")
+        if len(labels) < 2 or rest:
+            continue
+        fields = [
+            next(
+                (
+                    f
+                    for f, p in _STATEMENT_LABEL.items()
+                    if (m := p.match(label)) and m.end() == len(label)
+                ),
+                None,
+            )
+            for label in map(str.strip, labels)
+        ]
+        answers = [other for other in rows[index + 1 :] if other.section_id == row.section_id]
+        if None not in fields and len(set(fields)) == len(answers) == len(fields):
+            return dict(zip(fields, answers, strict=True))
+    return {}
+
+
 def _legacy_lexical_rows(
     field: str,
     rows: list[PaperSentence],
@@ -1003,6 +1230,8 @@ def _legacy_lexical_rows(
 
     A capture may run on into the next paragraph of the same section.
     """
+    if answer := answers_by_label(rows).get(field):
+        return [answer]
     label = _STATEMENT_LABEL[field]
     for index, sentence in enumerate(rows):
         if label.match(sentence.text) and (
@@ -1149,6 +1378,8 @@ def _build_legacy_snapshot_candidates(
             rows = _legacy_section_rows(field, rows_by_section.get(section.section_id, []))
             heading_tail = _heading_declaration_tail(field, section.header)
             if not rows and not heading_tail:
+                continue
+            if field == "coi_statement" and discloses_other_matter(section, rows, sections):
                 continue
             if (
                 section.section_type != _FIELD_SECTION_TYPES[field]

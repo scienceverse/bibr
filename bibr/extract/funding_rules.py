@@ -50,6 +50,15 @@ _POSITIVE_FUNDING = re.compile(
     r"\bfunding (?:was )?provided by\b|\breceived (?:\w+\s+){0,3}(?:funding|support|grants?) from\b",
     re.I,
 )
+# A source with a name that these rules do not read as a funder: "by a Marie Curie fellowship",
+# "a fellowship (CD-5678) from the Regió de Muntanya". Not "by a Junior Research Fellowship" or
+# "a grant from the Foundation", which may be the funder named before.
+_NAMED_SOURCE = re.compile(
+    r"\bby an? (?!(?:PhD|Pre|Post|Doctoral|Graduate|Junior|Senior|Early|Career|Clinical|Research|National)\w*\b)"
+    r"[A-Z][\w’'-]*[a-z](?: [\w’'-]+){1,6}? (?i:fellowship|scholarship|studentship|contract)\b|"
+    r"\b(?i:fellowship|scholarship|studentship|contract|grant|award)s?(?: \([^()]*\))? from the "
+    r"(?!(?:Foundation|Council|Fund|Trust|Agency|Ministry|Society|Academy|Commission|University)\b)[A-Z][a-z]"
+)
 _SKIP_SENTENCE = re.compile(
     r"\bethic|\bapprov(?:al|ed)\b|\bDeclaration of Helsinki\b|\bsolely the responsibility\b|\bofficial views?\b|"
     r"\bconflicts? of interest\b|\bcompeting interests?\b",
@@ -67,6 +76,8 @@ _FOLLOWING_FUNDED = re.compile(r"\b(?:supported|funded|funding from|grant)\b[^.]
 _BROKEN_HYPHEN = re.compile(r"(?<=[A-Z0-9])-\s+(?=[A-Z0-9])")
 _SENTENCE_END = re.compile(
     r"(?<!\bNo)(?<!\bno)(?<!\bNos)(?<!\bU\.S)(?<!\bInc)(?<!\bDr)(?<!\bSt)(?<!\b[A-Z])\.\s+(?=[A-Z])"
+    # "... to R.S. R.A. is funded by ...": initials end one sentence and open the next.
+    r"|\.\s+(?=(?:[A-Z]\.-?\s?){2,3}\s*(?:is|was|were|has|received|acknowledges)\b)"
 )
 
 # --- funder names ------------------------------------------------------------------------------
@@ -131,6 +142,16 @@ _ACRONYM_FOLLOWERS = frozenset(
     {"grant", "grants", "award", "awards", "project", "projects", "and", "or", "under", "through", "via", "for",
      "to", "in", "research", "funding", "fellowship", "program", "programme", "as", "with", "is", "which"}
 )  # fmt: skip
+# ... unless the work was paid through a numbered project of the funder: "supported through the
+# USDA-ARS center project 6026-10700-001-000D", "supported by GSK study identifier: [218585]".
+_PAID_THROUGH = re.compile(
+    r"\b(?:supported|funded|financed|sponsored)\s+(?:by|through|via)\s+(?:the\s+|an?\s+)?$", re.I
+)
+_NUMBERED_PROJECT = re.compile(
+    r"(?:\s+[a-z]+){0,2}\s+(?:project|study|grant|award|contract|agreement)"
+    r"(?:\s+(?:identifier|number|no\.?|id|code))?\s*:?\s*[(\[]?"
+    r"(?!NCT|ISRCTN|ACTRN|ChiCTR|DRKS)(?=[\w./-]*\d{3})"  # not the registration of a trial
+)
 # A capitalised or all-caps word, inner hyphens, dots, apostrophes and ampersands allowed (U.S., R&D).
 _CAPWORD = re.compile(r"(?:[A-Z][\w’'.&-]*|\d+(?:st|nd|rd|th)\b)")
 _ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)")
@@ -246,8 +267,9 @@ def parse_funding_statement(
             target = _award_target(sentence, award, funders)
             if target is not None:
                 assigned[target].append(award[2])
-            elif result and award[2] not in result[-1][1]:
-                # an award in a sentence of its own goes to the last funder named
+            elif result and award[2] not in result[-1][1] and not _NAMED_SOURCE.search(sentence):
+                # an award in a sentence of its own goes to the last funder named, unless
+                # the sentence names another one that these rules do not know
                 result[-1][1].append(award[2])
         for k, (_, _, name) in enumerate(funders):
             keys = _name_keys(name)
@@ -432,7 +454,11 @@ def _is_funder(
             return False  # "CP was funded by ..."
         if is_acronym:
             follow = re.match(r"\s+([a-z]+)", text[end:])
-            if follow and follow.group(1) not in _ACRONYM_FOLLOWERS:
+            if (
+                follow
+                and follow.group(1) not in _ACRONYM_FOLLOWERS
+                and not (_PAID_THROUGH.search(before) and _NUMBERED_PROJECT.match(text, end))
+            ):
                 return False  # "HPC resources"
     elif not (
         _HEAD.search(bare)

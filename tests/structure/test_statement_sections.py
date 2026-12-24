@@ -230,6 +230,202 @@ def test_front_matter_notes_references_and_body_sections_keep_their_rows(section
     assert sentences[0].section_id == 1
 
 
+def test_mdpi_run_in_author_contributions_and_acknowledgments_split_out_of_discussion():
+    sections = [
+        PaperSection(
+            1, "2. Materials and Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"
+        ),
+        PaperSection(2, "4. Conclusions", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"),
+        PaperSection(3, "References", 1, 0, CanonicalSection.REFERENCES, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        _row(1, "Samples were collected at two field sites.", 1, 1),
+        _row(2, PROSE, 2, 2),
+        _row(
+            3,
+            "Author Contributions: Conceptualization, A.K. and B.M.; writing, A.K.",
+            2,
+            3,
+        ),
+        _row(4, "Funding: This research was funded by the Alpine Science Board, grant 42.", 2, 4),
+        _row(
+            5,
+            "Institutional Review Board Statement: Approved by the Northbridge Ethics Board.",
+            2,
+            5,
+        ),
+        _row(
+            6,
+            "Informed Consent Statement: Informed consent was obtained from all participants.",
+            2,
+            6,
+        ),
+        _row(
+            7,
+            "Data Availability Statement: Data are available on request from the authors.",
+            2,
+            7,
+        ),
+        _row(8, "Acknowledgments: We thank the greenhouse technicians for assistance.", 2, 8),
+        _row(9, "Conflicts of Interest: The authors declare no conflict of interest.", 2, 9),
+        _row(10, "Roe J. Field protocol. Flora. 2022.", 3, 10),
+    ]
+    contents = _contents(sections, sentences)
+
+    done = section_labelled_statements(contents)
+
+    assert done == [
+        "author_contributions",
+        "funding",
+        "ethics",
+        "ethics",
+        "open_data",
+        "acknowledgment",
+        "coi",
+    ]
+    split = [s for s in contents.sections if s.classification_source == METHOD]
+    assert [(s.section_type, s.header, s.level, s.parent_section_id) for s in split] == [
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author Contributions", 1, 0),
+        (CanonicalSection.FUNDING, "Funding", 1, 0),
+        (CanonicalSection.ETHICS, "Institutional Review Board Statement", 1, 0),
+        (CanonicalSection.ETHICS, "Informed Consent Statement", 1, 0),
+        (CanonicalSection.OPEN_DATA, "Data Availability Statement", 1, 0),
+        (CanonicalSection.ACKNOWLEDGMENT, "Acknowledgments", 1, 0),
+        (CanonicalSection.COI, "Conflicts of Interest", 1, 0),
+    ]
+    assert [s.text_id for s in sentences if s.section_id == 2] == [2]
+
+
+@pytest.mark.parametrize("chapter", [CanonicalSection.DISCUSSION, CanonicalSection.RESULTS])
+def test_run_in_statements_closing_a_discussion_subsection_are_level_one(chapter):
+    sections = [
+        PaperSection(1, "4. Results and Discussion", 1, 0, chapter, 1.0, "exact_alias"),
+        PaperSection(2, "4.1. Limitations", 2, 1, CanonicalSection.DISCUSSION, 1.0, "exact_alias"),
+        PaperSection(3, "References", 1, 0, CanonicalSection.REFERENCES, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        _row(1, PROSE, 1, 1),
+        _row(2, "The sample size was modest and warrants replication.", 2, 2),
+        _row(3, "Funding: Supported by the Alpine Science Board.", 2, 3),
+        _row(4, "Data Availability Statement: Data are openly archived.", 2, 4),
+        _row(5, "Conflicts of Interest: The authors declare no conflict of interest.", 2, 5),
+        _row(6, "Roe J. Field protocol. Flora. 2022.", 3, 6),
+    ]
+    contents = _contents(sections, sentences)
+
+    done = section_labelled_statements(contents)
+
+    assert done == ["funding", "open_data", "coi"]
+    split = [s for s in contents.sections if s.classification_source == METHOD]
+    assert [(s.header, s.level, s.parent_section_id) for s in split] == [
+        ("Funding", 1, 0),
+        ("Data Availability Statement", 1, 0),
+        ("Conflicts of Interest", 1, 0),
+    ]
+
+
+def test_authors_contributions_with_a_curly_apostrophe_get_their_section():
+    sections = [
+        PaperSection(1, "Appendix", 1, 0, CanonicalSection.APPENDIX, 1.0, "exact_alias"),
+        PaperSection(2, "Glossary", 2, 1, CanonicalSection.UNKNOWN, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        _row(1, "Whānau: the extended family.", 2, 1),
+        _row(
+            2,
+            "Authors’ contributions JR planned the study.",
+            2,
+            2,
+            "<b>Authors’ contributions</b> JR planned the study.",
+        ),
+    ]
+    contents = _contents(sections, sentences)
+
+    assert section_labelled_statements(contents) == ["author_contributions"]
+    new = contents.sections[-1]
+    assert (new.header, new.level, new.parent_section_id) == ("Authors’ contributions", 1, 0)
+
+
+def test_a_paragraph_going_on_in_lower_case_stays_with_its_statement():
+    # A page break cut the paragraph in two.
+    contents, sentences = _springer_tail()
+    sentences[7:8] = [
+        _row(8, "Conflict of interest: JR has received fees from Northwind, Contoso,", 2, 6),
+        _row(10, "and Fabrikam, among others", 2, 8),
+        _row(11, "e-mail: jane.roe@example.org", 2, 9),
+    ]
+
+    section_labelled_statements(contents)
+
+    assert sentences[7].section_id == sentences[8].section_id != 2
+    assert sentences[9].section_id == 2
+
+
+@pytest.mark.parametrize(
+    ("statement", "following"),
+    [
+        ("Conflict of interest: None.", "a) See the list."),
+        ("Conflict of interest: None", "The journal stays neutral."),
+    ],
+)
+def test_the_paragraph_after_a_finished_statement_stays_where_it_was(statement, following):
+    sections = [PaperSection(1, "Declarations", 1, 0, CanonicalSection.UNKNOWN)]
+    sentences = [_row(1, statement, 1, 1), _row(2, following, 1, 2)]
+
+    assert section_labelled_statements(_contents(sections, sentences)) == ["coi"]
+    assert sentences[1].section_id == 1
+
+
+def test_a_statement_outside_every_section_gets_a_section_at_level_one():
+    sections = [PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN)]
+    contents = _contents(sections, [_row(1, "Funding: Supported by the Alpine Board.", 0, 1)])
+
+    assert section_labelled_statements(contents) == ["funding"]
+    assert (contents.sections[-1].level, contents.sections[-1].parent_section_id) == (1, 0)
+
+
+def test_labels_printed_in_lower_case_open_a_statement_each():
+    contents, sentences = _springer_tail()
+    sentences[3:8] = [
+        _row(4, "funding: Alpine Science Board", 2, 3),
+        _row(5, "conflicts of interest: none", 2, 4),
+        _row(6, "data availability: on request", 2, 5),
+        _row(7, "consent to participate: obtained", 2, 6),
+    ]
+
+    assert section_labelled_statements(contents) == ["funding", "coi", "open_data", "ethics"]
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        "Authorship contributions: JR planned the study.",
+        "CRediT author statement: JR planned the study.",
+        "Publisher’s Note The publisher remains neutral.",
+    ],
+)
+def test_statements_before_another_labelled_paragraph_get_their_sections(last):
+    contents, sentences = _springer_tail()
+    sentences.insert(8, _row(10, last, 2, 8))
+
+    assert section_labelled_statements(contents)[:3] == ["funding", "open_data", "coi"]
+
+
+@pytest.mark.parametrize("label", ["Authors’ contributions", "Authors' contributions"])
+def test_merge_runin_statement_labels_joins_a_label_with_either_apostrophe(label):
+    from bibr.structure.assembler import DocumentAssembler
+    from bibr.structure.pdf_parser import _merge_runin_statement_labels
+
+    assembler = DocumentAssembler()
+    assembler.append(
+        f"{label} JR planned the study.", page_number=9, section_id=3, needs_segmentation=True
+    )
+
+    merged = _merge_runin_statement_labels(assembler, [[label, "JR planned the study."]])
+
+    assert merged == [[f"{label} JR planned the study."]]
+
+
 def test_merge_runin_statement_labels_keeps_ethics_label_attached_to_method_prose():
     from bibr.structure.assembler import DocumentAssembler
     from bibr.structure.pdf_parser import _merge_runin_statement_labels

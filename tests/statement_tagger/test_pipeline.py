@@ -317,6 +317,276 @@ def test_tagger_keeps_evidence_of_approval_under_a_topical_heading(heading, body
     assert (body in (metadata.ethics_statement or "")) == keep
 
 
+class SpanTagger:
+    """Tags the paragraph blocks that open with one of the given texts."""
+
+    def __init__(self, kind, *openings) -> None:
+        self.kind, self.openings = kind, openings
+
+    def tag(self, texts):
+        return [
+            TaggedStatement(self.kind, k, k, 0.97)
+            for k, text in enumerate(texts)
+            if text.startswith(self.openings)
+        ]
+
+
+ADDRESS = "Jane Roe, Department of Surgery, Northbridge Hospital. E-mail: jane.roe@example.org"
+APPROVAL = "The study was approved by the ethics committee of Northbridge."
+
+
+@pytest.mark.parametrize("address", [ADDRESS, "5 Institute of Sleep, Aarhus, Denmark"])
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [("coi", "coi_statement"), ("funding", "funding_statement"), ("ethics", "ethics_statement")],
+)
+def test_an_address_is_no_statement(kind, field, address):
+    contents = _paper([(1, "Correspondence", 1, CanonicalSection.ENDNOTE, [(address, 1)])])
+    _, _, metadata = _resolve(contents, SpanTagger(kind, address))
+    assert getattr(metadata, field) is None
+
+
+def test_a_statement_that_gives_an_address_is_kept():
+    data = "The raw data can be obtained from the corresponding author (jane.roe@example.org)."
+    contents = _paper([(1, "Notes", 1, CanonicalSection.ENDNOTE, [(data, 1)])])
+    _, _, metadata = _resolve(contents, SpanTagger("data_availability", "The raw data"))
+    assert metadata.data_availability == data
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "first", "labelled", "whole"),
+    [
+        (
+            "funding",
+            "funding_statement",
+            ADDRESS,
+            "Funding information Alpine Science Board",
+            False,
+        ),
+        (
+            "data_availability",
+            "data_availability",
+            "The reads are in the public archive (jane.roe@example.org).",
+            "Code availability: The code is available at https://example.org/code.",
+            True,
+        ),
+        (
+            "coi",
+            "coi_statement",
+            "JR runs Northwind.",
+            "Competing interests: The other authors declare none.",
+            True,
+        ),
+    ],
+)
+def test_a_statement_starts_at_its_label_only_after_an_address(kind, field, first, labelled, whole):
+    rows = [(first, 1), (labelled, 1)]
+    contents = _paper([(1, "Correspondence", 1, CanonicalSection.ENDNOTE, rows)])
+    _, _, metadata = _resolve(contents, SpanTagger(kind, first))
+    assert getattr(metadata, field) == (f"{first} {labelled}" if whole else labelled)
+
+
+def test_labels_printed_in_their_own_column_take_their_answers_not_the_whole_box():
+    rows = [
+        (ADDRESS, 1),
+        ("Financial support: Conflict of interest:", 1),
+        ("Supported by the Alpine Science Board (grant 4217)", 2),
+        ("None declared", 2),
+    ]
+    contents = _paper([(1, "Corresponding Author", 1, CanonicalSection.ENDNOTE, rows)])
+    _, _, metadata = _resolve(contents, SpanTagger("funding", "Jane Roe", "Supported by"))
+    assert (metadata.funding_statement, metadata.coi_statement) == (rows[2][0], rows[3][0])
+
+
+REGISTERED = "The review follows the reporting checklist and was registered before the search."
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "statement"),
+    [
+        ("coi", "coi_statement", "The authors declare no conflicts of interest."),
+        ("ethics", "ethics_statement", APPROVAL),
+        ("funding", "funding_statement", "The Alpine Science Board funded the work."),
+    ],
+)
+@pytest.mark.parametrize("stated", [True, False])
+def test_body_text_on_other_matter_is_left_out_where_the_statement_is_found(
+    kind, field, statement, stated
+):
+    contents = _paper(
+        [
+            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
+            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(statement if stated else "The end.", 2)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger(kind, REGISTERED, statement))
+    # Without another statement the tagger's paragraph stands, as before.
+    assert getattr(metadata, field) == (statement if stated else REGISTERED)
+
+
+def test_a_disclosure_tagged_as_funding_is_left_out_where_the_statement_is_found():
+    contents = _paper(
+        [
+            (1, "Study Funding", 1, CanonicalSection.FUNDING, [("No targeted funding.", 1)]),
+            (2, "Disclosure", 1, CanonicalSection.COI, [("The authors have nothing to tell.", 2)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("funding", "No targeted", "The authors"))
+    assert metadata.funding_statement == "No targeted funding."
+
+
+@pytest.mark.parametrize(
+    ("section_type", "held"),
+    [
+        (CanonicalSection.DISCUSSION, "JR runs Northwind, which makes the device."),
+        (CanonicalSection.METHODS, "JR owns the patent for the device."),
+    ],
+)
+def test_an_interest_told_apart_stays_beside_the_declaration(section_type, held):
+    others = "The other authors declare none."
+    contents = _paper(
+        [
+            (1, "The device", 1, section_type, [(held, 1), ("It is small.", 2)]),
+            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(others, 3)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("coi", held, others))
+    assert metadata.coi_statement == f"{held}\n\n{others}"
+
+
+@pytest.mark.parametrize(
+    "disclosure", ["The funders had no role in the study.", "JR runs Northwind."]
+)
+def test_the_tagger_does_not_bring_back_a_disclosure_of_other_matter(disclosure):
+    declared = "The authors declare no conflicts of interest."
+    contents = _paper(
+        [
+            (1, "Disclosure", 1, CanonicalSection.COI, [(disclosure, 1)]),
+            (2, "Conflicts of Interest", 1, CanonicalSection.COI, [(declared, 2)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("coi", disclosure, declared))
+    assert (disclosure in metadata.coi_statement) == disclosure.startswith("JR")
+    assert declared in metadata.coi_statement
+
+
+@pytest.mark.parametrize(
+    "permit",
+    [
+        "Mice were kept and killed as authorised by the state office (G 0123/18).",
+        # Not English: the words of the field are not known.
+        "Os animais foram mantidos conforme as normas da universidade (123/18).",
+    ],
+)
+def test_the_permit_for_animals_stays_beside_the_approval_for_patients(permit):
+    contents = _paper(
+        [
+            (1, "Mice", 1, CanonicalSection.METHODS, [(permit, 1)]),
+            (2, "Patients", 1, CanonicalSection.METHODS, [(APPROVAL, 2)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", permit, APPROVAL))
+    assert metadata.ethics_statement == f"{permit}\n\n{APPROVAL}"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ((), ("All participants gave written informed consent.",)),
+        (("All procedures were licensed by the Home Office.", "Mice were group housed."), ()),
+        (("Participants were informed of the aims and could withdraw at any time.",), ()),
+        ((), ("The data were stored.", "Taking part was voluntary.")),
+    ],
+)
+def test_the_ethics_statement_is_cut_out_of_a_methods_paragraph(before, after):
+    statement = [*before, APPROVAL, *after]
+    paragraph = [
+        "Forty students took part (mean age 22 years).",
+        "They were recruited by e-mail.",
+        *statement,
+        "Two of them were left out for lack of data.",
+    ]
+    own_section = [("Our university has a policy.", 2), (APPROVAL, 2)]
+    contents = _paper(
+        [
+            (1, "Participants", 1, CanonicalSection.METHODS, [(text, 1) for text in paragraph]),
+            (2, "Ethics", 1, CanonicalSection.ETHICS, own_section),
+        ]
+    )
+    _, resolution, metadata = _resolve(contents, SpanTagger("ethics", "Forty", "Our university"))
+    # The paragraph of a section that is the statement stays whole.
+    assert metadata.ethics_statement == (
+        f"{' '.join(statement)}\n\nOur university has a policy. {APPROVAL}"
+    )
+    chosen = [resolution.candidates[i] for i in resolution.selected_indices("ethics_statement")]
+    assert chosen[0].text_ids == tuple(range(3, 3 + len(statement)))
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "rows"),
+    [
+        # No word of the field at all.
+        (
+            "ethics",
+            "ethics_statement",
+            ["The rats were kept in pairs.", "The state office was told of the tests."],
+        ),
+        # The words are English.
+        (
+            "ethics",
+            "ethics_statement",
+            [
+                "O estudo foi aprovado pelo Comitê de Ética em Pesquisa (CAAE 123).",
+                "Todos assinaram o termo, conforme a Declaração de Helsinki.",
+            ],
+        ),
+        # The label opens the paragraph.
+        (
+            "ethics",
+            "ethics_statement",
+            ["Ethics approval: Given by the board of Northbridge.", "The letter is on file."],
+        ),
+        # What a file holds has no words of its own.
+        (
+            "data_availability",
+            "data_availability",
+            ["The data are available online.", "Each file comes with a codebook."],
+        ),
+    ],
+)
+def test_a_methods_paragraph_that_cannot_be_cut_safely_stays_whole(kind, field, rows):
+    contents = _paper([(1, "Methods", 1, CanonicalSection.METHODS, [(r, 1) for r in rows])])
+    _, _, metadata = _resolve(contents, SpanTagger(kind, rows[0]))
+    assert getattr(metadata, field) == " ".join(rows)
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        (),
+        ("JR acknowledges a grant of the Coastal Trust.",),
+        ("JR acknowledges the Northern Centre.",),
+        ("AB thanks the Coastal Society.",),
+        ("AB thanks NWO.",),
+        ("AB thanks the Volkswagenstiftung.",),
+        ("AB thanks Wellcome (203139).",),
+        ("AB is a member of group 01GL1234.",),
+    ],
+)
+def test_the_funding_statement_is_cut_out_of_an_acknowledgment(others):
+    statement = [*others, "The work was funded by the Alpine Science Board (grant 4217)."]
+    rows = [
+        "We thank the nursing staff.",
+        *statement,
+        "A language tool was used to check the spelling.",
+    ]
+    contents = _paper(
+        [(1, "Acknowledgments", 1, CanonicalSection.ACKNOWLEDGMENT, [(row, 1) for row in rows])]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("funding", "We thank"))
+    assert metadata.funding_statement == " ".join(statement)
+
+
 def test_the_tagger_statement_takes_the_field_and_says_so():
     contents = _shared_paragraph_paper()
     before, resolution, metadata = _resolve(contents, KeywordTagger())
@@ -618,6 +888,79 @@ def test_a_section_under_an_author_metadata_heading_is_never_retyped():
     assert apply_section_statements(contents, statements, content_blocks(contents)) == []
     assert contents.sections[2].section_type == CanonicalSection.FOOTNOTE
     assert [r.section_id for r in contents.sentences] == [1, 2]
+
+
+def test_run_in_labelled_statements_keep_their_printed_label_as_heading():
+    contents = _paper(
+        [
+            (1, "Introduction", 1, CanonicalSection.INTRODUCTION, [("We study leaf optics.", 1)]),
+            (
+                2,
+                "Discussion",
+                1,
+                CanonicalSection.DISCUSSION,
+                [
+                    ("The shade response held across cohorts.", 2),
+                    (
+                        "Author Contributions: A.K. and B.M. contributed equally to study design.",
+                        3,
+                    ),
+                    ("Acknowledgements: We thank the greenhouse technicians.", 4),
+                ],
+            ),
+        ]
+    )
+    blocks = content_blocks(contents)
+    statements = KeywordTagger().tag([b.text for b in blocks])
+
+    done = apply_section_statements(contents, statements, blocks)
+
+    assert set(done) == {"author_contributions", "acknowledgment"}
+    by_type = {
+        s.section_type: s
+        for s in contents.sections
+        if s.classification_source == "statement_tagger"
+    }
+    assert (
+        by_type[CanonicalSection.AUTHOR_CONTRIBUTIONS].header,
+        by_type[CanonicalSection.ACKNOWLEDGMENT].header,
+    ) == ("Author Contributions", "Acknowledgements")
+
+
+def test_the_label_of_another_statement_is_no_heading_for_a_section():
+    text = "Funding: We thank the Alpine Science Board."
+    rows = [("The results hold.", 1), (text, 2)]
+    contents = _paper([(1, "Discussion", 1, CanonicalSection.DISCUSSION, rows)])
+    blocks = content_blocks(contents)
+    statements = SpanTagger("acknowledgment", text).tag([b.text for b in blocks])
+
+    apply_section_statements(contents, statements, blocks)
+
+    assert contents.sections[-1].section_type == CanonicalSection.ACKNOWLEDGMENT
+    assert contents.sections[-1].header == "Acknowledgments"
+
+
+def test_a_section_split_out_of_a_subsection_stands_beside_the_discussion():
+    contents = _paper(
+        [
+            (1, "Discussion", 1, CanonicalSection.DISCUSSION, [("The results hold.", 1)]),
+            (
+                2,
+                "Limitations",
+                2,
+                CanonicalSection.DISCUSSION,
+                [("The sample was small.", 2), ("AB and JR contributed equally.", 3)],
+            ),
+        ]
+    )
+    contents.sections[2].parent_section_id = 1
+    blocks = content_blocks(contents)
+
+    apply_section_statements(contents, KeywordTagger().tag([b.text for b in blocks]), blocks)
+
+    new = contents.sections[-1]
+    assert new.section_type == CanonicalSection.AUTHOR_CONTRIBUTIONS
+    assert (new.level, new.parent_section_id) == (1, 0)
 
 
 def test_applying_twice_adds_each_warning_once():

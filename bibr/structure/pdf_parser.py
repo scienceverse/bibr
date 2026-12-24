@@ -2031,14 +2031,16 @@ _CAPTION_PROSE_VERB_RE = re.compile(
 def _runin_label_only_pattern() -> re.Pattern[str]:
     global _RUNIN_STATEMENT_LABEL_ONLY_RE
     if _RUNIN_STATEMENT_LABEL_ONLY_RE is None:
-        from bibr.extract.integrity_statements import _STATEMENT_LABEL_WORDS
+        from bibr.extract.integrity_statements import (
+            _SECTION_LABEL_WORDS,
+            _STATEMENT_LABEL_WORDS,
+        )
 
         words = "|".join(
             [
                 *_STATEMENT_LABEL_WORDS.values(),
                 r"consent for publication",
-                r"authors?'?\s+contributions?",
-                r"acknowledg(?:e)?ments?",
+                *_SECTION_LABEL_WORDS.values(),
             ]
         )
         _RUNIN_STATEMENT_LABEL_ONLY_RE = re.compile(

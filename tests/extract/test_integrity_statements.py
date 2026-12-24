@@ -3877,3 +3877,235 @@ def test_long_data_availability_section_is_still_copied_in_shadow_mode():
 
     assert metadata.data_availability is not None
     assert metadata.data_availability.startswith(_DATA_SHARING_RESULTS[0][0])
+
+
+def _references_ending_in(*rows: str) -> PaperContents:
+    """End matter in one paragraph after the last reference, as Science prints it."""
+    return _contents(
+        [
+            (
+                1,
+                "References",
+                CanonicalSection.REFERENCES,
+                "exact_alias",
+                1.0,
+                [("1. Doe J. A study of outcomes. J Example. 2017;12:1-9.", 1)]
+                + [(row, 2) for row in rows],
+            )
+        ]
+    )
+
+
+def test_statements_in_the_end_matter_after_the_references_are_read_to_their_end():
+    funding = (
+        "Funding: This work was supported by the Alpine Science Board.",
+        "JR is funded by a fellowship of the Coastal Trust.",
+    )
+    data = (
+        "Data, code, and materials availability: All data are available in the main text.",
+        "The maps were deposited in the public archive.",
+        "The cell lines can be provided by JR.",
+        "Requests go to the corresponding author.",
+    )
+    contents = _references_ending_in(
+        "Acknowledgments: We thank the staff.",
+        *funding,
+        "Author contributions: Writing: JR.",
+        "Competing interests: The authors declare that they have no competing interests.",
+        *data,
+    )
+
+    metadata = _shadow_values(contents)
+
+    assert metadata.funding_statement == " ".join(funding)
+    assert metadata.data_availability == " ".join(data)
+    assert metadata.coi_statement == (
+        "Competing interests: The authors declare that they have no competing interests."
+    )
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Data and materials availability",
+        "Data, materials, and software availability",
+        "Data, code, and materials availability",
+    ],
+)
+def test_joined_data_labels_open_a_data_statement(label: str):
+    text = f"{label}: All of it is in the main text."
+    contents = _contents(
+        [(1, "Discussion", CanonicalSection.DISCUSSION, "exact_alias", 1.0, [text])]
+    )
+
+    assert _shadow_values(contents).data_availability == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Material availability is a key factor in the choice of a structural system.",
+        "Material availability: bamboo of the right size is sold in the rainy season only.",
+        "Data and material availability limit the growth of the field.",
+    ],
+)
+def test_the_supply_of_materials_is_no_data_statement(text: str):
+    contents = _contents(
+        [(1, "Introduction", CanonicalSection.INTRODUCTION, "exact_alias", 1.0, [text])]
+    )
+
+    assert _shadow_values(contents).data_availability is None
+
+
+def test_a_label_for_materials_does_not_hide_the_data_statement_after_it():
+    data = "Data and code availability: The reads were deposited in the public archive."
+    rows = [("Materials availability: Plasmids can be requested from JR.", 1), (data, 2)]
+    contents = _contents([(1, "Discussion", CanonicalSection.DISCUSSION, "exact_alias", 1.0, rows)])
+
+    assert _shadow_values(contents).data_availability == data
+
+
+def test_the_references_after_a_statement_are_no_part_of_it():
+    funding = ("Funding: Supported by the Alpine Science Board.", "JR holds a grant (4217).")
+    rows = [
+        ("1. Doe J. A study of outcomes. J Example. 2017;12:1-9.", 1),
+        *((row, 2) for row in funding),
+        ("2. Roe R. A study of sleep. J Example. 2018;13:33-39.", 3),
+        ("Conflict of interest: The authors declare none.", 3),
+        ("3. Poe E. A study of words. J Example. 2019;14:4-9.", 3),
+    ]
+    contents = _contents([(1, "References", CanonicalSection.REFERENCES, "exact_alias", 1.0, rows)])
+
+    metadata = _shadow_values(contents)
+
+    assert metadata.funding_statement == " ".join(funding)
+    assert metadata.coi_statement == rows[4][0]
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [
+        "All animal experiments were approved by the Institutional Animal Care and Use Committee.",
+        "Ethical clearance was obtained prior to the experiment.",
+    ],
+)
+def test_the_approval_is_found_without_the_text_around_it(approval: str):
+    contents = _contents(
+        [
+            (
+                1,
+                "Animals",
+                CanonicalSection.METHODS,
+                "exact_alias",
+                1.0,
+                [("Mice were kept in groups.", 1), (approval, 1), ("Food was at hand.", 1)],
+            )
+        ]
+    )
+
+    assert _shadow_values(contents).ethics_statement == approval
+
+
+@pytest.mark.parametrize(
+    ("text", "declares"),
+    [
+        (
+            "The survey collected differences in practice standards, licensure, informed consent,"
+            " and prescribing rules.",
+            False,
+        ),
+        ("Informed consent was collected from every participant.", True),
+        ("After arrival, informed consent and assent were collected from the families.", True),
+        ("By law, informed consent and assent were required of every family.", True),
+        ("Age, medical history, informed consent, and blood samples were collected.", True),
+        ("Each family provided an address, a phone number, informed consent, and assent.", True),
+    ],
+)
+def test_informed_consent_as_one_topic_of_a_list_is_no_declaration(text: str, declares: bool):
+    contents = _contents(
+        [(1, "Background", CanonicalSection.INTRODUCTION, "exact_alias", 1.0, [text])]
+    )
+
+    assert _shadow_values(contents).ethics_statement == (text if declares else None)
+
+
+def test_labels_printed_in_their_own_column_take_their_answers_in_order():
+    rows = [
+        "Jane Roe, Department of Surgery, e-mail: jane.roe@example.org",
+        "Financial support: Conflict of interest:",
+        "This study was supported by the Alpine Science Board (grant No. 4217)",
+        "None declared",
+    ]
+    contents = _contents(
+        [(1, "Corresponding Author:", CanonicalSection.ENDNOTE, "exact_alias", 1.0, rows)]
+    )
+
+    metadata = _shadow_values(contents)
+
+    assert metadata.funding_statement == rows[2]
+    assert metadata.coi_statement == rows[3]
+
+
+def test_labels_in_a_column_without_an_answer_each_are_not_paired():
+    rows = ["Financial support: Conflict of interest:", "None declared"]
+    contents = _contents(
+        [(1, "Corresponding Author:", CanonicalSection.ENDNOTE, "exact_alias", 1.0, rows)]
+    )
+
+    assert _shadow_values(contents).funding_statement != "None declared"
+
+
+@pytest.mark.parametrize(
+    ("disclosure", "kept"),
+    [
+        ("The funders have played no role in the manuscript.", False),
+        ("No funding source had any role in the design.", False),
+        ("JR affirms that this manuscript is an honest account.", False),
+        ("All authors have read and approved the final version.", False),
+        ("JR had full access to all of the data.", False),
+        ("A preprint of this article is online.", False),
+        ("JR holds stock in Northwind.", True),
+        # Unknown wording is not taken for other matter.
+        ("JR runs Northwind, which had no role in the study.", True),
+        ("The funder pays JR and had a role in the design.", True),
+        ("JR runs Northwind and had full access to all of the data.", True),
+        ("No funder had a role, but JR is paid by Northwind.", True),
+        ("The funders had no role in the design; JR is employed by Northwind.", True),
+        ("JR founded the company behind a preprint server.", True),
+    ],
+)
+def test_a_disclosure_of_other_matter_is_no_part_of_the_interests(disclosure: str, kept: bool):
+    declared = "The authors declare no conflicts of interest."
+    contents = _contents(
+        [
+            (1, "Disclosure", CanonicalSection.COI, "exact_alias", 1.0, [disclosure]),
+            (2, "Conflicts of Interest", CanonicalSection.COI, "exact_alias", 1.0, [declared]),
+        ]
+    )
+
+    value = _shadow_values(contents).coi_statement
+
+    assert value is not None and declared in value
+    assert (disclosure in value) == kept
+
+
+@pytest.mark.parametrize(
+    ("heading", "other_heading", "other_type"),
+    [
+        ("Disclosure", "Ethics", CanonicalSection.ETHICS),
+        ("Disclosure", "Interests of the pupils", CanonicalSection.RESULTS),
+        ("Conflicts of Interest", "Ethics", CanonicalSection.ETHICS),
+    ],
+)
+def test_other_matter_stays_where_no_other_section_is_headed_by_interests(
+    heading: str, other_heading: str, other_type: CanonicalSection
+):
+    text = "The funders have played no role in the manuscript."
+    contents = _contents(
+        [
+            (1, heading, CanonicalSection.COI, "exact_alias", 1.0, [text]),
+            (2, other_heading, other_type, "exact_alias", 1.0, ["The board met in May."]),
+        ]
+    )
+
+    assert text in (_shadow_values(contents).coi_statement or "")

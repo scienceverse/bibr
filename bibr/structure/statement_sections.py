@@ -20,6 +20,8 @@ from bibr.structure.section_tree import is_declarations_heading
 from bibr.utils import inline_markup
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from bibr.paper_contents import PaperContents, PaperSentence
 
 logger = logging.getLogger(__name__)
@@ -53,24 +55,28 @@ _SOURCE_TYPES = frozenset(
 _BODY_TYPES = frozenset(
     {CanonicalSection.INTRODUCTION, CanonicalSection.METHODS, CanonicalSection.RESULTS}
 )
+# Sections of the article's text. A statement printed at the end of one of their
+# subsections stands beside them, not in them.
+_ARTICLE_TYPES = _BODY_TYPES | {CanonicalSection.DISCUSSION, CanonicalSection.APPENDIX}
 _FACE = inline_markup.BOLD | inline_markup.ITALIC
 
 
 @lru_cache(maxsize=1)
-def _label_patterns() -> dict[str, re.Pattern[str]]:
-    from bibr.extract.integrity_statements import _STATEMENT_LABEL_WORDS
+def _label_patterns() -> dict[CanonicalSection, re.Pattern[str]]:
+    from bibr.extract.integrity_statements import _SECTION_LABEL_WORDS, _STATEMENT_LABEL_WORDS
 
+    label_words = {_FIELD_SECTIONS[field]: words for field, words in _STATEMENT_LABEL_WORDS.items()}
     return {
-        field: re.compile(
+        section_type: re.compile(
             rf"^\W*(?P<label>(?:{words})(?:\s+statements?)?)"
             r"(?P<close>\s*[:.—–]|\s+(?=(?-i:[A-Z]))|\s*$)",
             re.IGNORECASE,
         )
-        for field, words in _STATEMENT_LABEL_WORDS.items()
+        for section_type, words in (label_words | _SECTION_LABEL_WORDS).items()
     }
 
 
-def _statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | None:
+def statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | None:
     """The statement a row opens with a label for, and the label as printed.
 
     The label has to stand apart from the sentence: closed by a colon, a full
@@ -78,13 +84,13 @@ def _statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | Non
     "Funding Agencies should ..." in the paragraph's own face is a sentence.
     """
     text = first.text
-    for field, pattern in _label_patterns().items():
+    for section_type, pattern in _label_patterns().items():
         match = pattern.match(text)
         if match is None:
             continue
         label = " ".join(match.group("label").split())
         if match.group("close").strip():
-            return _FIELD_SECTIONS[field], label
+            return section_type, label
         if not text[match.end() :].strip():
             return None  # the row is the label alone: a heading, not a paragraph
         markup = inline_markup.transfer(text, first.styled_source)
@@ -97,21 +103,41 @@ def _statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | Non
         faces = {styles[i] & _FACE for i in range(start, end) if not text[i].isspace()}
         after = next((styles[i] & _FACE for i in range(end, len(text)) if not text[i].isspace()), 0)
         if len(faces) == 1 and 0 not in faces and after not in faces:
-            return _FIELD_SECTIONS[field], label
+            return section_type, label
         return None
     return None
 
 
+def _labelled(sent: PaperSentence) -> bool:
+    """Whether a row opens with the label of a statement or of other end matter."""
+    from bibr.extract.integrity_statements import _END_MATTER_LABEL, _STATEMENT_LABEL
+
+    text = " ".join(sent.text.split())
+    return bool(_END_MATTER_LABEL.match(text)) or any(
+        pattern.match(text) for pattern in _STATEMENT_LABEL.values()
+    )
+
+
+def _continues(previous: PaperSentence, sent: PaperSentence) -> bool:
+    """Whether a page or column break cut one paragraph into these two rows' paragraphs."""
+    return (
+        not previous.text.rstrip().endswith((".", "!", "?"))
+        and sent.text.lstrip()[0].islower()
+        and not _labelled(sent)
+    )
+
+
 def _paragraphs(sentences: list[PaperSentence]) -> list[list[PaperSentence]]:
+    """The rows by paragraph, the parts of one that a page break cut in two together."""
     paragraphs: list[list[PaperSentence]] = []
     for sent in sentences:
         if not sent.text.strip():
             continue
-        last = paragraphs[-1][0] if paragraphs else None
+        last = paragraphs[-1][-1] if paragraphs else None
         if (
             last is not None
             and last.section_id == sent.section_id
-            and last.paragraph_id == sent.paragraph_id
+            and (last.paragraph_id == sent.paragraph_id or _continues(last, sent))
         ):
             paragraphs[-1].append(sent)
         else:
@@ -119,16 +145,25 @@ def _paragraphs(sentences: list[PaperSentence]) -> list[list[PaperSentence]]:
     return paragraphs
 
 
-def statement_place(source: PaperSection) -> tuple[int, int | None]:
+def statement_place(
+    source: PaperSection, sections: Mapping[int, PaperSection]
+) -> tuple[int, int | None]:
     """Level and parent of a section for a statement printed in ``source``.
 
-    Beside the section it is taken from, except for what is printed under a
-    heading that groups the statements ("Declarations"): there it is a
-    subsection, as a statement with a heading of its own is.
+    Beside the section it is taken from, with two exceptions. What is printed
+    under a heading that groups the statements ("Declarations") is a subsection
+    of it, as a statement with a heading of its own is. What closes a subsection
+    of a chapter ("Discussion", "Limitations") or of an appendix stands beside
+    that chapter or appendix.
     """
-    if source.level <= 0 or is_declarations_heading(source.header or ""):
-        return source.level + 1, source.section_id
-    return source.level, source.parent_section_id
+    if not is_declarations_heading(source.header or ""):
+        while (
+            parent := sections.get(source.parent_section_id)
+        ) is not None and parent.section_type in _ARTICLE_TYPES:
+            source = parent
+        if source.level > 0:
+            return source.level, source.parent_section_id
+    return max(source.level, 0) + 1, source.section_id
 
 
 def section_labelled_statements(contents: PaperContents) -> list[str]:
@@ -140,7 +175,6 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
     Discussion only from the run of labelled paragraphs that closes it.
     Returns the section types set.
     """
-    from bibr.extract.integrity_statements import _END_MATTER_LABEL, _STATEMENT_LABEL
     from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
 
     sections = {section.section_id: section for section in contents.sections}
@@ -149,12 +183,6 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
     def type_of(paragraph: list[PaperSentence]) -> CanonicalSection | None:
         section = sections.get(paragraph[0].section_id)
         return section.section_type if section is not None else None
-
-    def labelled(paragraph: list[PaperSentence]) -> bool:
-        text = " ".join(paragraph[0].text.split())
-        return bool(_END_MATTER_LABEL.match(text)) or any(
-            pattern.match(text) for pattern in _STATEMENT_LABEL.values()
-        )
 
     last_body = max(
         (index for index, paragraph in enumerate(paragraphs) if type_of(paragraph) in _BODY_TYPES),
@@ -165,11 +193,11 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
         source = sections.get(paragraph[0].section_id)
         if source is None or source.section_type not in _SOURCE_TYPES:
             continue
-        hit = _statement_label(paragraph[0])
+        hit = statement_label(paragraph[0])
         if hit is None or hit[0] == source.section_type:
             continue
         if source.section_type == CanonicalSection.DISCUSSION and not all(
-            labelled(later)
+            _labelled(later[0])
             for later in paragraphs[index + 1 :]
             if later[0].section_id == source.section_id
         ):
@@ -181,7 +209,7 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
     affected: set[int] = set()
     done: list[str] = []
     for paragraph, source, section_type, label in moves:
-        level, parent_section_id = statement_place(source)
+        level, parent_section_id = statement_place(source, sections)
         new = PaperSection(
             section_id=next_id,
             header=label,
