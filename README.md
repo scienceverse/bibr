@@ -19,12 +19,14 @@ It runs on a laptop with no API key. bibr was built for
 on its own.
 
 > **Alpha.** Expect bugs and uneven extraction quality, and check important fields against
-> the paper. Evaluation is strongest for English-language social-science papers. See
-> [where bibr is strong and where it isn't](https://bibr.org/limitations/). The
-> [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), bibr against GROBID on
-> 300 open-access papers, is public with its papers, answer key and scores. Its bibr
-> scores are for XL mode, with a local language model. The scores of standard mode, the
-> default, are [on the limitations page](https://bibr.org/limitations/#standard-mode-the-default).
+> the paper. On [300 new open-access papers](https://bibr.org/limitations/#on-300-new-papers),
+> bibr 0.10.0 got the title, DOI, author names and reference list right in 98%.
+> Affiliations, headings and tables are harder: see
+> [where bibr is strong and where it isn't](https://bibr.org/limitations/). Evaluation is
+> strongest for English-language social-science papers. The
+> [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), an earlier test of
+> bibr's XL mode against GROBID on 300 other papers, is public with its papers, answer
+> key and scores.
 
 ## Try it
 

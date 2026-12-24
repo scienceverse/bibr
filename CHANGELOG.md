@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-23
+## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they
 are printed and finds the header of a table more reliably. Standard mode fills
@@ -16,6 +16,10 @@ separately with `--ocr` and `--llm`; `--xl` still means both.
 
 New installations work again: those of bibr 0.9.5 made since 15 December 2026
 fail on every paper, because they get `tokenizers` 1.0.0.
+
+On 300 new papers, standard mode got the title, DOI, author names and reference
+list right in 98.0% (bibr 0.9.5: 94.3%), and no main measure became clearly worse.
+All results are on the [limitations page](LIMITATIONS.md#on-300-new-papers).
 
 **When you upgrade**
 
