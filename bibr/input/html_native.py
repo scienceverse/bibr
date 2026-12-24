@@ -10,10 +10,12 @@ contract used by the other native inputs.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import itertools
 import logging
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +23,7 @@ from typing import Any
 import pandas as pd
 import webencodings  # html5lib's encoding table (a dependency of html5lib)
 from bs4 import BeautifulSoup, CData, NavigableString, Tag
+from bs4.dammit import EncodingDetector
 
 from bibr.input.heading_cues import (
     REFERENCES_HEADER,
@@ -168,10 +171,42 @@ _ELEMENT_RE = re.compile(
     r"<\s*(?:html|body|article|main|section|p|h[1-6]|table|figure|div|li|blockquote|ol|ul)\b",
     re.ASCII | re.IGNORECASE,
 )
-# Where html5lib looks for an encoding declaration, and what it finds there.
-_PRESCAN_BYTES = 1024
-_META_CHARSET_RE = re.compile(rb"<meta[^>]*charset", re.IGNORECASE)
 _BOMS = (codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+# The encoding an XML declaration names, when the declaration reads as ASCII.
+XML_DECLARED_ENCODING_RE = re.compile(
+    rb"""\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z0-9._:-]+)["']"""
+)
+_META_CHARSET_RE = re.compile(
+    rb"""<meta\s[^<>]*?charset\s*=\s*["']?\s*([^\s"'/<>;]+)""", re.IGNORECASE
+)
+_ASCII_BYTES = bytes(range(0x80))
+_BYTE_WORD_RE = re.compile(rb"[A-Za-z\x80-\xff]{1,50}")
+_NON_ASCII_RUN_RE = re.compile(rb"[\x80-\xff]{4,}")
+# A byte that is not UTF-8, as "surrogateescape" leaves it.
+_FOREIGN_BYTE_RE = re.compile("[\udc80-\udcff]")
+# What a letter turns into in the wrong encoding, when not into another letter: a
+# control character, or a sign inside a word (Polish "była" as "by³a").
+_MISREAD_SIGN_RE = re.compile("[\x80-\x9f\ufffd]|(?<=[a-zß-ÿ])[³¹¿¼¾¶](?=[a-zß-ÿ])")
+# The letters outside ASCII of languages written in these encodings: Polish, Czech,
+# Slovak, Hungarian, Croatian (and Slovene), Romanian; Lithuanian, Latvian;
+# Turkish. Of the Western languages only those stand here whose letters another
+# encoding could turn into such an alphabet: Spanish, French, Italian (and
+# Catalan), Scandinavian (and German), Estonian.
+_CENTRAL_EUROPEAN = (
+    "ąćęłńóśźż",
+    "áčďéěíňóřšťúůýž",
+    "áäčďéíĺľňóôŕšťúýž",
+    "áéíóöőúüű",
+    "čćđšž",
+    "âăîşţ",
+)
+_LATIN_ALPHABETS = {
+    "cp1252": ("áéíñóúü", "àâæçèéêëîïôœùûüÿ", "àèéìíîòóùú", "ßäåæéöøü", "äõöü"),
+    "cp1250": _CENTRAL_EUROPEAN,
+    "iso8859_2": _CENTRAL_EUROPEAN,
+    "cp1257": ("ąčęėįšųūž", "āčēģīķļņšūž"),
+    "cp1254": ("âçğıîöşüû",),
+}
 # collapse_ws's whitespace rule: every run of whitespace becomes one space.
 _WS_RUN_RE = re.compile(r"\s+")
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/\S+\b", re.IGNORECASE)
@@ -1377,29 +1412,112 @@ class HtmlParser:
         self._figure_counter += 1
 
 
-def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "lxml") -> BeautifulSoup:
-    """Parse *html_bytes* with *parser* (``"html5lib"`` or ``"lxml"``), reading undeclared UTF-8 as UTF-8.
+def _declared_encodings(html_bytes: bytes) -> list[str]:
+    """The names a page gives for its encoding: its ``<meta charset>``, then its XML declaration."""
+    # What stands in a comment declares nothing.
+    first, *rest = html_bytes.split(b"<!--")
+    markup = first + b"".join(part.partition(b"-->")[2] for part in rest)
+    found = (_META_CHARSET_RE.search(markup), XML_DECLARED_ENCODING_RE.match(html_bytes))
+    return [match.group(1).decode("ascii", "replace") for match in found if match]
 
-    Without a byte-order mark or a ``<meta charset>`` in the first 1024 bytes
-    (where html5lib looks for one) html5lib decodes as windows-1252, so a
-    UTF-8 page saved without a declaration (pandoc's fragments, an XHTML file
-    declaring its encoding only in the XML declaration, which HTML parsing
-    ignores) read "Café" as "CafÃ©". Bytes that decode as UTF-8 are
-    UTF-8 text in practice; anything else keeps the parser's detection.
+
+def _misread_letters(words: str, alphabets: tuple[str, ...]) -> int:
+    """How many letters of *words* are not of one language: the best fitting of *alphabets*.
+
+    Words with a capital are left out: names come from many languages.
+    """
+    text = " ".join(word for word in words.split() if word.islower())
+    # "ª", "º" and "µ" count as letters in Unicode, but are signs in a text.
+    letters = Counter(c for c in text if c.isalpha() and not c.isascii() and c not in "ªºµ")
+    fitting = max(sum(letters[c] for c in alphabet) for alphabet in alphabets)
+    return letters.total() - fitting + len(_MISREAD_SIGN_RE.findall(text))
+
+
+def _undeclared_encoding(html_bytes: bytes) -> str:
+    """The encoding of a page that is not in UTF-8 and names no encoding bibr can use."""
+    # Latin text has a letter outside ASCII here and there; long runs of such bytes
+    # are the words of another script. A row of one or two signs is no word: an
+    # indent of non-breaking spaces, a line of dashes.
+    runs = _NON_ASCII_RUN_RE.findall(html_bytes)
+    in_words = sum(len(run) for run in runs if len(set(run)) > 2)
+    if in_words > len(html_bytes.translate(None, _ASCII_BYTES)) - sum(map(len, runs)):
+        # Beautiful Soup guesses which script.
+        for guess in EncodingDetector(html_bytes, is_html=True).encodings:
+            with contextlib.suppress(LookupError, ValueError):
+                html_bytes.decode(guess)
+                return guess
+        return "cp1252"
+    # The first words with a byte outside ASCII are enough to tell the language.
+    found = (match.group() for match in _BYTE_WORD_RE.finditer(html_bytes))
+    words = b" ".join(itertools.islice((w for w in found if not w.isascii()), 20_000))
+    misread = {
+        encoding: _misread_letters(words.decode(encoding, "replace"), alphabets)
+        for encoding, alphabets in _LATIN_ALPHABETS.items()
+    }
+    western = misread.pop("cp1252")
+    other = min(misread, key=misread.__getitem__)
+    # Clearly better only: a page in several Western languages fits no single
+    # alphabet either.
+    return other if western >= 3 + 6 * misread[other] else "cp1252"
+
+
+def _to_utf8(html_bytes: bytes) -> bytes:
+    """*html_bytes* in UTF-8, whatever encoding the page is written in.
+
+    Bytes that decode as UTF-8 are UTF-8 text in practice, whatever the page
+    declares: a saved page has lost the HTTP header, which goes before a
+    ``<meta charset>``. Other bytes are in the encoding the page declares, and
+    without one in the encoding its letters fit, mostly windows-1252.
+    """
+    try:
+        html_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        # ISO-2022-JP and its like write every letter in ASCII bytes, after an escape.
+        if not (html_bytes.isascii() and b"\x1b" in html_bytes):
+            return html_bytes
+    names = _declared_encodings(html_bytes)
+    declared = [webencodings.lookup(name) for name in names]
+    for name, known in zip(names, declared, strict=True):
+        if known is None or known.name == "replacement":
+            # Not for browsers, but Python may read it: ibm850, iso-2022-kr.
+            try:
+                return html_bytes.decode(name).encode("utf-8")
+            except (LookupError, ValueError):
+                continue
+        # A declaration that reads as ASCII is not in UTF-16, and
+        # "x-user-defined" stands for no characters.
+        if not known.name.startswith("utf-") and known.name != "x-user-defined":
+            page: str = webencodings.decode(html_bytes, known)[0]
+            return page.encode("utf-8")
+    # A UTF-8 page can hold a few foreign bytes, such as quotation marks pasted
+    # in windows-1252. Text in another encoding holds next to no valid UTF-8
+    # characters; Chinese, Japanese, Korean and Thai hold up to one for three
+    # foreign bytes.
+    text = html_bytes.decode("utf-8", "surrogateescape")
+    valid = html_bytes.decode("utf-8", "ignore")
+    characters = len(valid) - len(valid.encode("ascii", "ignore"))
+    says_utf8 = any(known is not None and known.name == "utf-8" for known in declared)
+    if characters * (10 if says_utf8 else 2) >= len(text) - len(valid):
+        return _FOREIGN_BYTE_RE.sub(
+            lambda byte: byte[0].encode("utf-8", "surrogateescape").decode("cp1252", "replace"),
+            text,
+        ).encode("utf-8")
+    return html_bytes.decode(_undeclared_encoding(html_bytes), "replace").encode("utf-8")
+
+
+def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "lxml") -> BeautifulSoup:
+    """Parse *html_bytes* with *parser* (``"html5lib"`` or ``"lxml"``) in the encoding they are in.
+
+    Both parsers read a byte-order mark. Every other page they get in UTF-8
+    (:func:`_to_utf8`): html5lib does not guess an encoding, and libxml2 drops
+    the whole page for one byte its encoding does not define.
     """
     chosen = validate_html_parser(parser)
-    from_encoding = None
-    if (
-        not html_bytes.startswith(_BOMS)
-        and _META_CHARSET_RE.search(html_bytes[:_PRESCAN_BYTES]) is None
-    ):
-        try:
-            html_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            pass
-        else:
-            from_encoding = "utf-8"
-    return BeautifulSoup(html_bytes, chosen, from_encoding=from_encoding)
+    if html_bytes.startswith(_BOMS):
+        return BeautifulSoup(html_bytes, chosen)
+    return BeautifulSoup(_to_utf8(html_bytes), chosen, from_encoding="utf-8")
 
 
 def _reads_as_markup(html_bytes: bytes) -> bool:
