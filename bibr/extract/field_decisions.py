@@ -9,7 +9,8 @@ the record exists — writes the chosen value and keeps the
 :class:`FieldDecision` as the field's receipt: every candidate considered, the
 one used, and the rule that decided. The DOI is the identity stage's, and the
 fields a record is built with (volume, pages, identifiers, ...) have one
-producer each.
+producer each. Only the licence has a second one: an empty ``license`` takes the
+licence the paper prints for itself (``bibr.extract.printed_licence``).
 
 A field is decided where its last candidate becomes known, at most once per
 paper (a run without an LLM decides no structured funding or affiliations):

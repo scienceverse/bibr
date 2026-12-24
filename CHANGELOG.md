@@ -101,7 +101,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   names a supplementary file ("Supplementary Material 1.") refers to nothing. A raised
   citation number behind "Table 1" is no part of the table's number.
 
-**Authors, journal and date**
+**Authors, journal, date and licence**
 
 - More affiliations and e-mail addresses. Affiliation lists at the end of an article
   that narrow columns break up are read as one list, a marker that cannot be read no
@@ -121,6 +121,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Science".
 - The "Key Points" printed after an abstract stay out of it when they go on over a page
   break.
+- The licence of a PDF is found much more often: in 315 of 316 recent open-access
+  papers, before in about a third. Until now it needed a version number ("CC BY 4.0")
+  on one of the first two pages. Now a licence written out in words ("under the terms
+  of the Creative Commons Attribution License") counts too, and so does one on the last
+  pages. The version comes from the text or from the link behind it; without either,
+  `license` is "CC BY". A licence that is named for a figure, for data or in a
+  reference is not taken for the paper's.
 
 **Figures and tables**
 

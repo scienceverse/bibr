@@ -12,6 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from bibr.exceptions import ModelOverrideError
+from bibr.extract.printed_licence import read_printed_licence
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.annotation_links import add_furniture_links
 from bibr.structure.table_links import add_table_links, repair_links_from_targets
@@ -488,6 +489,10 @@ class ParseSegmentStage:
                         contents.pdf_uri_links = getattr(fs, "pdf_uri_links", None)
                         if creators := native_info.get("_pdf_creators"):
                             contents.pdf_creator_names = tuple(creators)
+                        if native_parser is None and fs.ocr_regions:
+                            contents.printed_licence = read_printed_licence(
+                                fs.ocr_regions, contents.pdf_uri_links, first_page=first_page + 1
+                            )
 
                     assembler = parser.assembler
                     if len(assembler):

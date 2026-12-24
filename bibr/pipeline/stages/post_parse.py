@@ -2719,6 +2719,11 @@ def _build_paper(
         ".epub": "EPUB",
     }.get(ext_lower, "UNKNOWN")
 
+    # The front-matter readers see the first two pages; many papers print their
+    # licence on the last one, or without the version those readers ask for.
+    if not paper_metadata.license and (licence := contents.printed_licence):
+        paper_metadata.license = licence
+
     input_file_obj = InputFile(path=file_name)
     input_file_obj.file_hash = file_hash
     input_file_obj.input_format = InputFormat(
