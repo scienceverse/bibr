@@ -295,11 +295,6 @@ def _center_y(words: Sequence[_Word]) -> float:
     return sum((w[2] + w[4]) / 2.0 for w in words) / len(words)
 
 
-def _one_above_the_other(a: _Word, b: _Word) -> bool:
-    """Whether the narrower of two words has more than half of its width in common with the other."""
-    return min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * min(a[3] - a[1], b[3] - b[1])
-
-
 def _exponent_above_index(a: _Word, b: _Word, line_y: float, full_h: float) -> bool:
     """Whether two words are the exponent and the index behind one letter, as in "ηp²"."""
     upper, lower = sorted((a, b), key=lambda w: w[2])
@@ -311,14 +306,24 @@ def _exponent_above_index(a: _Word, b: _Word, line_y: float, full_h: float) -> b
     )
 
 
+def _above_or_below(word: _Word, line: Sequence[_Word], line_y: float, full_h: float) -> bool:
+    """Whether a word stands above or below a line's words, such as under the gap between two."""
+    others = [w for w in line if not _exponent_above_index(word, w, line_y, full_h)]
+    shared = [max(0.0, min(word[3], w[3]) - max(word[1], w[1])) for w in others]
+    return sum(shared) > 0.5 * (word[3] - word[1]) or any(
+        s > 0.5 * (w[3] - w[1]) for s, w in zip(shared, others, strict=True)
+    )
+
+
 def _left_to_right(line: Sequence[_Word], line_y: float, full_h: float) -> list[_Word]:
     """The words of a line in reading order: an index comes before the exponent above it."""
     ordered = sorted(line, key=lambda w: w[1])
     for n in range(len(ordered) - 1):
         a, b = ordered[n], ordered[n + 1]
+        shared = min(a[3], b[3]) - b[1]
         if (
             a[2] < b[2]
-            and _one_above_the_other(a, b)
+            and shared > 0.5 * min(a[3] - a[1], b[3] - b[1])
             and _exponent_above_index(a, b, line_y, full_h)
         ):
             ordered[n], ordered[n + 1] = b, a
@@ -368,9 +373,7 @@ def _word_lines(words: Sequence[_Word]) -> list[list[_Word]]:
         for distance, i in sorted((abs(y - place), i) for i, (place, _) in enumerate(places)):
             line_y, line_h = places[i]
             if distance < (line_h + h) / 2.0 + 0.45 * full_h and not any(
-                _one_above_the_other(a, b) and not _exponent_above_index(a, b, line_y, full_h)
-                for a in group
-                for b in lines[i]
+                _above_or_below(word, lines[i], line_y, full_h) for word in group
             ):
                 lines[i].extend(group)
                 break

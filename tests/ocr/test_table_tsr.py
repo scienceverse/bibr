@@ -341,6 +341,12 @@ class TestLinesOfACell:
                 "Myeloid KO vs. WT",
                 None,
             ),
+            (
+                [("Sorgin", 1, 13, 20, 24), ("health", 24, 12.7, 43, 21.4)]
+                + [("centre", 12.5, 28, 31.5, 35.4)],
+                "Sorgin health centre",
+                None,
+            ),
             # Two lines stay two lines, also when the second is set smaller.
             ([("Mean", 5, 10, 20, 20), ("(SD)", 1, 22, 20, 29)], "Mean (SD)", None),
             (
