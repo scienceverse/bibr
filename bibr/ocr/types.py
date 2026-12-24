@@ -121,6 +121,9 @@ class OcrRegionResult:
     text_layer_table_header_rows: int | None = None
     # Original layout-space boxes when dehyphenation joins two regions.
     source_boxes: list[list[float]] | None = None
+    # An entry of a list that layout boxed as a table (text_layer._part_into_entries):
+    # a paragraph of its own, though it ends without a full stop.
+    list_entry: bool | None = None
 
     @property
     def numeric_font_weight(self) -> float | None:
@@ -192,6 +195,7 @@ class OcrRegionResult:
             styled=layout.get("_styled") if layout.get("_native_text_used") else styled,
             text_layer_table_rows=layout.get("_text_layer_table_rows"),
             text_layer_table_header_rows=layout.get("_text_layer_table_header_rows"),
+            list_entry=layout.get("_list_entry"),
         )
 
     @classmethod
@@ -231,6 +235,7 @@ class OcrRegionResult:
             text_layer_table_rows=d.get("_text_layer_table_rows"),
             text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
             source_boxes=d.get("_source_boxes"),
+            list_entry=d.get("_list_entry"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -286,4 +291,6 @@ class OcrRegionResult:
             out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
         if self.source_boxes is not None:
             out["_source_boxes"] = self.source_boxes
+        if self.list_entry is not None:
+            out["_list_entry"] = self.list_entry
         return out

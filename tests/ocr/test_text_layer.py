@@ -6,6 +6,8 @@ the layouts are synthetic region boxes: no layout model, no OCR model.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 
 from bibr.ocr import registry
@@ -365,6 +367,274 @@ def test_caption_box_leaves_out_a_label_that_another_region_reads():
     assert [r["content"] for r in read.layout_results[0]] == ["Figure 4", "Reading speed."]
 
 
+def test_caption_box_starts_under_a_label_it_cuts_when_another_region_reads_that():
+    pdf = build_pdf(
+        [PageSpec(text("Table 1", 72, 440) + text("Risk factors for a fall.", 72, 426))]
+    )
+    regions = [
+        _region("figure_title", _box(60, 438, 200, 450)),
+        # The upper edge runs through the label: only its low letters lie inside.
+        _region("figure_title", _box(60, 420, 400, 443.5)),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    assert [r["content"] for r in read.layout_results[0]] == ["Table 1", "Risk factors for a fall."]
+
+
+def test_a_label_line_that_a_caption_box_takes_in_is_not_boxed_again():
+    pdf = build_pdf([PageSpec(text("Figure 4", 72, 440) + text("Reading speed.", 72, 426))])
+    regions = [
+        _region("image", _box(60, 460, 400, 600), "skip"),
+        _region("figure_title", _box(60, 420, 400, 437)),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    assert [r["content"] for r in read.layout_results[0]] == ["", "Figure 4\r\nReading speed."]
+
+
+@pytest.mark.parametrize("reader", [None, "aside_text", "text"])
+def test_a_caption_that_layout_left_out_is_boxed(reader):
+    rows = b"".join(
+        text(cell, 80 + 100 * col, 600 - 15 * row)
+        for row, cells in enumerate(_TABLE_ROWS)
+        for col, cell in enumerate(cells)
+    )
+    margin = [
+        (name, 430, 600 - 12 * k)
+        for k, name in enumerate(["Table S1", "Scores by age", "and name."])
+    ]
+    pdf = build_pdf(
+        [PageSpec(rows + b"".join(text(*line) for line in margin) + _lines(_PROSE[:3], top=500.0))]
+    )
+    regions = [
+        _region("table", _box(70, 560, 340, 615), task="table"),
+        _region("text", _paragraph_box(3, top=500.0)),
+        *([_region(reader, _box(420, 570, 560, 612), None)] if reader else []),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    labels = [region["label"] for region in read.layout_results[0]]
+    if reader == "text":
+        assert labels == ["table", "text", "text"]
+    else:
+        assert labels == ["table", "figure_title", "text", *([reader] if reader else [])]
+        assert read.layout_results[0][1]["content"] == "Table S1\r\nScores by age\r\nand name."
+
+
+@pytest.mark.parametrize(
+    ("second", "gap", "parts"),
+    [("Table 2 Times", 40, 2), ("Table 1 Notes", 40, 1), ("Table 2 Times", 15, 1)],
+    ids=["two tables", "one label", "no blank band"],
+)
+def test_a_box_around_two_tables_is_parted_at_the_second_caption(second, gap, parts):
+    """The captions stand in the margin, each beside the top of its table."""
+    tops = [600, 600 - 15 * (len(_TABLE_ROWS) - 1) - gap]
+    rows = b"".join(
+        text(cell, 80 + 100 * col, top - 15 * row)
+        for top in tops
+        for row, cells in enumerate(_TABLE_ROWS)
+        for col, cell in enumerate(cells)
+    )
+    captions = b"".join(
+        text(name, 430, top) for name, top in zip(["Table 1 Scores", second], tops, strict=True)
+    )
+    pdf = build_pdf([PageSpec(rows + captions + _lines(_PROSE[:3], top=440.0))])
+    regions = [
+        _region("table", _box(70, 500, 340, 615), task="table"),
+        *(_region("figure_title", _box(420, top - 5, 560, top + 12)) for top in tops),
+        _region("text", _paragraph_box(3, top=440.0)),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    tables = [r["content"] for r in read.layout_results[0] if r["label"] == "table"]
+    assert len(tables) == parts
+    if parts == 2:
+        assert [_cells(html)[1] for html in tables] == [["Ann", "31", "0.82"]] * 2
+
+
+def test_captions_of_the_tables_in_the_next_column_do_not_part_a_table():
+    """Table 1 fills the left column; the caption of Table 3 stands level with its blank band."""
+    ends = [("Name", "Age"), ("Ann", "31"), ("Bob", "27")]
+    tall = [*((cells, 700 - 14 * k) for k, cells in enumerate(ends * 2))]
+    tall += [(cells, 590 - 14 * k) for k, cells in enumerate(ends * 2)]
+    small = [(cells, top - 14 * k) for top in (686, 576) for k, cells in enumerate(ends)]
+    page = b"".join(
+        text(cell, left + 80 * col, y)
+        for left, rows in ((45, tall), (330, small))
+        for cells, y in rows
+        for col, cell in enumerate(cells)
+    )
+    page += b"".join(text(f"Table {n} Ages", 330, y) for n, y in ((2, 700), (3, 590)))
+    regions = [
+        _region("table", _box(40, 515, 240, 712), task="table"),
+        *(
+            region
+            for top in (700, 590)
+            for region in (
+                _region("figure_title", _box(325, top - 4, 460, top + 11)),
+                _region("table", _box(325, top - 46, 520, top - 4), task="table"),
+            )
+        ),
+    ]
+
+    read = read_text_layer(build_pdf([PageSpec(page)]), [regions])
+
+    assert [region["label"] for region in read.layout_results[0]] == [r["label"] for r in regions]
+
+
+@pytest.mark.parametrize(
+    ("last", "label", "boxed"),
+    [
+        ("The first group had the highest scores, as is shown in", "text", False),
+        ("The first group had the highest scores of all.", "text", True),
+        ("Scores of the two groups", "paragraph_title", True),
+    ],
+    ids=["an open sentence", "a whole sentence", "a heading"],
+)
+def test_a_missed_caption_does_not_go_on_the_sentence_over_it(last, label, boxed):
+    page = _lines([last, "Table 2. The scores of the others were lower."])
+    page += _lines(["Ann 31 0.82", "Bob 27 0.75"], top=600.0)
+    regions = [
+        _region(label, _paragraph_box(1)),
+        _region("table", _box(60, 580, 400, 614), task="table"),
+    ]
+
+    read = read_text_layer(build_pdf([PageSpec(page)]), [regions])
+
+    captions = ["figure_title"] if boxed else []
+    assert [region["label"] for region in read.layout_results[0]] == [label, *captions, "table"]
+
+
+def test_a_sentence_in_no_region_is_not_boxed_as_a_caption():
+    pdf = build_pdf([PageSpec(text("Table 1 shows the scores of the groups.", 72, 640))])
+    image = _region("image", _box(60, 300, 400, 600), "skip")
+
+    read = read_text_layer(pdf, [[image]])
+
+    assert [region["label"] for region in read.layout_results[0]] == ["image"]
+
+
+def test_the_mixed_lines_of_a_sideways_page_are_no_caption():
+    """Characters printed upwards, close together, make one "line" of a caption and its table."""
+    up = (0.0, 1.0, -1.0, 0.0)
+    columns = ["Table 9 By age", "Name Age Year", *(" ".join(row) for row in _TABLE_ROWS)]
+    pdf = build_pdf(
+        [PageSpec(b"".join(text(c, 100 + 8 * k, 300, matrix=up) for k, c in enumerate(columns)))]
+    )
+    regions = [
+        _region("figure_title", _box(92, 290, 101, 400)),
+        _region("table", _box(118, 290, 140, 400), task="table"),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    assert [region["label"] for region in read.layout_results[0]] == ["figure_title", "table"]
+
+
+# --- Boxes that are no tables ------------------------------------------------
+
+_ABBREVIATIONS = [("AIC", "Akaike information"), ("", "criterion"), ("CT", "Computed tomography")]
+
+
+def _abbreviations(heading: str, *, over: Sequence[str] = (), beside: str = "") -> bytes:
+    """A list under its heading; *over* are the lines above the heading.
+
+    *beside* stands in the heading's row but is drawn last, as in a table drawn
+    column by column.
+    """
+    return (
+        b"".join(text(line, 72, 600 + 24 * k) for k, line in enumerate(reversed(over), 1))
+        + text(heading, 72, 600)
+        + b"".join(
+            text(short, 72, 586 - 12 * k) + text(name, 160, 586 - 12 * k)
+            for k, (short, name) in enumerate(_ABBREVIATIONS)
+        )
+        + text(beside, 260, 600)
+    )
+
+
+@pytest.mark.parametrize(
+    "top", [598, 604, 612], ids=["under the heading", "cuts it", "takes it in"]
+)
+@pytest.mark.parametrize("label", ["paragraph_title", "text", None])
+def test_a_list_of_abbreviations_is_text_under_its_heading(top, label):
+    pdf = build_pdf([PageSpec(_abbreviations("Abbreviations"))])
+    title = [_region(label, _box(60, 597, 200, 611))] if label else []
+    table = _region("table", _box(60, 556, 400, top), task="table")
+
+    read = read_text_layer(pdf, [[*title, table]])
+
+    # Each entry is a paragraph, and a line under the meanings goes on the entry over it.
+    assert [(r["label"], r["content"]) for r in read.layout_results[0]] == [
+        ("paragraph_title", "Abbreviations"),
+        ("text", "AIC Akaike information\r\ncriterion"),
+        ("text", "CT Computed tomography"),
+    ]
+    assert [r.get("_list_entry") for r in read.layout_results[0]] == [None, True, True]
+
+
+@pytest.mark.parametrize(
+    ("heading", "over", "beside"),
+    [
+        ("Outcomes", [], ""),
+        ("List of abbreviations", ["Table 1"], ""),
+        ("Abbreviations", ["Table 4. The quantities that were", "measured in both groups."], ""),
+        ("Abbreviations", [], "Unit"),
+    ],
+    ids=["another heading", "title of a table", "column under a caption", "first of the columns"],
+)
+def test_a_table_under_other_words_stays_a_table(heading, over, beside):
+    pdf = build_pdf([PageSpec(_abbreviations(heading, over=over, beside=beside))])
+    table = _region("table", _box(60, 556, 400, 612), task="table")
+
+    read = read_text_layer(pdf, [[table]])
+
+    assert read.layout_results[0][-1]["label"] == "table"
+
+
+def test_a_list_of_additional_files_is_text():
+    files = [f"Supplementary Material {k}." for k in range(1, 4)]
+    table = _region("table", _box(60, 660, 400, 714), task="table")
+
+    read = read_text_layer(build_pdf([PageSpec(_lines(files))]), [[table]])
+
+    assert [(r["label"], r["content"]) for r in read.layout_results[0]] == [
+        ("text", name) for name in files
+    ]
+
+
+def test_a_table_about_additional_files_stays_a_table():
+    rows = [("Supplementary Material 1", "Survey"), ("Supplementary Material 2", "Code")]
+    page = b"".join(
+        text(name, 72, 700 - 14 * k) + text(what, 300, 700 - 14 * k)
+        for k, (name, what) in enumerate(rows)
+    )
+    table = _region("table", _box(60, 674, 400, 714), task="table")
+
+    read = read_text_layer(build_pdf([PageSpec(page)]), [[table]])
+
+    assert read.layout_results[0][0]["label"] == "table"
+
+
+@pytest.mark.parametrize(("page", "label"), [(0, "text"), (1, "table")], ids=["first", "second"])
+def test_the_address_box_of_the_first_page_is_text(page, label):
+    box = text("Address for correspondence: A. Vole, Rodent Institute.", 72, 600) + text(
+        "Submitted: 14 Apr. 2026", 400, 600
+    )
+    pdf = build_pdf(
+        [PageSpec(_lines(_PROSE[:3])), PageSpec(_lines(_PROSE[:3]))][:page] + [PageSpec(box)]
+    )
+    table = _region("table", _box(60, 590, 560, 614), task="table")
+
+    read = read_text_layer(pdf, [*[[]] * page, [table]])
+
+    assert read.layout_results[page][0]["label"] == label
+
+
 # --- Tables ------------------------------------------------------------------
 
 _TABLE_ROWS = [("Name", "Age", "Score"), ("Ann", "31", "0.82"), ("Bob", "27", "0.75")]
@@ -424,6 +694,24 @@ def test_a_caption_inside_the_box_of_its_table_is_no_row(line, first_name):
     assert caption["content"] == line
     (_, *names), *rest = map(list, _TABLE_ROWS)
     assert _cells(table["content"]) == [[first_name, *names], *rest]
+
+
+def test_a_table_of_ticks_is_read():
+    from bibr.ocr.text_layer import _fill_region, _PageText
+
+    rows = [("Time", "Blood", "Pulse"), *((f"T{k}", "\u2713", "\u2713") for k in range(1, 9))]
+    glyphs = [
+        glyph
+        for row, cells in enumerate(rows)
+        for col, cell in enumerate(cells)
+        for glyph in _glyphs(cell, 100 + 200 * col, 100 + 20 * row)
+    ]
+    chars = [(ch, tuple(box)) for ch, *box in glyphs]
+    page = _PageText(0, (0.0, 0.0, 612.0, 792.0), 0, len(chars), False, [], chars, [])
+    table = _region("table", [90, 90, 600, 290], task="table")
+
+    assert _fill_region(page, table, min_printable_ratio=0.85) == "filled"
+    assert _cells(table["content"])[1:] == [[f"T{k}", "\u2713", "\u2713"] for k in range(1, 9)]
 
 
 def _glyphs(word: str, x: float, y: float, *, width: float = 6.0, height: float = 10.0):
@@ -645,6 +933,37 @@ def test_table_region_marks_unmapped_glyphs_and_drops_private_use():
     assert "\x05" not in region["content"] and "" not in region["content"]
     assert region["_unmapped_glyphs"] == 1
     assert region["_private_use_dropped"] == 1
+
+
+@pytest.mark.parametrize(
+    ("rows", "outcome"),
+    [
+        (
+            [("\x01\x01\x10\x10", "\x01WDVN\x11KWPO"), ("\x01\x01\x10\x10", "\x01VWLPXOL\x11MV")],
+            "rejected",
+        ),
+        ([("Mean", "\x05SD\x06", "\x05SE\x06"), ("1.2", "\x05.12\x06", "\x05.34\x06")], "filled"),
+        ([("Smith 2001", "\x05" * 4), ("Jones 2019", "\x05\x05\x06\x06")], "filled"),
+        ([("Di\x03erence", "1.2"), ("Speed", "0.4")], "filled"),
+    ],
+    ids=["file names", "brackets", "stars", "a ligature"],
+)
+def test_a_table_in_a_font_without_a_character_map_is_left_unread(rows, outcome):
+    """The letters of such a font are wrong too: the first case prints "task.html", "stimuli.js"."""
+    from bibr.ocr.text_layer import _fill_region, _PageText
+
+    glyphs = [
+        glyph
+        for k, cells in enumerate(rows * 3)
+        for col, cell in enumerate(cells)
+        for glyph in _glyphs(cell, 100 + 200 * col, 30 + 13 * k)
+    ]
+    page = _PageText(
+        0, (0, 0, 595, 842), 0, len(glyphs), False, [], [(ch, box) for ch, *box in glyphs], []
+    )
+    region = _region("table", [0, 0, 1000, 1000], task="table")
+
+    assert _fill_region(page, region, min_printable_ratio=0.85) == outcome
 
 
 def test_table_region_reads_a_letter_composed_with_its_accent():

@@ -8,8 +8,9 @@ adds what they missed:
 
 * **Blocks** (:func:`content_blocks`): the post-parse rows grouped into their
   paragraphs, in row order, each section's printed heading a block of its own
-  before its first paragraph; display formulas, empty rows and the rows of the
-  reference list are left out.
+  before its first paragraph; display formulas, empty rows, the entries of a
+  list of abbreviations or additional files that was boxed as a table and the
+  rows of the reference list are left out.
 * **Funding, competing interests, ethics, data availability** (the four
   statement fields): where the tagger found statements of a field's type, the
   field takes them, all of them in reading order, each trimmed to its own label
@@ -164,6 +165,9 @@ def content_blocks(contents: PaperContents) -> list[ContentBlock]:
         if sentence.is_display_formula or not text:
             continue
         if section is not None and section.section_type in _SKIPPED_SECTION_TYPES:
+            continue
+        # "IRB Institutional Review Board" in a list of abbreviations declares nothing.
+        if (sentence.region_meta or {}).get("list_entry"):
             continue
         if sentence.section_id not in opened:
             opened.add(sentence.section_id)

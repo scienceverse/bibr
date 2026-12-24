@@ -2013,3 +2013,268 @@ def test_a_caption_takes_no_figure_far_from_it_that_may_not_be_its_own(figure_bo
     ]
 
     assert not any(figure.caption for figure in PDFParser(pages).parse().figures)
+
+
+_GRID = "| Outcome | Mean |\n|---|---|\n| Speed | 1.2 |"
+
+
+def _label_and_title(*regions):
+    """Table 6 with its label and its title boxed apart, and the regions under it."""
+    return [
+        [
+            _region(0, "figure_title", "Table 6", bbox=[59, 68, 107, 78]),
+            _region(1, "figure_title", "Early reactions", bbox=[58, 79, 421, 90]),
+            _region(2, "table", _GRID, bbox=[59, 91, 937, 320]),
+            *regions,
+        ]
+    ]
+
+
+def test_a_label_boxed_alone_and_once_more_with_its_title_is_one_caption():
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        _label_and_title(
+            _region(3, "figure_title", "Table 7", bbox=[59, 361, 107, 372]),
+            _region(4, "figure_title", "Table 7\nLate reactions", bbox=[58, 366, 322, 385]),
+            _region(5, "table", _GRID, bbox=[60, 382, 937, 735]),
+        )
+    )
+    contents = parser.parse()
+
+    assert [table.caption for table in contents.tables] == [
+        "Table 6 Early reactions",
+        "Table 7\nLate reactions",
+    ]
+    assert _body_sentence_texts(parser, contents) == []
+
+
+def test_a_table_with_its_label_keeps_it_when_the_next_table_is_not_found():
+    contents = _parse(
+        _label_and_title(
+            _region(3, "figure_title", "Table 7. Late reactions", bbox=[58, 340, 322, 352])
+        )
+    )
+
+    assert [table.label for table in contents.tables] == ["6"]
+
+
+def test_the_second_block_of_a_table_does_not_take_its_label():
+    contents = _parse(
+        _label_and_title(
+            _region(
+                3, "table", "| Memory | 1.4 |\n|---|---|\n| Sleep | 1.3 |", bbox=[59, 326, 937, 500]
+            ),
+            _region(4, "figure_title", "Table 7.", bbox=[59, 540, 107, 552]),
+            _region(5, "figure_title", "Late reactions", bbox=[58, 554, 322, 566]),
+            _region(6, "table", _GRID, bbox=[60, 570, 937, 735]),
+        )
+    )
+
+    assert [(table.label, len(table.contents)) for table in contents.tables] == [("6", 4), ("7", 2)]
+
+
+@pytest.mark.parametrize(
+    ("heading", "label"),
+    [([67, 553, 174, 570], "S1"), ([67, 582, 174, 587], None)],
+    ids=["level with the caption", "between the caption and the table"],
+)
+def test_a_heading_beside_a_margin_caption_does_not_cut_it_off(heading, label):
+    contents = _parse(
+        [
+            [
+                _region(
+                    0,
+                    "figure_title",
+                    "Supplementary Table 1\nLabels entered by individual participants.",
+                    bbox=[735, 217, 931, 580],
+                ),
+                _region(1, "text", "The last paragraph of the paper.", bbox=[67, 217, 700, 500]),
+                _region(2, "paragraph_title", "Appendix", bbox=heading),
+                _region(3, "table", _GRID, bbox=[67, 589, 929, 933]),
+            ]
+        ]
+    )
+
+    assert [table.label for table in contents.tables] == [label]
+
+
+@pytest.mark.parametrize(
+    ("text", "row", "replayed"),
+    [
+        ("N-Back 1: Error", "| N-Back 1: | Error |", False),
+        ("Outcome", "| N-Back 2 | 1.4 |", False),
+        ("N-Back 1: Error", "| N-Back 2 | 1.4 |", True),
+        ("Table 9. Other results", "| Table 9. | Other results |", True),
+    ],
+    ids=["in the cells", "in the names", "not in the table", "a printed label"],
+)
+def test_a_heading_inside_a_table_is_not_repeated_in_the_body(text, row, replayed):
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(0, "figure_title", "Table 1. Results by task.", bbox=[100, 120, 900, 145]),
+                _region(1, "table", f"{_GRID}\n{row}", bbox=[100, 150, 900, 500]),
+                _region(2, "figure_title", text, bbox=[110, 300, 260, 312]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+
+    assert (text in _body_sentence_texts(parser, contents)) is replayed
+
+
+@pytest.mark.parametrize("label", ["header", "footer"])
+def test_a_table_label_boxed_as_page_furniture_is_the_tables(label):
+    contents = _parse(
+        [
+            [
+                _region(0, label, "TABLE 4.", bbox=[95, 58, 144, 69]),
+                _region(1, "header", "Original Research Article", bbox=[758, 32, 932, 46]),
+                _region(2, "figure_title", "Global improvement", bbox=[95, 69, 486, 90]),
+                _region(3, "table", _GRID, bbox=[94, 93, 633, 330]),
+            ]
+        ]
+    )
+
+    assert [(table.label, table.caption) for table in contents.tables] == [
+        ("4", "TABLE 4. Global improvement")
+    ]
+
+
+def _panels_with_a_table(table_box, caption="Figure 3. Electrolytes in the three arms."):
+    """Four panels of one figure, and a box the layout model called a table."""
+    boxes = [[90, 80, 480, 250], [520, 80, 900, 250], [90, 310, 480, 500], [520, 310, 900, 500]]
+    return [
+        [
+            *(_region(k, "chart", bbox=box, image_b64=f"p{k}") for k, box in enumerate(boxes)),
+            _region(4, "table", "| T1 | 2 |\n|---|---|\n| BL | HR |", bbox=table_box),
+            _region(5, "figure_title", caption, bbox=[90, 510, 900, 540]),
+        ]
+    ]
+
+
+@pytest.mark.parametrize(
+    "box", [[680, 258, 860, 301], [85, 75, 905, 505]], ids=["between panels", "frame of the figure"]
+)
+def test_a_table_box_that_is_a_piece_of_a_figure_is_no_table(box):
+    contents = _parse(_panels_with_a_table(box))
+
+    assert contents.tables == []
+    assert [figure.label for figure in contents.figures] == ["3"]
+
+
+def test_a_table_under_a_figure_stays():
+    contents = _parse(_panels_with_a_table([90, 600, 900, 800]))
+
+    assert len(contents.tables) == 1
+
+
+def test_a_table_with_a_caption_inside_a_figure_stays():
+    (page,) = _panels_with_a_table([90, 270, 900, 301])
+    page.insert(4, _region(6, "figure_title", "Table 2. Doses.", bbox=[90, 255, 300, 267]))
+
+    assert [table.label for table in _parse([page]).tables] == ["2"]
+
+
+def test_a_table_in_the_same_place_on_the_next_page_stays():
+    (page,) = _panels_with_a_table([680, 258, 860, 301])
+    table = page.pop(4)
+
+    assert len(_parse([page, [table]]).tables) == 1
+
+
+_PLATE = _region(1, "image", bbox=[500, 200, 700, 400], image_b64="plate")
+_LID = _region(2, "image", bbox=[500, 430, 700, 575], image_b64="lid")
+
+
+@pytest.mark.parametrize(
+    ("pictures", "captions"),
+    [
+        ([_PLATE, _LID], []),
+        ([_PLATE, _LID], [_region(3, "figure_title", "Figure 1. Plate.", [500, 405, 700, 420])]),
+        ([_PLATE], [_region(3, "figure_title", "Figure 1. Plate.", [90, 605, 900, 620])]),
+    ],
+    ids=["no caption", "caption in the cell", "one picture"],
+)
+def test_a_table_with_pictures_in_its_cells_stays(pictures, captions):
+    table = _region(0, "table", _GRID, bbox=[90, 100, 900, 600])
+
+    assert len(_parse([[table, *pictures, *captions]]).tables) == 1
+
+
+def _framed_words(*others):
+    """A figure drawn like a table, over its caption, and the other regions of its page."""
+    return [
+        [
+            _region(
+                0, "table", "| Cue | red |\n|---|---|\n| Task | parity |", bbox=[250, 85, 762, 264]
+            ),
+            _region(1, "figure_title", "Figure 12: The points model.", bbox=[140, 275, 870, 328]),
+            *others,
+        ]
+    ]
+
+
+_FIGURE_13 = [
+    _region(2, "image", bbox=[195, 348, 816, 644], image_b64="fig13"),
+    _region(3, "figure_title", "Figure 13: The priming model.", bbox=[140, 655, 870, 710]),
+]
+
+
+def test_a_figure_drawn_like_a_table_takes_its_caption():
+    contents = _parse(_framed_words(*_FIGURE_13))
+
+    assert contents.tables == []
+    assert [(figure.label, figure.parts[0].bbox[1]) for figure in contents.figures] == [
+        ("12", 85),
+        ("13", 348),
+    ]
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        # The caption may be printed over its figure.
+        _FIGURE_13[:1],
+        # So may both captions, with the second figure on the next page.
+        [_FIGURE_13[0], _region(3, "figure_title", "Figure 13: Times.", [140, 800, 870, 830])],
+        # The caption of the picture in the next column is not right under it.
+        [
+            _region(2, "image", bbox=[880, 85, 990, 264], image_b64="fig13"),
+            _region(3, "figure_title", "Figure 13: Times.", bbox=[880, 300, 990, 330]),
+        ],
+        # The caption is that of the table and the picture beside it.
+        [_region(2, "image", bbox=[770, 85, 868, 264], image_b64="fig12")],
+        # A manuscript has its figures on the next pages.
+        [],
+        [_region(2, "figure_title", "Figure 13: The priming model.", bbox=[140, 340, 870, 370])],
+        # The table has a caption, but it starts further left than the table.
+        [*_FIGURE_13, _region(4, "figure_title", "Table 4. Cues", bbox=[100, 60, 230, 74])],
+    ],
+    ids=[
+        "one figure",
+        "far caption",
+        "next column",
+        "beside",
+        "no figure",
+        "list of captions",
+        "table caption",
+    ],
+)
+def test_a_table_over_a_figure_caption_stays_a_table(others):
+    contents = _parse(_framed_words(*others))
+
+    assert [table.contents[1] for table in contents.tables] == [["Task", "parity"]]
+
+
+def test_a_table_with_its_caption_in_its_own_text_is_no_figure():
+    pages = _framed_words(*_FIGURE_13)
+    pages[0][0]["content"] = (
+        "<table><caption>Table 4. Cues</caption><tr><th>Cue</th><th>red</th></tr>"
+        "<tr><td>Task</td><td>parity</td></tr></table>"
+    )
+
+    assert [table.label for table in _parse(pages).tables] == ["4"]

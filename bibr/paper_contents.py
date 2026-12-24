@@ -850,7 +850,7 @@ class PaperSentence:
     # Training-side region metadata sourced from the first contributing layout region.
     # Keys: font_size, font_bold, is_italic, bbox (0..1000 layout space),
     # region_type, plus region_page/region_index: that region's RegionSummary
-    # ``(page, index)``.
+    # ``(page, index)``, and list_entry (OcrRegionResult.list_entry).
     # None for DOCX-native input or when font metadata was not extracted.
     region_meta: dict | None = None
     # Whether any of the text may come from OCR. ``finalize_text`` repairs OCR

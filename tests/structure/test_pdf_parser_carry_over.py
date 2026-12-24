@@ -641,3 +641,26 @@ def test_barrier_clears_after_a_lowercase_join():
     assert [e.text for e in parser.assembler.entries] == [
         "The effect was large and Robust across samples."
     ]
+
+
+def test_each_entry_of_a_list_is_a_paragraph():
+    """An entry ends without a full stop, as can the text before it, and can look like a heading."""
+    lines = ["We use the short forms below", "COI Conflict of interest", "CT Computed tomography"]
+    pages = [
+        [
+            {
+                "label": "text",
+                "content": line,
+                "bbox_2d": [100, 100 + 20 * k, 400, 112 + 20 * k],
+                "_list_entry": True if k else None,
+            }
+            for k, line in enumerate(lines)
+        ]
+        + [{"label": "text", "content": "Data are open.", "bbox_2d": [100, 200, 900, 250]}]
+    ]
+    parser = PDFParser(pages)
+    parser.parse()
+
+    assert [entry.text for entry in parser.assembler.entries] == [*lines, "Data are open."]
+    marks = [entry.region_meta["list_entry"] for entry in parser.assembler.entries]
+    assert marks == [None, True, True, None]

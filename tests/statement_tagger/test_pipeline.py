@@ -172,6 +172,14 @@ def test_blocks_are_paragraphs_after_their_printed_headings_without_the_referenc
     assert blocks[0].heading and not blocks[1].heading
 
 
+def test_the_entries_of_a_list_are_not_blocks():
+    rows = [("IRB Institutional Review Board", 1), ("Funding: none.", 2)]
+    contents = _paper([(1, "Abbreviations", 1, CanonicalSection.UNKNOWN, rows)])
+    contents.sentences[0].region_meta = {"list_entry": True}
+
+    assert [b.text for b in content_blocks(contents)] == ["Abbreviations", "Funding: none."]
+
+
 def test_synthetic_and_label_headings_are_not_blocks():
     contents = _paper(
         [

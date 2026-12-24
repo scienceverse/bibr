@@ -402,7 +402,6 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
 
     def _handle_structural(self, label: str, content: str) -> None:
         """Record headers/footers as metadata."""
-        self._expire_pending_table_label_fragment()
         text = content.strip()
         if not text:
             return
@@ -477,6 +476,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         self._flush_carry_over()
         # Only a real section boundary invalidates stale caption tracking.
         self._caption_barriers.append(self._source_region_index)
+        self._caption_barrier_boxes[self._source_region_index] = bbox_to_tuple(bbox)
         self._terminal_reference_tail_section_id = None
 
         # Capture doc_title on page 1 as the detected paper title.

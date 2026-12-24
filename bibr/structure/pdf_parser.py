@@ -665,6 +665,19 @@ class PDFParser(HeadingHandlersMixin):
                     by_object.setdefault(owner, set()).add(link.url)
         return {key: next(iter(urls)) for key, urls in by_object.items() if len(urls) == 1}
 
+    @staticmethod
+    def _caption_pages(contents: PaperContents) -> dict[tuple[str, str], int]:
+        """(Object id, caption text) → the page that prints the caption.
+
+        A table over several pages can have its caption under the last part.
+        """
+        pages: dict[tuple[str, str], int] = {}
+        if receipt := contents.caption_assignment_receipt:
+            for candidate, owner in zip(receipt.candidates, receipt.assignments, strict=True):
+                if owner.object_id and candidate.page_number:
+                    pages.setdefault((owner.object_id, candidate.text), candidate.page_number)
+        return pages
+
     def _detect_caption_urls(self, sent: PaperSentence, permalink: str | None) -> None:
         self._detect_urls(sent)
         if permalink and permalink not in sent.text:
@@ -692,6 +705,7 @@ class PDFParser(HeadingHandlersMixin):
         so that study-ID propagation can inherit from the correct section.
         """
         caption_from_ocr = self._caption_text_from_ocr()
+        caption_pages = self._caption_pages(contents)
         permalinks = self._caption_permalinks(contents)
 
         # --- Figure sections ---
@@ -751,15 +765,18 @@ class PDFParser(HeadingHandlersMixin):
 
             # Add caption as sentence if present
             if tbl.caption:
+                caption_page = caption_pages.get(
+                    (f"table:{tbl.table_id}", tbl.caption), tbl.page_number
+                )
                 self._paragraph_counter += 1
                 sent = PaperSentence(
                     text_id=self._sentence_counter,
                     text=tbl.caption,
                     section_id=self._section_counter,
                     paragraph_id=self._paragraph_counter,
-                    page_number=tbl.page_number,
+                    page_number=caption_page,
                     from_ocr=caption_from_ocr.get(tbl.caption.strip(), True),
-                    styled_source=self._styled_for_text(tbl.caption, tbl.page_number),
+                    styled_source=self._styled_for_text(tbl.caption, caption_page),
                 )
                 contents.sentences.append(sent)
                 self._detect_caption_urls(sent, permalinks.get(f"table:{tbl.table_id}"))
@@ -1954,11 +1971,14 @@ class PDFParser(HeadingHandlersMixin):
                 # Text-layer crumbs from the line above a numbered entry.
                 content = re.sub(r"^[\s.,]+(?=\d{1,3}[.)]\s)", "", content)
             treatment = LABEL_TREATMENT.get(effective_label, "content")
-            if effective_label == "vision_footnote" and self._BARE_TABLE_LABEL_RE.fullmatch(
-                content.strip()
-            ):
+            if effective_label in (
+                "vision_footnote",
+                "header",
+                "footer",
+            ) and self._BARE_TABLE_LABEL_RE.fullmatch(content.strip()):
                 # Some rotated PMC table labels are emitted as vision
-                # footnotes. Only a bare TABLE label ("TABLE 2", "TABLE IV",
+                # footnotes, and a label at the top of a page as a header.
+                # Only a bare TABLE label ("TABLE 2", "TABLE IV",
                 # "Table S1") is safe to promote; ordinary statistical notes
                 # remain footnotes.
                 treatment = "table_caption"
@@ -1992,6 +2012,7 @@ class PDFParser(HeadingHandlersMixin):
                 # renumbered it, which can differ from the layout detector's slot.
                 "region_page": region_summary.page,
                 "region_index": region_summary.index,
+                "list_entry": region.list_entry,
             }
 
             if treatment == "abandon":
@@ -2071,6 +2092,14 @@ class PDFParser(HeadingHandlersMixin):
                     region_meta=region_meta,
                     from_ocr=from_ocr,
                 )
+
+            elif treatment == "content" and region.list_entry:
+                # Without promotion: "COI Conflict of interest" would read as a heading.
+                self._flush_carry_over()
+                self._emit_content_without_promotion(
+                    content, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
+                )
+                self._flush_carry_over()
 
             elif treatment == "content":
                 # Dates and grant numbers commonly end without punctuation.
