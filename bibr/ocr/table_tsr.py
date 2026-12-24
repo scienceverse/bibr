@@ -625,6 +625,15 @@ def _are_printed_rows(joined: Sequence[Sequence[_Part]], cells: Sequence[dict[in
     return all(2 * sum(votes) > len(votes) for votes in (same_kind, own_name, ends_with_number))
 
 
+def _lines_of_rows(rows: Sequence[_Band], bands: Sequence[tuple[float, float]]) -> list[list[int]]:
+    """The printed lines in each row, without those above the first row or below the last."""
+    lines: list[list[int]] = [[] for _ in rows]
+    for n, (y0, y1) in enumerate(bands):
+        if y1 > rows[0][0] and y0 < rows[-1][1]:
+            lines[_nearest_band(y0, y1, rows)].append(n)
+    return lines
+
+
 def _divide_joined_rows(
     rows: list[_Band],
     bands: Sequence[tuple[float, float]],
@@ -638,22 +647,22 @@ def _divide_joined_rows(
     them. When many rows look like this, the table can put two values into a cell on purpose (a
     median under the mean) and then stays as it is. So does the header.
     """
-    parts: list[list[_Part]] = [[] for _ in rows]
-    for n, (texts, (y0, y1)) in enumerate(zip(cells, bands, strict=True)):
-        if y1 <= rows[0][0] or y0 >= rows[-1][1]:
-            continue
-        own = parts[_nearest_band(y0, y1, rows)]
-        numbers = {
-            col: text
-            for col, text in texts.items()
-            if col and text[:1] not in "([±Pp" and _is_numeric_cell(text)
-        }
-        named = any(_LETTER_RE.search(t) and not _is_numeric_cell(t) for t in texts.values())
-        in_body = (y0 + y1) / 2.0 >= header_bottom
-        if not own or (in_body and named and numbers.keys() & own[-1][1].keys()):
-            own.append(([n], numbers))
-        else:
-            own[-1] = ([*own[-1][0], n], numbers | own[-1][1])
+    parts: list[list[_Part]] = []
+    for lines in _lines_of_rows(rows, bands):
+        own: list[_Part] = []
+        for n in lines:
+            numbers = {
+                col: text
+                for col, text in cells[n].items()
+                if col and text[:1] not in "([±Pp" and _is_numeric_cell(text)
+            }
+            named = any(_LETTER_RE.search(t) and not _is_numeric_cell(t) for t in cells[n].values())
+            in_body = sum(bands[n]) / 2.0 >= header_bottom
+            if not own or (in_body and named and numbers.keys() & own[-1][1].keys()):
+                own.append(([n], numbers))
+            else:
+                own[-1] = ([*own[-1][0], n], numbers | own[-1][1])
+        parts.append(own)
 
     with_numbers = [own for own in parts if any(numbers for _, numbers in own)]
     joined = [own for own in with_numbers if len(own) > 1]
@@ -685,7 +694,7 @@ def _open_and_closed(lines: Sequence[dict[int, str]]) -> tuple[set[int], set[int
         # A text that reaches over several columns can open and close a bracket in two of them.
         opened: list[int] = []
         closed: set[int] = set()
-        for col, text in sorted(line.items()):
+        for col, text in line.items():
             for sign in text:
                 if sign in "([":
                     opened.append(col)
@@ -709,35 +718,24 @@ def _join_broken_rows(
     When both rows have a number in another column, or the lower one begins a text there, they are
     two rows, and the broken text belongs to a merged cell beside them.
     """
-    lines_of: list[list[int]] = [[] for _ in rows]
-    for n, (y0, y1) in enumerate(bands):
-        if y1 > rows[0][0] and y0 < rows[-1][1]:
-            lines_of[_nearest_band(y0, y1, rows)].append(n)
-
-    def texts(lines: Sequence[int]) -> dict[int, list[str]]:
-        found: dict[int, list[str]] = {}
-        for n in lines:
-            for col, text in cells[n].items():
-                found.setdefault(col, []).append(text)
-        return found
 
     def goes_on(above: Sequence[int], below: Sequence[int]) -> bool:
-        still_open, _ = _open_and_closed([cells[n] for n in above])
-        _, from_above = _open_and_closed([cells[n] for n in below])
-        broken = still_open & from_above
-        upper, lower = texts(above), texts(below)
-        return bool(broken) and not any(
-            lower[col][0][0].isupper()
-            or (any(map(_is_numeric_cell, upper[col])) and any(map(_is_numeric_cell, lower[col])))
-            for col in (upper.keys() & lower.keys()) - broken
+        upper, lower = [cells[n] for n in above], [cells[n] for n in below]
+        broken = _open_and_closed(upper)[0] & _open_and_closed(lower)[1]
+        filled = {col for line in upper for col in line}
+        begun = {col for line in lower for col, text in line.items() if text[0].isupper()}
+        numbers, more_numbers = (
+            {col for line in lines for col, text in line.items() if _is_numeric_cell(text)}
+            for lines in (upper, lower)
         )
+        return bool(broken) and not ((filled & begun) | (numbers & more_numbers)) - broken
 
     joined: list[tuple[_Band, list[int]]] = []
-    for row, lines in zip(rows, lines_of, strict=True):
+    for row, lines in zip(rows, _lines_of_rows(rows, bands), strict=True):
         if joined:
             (top, bottom, score), above = joined[-1]
             if (top + bottom) / 2.0 >= header_bottom and goes_on(above, lines):
-                joined[-1] = (top, row[1], min(score, row[2])), above + lines
+                joined[-1] = (top, row[1], score), above + lines
                 continue
         joined.append((row, lines))
     return [row for row, _ in joined]

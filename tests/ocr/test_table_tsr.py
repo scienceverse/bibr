@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import accumulate, chain, pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -819,55 +820,97 @@ class TestRowsOfPrintedLines:
         # The model takes each line of the long intervals for a row. The short ones stand between.
         lines = [
             (0.02, ["Call", "Plain", "Contrast", "Other"]),
-            (0.12, ["", "13.6 (8.5–", "28.3 [23.3–", ""]),
+            (0.12, ["", "13.6 (8.5–", "28.3 (23.3–", ""]),
             (0.15, ["Urgent", "", "", "4.4 (1.2–5.1)"]),
-            (0.18, ["", "18.7)", "33.3]", ""]),
-            (0.32, ["Planned (by", "3.2 (0.7–", "21.2 [11.7–", "6.6 (2.1–8.4)"]),
-            (0.38, ["phone)", "12.1)", "30.8]", ""]),
-            (0.52, ["Late", "2.7 (0.9–4.4)", "17.1 [7.6–22.3]", "NA"]),
+            (0.18, ["", "18.7)", "33.3)", ""]),
+            (0.32, ["Planned (by", "3.2 (0.7–", "21.2 (11.7–", "6.6 (2.1–8.4)"]),
+            (0.38, ["phone)", "12.1)", "30.8)", ""]),
+            (0.52, ["Late", "2.7 (0.9–4.4)", "17.1 (7.6–22.3)", "NA"]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.17), (0.17, 0.3), (0.3, 0.37), (0.37, 0.5), (0.5, 0.6)]
         assert self._read(lines, rows) == [
             lines[0][1],
-            ["Urgent", "13.6 (8.5– 18.7)", "28.3 [23.3– 33.3]", "4.4 (1.2–5.1)"],
-            ["Planned (by phone)", "3.2 (0.7– 12.1)", "21.2 [11.7– 30.8]", "6.6 (2.1–8.4)"],
+            ["Urgent", "13.6 (8.5– 18.7)", "28.3 (23.3– 33.3)", "4.4 (1.2–5.1)"],
+            ["Planned (by phone)", "3.2 (0.7– 12.1)", "21.2 (11.7– 30.8)", "6.6 (2.1–8.4)"],
             lines[-1][1],
         ]
 
-    def test_rows_that_a_bracket_joins_can_be_more_than_two(self):
-        lines = [
-            (0.02, ["Group", "Mean (range)"]),
-            (0.12, ["Boys", "5.1 (4.0–"]),
-            (0.22, ["", "6.0), 7.2 (5.3–"]),
-            (0.32, ["", "9.4)"]),
-            (0.42, ["Girls", "4.2 (3.1–5.5)"]),
-        ]
-        rows = [(n / 10, (n + 1) / 10) for n in range(5)]
-        assert self._read(lines, rows) == [
-            lines[0][1],
-            ["Boys", "5.1 (4.0– 6.0), 7.2 (5.3– 9.4)"],
-            lines[-1][1],
-        ]
+    def _read_rows(self, *rows):
+        """The rows that are read below a header; each is given with the lines in its box."""
+        rows = ([["Name", "Group", "Mean"]], *rows)
+        ends = list(accumulate(map(len, rows), initial=0))
+        lines = [(0.005 + n / 20, line) for n, line in enumerate(chain.from_iterable(rows))]
+        boxes = [(top / 20, bottom / 20) for top, bottom in pairwise(ends)]
+        return self._read(lines, boxes, header=0.05)[1:]
 
     @pytest.mark.parametrize(
-        ("upper", "lower"),
+        "rows",
         [
-            # The name in brackets belongs to a merged cell beside two rows.
-            (["Score (of", "boys", "12.1"], ["nine items)", "girls", "15.4"]),
-            (["Theme (in", "Too little time", ""], ["our words)", "No quiet room", ""]),
-            # It ends in the same line, in the next column.
-            (["Survey (at the", "end) for all", ""], ["1) staff", "", "4.4"]),
-            # It ends in the same row.
-            (["Age (years)", "all", "12.1"], ["1) boys", "", "15.4"]),
-            # It opens in the lower row, too.
-            (["Score (of", "all", "12.1"], ["(new) items", "", ""]),
+            [[["Boys", "all", "5.1 [4.0–"]], [["", "", "6.0]"]]],
+            [[["Team (led by", "", "12"]], [["Smith)", "", ""]]],
+            # A number above or below a text is not a number in both rows.
+            [[["Cost (in", "all", "over"]], [["euros)", "", "15.4"]]],
+            [[["Age (in", "all", "12.1"]], [["years)", "", "or more"]]],
+            # The end of the bracket is not all that a box holds.
+            [[["", "", "12.1 (3–"]], [["Age", "all", "15)"]]],
+            [[["Age", "all", "12.1 (3–"]], [["", "", "15)"], ["(years)", "", ""]]],
+            [[["", "", "12.1 (3–"], ["Age", "all", ""]], [["", "", "15)"]]],
+            # The name goes on over three rows, the interval over two.
+            [[["Sent (by", "", "3.2 (1–"]], [["mail or", "", "12.1)"]], [["phone)", "", ""]]],
+            # The second row opens a bracket, too.
+            [[["", "", "5.1 (4–"]], [["", "", "6), 7 (5–"]], [["", "", "9)"]]],
         ],
     )
-    def test_other_rows_with_brackets_stay_apart(self, upper, lower):
-        lines = [(0.02, ["Name", "Group", "Mean"]), (0.12, upper), (0.22, lower)]
-        lines.append((0.32, ["Total", "all", "13.3"]))
-        rows = [(n / 10, (n + 1) / 10) for n in range(4)]
-        assert self._read(lines, rows) == [texts for _, texts in lines]
+    def test_the_rest_of_a_text_in_brackets_is_no_row(self, rows):
+        columns = zip(*chain.from_iterable(rows), strict=True)
+        joined = [" ".join(filter(None, texts)) for texts in columns]
+        last = ["Total", "all", "13.3"]
+        assert self._read_rows(*rows, [last]) == [joined, last]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            # The name in brackets belongs to a merged cell beside two rows.
+            [[["Score (of", "boys", "12.1"]], [["nine items)", "girls", "15.4"]]],
+            [[["Theme (in", "Too little time", ""]], [["our words)", "No quiet room", ""]]],
+            # The bracket ends in the same line, in the next column, or in the same row.
+            [[["Survey (at the", "end) for all", ""]], [["1) staff", "", "4.4"]]],
+            [[["Age (years)", "all", "12.1"]], [["1) boys", "", ""]]],
+            [[["Age [years]", "all", "12.1"]], [["1] boys", "", ""]]],
+            [[["Age (in", "all", "12.1"], ["years)", "", ""]], [["1) boys", "", ""]]],
+            # The second row has brackets of its own.
+            [[["Score (of", "all", "12.1"]], [["(new) items", "", ""]]],
+            [[["Score (of", "all", "12.1"]], [["items (in", "", ""], ["all)", "", ""]]],
+        ],
+    )
+    def test_other_rows_with_brackets_stay_apart(self, rows):
+        assert len(self._read_rows(*rows, [["Total", "all", "13.3"]])) == 3
+
+    def test_a_line_over_the_end_of_the_header_belongs_to_it(self):
+        lines = [
+            (0.02, ["Group", "2019"]),
+            (0.075, ["(sent in)", "2020"]),
+            (0.12, ["Boys", "12.1"]),
+            (0.22, ["Girls", "15.4"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)]
+        assert self._read(lines, rows)[0] == ["Group (sent in)", "2019 2020"]
+
+    def test_a_box_without_a_line_is_not_between_two_rows(self):
+        # The model finds a row twice, the second time as a small part of the first.
+        lines = [
+            (0.02, ["Group", "Answers"]),
+            (0.12, ["Boys", "how often"]),
+            (0.22, ["", "(never, seldom,"]),
+            (0.32, ["", "often)"]),
+            (0.42, ["Girls", "how often"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.21, 0.28), (0.3, 0.4), (0.4, 0.5)]
+        assert self._read(lines, rows) == [
+            lines[0][1],
+            ["Boys", "how often (never, seldom, often)"],
+            lines[-1][1],
+        ]
 
     def test_a_bracket_joins_no_rows_of_the_header(self):
         lines = [
