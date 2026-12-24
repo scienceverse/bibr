@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Standard mode puts fewer numbers of a table into the wrong row or under the wrong
+column name.
+
+**When you upgrade**
+
+- bibr downloads a new table model (124 MB) when it first reads a PDF with a table.
+  The old one is no longer used.
+- Papers in the OCR cache are read again once.
+- If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
+  setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
+  from the positions of the words alone.
+
+### Changed
+
+- Standard mode finds the rows and columns of tables with another model,
+  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl). It looks at the whole page, the
+  old one only at the cut-out table. All words and numbers still come from the PDF.
+  In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 18.0% of the tables now
+  have a number in the wrong row, or a wrong row or column name; in 0.10.0 it was
+  30.5%. We also used these papers to improve the reading. In 300 other papers it is
+  15.6% instead of 25.8%.
+- bibr corrects the model where the printed words show more than it found. It adds
+  missed rows and columns, divides two rows that share a box, and counts all lines of
+  a header as header rows. Raised and lowered marks stay with the word they belong to.
+- A name in the first column that stands for several rows is more often one merged
+  cell. `contents` repeats it in each of these rows, where it often left the later
+  rows empty.
+- A note below the last row that belongs to the table's area gets a row of its own.
+  Before, its words ran into the cells above.
+
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they
