@@ -677,6 +677,72 @@ def _divide_joined_rows(
     return divided
 
 
+def _open_and_closed(lines: Sequence[dict[int, str]]) -> tuple[set[int], set[int]]:
+    """The columns in which a bracket stays open, and those in which one closes that opened above."""
+    still_open: set[int] = set()
+    from_above: set[int] = set()
+    for line in lines:
+        # A text that reaches over several columns can open and close a bracket in two of them.
+        opened: list[int] = []
+        closed: set[int] = set()
+        for col, text in sorted(line.items()):
+            for sign in text:
+                if sign in "([":
+                    opened.append(col)
+                elif sign in ")]" and opened:
+                    opened.pop()
+                elif sign in ")]":
+                    closed.add(col)
+        from_above |= closed - still_open
+        still_open = (still_open - closed) | set(opened)
+    return still_open, from_above
+
+
+def _join_broken_rows(
+    rows: list[_Band],
+    bands: Sequence[tuple[float, float]],
+    cells: Sequence[dict[int, str]],
+    header_bottom: float,
+) -> list[_Band]:
+    """The rows, joined where a bracket closes in the next one: "0.53 (0.42–" and "0.64)".
+
+    When both rows have a number in another column, or the lower one begins a text there, they are
+    two rows, and the broken text belongs to a merged cell beside them.
+    """
+    lines_of: list[list[int]] = [[] for _ in rows]
+    for n, (y0, y1) in enumerate(bands):
+        if y1 > rows[0][0] and y0 < rows[-1][1]:
+            lines_of[_nearest_band(y0, y1, rows)].append(n)
+
+    def texts(lines: Sequence[int]) -> dict[int, list[str]]:
+        found: dict[int, list[str]] = {}
+        for n in lines:
+            for col, text in cells[n].items():
+                found.setdefault(col, []).append(text)
+        return found
+
+    def goes_on(above: Sequence[int], below: Sequence[int]) -> bool:
+        still_open, _ = _open_and_closed([cells[n] for n in above])
+        _, from_above = _open_and_closed([cells[n] for n in below])
+        broken = still_open & from_above
+        upper, lower = texts(above), texts(below)
+        return bool(broken) and not any(
+            lower[col][0][0].isupper()
+            or (any(map(_is_numeric_cell, upper[col])) and any(map(_is_numeric_cell, lower[col])))
+            for col in (upper.keys() & lower.keys()) - broken
+        )
+
+    joined: list[tuple[_Band, list[int]]] = []
+    for row, lines in zip(rows, lines_of, strict=True):
+        if joined:
+            (top, bottom, score), above = joined[-1]
+            if (top + bottom) / 2.0 >= header_bottom and goes_on(above, lines):
+                joined[-1] = (top, row[1], min(score, row[2])), above + lines
+                continue
+        joined.append((row, lines))
+    return [row for row, _ in joined]
+
+
 def _rows_of_lines(
     rows: list[_Band], words: Sequence[_Word], cols: Sequence[_Band], header: tuple[float, float]
 ) -> tuple[list[_Band], list[_Word]]:
@@ -691,6 +757,7 @@ def _rows_of_lines(
         return entries, []
     rows = _add_missed_rows(rows, bands, cells, len(cols), header)
     rows = _divide_joined_rows(rows, bands, cells, header[1]) or rows
+    rows = _join_broken_rows(rows, bands, cells, header[1])
     note = [line for line, (top, _) in zip(lines, bands, strict=True) if top >= rows[-1][1]]
     return rows, [word for line in note for word in line]
 
