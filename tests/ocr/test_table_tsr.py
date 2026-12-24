@@ -815,6 +815,15 @@ class TestRowsOfPrintedLines:
         else:
             assert len(read) == 2
 
+    def test_a_blank_word_is_no_text(self):
+        texts = [["AIC", "Akaike"], [" ", "criterion"], ["CI", "Interval"], ["OR", "Odds"]]
+        lines = [(0.02 + 0.1 * n, line) for n, line in enumerate(texts)]
+        read = self._read(lines, [(0.0, 0.4)], header=0.0)
+        assert [[text.strip() for text in row] for row in read] == [
+            ["AIC", "Akaike criterion"],
+            *texts[2:],
+        ]
+
     def test_a_text_in_one_column_is_no_list(self):
         lines = [(0.02 + 0.1 * n, [f"Line {n}"]) for n in range(6)]
         assert len(self._read(lines, [(0.0, 0.3), (0.3, 0.6)], header=0.0)) == 2

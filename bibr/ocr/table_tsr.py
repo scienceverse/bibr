@@ -426,8 +426,9 @@ def _line_cells(line: Sequence[_Word], cols: Sequence[_Band]) -> dict[int, str]:
     """The text that a printed line has in each column."""
     cells: dict[int, str] = {}
     for text, x0, _, x1, _ in sorted(line, key=lambda w: w[1]):
-        col = _nearest_band(x0, x1, cols)
-        cells[col] = f"{cells[col]} {text}" if col in cells else text
+        if text.strip():
+            col = _nearest_band(x0, x1, cols)
+            cells[col] = f"{cells[col]} {text}" if col in cells else text
     return cells
 
 
