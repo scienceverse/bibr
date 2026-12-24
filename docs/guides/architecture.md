@@ -239,7 +239,7 @@ words show more than the model found, bibr corrects it. It adds missed rows and
 columns, divides printed rows that share a box, counts all lines of the header,
 and gives a note below the last row a row of its own. The table rebuilt from glyph
 positions stays when the model finds no rows and columns, or when more than a
-tenth of the letters found no cell.
+fifth of the letters found no cell.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the

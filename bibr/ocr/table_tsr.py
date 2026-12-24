@@ -56,6 +56,7 @@ _UNSURE_COLUMN_SCORE = 0.10
 _SPAN_SCORE_THRESHOLD = 0.55
 _NMS_1D_IOU = 0.45
 _LETTER_RE = re.compile(r"[^\W\d_]")
+_BROKEN_WORD_RE = re.compile(r"[^\W\d_]-$")
 _DECIMAL_RE = re.compile(r"\d+(\.\d+)?")
 # "95% CI" is a name, although it has a number.
 _INTERVAL_RE = re.compile(r"\b9\d(\.\d)?\s?%?\s?-?C\.?I\b")
@@ -67,7 +68,7 @@ _MISSED_COLUMN_SHARE = 0.4
 # lowered. LaTeX sets such marks at 0.7 of the text's size.
 _MARK_HEIGHT = 0.72
 # A table that holds less of its words than this is refused.
-_MIN_KEPT_SHARE = 0.90
+_MIN_KEPT_SHARE = 0.80
 _Word = tuple[str, float, float, float, float]
 _Band = tuple[float, float, float]
 # A printed row inside a row of the model: its lines, and its numbers by column.
@@ -469,28 +470,98 @@ def _add_missed_columns(
     return sorted(found)
 
 
+def _has_numbers(line: dict[int, str], ncols: int) -> bool:
+    """Whether a printed line has a number in at least half of the columns after the first."""
+    numbers = sum(col > 0 and _is_numeric_cell(text) for col, text in line.items())
+    return numbers > 0 and 2 * numbers >= ncols - 1
+
+
+def _is_in_brackets(line: dict[int, str]) -> bool:
+    """Whether a line has no name and only texts in brackets, such as standard errors."""
+    return 0 not in line and all(text.startswith(("(", "[")) for text in line.values())
+
+
+def _goes_on(
+    above: Sequence[dict[int, str]],
+    below: Sequence[dict[int, str]],
+    ncols: int,
+    brackets_go_on: bool,
+) -> bool:
+    """Whether the lines *below* go on with the texts of the lines *above* them."""
+    upper, lower = above[-1], below[0]
+    shared = sorted(upper.keys() & lower.keys())
+    for col in shared:
+        if _BROKEN_WORD_RE.search(upper[col]) or upper[col].count("(") > upper[col].count(")"):
+            return True
+    if 0 not in lower:
+        # Texts in columns that are empty above belong to the same row and stand a little lower.
+        if not {col for line in above for col in line} & {col for line in below for col in line}:
+            return True
+        if _is_in_brackets(lower):
+            return brackets_go_on
+    if _has_numbers(lower, ncols):
+        return False
+    first = lower[shared[0]] if shared else ""
+    if first.startswith(("(", ")")) or first[:1].islower():
+        return True
+    # A line that fills only some of the columns goes on without a name or with a bracket.
+    return lower.keys() < upper.keys() and (
+        0 not in lower
+        or any(lower[col].startswith("(") and not upper[col].startswith("(") for col in shared)
+    )
+
+
 def _add_missed_rows(
     rows: list[_Band],
     bands: Sequence[tuple[float, float]],
     cells: Sequence[dict[int, str]],
     ncols: int,
+    header_bottom: float,
 ) -> list[_Band]:
-    """The model's rows and those it has missed: lines outside all rows with numbers in the columns."""
+    """The model's rows and those it has missed: lines that touch no row.
+
+    Before and after all rows stand notes, so a line is only a row there when most columns
+    have a number. Between two rows it is one, unless it goes on from the row above or in the
+    row below. The header does not go on in the first row.
+    """
+    in_rows = [
+        [n for n, (y0, y1) in enumerate(bands) if y0 < bottom and y1 > top]
+        for top, bottom, _ in rows
+    ]
+    # Numbers in brackets go on from those above them where most rows of the model hold both.
+    in_brackets = [_is_in_brackets(line) for line in cells]
+    below_others = sum(any(in_brackets[n] for n in lines[1:]) for lines in in_rows)
+    rows_of_their_own = sum(any(in_brackets[n] for n in lines[:1]) for lines in in_rows)
+
+    def goes_on(above: Sequence[int], below: Sequence[int]) -> bool:
+        if not above or not below:
+            return False
+        texts = [cells[n] for n in above], [cells[n] for n in below]
+        return _goes_on(*texts, ncols, below_others > rows_of_their_own)
+
     gaps: dict[int, list[int]] = {}
     for n, (y0, y1) in enumerate(bands):
         if not any(y0 < bottom and y1 > top for top, bottom, _ in rows):
             gaps.setdefault(sum(bottom <= y0 for _, bottom, _ in rows), []).append(n)
     found = list(rows)
     for above, lines in gaps.items():
-        filled = []
-        for n in lines:
-            numbers = sum(col > 0 and _is_numeric_cell(text) for col, text in cells[n].items())
-            if numbers and 2 * numbers >= ncols - 1:
-                filled.append(n)
-        if filled:
-            # Between two rows the other lines belong to it. Before and after all rows stand notes.
-            part = lines if 0 < above < len(rows) else filled
-            found.append((min(bands[n][0] for n in part), max(bands[n][1] for n in part), 0.0))
+        parts: list[list[int]] = []
+        if 0 < above < len(rows):
+            for n in lines:
+                if parts and goes_on(parts[-1], [n]):
+                    parts[-1].append(n)
+                else:
+                    parts.append([n])
+            top, bottom, score = found[above - 1]
+            in_header = (top + bottom) / 2.0 < header_bottom
+            if not in_header and goes_on(in_rows[above - 1], lines[:1]):
+                found[above - 1] = (top, bands[parts.pop(0)[-1]][1], score)
+            if parts and goes_on(parts[-1], in_rows[above]):
+                _, bottom, score = found[above]
+                found[above] = (bands[parts.pop()[0]][0], bottom, score)
+        elif numbers := [n for n in lines if _has_numbers(cells[n], ncols)]:
+            parts = [numbers]
+        found.extend((bands[part[0]][0], bands[part[-1]][1], 0.0) for part in parts)
     return sorted(found)
 
 
@@ -499,8 +570,9 @@ def _are_printed_rows(joined: Sequence[Sequence[_Part]], cells: Sequence[dict[in
 
     Rows of their own have the same kind of numbers: "11 (55)" and "9 (45)", not "0.027" and
     "1.54 (1.06–2.29)". They have a name in the first column, which does not go on from the
-    line above ("Age" and "(years)"). And the last line has a number too. A name below the last number shows that the numbers
-    stand a line higher than their names, beside the heading of the cell.
+    line above ("Age" and "(years)"). And the last line has a number too. A name below the last
+    number shows that the numbers stand a line higher than their names, beside the heading of
+    the cell.
     """
     same_kind = [
         _DECIMAL_RE.sub("0", upper[col]) == _DECIMAL_RE.sub("0", lower[col])
@@ -529,9 +601,9 @@ def _divide_joined_rows(
     """The rows, divided where one box holds two printed rows, and without those that hold no line.
 
     A line starts a row of its own when it has a text, and a number in a column in which the
-    lines above it already have one. A number in brackets belongs to the number above it. When
-    many rows look like this, the table can put two values into a cell on purpose (a median
-    under the mean, a p-value under its estimate) and then stays as it is. So does the header.
+    lines above it already have one. Numbers in brackets and p-values belong to the number above
+    them. When many rows look like this, the table can put two values into a cell on purpose (a
+    median under the mean) and then stays as it is. So does the header.
     """
     parts: list[list[_Part]] = [[] for _ in rows]
     for n, (texts, (y0, y1)) in enumerate(zip(cells, bands, strict=True)):
@@ -541,7 +613,7 @@ def _divide_joined_rows(
         numbers = {
             col: text
             for col, text in texts.items()
-            if col and text[:1] not in "([±" and _is_numeric_cell(text)
+            if col and text[:1] not in "([±Pp" and _is_numeric_cell(text)
         }
         named = any(_LETTER_RE.search(t) and not _is_numeric_cell(t) for t in texts.values())
         in_body = (y0 + y1) / 2.0 >= header_bottom
@@ -581,7 +653,7 @@ def _rows_of_lines(
     lines = _lines_by_center(words)
     bands = [(_median([w[2] for w in line]), _median([w[4] for w in line])) for line in lines]
     cells = [_line_cells(line, cols) for line in lines]
-    rows = _add_missed_rows(rows, bands, cells, len(cols))
+    rows = _add_missed_rows(rows, bands, cells, len(cols), header_bottom)
     rows = _divide_joined_rows(rows, bands, cells, header_bottom) or rows
     note = [line for line, (top, _) in zip(lines, bands, strict=True) if top >= rows[-1][1]]
     return rows, [word for line in note for word in line]
@@ -633,8 +705,8 @@ def decode_table_objects(
 ) -> TablePrediction:
     """Put the words of a table into the cells that its detected *objects* form.
 
-    Words below the last row are a note. They become a last row over the whole width, so
-    that they do not run into the cells above them.
+    Words below the last row or far from all cells are a note. They become a last row over the
+    whole width, so that they do not run into the cells.
     """
     cols_raw: list[_Band] = []
     unsure_cols: list[_Band] = []
@@ -784,6 +856,9 @@ def decode_table_objects(
         for (r0, r1, c0, c1) in unique_cells
     ]
     assigned = assign_words_to_boxes(table_words, cell_boxes)
+    in_cells = {id(w) for ws in (*assigned, note) for w in ws}
+    kept = sum(len(w[0]) for w in words_rel if id(w) in in_cells)
+    note += [w for w in words_rel if id(w) not in in_cells]
 
     def _with_markup(text: str, words: list[_Word]) -> str:
         return join_cell_words_html(text, words, [markup.get(id(w)) for w in words])
@@ -835,11 +910,10 @@ def decode_table_objects(
             "</table>",
         )
     )
-    in_cells = sum(len(w[0]) for ws in (*assigned, note) for w in ws)
     return TablePrediction(
         rebuilt=RebuiltTable(html_str, grid, n_hdr),
         n_rows=nrows,
-        kept=round(in_cells / max(1, sum(len(w[0]) for w in words_rel)), 4),
+        kept=round(kept / max(1, sum(len(w[0]) for w in words_rel)), 4),
     )
 
 

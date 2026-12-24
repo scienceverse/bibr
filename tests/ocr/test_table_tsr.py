@@ -406,6 +406,10 @@ class TestPlaceOnThePage:
         assert [round(o.y0, 6) for o in found] == [0.6]
 
 
+_A = ["A", "12.5", "0.02"]
+_C = ["C", "18.3", "0.12"]
+
+
 class TestRowsOfPrintedLines:
     """Each line is (y, texts), a text for each column; rows are the model's boxes."""
 
@@ -524,11 +528,12 @@ class TestRowsOfPrintedLines:
         ("second", "joined"),
         [
             (["(years)", "(4.1)", ""], ["Age (years)", "12.5 (4.1)", "0.02"]),
+            (["(years)", "P = 0.3", ""], ["Age (years)", "12.5 P = 0.3", "0.02"]),
             (["", "14.8", ""], ["Age", "12.5 14.8", "0.02"]),
         ],
     )
     def test_the_second_line_of_a_row_stays_with_it(self, second, joined):
-        # An interval in brackets, and a line without a name of its own.
+        # An interval in brackets, a p-value, and a line without a name of its own.
         lines = [
             (0.02, ["Group", "Score", "p"]),
             (0.12, ["Age", "12.5", "0.02"]),
@@ -653,6 +658,128 @@ class TestRowsOfPrintedLines:
             ["D", "19.8", "0.31"],
         ]
 
+    def _between(self, *lines, header=0.0):
+        """The rows that are read when the model has a box for the first and the last line only."""
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        last = 0.1 * len(lines)
+        return self._read(placed, [(0.0, 0.1), (last - 0.1, last)], header=header)
+
+    @pytest.mark.parametrize(
+        ("between", "last", "read"),
+        [
+            # A heading of one line, one of two lines, a line of standard errors, one of dashes.
+            ([["Duration", "", ""]], _C, [_A, ["Duration", "", ""], _C]),
+            ([["Sex", "", ""]], ["male", "9", "1"], [_A, ["Sex", "", ""], ["male", "9", "1"]]),
+            (
+                [["Duration", "", ""], ["(weeks)", "", ""]],
+                _C,
+                [_A, ["Duration (weeks)", "", ""], _C],
+            ),
+            ([["", "(0.5)", "(0.01)"]], _C, [_A, ["", "(0.5)", "(0.01)"], _C]),
+            ([["", "(0.5)", ""]], _C, [_A, ["", "(0.5)", ""], _C]),
+            ([["B", "-", "-"]], _C, [_A, ["B", "-", "-"], _C]),
+            # The rest of the row above: a bracket, a small letter, some of its columns.
+            ([["(all)", "", ""]], _C, [["A (all)", "12.5", "0.02"], _C]),
+            ([["(all)", "", ""], ["(new)", "", ""]], _C, [["A (all) (new)", "12.5", "0.02"], _C]),
+            (
+                [["(all)", "", ""]],
+                ["(new)", "", ""],
+                [["A (all)", "12.5", "0.02"], ["(new)", "", ""]],
+            ),
+            ([["and B", "", ""]], _C, [["A and B", "12.5", "0.02"], _C]),
+            ([["", "Low", ""]], _C, [["A", "12.5 Low", "0.02"], _C]),
+            ([["Low", "", "(n = 5)"]], _C, [["A Low", "12.5", "0.02 (n = 5)"], _C]),
+            # A row of its own although a text starts with a small letter or a bracket.
+            ([["B", "in part", ""]], _C, [_A, ["B", "in part", ""], _C]),
+            ([["B", "High", "(low)"]], _C, [_A, ["B", "High", "(low)"], _C]),
+            ([["", "Low", "0.04"]], _C, [_A, ["", "Low", "0.04"], _C]),
+            # The start of the row below: a hyphen, an open bracket, some of its columns.
+            ([["Con-", "", ""]], ["trol", "9", "1"], [_A, ["Control", "9", "1"]]),
+            (
+                [["Con-", "", ""], ["trol (US", "", ""]],
+                ["Dollar)", "9", "1"],
+                [_A, ["Control (US Dollar)", "9", "1"]],
+            ),
+            ([["Cost (US", "", ""]], ["Dollar)", "9", "1"], [_A, ["Cost (US Dollar)", "9", "1"]]),
+            ([["C", "High", "0.12"]], ["", "Low", ""], [_A, ["C", "High Low", "0.12"]]),
+            # All three.
+            (
+                [["(all)", "", ""], ["Duration", "", ""], ["Con-", "", ""]],
+                ["trol", "9", "1"],
+                [["A (all)", "12.5", "0.02"], ["Duration", "", ""], ["Control", "9", "1"]],
+            ),
+        ],
+    )
+    def test_a_line_between_two_rows(self, between, last, read):
+        assert self._between(_A, *between, last) == read
+
+    def test_lines_between_two_rows_of_other_tables(self):
+        # The same columns twice are two rows.
+        lines = [["", "Any", "All"], ["", "Yes", "No"], _C]
+        assert self._between(*lines) == lines
+        # So are the same brackets.
+        lines = [["A", "High", "(n = 7)"], ["B", "", "(n = 5)"], _C]
+        assert self._between(*lines) == lines
+        # And a name below a row without one.
+        lines = [["", "(0.5)", "(0.01)"], ["Duration", "", ""], _C]
+        assert self._between(*lines) == lines
+        lines = [["A"], ["Duration"], ["(weeks)"], ["C"]]
+        assert self._between(*lines) == [["A"], ["Duration (weeks)"], ["C"]]
+        # The model has a row below the last line.
+        lines = [(0.02, _A), (0.12, ["Duration", "", ""])]
+        assert self._read(lines, [(0.0, 0.1), (0.3, 0.4)], header=0.0) == [t for _, t in lines]
+
+    def test_texts_in_empty_columns_go_on(self):
+        lines = [["Dose", "", ""], ["", "12.5", "0.02"], _C]
+        assert self._between(*lines) == [["Dose", "12.5", "0.02"], _C]
+        # But not when the row above has other texts in these columns.
+        lines = [["B", "15.1", "0.04"], ["with a long name", "", ""], ["", "18.3", "0.12"], _C]
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        read = [["B with a long name", "15.1", "0.04"], *lines[2:]]
+        assert self._read(placed, [(0.0, 0.2), (0.3, 0.4)], header=0.0) == read
+        assert self._between(_A, *lines) == [_A, *read]
+        # Nor in a row that has a text for them in its next line.
+        lines = [_A, ["B", "High", ""], ["", "", "0.04"], ["C", "Low", ""]]
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        read = [_A, ["B", "High", ""], ["C", "Low", "0.04"]]
+        assert self._read(placed, [(0.0, 0.1), (0.2, 0.4)], header=0.0) == read
+
+    @pytest.mark.parametrize(
+        ("rows", "goes_on"),
+        [
+            # The model joins such numbers with those above them, or gives them a row, or both.
+            ([(0.0, 0.2), (0.2, 0.3), (0.3, 0.4)], True),
+            ([(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)], False),
+            ([(0.0, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)], False),
+        ],
+    )
+    def test_numbers_in_brackets_stand_as_in_the_other_rows(self, rows, goes_on):
+        lines = [_A, ["", "[1.5]", "[0.01]"], ["(weeks)", "", ""], _C, ["", "(1.7)", "(0.02)"]]
+        lines += [["D", "19.8", "0.31"], ["", "(1.9)", "(0.03)"], ["E", "20.2", "0.44"]]
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        read = self._read(placed, [*rows, (0.5, 0.6), (0.7, 0.8)], header=0.0)
+        joined = [["D", "19.8 (1.9)", "0.31 (0.03)"]]
+        assert read[-3:-1][-1:] == (joined if goes_on else lines[6:7])
+        assert read[-1] == lines[-1]
+
+    def test_the_header_does_not_go_on_in_the_first_row(self):
+        # A header that a page repeats is dropped, and with it all words that stand in it.
+        header = ["Group", "Mean", "p"]
+        read = self._between(header, ["Con-", "", ""], ["trol", "9", "1"], header=0.1)
+        assert read == [header, ["Control", "9", "1"]]
+        read = self._between(header, ["(all)", "", ""], _C, header=0.1)
+        assert read == [header, ["(all)", "", ""], _C]
+
+    def test_words_far_from_the_table_are_kept_in_the_note(self):
+        lines = [
+            (0.02, ["Appendix", "", ""]),
+            (0.32, ["Group", "Mean", "p"]),
+            (0.42, _A),
+            (0.52, _C),
+        ]
+        rows = [(0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, header=0.4) == [*(t for _, t in lines[1:]), ["Appendix"] * 3]
+
     @pytest.mark.parametrize("missed", [0, 1, 2, 3])
     def test_a_column_that_the_model_missed_is_added(self, missed):
         lines = [
@@ -767,9 +894,13 @@ class TestWhichReadingIsKept:
         # One row with everything else below it is no table either.
         assert self._choice(rows=1) == "no_grid"
 
-    def test_words_outside_all_columns_are_lost(self):
-        assert self._choice(cols=2, last_column=1) == "words_lost"
-        # A whole column is added, so no word is lost.
+    @pytest.mark.parametrize(("letters", "choice"), [(4, None), (5, "words_lost")])
+    def test_a_fifth_of_the_words_can_stand_outside_all_columns(self, letters, choice):
+        # Two columns have 32 letters in all, the third has a text of four and this one.
+        notes = [("x" * letters, 0.8, 0.0, 0.9, 0.1)]
+        assert self._choice(cols=2, last_column=1, notes=notes) == choice
+
+    def test_a_column_that_is_added_loses_no_words(self):
         assert self._choice(cols=2) is None
 
     def test_a_note_below_the_last_row_is_no_loss(self):
