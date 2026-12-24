@@ -2196,6 +2196,100 @@ def test_one_keyed_affiliation_still_goes_to_authors_who_show_no_key():
     ]
 
 
+def test_keys_link_the_authors_who_show_one_when_all_affiliations_follow_the_byline():
+    """The position of the affiliations says nothing here, and two printed keys do.
+    One author without a key had left all of them without an affiliation."""
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Lena Morn, MDa, Omar Tess, MBBSb, Ida Roth, Post, Ole Vang, Medical Studentc"),
+        ("text", "a Department of Forestry, Norland University"),
+        ("text", "b Naval Command, Norland"),
+        ("text", "c Institute of Tides, Southport"),
+    )
+    got = _with_rules(
+        inp,
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Morn"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Tess"),
+        ("GIVEN", "Ida"),
+        ("FAMILY", "Roth"),
+        ("GIVEN", "Ole"),
+        ("FAMILY", "Vang"),
+        ("AFFILIATION", "Department of Forestry, Norland University"),
+        ("AFFILIATION", "Naval Command, Norland"),
+        ("AFFILIATION", "Institute of Tides, Southport"),
+    )
+    assert _linked(got) == [
+        ("Morn", "Department of Forestry, Norland University"),
+        ("Tess", "Naval Command, Norland"),
+        ("Roth", ""),
+        ("Vang", "Institute of Tides, Southport"),
+    ]
+    assert got.unattached_affiliations == got.untagged_affiliations == []
+
+
+@pytest.mark.parametrize(
+    ("note", "tagged"),
+    [
+        ("Edited by Ada Kell, West University, Westport; received June 15", "West University"),
+        ("Edited by Ada Kell, West University, Westport; received June 15", None),
+        ("Reviewed by:\nAda Kell,\nWest University, Westport", "West University"),
+        ("Academic Editor: Ada Kell, West University, Westport", None),
+    ],
+)
+def test_the_address_of_an_editor_or_a_reviewer_is_no_affiliation(note, tagged):
+    inp = tagger_input(
+        ("doc_title", "Title words"), ("text", "Lena Morn and Omar Tess"), ("text", note)
+    )
+    spans = [("GIVEN", "Lena"), ("FAMILY", "Morn"), ("GIVEN", "Omar"), ("FAMILY", "Tess")]
+    got = _with_rules(inp, *spans, *([("AFFILIATION", tagged)] if tagged else []))
+    assert _linked(got) == [("Morn", ""), ("Tess", "")]
+    assert got.unattached_affiliations == got.untagged_affiliations == []
+
+
+def test_a_post_without_an_institution_is_no_affiliation():
+    inp = tagger_input(("doc_title", "Title words"), ("text", "Lena Morn, Medical Student"))
+    got = _with_rules(inp, ("GIVEN", "Lena"), ("FAMILY", "Morn"))
+    assert got.untagged_affiliations == []
+
+
+@pytest.mark.parametrize(
+    ("region", "tagged", "journal", "published"),
+    [
+        (("footer", "WR 2026 Vol. 123 No. 49 e2621"), None, "WR", None),
+        (("header", "WEST REVIEW\n2026, VOL. 18, NO. 1, 2769"), None, "WEST REVIEW", None),
+        (("text", "WR 2026 Vol. 123 No. 49 e2621"), None, None, None),
+        (("header", "Marine Review July–August 2026, Vol. 3"), None, "Marine Review", None),
+        (("header", "eWest 2026 Vol. 3"), None, "eWest", None),
+        (("header", "December 2026, Vol. 3"), None, None, None),
+        (("header", "Kell et al. 2026 Vol. 123"), None, None, None),
+        (("header", "West Review (2027) 59:5"), "West Review", "West Review", "2027"),
+        (("header", "West Review (2027) 59(2):5-9"), "West Review", "West Review", "2027"),
+        (("text", "Moss B. West Review (2019) 59:5"), None, None, None),
+        (("header", "Science A d va nce s | Re s e ar ch"), "Science", "Science Advances", None),
+        (("header", "Science | Research Article"), "Science", "Science", None),
+        (("header", "Science 12 May"), "Science", "Science", None),
+    ],
+)
+def test_rules_read_the_journal_and_its_year_from_the_head_or_foot_of_the_page(
+    region, tagged, journal, published
+):
+    inp = tagger_input(("doc_title", "Title words"), ("text", "Lena Morn"), region)
+    got = _with_rules(inp, *([("JOURNAL", tagged)] if tagged else [])).title_keywords
+    assert (got.journal, got.published) == (journal, published)
+
+
+def test_a_tagged_date_outranks_the_year_at_the_head_of_the_page():
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("header", "West Review (2027) 59:5"),
+        ("text", "Published online: 2026-12-18"),
+    )
+    got = _with_rules(inp, ("JOURNAL", "West Review"), ("DATE", "2026-12-18"))
+    assert got.title_keywords.published == "2026-12-18"
+
+
 def test_printed_keys_are_not_read_without_the_rules():
     inp = tagger_input(
         ("doc_title", "Title words"),
@@ -2222,10 +2316,10 @@ def test_printed_keys_are_not_read_without_the_rules():
     ]
 
 
-@pytest.mark.parametrize("closer", [".", ")"])
-def test_a_key_closed_by_a_stop_or_a_bracket_links_its_affiliation(closer):
-    """ "1. Institute" and "1) Institute": the mark after the number is no part
-    of the key, and the affiliation still follows it directly."""
+@pytest.mark.parametrize("closer", [".", ")", "−", "–"])
+def test_a_key_closed_by_a_mark_links_its_affiliation(closer):
+    """ "1. Institute", "1) Institute" and "1−Institute": the mark after the number is
+    no part of the key, and the affiliation still follows it directly."""
     inp = tagger_input(
         ("doc_title", "Title words"),
         ("text", "Lena Morn 1, Omar Tess 2"),

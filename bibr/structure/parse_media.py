@@ -2008,6 +2008,25 @@ class MediaHandlersMixin(PDFParserState):
             claimed.append(assignment)
         return claimed
 
+    def _leave_out_figure_lettering(self, candidates: list[CaptionCandidate]) -> None:
+        """Take no single word inside a figure ("EVs" over a drawing) for a caption.
+
+        It is a part of the picture, like the names of its axes.
+        """
+        figures = [target for target in self._figure_targets() if target.bbox is not None]
+        for item in candidates:
+            if (
+                item.object_type == "figure"
+                and re.fullmatch(r"\w{2,}", item.text.strip())
+                and any(
+                    target.page_number == item.page_number
+                    and self._caption_overlap(item.bbox, target.bbox)
+                    >= self._NESTED_FIGURE_CONTAINMENT
+                    for target in figures
+                )
+            ):
+                self._non_caption_candidate_reasons[item.caption_id] = ("figure_lettering",)
+
     def _is_short_panel_candidate(self, candidate: CaptionCandidate) -> bool:
         text = self._caption_useful_text(candidate.text)
         return bool(
@@ -3295,6 +3314,9 @@ class MediaHandlersMixin(PDFParserState):
             confirmed_table_caption_owners,
         ) = self._group_continuation_tables(active_candidates)
         self._take_figures_boxed_as_tables(active_candidates)
+        self._leave_out_figure_lettering(
+            [item for item in active_candidates if item.caption_id not in panel_owner_ids]
+        )
 
         # The matcher compares a printed figure number with these provisional
         # ids. A badge or icon on a page with no caption (it can own none:

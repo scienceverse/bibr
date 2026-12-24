@@ -596,7 +596,7 @@ _RUNNING_TEXT_TYPES = {
 _OTHER_TEXT_TYPES = {
     "funding_statement": _BODY_TEXT_TYPES | {CanonicalSection.COI},
     "coi_statement": _BODY_TEXT_TYPES,
-    "ethics_statement": _BODY_TEXT_TYPES,
+    "ethics_statement": _BODY_TEXT_TYPES | {CanonicalSection.DISCUSSION},
 }
 # Words a sentence that belongs to the statement may hold. The lists are wide on
 # purpose: a sentence without any of them may be left out, and a sentence too
@@ -624,8 +624,9 @@ _FIELD_WORD = {
         r"(?:arrive|nih|national|international|institutional|local|relevant) guidelines?|"
         r"in (?:accordance|agreement|compliance|line) with|compl(?:y|ied|ies|iance)|"
         r"animal (?:care|welfare|protection)|care and use|informed (?:about|of|that)|"
-        r"voluntar(?:y|ily)|withdraw|agreed|signed(?!\W+rank)|debrief\w*|anonym\w*|"
-        r"confidential\w*|privacy)\b",
+        r"voluntar(?:y|ily)|withdraw|agree(?:d|ing)|signed(?!\W+rank)|debrief\w*|anonym\w*|"
+        r"(?:could|can|might) identify|identifiable (?:data|information)|confidential\w*|privacy|"
+        r"made aware|kept private|at any (?:time|moment|point),? without)\b",
         re.IGNORECASE,
     ),
 }
@@ -634,6 +635,22 @@ _FIELD_WORD = {
 _FUNDER_LIKE = re.compile(
     rf"{_NAMED_FUNDER_BODY.pattern}|{_SUPPORTED_BY_GRANT_ID.pattern}|\([^()]*\d{{4}}[^()]*\)|"
     r"\b[A-Z]{3,}\b|(?i:stiftung|gemeinschaft|fondation|fondazione|fonds)\b"
+)
+# How the animals were watched, spared pain or killed. Right behind the approval it
+# belongs to the statement; further on it is a step of the experiment.
+_HUMANE_TREATMENT = re.compile(
+    r"\b(?:euthan\w*|humane(?:ly)?|suffering(?! from)|score sheets?|animal caretakers?|"
+    r"environmental enrichment|(?:animals|mice|rats) were (?:checked|monitored|observed))\b",
+    re.IGNORECASE,
+)
+# The end of a sentence, also before a citation number ("guidelines.16"). A row
+# without one is the first piece of the sentence in the next row.
+_SENTENCE_END = re.compile(r"[.!?\u2026:;][\"'\u2019\u201d)\]]*[\s\d,\u2010-\u2015-]*$")
+# "During this session, ..." needs the sentence that names the session.
+_POINTS_BACK = re.compile(
+    r"^(?:after|at|before|during|for|from|in|on|with) (?:this|these|that|those) "
+    r"(?!(?:study|studies|work|research|trial|project|paper|article|review|analysis)\b)(\w+)",
+    re.IGNORECASE,
 )
 _ENGLISH_TEXT = re.compile(r"\b(?:the|and)\b", re.IGNORECASE)
 # An e-mail address, or a numbered affiliation ("5 Institute of Sleep, Aarhus, Denmark").
@@ -1130,12 +1147,21 @@ def has_word_of(field: str, text: str) -> bool:
 def rows_of_statement(
     field: str, rows: list[PaperSentence], sections: dict[int, PaperSection]
 ) -> list[PaperSentence]:
-    """A statement's rows, without the text around it in a paragraph of running text."""
+    """A statement's rows, without the text around it in a paragraph of running text.
+
+    Where a paragraph goes on with something else after the statement, a paragraph
+    behind it without a word of the field goes on with that too.
+    """
     kept: list[PaperSentence] = []
+    ended = False
     for (section_id, _), group in groupby(rows, key=lambda row: (row.section_id, row.paragraph_id)):
         paragraph, section = list(group), sections.get(section_id)
         if section is not None and section.section_type in _RUNNING_TEXT_TYPES.get(field, ()):
+            if ended and not any(has_word_of(field, row.text) for row in paragraph):
+                continue
+            last = paragraph[-1]
             paragraph = _without_surrounding_text(field, paragraph)
+            ended = paragraph[-1] is not last
         kept += paragraph
     return kept
 
@@ -1145,6 +1171,7 @@ def _without_surrounding_text(field: str, rows: list[PaperSentence]) -> list[Pap
 
     A "Participants" paragraph tells who took part and how they were recruited
     around the approval; an acknowledgment thanks people around the grant. A
+    sentence is not cut in two, and not cut from the one it points back to. A
     paragraph that opens with the field's label, has no such word or is not in
     English is left as it is.
     """
@@ -1156,7 +1183,31 @@ def _without_surrounding_text(field: str, rows: list[PaperSentence]) -> list[Pap
         for index, text in enumerate(texts)
         if has_word_of(field, text) or (field == "funding_statement" and _FUNDER_LIKE.search(text))
     ]
-    return rows[own[0] : own[-1] + 1] if own else rows
+    if not own:
+        return rows
+    first, last = own[0], own[-1]
+    if first and _goes_on(texts[first - 1], texts[first]):
+        first -= 1
+    if not _SENTENCE_END.search(texts[last]):
+        last += 1
+    if field == "ethics_statement":
+        reach = 1
+        while humane := [
+            index
+            for index in range(last + 1, min(last + 1 + reach, len(texts)))
+            if _HUMANE_TREATMENT.search(texts[index])
+        ]:
+            # Among such sentences one can stand that has no word of it.
+            last, reach = humane[-1], 2
+    return rows[first : last + 1]
+
+
+def _goes_on(text: str, following: str) -> bool:
+    """Whether the following row cannot be read without this one."""
+    if not _SENTENCE_END.search(text):
+        return not _ADDRESS.search(text)
+    named = _POINTS_BACK.match(following)
+    return named is not None and bool(re.search(rf"\b{named[1]}\b", text, re.IGNORECASE))
 
 
 def is_bare_address(field: str, rows: list[PaperSentence]) -> bool:

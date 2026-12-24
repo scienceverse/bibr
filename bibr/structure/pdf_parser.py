@@ -66,7 +66,12 @@ from bibr.paper_contents import (
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DocumentAssembler
-from bibr.structure.caption_continuations import find_caption_continuations, is_caption_permalink
+from bibr.structure.caption_continuations import (
+    find_caption_continuations,
+    is_bare_figure_label,
+    is_caption_permalink,
+    stands_directly_under,
+)
 from bibr.structure.caption_matcher import box_gap
 from bibr.structure.float_labels import OTHER_FLOAT_CAPTION_RE, opening_label
 from bibr.structure.floats_normalize import (
@@ -74,7 +79,7 @@ from bibr.structure.floats_normalize import (
     merge_table_continuations_with_remap,
     remap_caption_receipt,
 )
-from bibr.structure.footnote_buffer import printed_marker
+from bibr.structure.footnote_buffer import marks_an_author, printed_marker
 from bibr.structure.parse_headings import (
     _FRONT_ABSTRACT_HEADING_ALIASES,
     _REFERENCE_ENTRY_SIGNAL_RE,
@@ -99,7 +104,7 @@ from bibr.structure.text_repair import (
     bbox_to_tuple,
     strip_markdown_emphasis,
 )
-from bibr.structure.xref_utils import URL_RE, detect_xrefs
+from bibr.structure.xref_utils import URL_RE, detect_caption_xrefs, detect_xrefs
 from bibr.utils.inline_markup import join_styled
 from bibr.utils.text import (
     OCR_CORRUPTION_MIN_CHARS,
@@ -698,8 +703,9 @@ class PDFParser(HeadingHandlersMixin):
         Must be called after :meth:`apply_segmentation`.  Appends new
         sections (type ``fig``, ``table``, ``footnote``) after all body
         sections.  Captions and footnote text become sentences in the
-        text table.  A footnote printed with a mark gets a xref from the
-        sentence before it to its text.
+        text table, and what they refer to is detected there.  A footnote
+        printed with a mark gets a xref from the sentence before it to its
+        text, unless the mark is an author's.
 
         Preserves the original body ``section_id`` on each figure/table
         so that study-ID propagation can inherit from the correct section.
@@ -784,6 +790,8 @@ class PDFParser(HeadingHandlersMixin):
 
         # --- Footnote sections + xrefs ---
         formula_text_ids = {s.text_id for s in self.sentences if s.is_display_formula}
+        # The page after the first one counts as front too: a cover can precede it.
+        first_page = min((s.page_number for s in self.sentences if s.page_number), default=1)
         for footnote_num, (
             fn_text,
             fn_page,
@@ -823,8 +831,11 @@ class PDFParser(HeadingHandlersMixin):
 
             # A note printed without a mark (an author note, or text taken
             # for a note) is referenced from nowhere in the text, so it gets
-            # no xref: one would carry an ordinal no reader can see.
-            if marker is None:
+            # no xref: one would carry an ordinal no reader can see. Nor does
+            # the text refer to a note whose mark stands beside an author's name.
+            if marker is None or marks_an_author(
+                fn_text, front_page=fn_page is not None and fn_page <= first_page + 1
+            ):
                 continue
 
             # Find nearest preceding text_id for the xref. Display-formula
@@ -847,6 +858,8 @@ class PDFParser(HeadingHandlersMixin):
                     text_id=nearest_text_id,
                 )
             )
+
+        contents.xrefs.extend(detect_caption_xrefs(contents))
 
         # New figure/table/footnote sections plus their caption/footnote
         # sentences were appended; drop any DataFrame caches so downstream
@@ -1426,6 +1439,10 @@ class PDFParser(HeadingHandlersMixin):
         a figure that has no caption region, or anywhere on such a figure's page
         when that page has no other caption, and no caption region of the paper
         prints its label.
+
+        A label on a line of its own ("FIGURE 7") can also be boxed apart from the
+        caption under it. It is that caption's first line, whatever the layout model
+        called it.
         """
         labels = {
             opening_label(region.content, "figure")
@@ -1464,6 +1481,20 @@ class PDFParser(HeadingHandlersMixin):
                 for region_idx, box in openers
                 if alone
                 or any(box_gap(box, figure) <= self._NEARBY_LABEL_GAP for figure in waiting)
+            )
+            titles = [
+                box
+                for _, label, box, text in boxed
+                if label == "figure_title"
+                and not opening_label(text, "figure")
+                and not opening_label(text, "table")
+            ]
+            self._unmarked_figure_captions.update(
+                (page_idx, region_idx)
+                for region_idx, label, box, text in boxed
+                if label in _CAPTION_LIKE_LABELS | {"paragraph_title"}
+                and is_bare_figure_label(text)
+                and any(stands_directly_under(title, box) for title in titles)
             )
 
     def _mark_caption_continuations(self) -> None:
@@ -2214,15 +2245,13 @@ def _runin_label_only_pattern() -> re.Pattern[str]:
             _STATEMENT_LABEL_WORDS,
         )
 
-        words = "|".join(
-            [
-                *_STATEMENT_LABEL_WORDS.values(),
-                r"consent for publication",
-                *_SECTION_LABEL_WORDS.values(),
-            ]
+        with_field = "|".join(_STATEMENT_LABEL_WORDS.values())
+        others = "|".join(
+            [r"consent (?:for publication|to participate)", *_SECTION_LABEL_WORDS.values()]
         )
         _RUNIN_STATEMENT_LABEL_ONLY_RE = re.compile(
-            rf"^\W*(?:{words})(?:\s+statements?)?\s*[:.—–-]*$",
+            rf"^\W*(?:(?!consent\b)(?:{with_field})(?:\s+statements?)?\s*[:.—–-]*"
+            rf"|(?:{others})(?:\s+statements?)?\s*[:.—–-]+)$",
             re.IGNORECASE,
         )
     return _RUNIN_STATEMENT_LABEL_ONLY_RE
@@ -2232,7 +2261,11 @@ def _merge_runin_statement_labels(
     assembler: DocumentAssembler, segments: list[list[str]]
 ) -> list[list[str]]:
     """Re-attach a bare run-in statement label to the statement prose it introduces
-    when the sentence segmenter splits them inside the same deferred paragraph."""
+    when the sentence segmenter splits them inside the same deferred paragraph.
+
+    That is a label a metadata field is read by, or one closed by a mark
+    ("Acknowledgments:"). "Authors' contributions" in bold and without a mark is a
+    heading of what follows, so it stays a row of its own."""
     pattern = _runin_label_only_pattern()
     result = segments.copy()
     entries = (entry for entry in assembler if entry.needs_segmentation)

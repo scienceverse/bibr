@@ -62,6 +62,7 @@ from bibr.extract.merge_split import (
 )
 from bibr.extract.ref_field_repair import (
     _IN_PRESS_RE,
+    drop_container_stops,
     lone_container_as_title,
     repair_ner_reference_fields,
 )
@@ -3902,13 +3903,15 @@ class ReferenceExtractor:
                 f"{truncated} reference(s) longer than the NER parser's input window; "
                 "their trailing fields were not parsed",
             )
+        # Deterministic field-boundary repairs over the tagger's output
+        # (untitled web refs, run-on titles, access-date years); see
+        # bibr.extract.ref_field_repair.
+        for parser_text, fields in zip(parser_inputs, parsed, strict=True):
+            repair_ner_reference_fields(fields, parser_text)
+        drop_container_stops(parsed)
         aligned: list[PaperReference | None] = []
         parsed_count = 0
-        for ref_text, parser_text, fields in zip(ref_strings, parser_inputs, parsed, strict=True):
-            # Deterministic field-boundary repairs over the tagger's output
-            # (untitled web refs, run-on titles, access-date years); see
-            # bibr.extract.ref_field_repair.
-            repair_ner_reference_fields(fields, parser_text)
+        for ref_text, fields in zip(ref_strings, parsed, strict=True):
             title = fields.get("title") or ""
             authors = fields.get("authors")
             if not title and not authors:

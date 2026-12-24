@@ -432,6 +432,33 @@ def test_body_text_on_other_matter_is_left_out_where_the_statement_is_found(
     assert getattr(metadata, field) == (statement if stated else REGISTERED)
 
 
+def test_a_discussion_paragraph_is_left_out_where_the_ethics_statement_is_found():
+    advice = "Doctors can use these results to plan the care of their patients."
+    contents = _paper(
+        [
+            (1, "Discussion", 1, CanonicalSection.DISCUSSION, [(advice, 1)]),
+            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(APPROVAL, 2)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", advice, APPROVAL))
+    assert metadata.ethics_statement == APPROVAL
+
+
+@pytest.mark.parametrize("after", [(), ("Two of them were left out.",)])
+def test_a_paragraph_behind_the_end_of_an_ethics_statement_goes_on_without_it(after):
+    group = "Group A: mice that were given water."
+    rows = [*((text, 1) for text in (APPROVAL, *after)), (group, 2)]
+    contents = _paper([(1, "Animals", 1, CanonicalSection.METHODS, rows)])
+
+    class RunTagger:
+        def tag(self, texts):
+            return [TaggedStatement("ethics", len(texts) - 2, len(texts) - 1, 0.97)]
+
+    _, _, metadata = _resolve(contents, RunTagger())
+    # A paragraph that is the statement to its end says nothing of the next one.
+    assert (group in metadata.ethics_statement) == (not after)
+
+
 def test_a_disclosure_tagged_as_funding_is_left_out_where_the_statement_is_found():
     contents = _paper(
         [
@@ -504,6 +531,31 @@ def test_the_permit_for_animals_stays_beside_the_approval_for_patients(permit):
         (("All procedures were licensed by the Home Office.", "Mice were group housed."), ()),
         (("Participants were informed of the aims and could withdraw at any time.",), ()),
         ((), ("The data were stored.", "Taking part was voluntary.")),
+        ((), ("They were made aware of the aims.",)),
+        ((), ("They could answer the questions upon agreeing to take part.",)),
+        ((), ("The authors had no access to data that could identify participants.",)),
+        # Killing the animals closes the statement; a step between makes it a method.
+        ((), ("Mice were euthanised with carbon dioxide.",)),
+        # One sentence among those on the care of the animals can have no word of it.
+        (
+            (),
+            (
+                "Humane endpoints were set in the protocol.",
+                "How often they were scored depended on the time.",
+                "Animal caretakers checked them every day.",
+            ),
+        ),
+        # A sentence that was read as two rows.
+        (("Infant samples (under 1 year at diagnosis)",), ()),
+        ((), ("Consent was signed by the parents (or guardians)", "of every child.")),
+        # "This session" is the one of the sentence before.
+        (
+            (
+                "An information session was held a week before.",
+                "During this session, participants were informed about the tasks.",
+            ),
+            (),
+        ),
     ],
 )
 def test_the_ethics_statement_is_cut_out_of_a_methods_paragraph(before, after):
@@ -528,6 +580,20 @@ def test_the_ethics_statement_is_cut_out_of_a_methods_paragraph(before, after):
     )
     chosen = [resolution.candidates[i] for i in resolution.selected_indices("ethics_statement")]
     assert chosen[0].text_ids == tuple(range(3, 3 + len(statement)))
+
+
+@pytest.mark.parametrize(
+    "paragraph",
+    [
+        (APPROVAL, "The tissue was frozen.", "Mice were euthanised after the last scan."),
+        ("We ran a study of sleep.", f"For this study, consent was given. {APPROVAL}"),
+    ],
+)
+def test_the_text_next_to_an_ethics_statement_that_stands_alone_is_left_out(paragraph):
+    rows = [(text, 1) for text in paragraph]
+    contents = _paper([(1, "Methods", 1, CanonicalSection.METHODS, rows)])
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", paragraph[0]))
+    assert metadata.ethics_statement == next(text for text in paragraph if APPROVAL in text)
 
 
 @pytest.mark.parametrize(
@@ -593,6 +659,14 @@ def test_the_funding_statement_is_cut_out_of_an_acknowledgment(others):
     )
     _, _, metadata = _resolve(contents, SpanTagger("funding", "We thank"))
     assert metadata.funding_statement == " ".join(statement)
+
+
+def test_an_address_without_a_full_stop_is_no_piece_of_the_sentence_after_it():
+    funding = "The work was funded by the Alpine Science Board (grant 4217)."
+    rows = [(ADDRESS, 1), (funding, 1)]
+    contents = _paper([(1, "Acknowledgments", 1, CanonicalSection.ACKNOWLEDGMENT, rows)])
+    _, _, metadata = _resolve(contents, SpanTagger("funding", "Jane Roe"))
+    assert metadata.funding_statement == funding
 
 
 def test_the_tagger_statement_takes_the_field_and_says_so():

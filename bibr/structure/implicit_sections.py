@@ -1619,6 +1619,51 @@ def _split_panel_tail_for_intro(
     return tail if _is_running_prose(tail) else []
 
 
+def _split_reopened_abstract_for_intro(
+    sentences: list[PaperSentence], abstract_ids: set[int], kept_out: frozenset[int]
+) -> tuple[list[PaperSentence], int | None]:
+    """Return the headingless introduction filed under an abstract that goes on later.
+
+    After keywords or a box, the end of an abstract (often one in a second language)
+    can open the next page. The text under it was then filed under the abstract as
+    well, but it is set in columns of its own, not at the abstract's edge and width.
+    Also returns the section printed before that page.
+    """
+
+    def edges(sent: PaperSentence) -> list[tuple[float, float]]:
+        return [(p.bbox[0], p.bbox[2] - p.bbox[0]) for p in sent.provenance if p.bbox]
+
+    first_run: dict[int, list[PaperSentence]] = {}
+    before: int | None = None
+    for section_id, run in _contiguous_section_runs(sentences):
+        first = first_run.setdefault(section_id, run)
+        if (
+            section_id in abstract_ids
+            and first is not run
+            and _note_resume_index([first[0], run[0]]) is not None
+        ):
+            own = [edge for sent in first for edge in edges(sent)]
+            start = next(
+                (
+                    i
+                    for i, sent in enumerate(run)
+                    for left, width in edges(sent)[:1]
+                    if all(
+                        abs(left - own_left) > _EDGE_TOLERANCE
+                        and abs(width - own_width) > _EDGE_TOLERANCE
+                        for own_left, own_width in own
+                    )
+                ),
+                0,
+            )
+            tail = [sent for sent in run[start:] if sent.text_id not in kept_out]
+            # The article can have begun before a page that opens with other text.
+            if own and start and _is_running_prose(tail):
+                return tail, before
+        before = section_id
+    return [], None
+
+
 # Tiers that type a heading from what follows it or from what the model makes of
 # its wording, not from an alias the heading prints.
 _TOPICAL_INTRO_SOURCES = frozenset({"model", "llm", "alias_prior"})
@@ -2109,6 +2154,23 @@ def _apply_positional_intro_fallback(contents: PaperContents) -> None:
             ):
                 # The article is under way with a heading of its own.
                 break
+
+        # Case E: the same page filed under the abstract again, whose end it opens with.
+        # The section is the article's own, so no row there belongs to another record.
+        if not intro_sents:
+            intro_sents, source_section_id = _split_reopened_abstract_for_intro(
+                [
+                    sent
+                    for sent in contents.sentences
+                    if first_body_text_id is None or sent.text_id < first_body_text_id
+                ],
+                {
+                    section.section_id
+                    for section in contents.sections
+                    if section.section_type == CanonicalSection.ABSTRACT
+                },
+                protected_abstract_ids,
+            )
 
     if not intro_sents or source_section_id is None:
         return

@@ -49,7 +49,8 @@ _SIDE_LABELS = frozenset({"figure_title", "text", "content", "vision_footnote"})
 _BELOW_LABELS = frozenset({"figure_title", "vision_footnote"})
 _NOTE_LABELS = frozenset({"vision_footnote"})
 _FIGURE_LABELS = frozenset({"image", "chart"})
-_FLOAT_LABELS = _FIGURE_LABELS | {"table"}
+_TABLE_LABELS = frozenset({"table"})
+_FLOAT_LABELS = _FIGURE_LABELS | _TABLE_LABELS
 
 # A fragment that opens with a float label starts a caption of its own.
 _FLOAT_WORD = rf"(?:Figure|Fig\.?|Table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})"
@@ -80,6 +81,8 @@ _STOPS_INSIDE_RE = re.compile(
 _OPENS_INSIDE_RE = re.compile(r"(?!\(?\w{1,2}[.)]\s)[\d(\[]")
 # The letter of a figure's panel: "b, Timing", "(B) Timing", "b Timing" (not "B. subtilis").
 _PANEL_RE = re.compile(r"\(?([A-Za-z])(?:[),:]|\.?\s(?=[A-Z]))")
+# A paragraph of a legend that opens with its panels: "(B) Timing", "(C and D) Scores".
+_LEGEND_PARAGRAPH_RE = re.compile(r"\([A-Za-z](?:\s*(?:[,&–-]|and)\s*[A-Za-z])*\)")
 
 # Side fragment: top-aligned with the caption, starting just right of it,
 # ending about where it ends, under (or over) one float spanning both. Two
@@ -108,6 +111,19 @@ def _horizontal_overlap(left: Box, right: Box) -> float:
     return width / max(1.0, min(left[2] - left[0], right[2] - right[0]))
 
 
+def stands_directly_under(below: Box, above: Box) -> bool:
+    """Is a box printed right below another one, in the same column?"""
+    return (
+        _BELOW_MIN_GAP <= below[1] - above[3] <= _BELOW_MAX_GAP
+        and _horizontal_overlap(above, below) >= _BELOW_MIN_OVERLAP
+    )
+
+
+def is_bare_figure_label(text: str) -> bool:
+    """Whether a text is no more than a figure's label ("FIGURE 7", "Fig. 2.")."""
+    return bool(_BARE_LABEL_RE.match(text)) and opening_label(text, "figure") is not None
+
+
 def is_caption_permalink(caption: CaptionCandidate, line: CaptionCandidate) -> bool:
     """A DOI line directly under a labelled caption, separate from its prose."""
     box, below = caption.bbox, line.bbox
@@ -119,8 +135,7 @@ def is_caption_permalink(caption: CaptionCandidate, line: CaptionCandidate) -> b
         and line.source_index == caption.source_index + 1
         and _EXPLICIT_CAPTION_RE.match(caption.text)
         and re.fullmatch(r"https?://doi\.org/10\.\d{4,9}/\S+", line.text, re.I)
-        and _BELOW_MIN_GAP <= below[1] - box[3] <= _BELOW_MAX_GAP
-        and _horizontal_overlap(box, below) >= _BELOW_MIN_OVERLAP
+        and stands_directly_under(below, box)
         and abs(box[0] - below[0]) <= _FLOAT_SPAN_TOLERANCE
     )
 
@@ -171,6 +186,8 @@ def find_caption_continuations(
     * **below:** it is a caption or footnote region directly under X and
       mostly overlapping it, and X is a bare label, or X stops mid-sentence
       and the fragment reads on in lowercase;
+    * **legend:** X is a figure's caption and the regions under it explain the
+      figure's panels, one after the other (see ``_Page.legend``);
     * **note:** X is a figure's caption and the region under it, or at the
       figure, is its note (see ``_Page.note``).
 
@@ -242,6 +259,14 @@ class _Page:
             for item in row
         )
 
+    def over_one_table(self, left: Box, right: Box) -> bool:
+        """Does one table directly below span both boxes?"""
+        low, high = min(left[0], right[0]), max(left[2], right[2])
+        return any(
+            box[0] <= low + _FLOAT_SPAN_TOLERANCE and box[2] >= high - _FLOAT_SPAN_TOLERANCE
+            for box in self.adjoining(left, right, _TABLE_LABELS)[1]
+        )
+
     def figures_over(self, left: Box, right: Box) -> tuple[bool, bool]:
         """Does one figure directly above or below reach over both boxes, and
         does each of them have a figure there?"""
@@ -262,15 +287,24 @@ class _Page:
         column, so its caption is too. The panels of one figure can also end at the
         gap, but so do two figures side by side: then the text has to read on. So it
         has to for a body region, as a paragraph can stand beside a caption, too.
-        Beside a table's title, a body region goes on with the text of its page.
+        Beside a table's title, a body region goes on with the text of its page,
+        unless one table is under both and the title stops where no title ends.
+        A caption region without a label that opens inside a sentence belongs to the
+        caption that stops inside one, whatever stands over the two.
         """
         box, label = self.boxes[index], self.labels[index]
         reads_on = _reads_on(caption_text, self.texts[index])
         one_figure, a_figure_each = self.figures_over(caption_box, box)
         if label in _CONTENT_LABELS:
-            return reads_on and one_figure
-        if label in _CAPTION_LABELS and (one_figure or (reads_on and a_figure_each)):
+            return (reads_on and one_figure) or bool(
+                _STOPS_INSIDE_RE.search(caption_text) and self.over_one_table(caption_box, box)
+            )
+        if label in _CAPTION_LABELS and one_figure:
             return True
+        if label in _CAPTION_LABELS and reads_on:
+            cut = not _TERMINAL_RE.search(caption_text) and _starts_lowercase(self.texts[index])
+            if a_figure_each or cut:
+                return all(self.below(self.boxes[other]) != index for other in self.captions)
         return self.spanned(caption_box, box) and (
             not _TERMINAL_RE.search(caption_text) or _starts_lowercase(self.texts[index])
         )
@@ -303,8 +337,7 @@ class _Page:
             if self.labels[index] in labels
             and self.is_fragment(index)
             and opens(self.texts[index])
-            and _BELOW_MIN_GAP <= box[1] - caption_box[3] <= _BELOW_MAX_GAP
-            and _horizontal_overlap(caption_box, box) >= _BELOW_MIN_OVERLAP
+            and stands_directly_under(box, caption_box)
         ]
         return min(below, key=lambda index: self.boxes[index][1]) if below else None
 
@@ -347,6 +380,29 @@ class _Page:
                 if gap <= _NOTE_MAX_GAP and all(gap <= box_gap(box, other) for other in others):
                     notes.append(index)
         return notes[0] if len(notes) == 1 else None
+
+    def legend(self, caption: int, caption_box: Box) -> list[int]:
+        """The paragraphs directly under a figure's caption that go through its panels.
+
+        Each opens with a letter in brackets. The first is (A), or follows a letter that
+        the caption names, and they go up from there. Layout reads such a paragraph as a
+        caption, a note or body text.
+        """
+        text = self.texts[caption]
+        if opening_label(text, "figure") is None:
+            return []
+        found: list[int] = []
+        last = max((letter.upper() for letter in re.findall(r"\(([A-Za-z])\)", text)), default="@")
+        while (
+            index := self.below(caption_box, _LEGEND_PARAGRAPH_RE.match, _SIDE_LABELS)
+        ) is not None:
+            letter = self.texts[index][1].upper()
+            if letter <= last or (not found and ord(letter) != ord(last) + 1):
+                break
+            found.append(index)
+            self.claimed.add(index)
+            last, caption_box = letter, self.boxes[index]
+        return found
 
     def note(self, caption: int, caption_box: Box, caption_text: str) -> int | None:
         """The note that explains a figure's caption: it is part of the legend.
@@ -395,6 +451,10 @@ class _Page:
                 if len(joined) >= _MAX_CHAIN or _TERMINAL_RE.search(caption_text):
                     break
                 index = self.below(caption_box, _starts_lowercase)
+            if legend := self.legend(caption, caption_box):
+                joined += legend
+                caption_box = self.boxes[legend[-1]]
+                caption_text = self.texts[legend[-1]]
             note = self.note(caption, caption_box, caption_text)
             if note is not None:
                 joined.append(note)

@@ -52,7 +52,7 @@ from bibr.structure.html_table import (
     is_hidden_table,
     validate_html_parser,
 )
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import detect_caption_xrefs, detect_xrefs
 from bibr.utils.text import YEARISH_RE, clean_extracted_url, collapse_ws
 
 logger = logging.getLogger(__name__)
@@ -770,6 +770,8 @@ class HtmlParser:
                     )
                 )
                 self._sentence_counter += 1
+
+        contents.xrefs.extend(detect_caption_xrefs(contents))
 
     @staticmethod
     def _remove_noise(soup: BeautifulSoup) -> None:

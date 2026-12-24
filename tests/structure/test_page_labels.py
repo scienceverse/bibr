@@ -54,16 +54,15 @@ T, A, U = CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.UN
 INTRO, NOTE = CanonicalSection.INTRODUCTION, CanonicalSection.FOOTNOTE
 
 
-def test_labels_around_the_title_become_its_text():
+def test_labels_around_the_title_are_no_text():
     contents = _paper(
         ("VIROLOGY", T, []),  # typed as the title, as it stands right over it
         ("Open Access", U, []),
         (TITLE, T, ["Lena Nadarević"]),
-        ("REGISTERED REPORT", U, []),
+        ("REVIEW ARTICLE", U, []),
         ("Abstract", A, [PROSE]),
         ("Introduction", INTRO, [PROSE], 2),
     )
-    contents.links.append(PaperURLLink("https://osf.io/abc", 5, paragraph_id=2))
     # The layout model called the label a title too, and the badge stands beside the title.
     contents.detected_title = "VIROLOGY"
     contents.sections[2].provenance = [Provenance(page_no=1, bbox=(20, 150, 90, 170))]
@@ -71,18 +70,67 @@ def test_labels_around_the_title_become_its_text():
     assert unsection_page_labels(contents, TITLE, AUTHORS) == [
         "Open Access",
         "VIROLOGY",
-        "REGISTERED REPORT",
+        "REVIEW ARTICLE",
     ]
     assert _sections(contents) == [
-        (TITLE, ["VIROLOGY", "Open Access", "Lena Nadarević", "REGISTERED REPORT"]),
+        (TITLE, ["Lena Nadarević"]),
         ("Abstract", [PROSE]),
         ("Introduction", [PROSE]),
     ]
-    # The new rows have ids of their own, and paragraph ids keep the reading order.
-    assert len({sent.text_id for sent in contents.sentences}) == 6
-    assert [sent.paragraph_id for sent in contents.sentences] == [1, 2, 3, 4, 5, 6]
-    assert contents.links[0].paragraph_id == contents.sentences[4].paragraph_id
-    assert contents.sections_text[3].startswith("VIROLOGY")
+    assert [sent.paragraph_id for sent in contents.sentences] == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "RETRACTED ARTICLE",  # tells about the paper
+        "Memory for Faces",  # the first part of the title, boxed on its own
+        "Gedächtnis Alter Menschen",  # the title in another language
+        "老年人的面孔记忆",
+        "DAS GEDÄCHTNIS FÜR GESICHTER IM HOHEN ALTER",
+        "The Aging Mind:",  # the first part of a title that was read without it
+    ],
+)
+def test_line_over_the_title_that_is_no_label_becomes_text(header):
+    contents = _paper((header, U, []), (TITLE, T, ["Lena Nadarević"]), ("Abstract", A, [PROSE]))
+    contents.links.append(PaperURLLink("https://osf.io/abc", 5, paragraph_id=2))
+
+    assert unsection_page_labels(contents, TITLE, AUTHORS) == [header]
+    assert _sections(contents) == [(TITLE, [header, "Lena Nadarević"]), ("Abstract", [PROSE])]
+    # The new row has an id of its own, and paragraph ids keep the reading order.
+    assert len({sent.text_id for sent in contents.sentences}) == 3
+    assert [sent.paragraph_id for sent in contents.sentences] == [1, 2, 3]
+    assert contents.links[0].paragraph_id == contents.sentences[2].paragraph_id
+    assert contents.sections_text[2].startswith(header)
+
+
+def test_line_in_capitals_over_a_title_in_capitals_can_be_a_title_too():
+    contents = _paper(("ROSTROS EN LA VEJEZ", U, []), (TITLE.upper(), T, []), ("Abstract", A, []))
+
+    unsection_page_labels(contents, TITLE, AUTHORS)
+    assert _sections(contents)[0] == (TITLE.upper(), ["ROSTROS EN LA VEJEZ"])
+
+
+def test_unusual_article_type_under_the_title_becomes_text():
+    contents = _paper((TITLE, T, []), ("A registered report", U, []), ("Abstract", A, [PROSE]))
+
+    assert unsection_page_labels(contents, TITLE, AUTHORS) == ["A registered report"]
+    assert _sections(contents)[0] == (TITLE, ["A registered report"])
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Methods and results",  # of a structured abstract, in a column beside its text
+        "Simple Summary",
+        "What are the main findings?",
+    ],
+)
+def test_heading_whose_text_was_read_as_the_abstract_stays(header):
+    contents = _paper((TITLE, T, []), (header, U, []), ("Abstract", A, [PROSE]))
+
+    assert unsection_page_labels(contents, TITLE, AUTHORS) == []
+    assert _sections(contents) == [(TITLE, []), (header, []), ("Abstract", [PROSE])]
 
 
 def test_label_printed_over_the_title_but_read_later_is_a_label():
@@ -132,8 +180,8 @@ def test_article_type_read_after_the_abstract_it_stands_over_is_a_label():
         section.provenance = [Provenance(page_no=1, bbox=(700, 80, 900, 95))]
 
     assert unsection_page_labels(contents, TITLE, AUTHORS) == ["REVIEW ARTICLE"]
-    assert _sections(contents)[0] == (TITLE, ["REVIEW ARTICLE"])
-    assert contents.sentences[0].text == "REVIEW ARTICLE"
+    assert _sections(contents)[0] == (TITLE, [])
+    assert "REVIEW ARTICLE" not in [sent.text for sent in contents.sentences]
 
 
 def test_title_heading_wins_over_a_label_typed_as_the_title():
@@ -142,7 +190,7 @@ def test_title_heading_wins_over_a_label_typed_as_the_title():
     contents.sections[2].classification_source = "title"
 
     assert unsection_page_labels(contents, f"{TITLE}: A Review", AUTHORS) == ["VIROLOGY"]
-    assert _sections(contents)[0] == (TITLE, ["VIROLOGY"])
+    assert _sections(contents)[0] == (TITLE, [])
 
 
 def test_line_of_the_first_page_does_not_go_to_a_section_of_a_later_one():
@@ -170,7 +218,7 @@ def test_article_type_that_caught_the_byline_gives_it_to_the_title():
     )
 
     assert unsection_page_labels(contents, TITLE, AUTHORS) == ["RESEARCH ARTICLE"]
-    assert _sections(contents)[0] == (TITLE, ["RESEARCH ARTICLE", "DARIA FORD", "LENA NADAREVIĆ"])
+    assert _sections(contents)[0] == (TITLE, ["DARIA FORD", "LENA NADAREVIĆ"])
 
 
 @pytest.mark.parametrize(
@@ -277,6 +325,44 @@ def test_author_name_over_text_before_the_printed_introduction_stays():
     )
 
     assert unsection_page_labels(contents, TITLE, AUTHORS) == []
+
+
+def test_names_that_sign_the_text_on_the_first_page_stay_there():
+    printed = [
+        (TITLE, T, []),
+        ("To the editor", U, [PROSE, PROSE, PROSE]),
+        ("Daria Ford, MD", U, ["University of Mannheim"]),
+        ("Lena Nadarević", U, ["Charlotte Fresenius University"]),
+        ("References", CanonicalSection.REFERENCES, ["Ford, D. (2020). Faces."]),
+    ]
+    contents = _paper(*printed)
+
+    assert unsection_page_labels(contents, TITLE, AUTHORS) == []
+    assert _sections(contents) == [(header, rows) for header, _, rows in printed]
+
+
+def test_name_after_text_without_a_title_keeps_its_section():
+    contents = _paper(("EDITORIAL", U, [PROSE]), ("Daria Ford", U, ["University of Mannheim"]))
+    contents.detected_title = None
+
+    assert unsection_page_labels(contents, None, AUTHORS) == []
+
+
+def test_byline_between_a_summary_and_the_abstract_goes_to_the_title():
+    text = [PROSE, PROSE, PROSE]
+    contents = _paper(
+        (TITLE, T, []),
+        ("Significance", U, text),
+        ("Daria Ford", U, ["University of Mannheim"]),
+        ("Abstract", A, text),
+    )
+
+    assert unsection_page_labels(contents, TITLE, AUTHORS) == ["Daria Ford"]
+    assert _sections(contents) == [
+        (TITLE, ["Daria Ford", "University of Mannheim"]),
+        ("Significance", text),
+        ("Abstract", text),
+    ]
 
 
 def test_name_over_what_the_author_wrote_stays():

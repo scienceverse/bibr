@@ -1201,6 +1201,25 @@ def test_pct_paren_pair_scan_is_linear_on_long_digit_runs():
 _BRACKET_STYLE = [f"Prior study {i} confirmed the finding [{i}]." for i in range(1, 11)]
 
 
+async def test_a_raised_bracket_with_a_number_read_as_unraised_is_linked():
+    xrefs, _, _ = await _link_numbered(
+        [
+            *_BRACKET_STYLE,
+            "The scan took half the time.<sup>[17-</sup>19]",
+            "It needs no expert on site.<sup>[14</sup>,15]",
+        ],
+        20,
+        styled=True,
+    )
+    assert [link for link in _links(xrefs) if link[0] >= 10] == [
+        (10, 17),
+        (10, 18),
+        (10, 19),
+        (11, 14),
+        (11, 15),
+    ]
+
+
 async def test_powers_of_ten_in_brackets_are_no_citations():
     xrefs, _, _ = await _link_numbered(
         [
@@ -1482,3 +1501,36 @@ async def test_the_place_and_year_of_a_book_in_a_note_are_no_citation(note, link
     sentences, sections = _with_notes(["Smith (2010) says so."], [note], CanonicalSection.FOOTNOTE)
     xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, sections, refs)
     assert _links(xrefs) == [(0, 2), *([(500, 1)] if linked else [])]
+
+
+async def test_a_caption_links_to_a_work_in_each_sentence_that_cites_it():
+    refs = [_ref(1, authors="Bailey, P.", year=2018)]
+    caption = (
+        "Fig. 1 Mapping. D Tree of the first domain (Bailey et al. 2018). E Tree of the second "
+        "domain (Bailey et al. 2018), as drawn by Bailey et al. (2018)."
+    )
+    sentences, sections = _with_notes(["No citation."], [caption], CanonicalSection.FIGURE)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, sections, refs)
+    first, second = (caption.index("(Bailey"), caption.index("(Bailey", 70))
+    assert [(x.text_id, x.xref_id, x.start) for x in xrefs] == [(500, 1, first), (500, 1, second)]
+
+
+@pytest.mark.parametrize("brackets", ["()", "[]"])
+async def test_digits_of_names_are_no_citations_in_a_paper_that_cites_in_brackets(brackets):
+    opening, closing = brackets
+    cited = [f"Earlier work {opening}{n}, {n + 1}{closing} agrees." for n in range(1, 14, 2)]
+    names = [
+        "Plants without aao1,2,3 wilt early.",
+        "Leaves of aao2,3 stayed green.",
+        "The mutant aao1 did not differ.",
+        "Lines of aba2 were grown in soil.",
+    ]
+    glued = "flattened-superscript"
+    xrefs, receipt, _ = await _link_numbered(cited + names, 20)
+    assert {x.xref_id for x in xrefs} == set(range(1, 15))
+    assert _links(xrefs, glued) == []
+    assert receipt.style_scores[glued] == 0.0
+
+    # Brackets that cite a small part of the list settle nothing.
+    xrefs, _, _ = await _link_numbered(cited[:3] + names, 20)
+    assert _links(xrefs, glued)

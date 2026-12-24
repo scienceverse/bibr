@@ -102,6 +102,45 @@ def test_bare_label_above_its_title_line_is_one_caption():
     assert not any("Flow of participants" in note for note in notes)
 
 
+@pytest.mark.parametrize("label", ["vision_footnote", "text", "paragraph_title"])
+def test_bare_label_boxed_apart_from_its_caption_is_its_first_line(label):
+    page = [
+        _region(0, "chart", bbox=[90, 280, 470, 436], image_b64="fig"),
+        _region(1, label, "FIGURE 7", [98, 441, 144, 450]),
+        _region(2, "figure_title", "Explained variance by component.", [97, 446, 371, 462]),
+        _region(3, "text", _PARAGRAPH, [75, 516, 492, 717]),
+    ]
+
+    contents, body, notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert (figure.label, figure.caption) == ("7", "FIGURE 7\nExplained variance by component.")
+    assert body == [_PARAGRAPH]
+    assert not notes
+    assert [section.header for section in contents.sections if section.level > 0] == []
+
+
+@pytest.mark.parametrize(
+    ("over", "under"),
+    [
+        ("FIGURE 7", "FIGURE 7\nExplained variance by component."),  # printed once, read twice
+        ("Table 7", "Explained variance by component."),
+        ("*p < 0.05", "Explained variance by component."),
+    ],
+)
+def test_other_note_over_a_caption_is_not_its_first_line(over, under):
+    page = [
+        _region(0, "chart", bbox=[90, 280, 470, 436], image_b64="fig"),
+        _region(1, "vision_footnote", over, [98, 441, 144, 450]),
+        _region(2, "figure_title", under, [97, 446, 371, 462]),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == under
+
+
 def test_body_paragraph_under_a_finished_caption_stays_body():
     page = [
         _region(0, "image", bbox=[100, 100, 900, 500], image_b64="fig"),
@@ -226,6 +265,27 @@ def test_the_next_column_of_the_text_beside_a_table_title_stays_body():
     assert body == ["Results were unchanged, with distress remaining a significant correlate."]
 
 
+@pytest.mark.parametrize(
+    ("table_box", "is_title"),
+    [([90, 112, 910, 280], True), ([90, 112, 488, 280], False)],
+    ids=["one table under both", "table in the first column"],
+)
+def test_a_table_title_that_stops_at_a_comma_goes_on_beside(table_box, is_title):
+    title = "Table 1 Variables analyzed at each center, with glucose (above 200 mg/dL),"
+    rest = "Glasgow coma scale (GCS), and mortality in children"
+    page = [
+        _region(0, "figure_title", title, [90, 70, 488, 108]),
+        _region(1, "text", rest, [509, 70, 910, 98]),
+        _region(2, "table", _TABLE, table_box),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (table,) = contents.tables
+    assert table.caption == (f"{title}\n{rest}" if is_title else title)
+    assert body == ([] if is_title else [rest])
+
+
 def test_a_second_column_that_names_graph_a_stays_in_the_caption():
     """ "Graph A" can open the caption of another float, "graph A shows" cannot."""
     first_half = "Fig. 1 Growth in both media, where"
@@ -263,6 +323,41 @@ def test_second_column_that_reads_on_under_a_row_of_panels_joins_the_caption():
     (figure,) = contents.figures
     assert figure.caption.endswith("the\nsecond experiment. Bars show errors")
     assert body == []
+
+
+def test_second_column_that_reads_on_joins_the_caption_with_no_figure_over_it():
+    """The panel on the right ends far above the caption."""
+    page = [
+        _region(0, "chart", bbox=[90, 100, 569, 465], image_b64="fig"),
+        _region(1, "chart", bbox=[626, 100, 882, 300], image_b64="fig"),
+        _region(2, "figure_title", "Fig. 1 Contacts. A Layout. B Chromatin contact", _LEFT_COLUMN),
+        _region(3, "figure_title", "maps before and after. The red line shows it", _RIGHT_COLUMN),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption.endswith(
+        "B Chromatin contact\nmaps before and after. The red line shows it"
+    )
+    assert body == []
+
+
+def test_second_column_of_the_caption_over_it_is_not_given_to_the_one_beside_it():
+    page = [
+        _region(0, "chart", bbox=[90, 100, 480, 465], image_b64="left"),
+        _region(1, "chart", bbox=[520, 100, 910, 440], image_b64="right"),
+        _region(2, "figure_title", "Fig. 1 Growth of the treated cells", [90, 480, 487, 510]),
+        _region(3, "figure_title", "Fig. 2 Growth of the", [512, 450, 912, 465]),
+        _region(4, "figure_title", "untreated cells in the same medium", [512, 480, 912, 510]),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    assert [figure.caption for figure in contents.figures] == [
+        "Fig. 1 Growth of the treated cells",
+        "Fig. 2 Growth of the\nuntreated cells in the same medium",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -350,6 +445,56 @@ def test_the_note_under_a_figure_caption_is_part_of_it(label, note):
     (figure,) = contents.figures
     assert figure.caption == f"{_TITLE}\n{note}"
     assert body == notes == []
+
+
+_PANEL_TEXTS = [
+    "(A) Power rose during stimulation.",
+    "(B) Firing rates rose as well.",
+    "(C and D) Phase locking by animal.",
+    "(F) Accuracy in the long delay.",
+    "(G) Response times in the long delay.",
+]
+
+
+@pytest.mark.parametrize("label", ["text", "vision_footnote", "figure_title"])
+def test_the_paragraphs_under_a_title_that_go_through_the_panels_are_its_legend(label):
+    page = [
+        _region(0, "image", bbox=[90, 100, 900, 440], image_b64="fig"),
+        _region(1, "figure_title", _TITLE, [90, 450, 600, 465]),
+        *(
+            _region(i + 2, label, text, [90, 466 + 15 * i, 900, 480 + 15 * i])
+            for i, text in enumerate(_PANEL_TEXTS)
+        ),
+        _region(7, "text", _PARAGRAPH, [90, 542, 900, 600]),
+    ]
+
+    contents, body, notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == "\n".join([_TITLE, *_PANEL_TEXTS])
+    assert body == [_PARAGRAPH]
+    assert notes == []
+
+
+@pytest.mark.parametrize(
+    ("title", "paragraph"),
+    [
+        (_TITLE, "(B) Firing rates rose as well."),
+        (_TITLE, "(1) Firing rates rose as well."),
+        ("Table 1 Change in total score", "(A) Power rose during stimulation."),
+    ],
+    ids=["no first panel", "numbered list", "table"],
+)
+def test_other_paragraphs_with_a_mark_in_brackets_are_no_legend(title, paragraph):
+    page = [
+        _region(0, "image", bbox=[90, 100, 900, 440], image_b64="fig"),
+        _region(1, "figure_title", title, [90, 450, 600, 465]),
+        _region(2, "text", paragraph, [90, 467, 900, 482]),
+    ]
+
+    _contents, body, _notes = _parse([page])
+
+    assert paragraph in body
 
 
 def test_a_joined_caption_keeps_the_styles_of_all_its_parts():

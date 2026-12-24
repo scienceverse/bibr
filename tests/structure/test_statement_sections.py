@@ -384,6 +384,28 @@ def test_a_statement_outside_every_section_gets_a_section_at_level_one():
     assert (contents.sections[-1].level, contents.sections[-1].parent_section_id) == (1, 0)
 
 
+@pytest.mark.parametrize(
+    ("heading", "done"),
+    [("OPEN ACCESS", ["funding", "coi"]), ("Study setting", [])],
+    ids=["masthead", "part of the text"],
+)
+def test_statements_in_the_margin_of_the_first_page_get_their_sections(heading, done):
+    sections = [
+        PaperSection(1, heading, 1, 0, CanonicalSection.UNKNOWN),
+        PaperSection(2, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        _row(1, "Citation: Nadarević L (2026) Faces in old age. J Mem 21(5): e1.", 1, 1),
+        _row(2, "Funding: This study was supported by the Alpine Research Board.", 1, 2),
+        _row(3, "Competing interests: The authors have declared none.", 1, 3),
+        _row(4, PROSE, 2, 4),
+    ]
+    contents = _contents(sections, sentences)
+
+    assert section_labelled_statements(contents) == done
+    assert [sent.section_id for sent in sentences] == [1, *([3, 4] if done else [1, 1]), 2]
+
+
 def test_labels_printed_in_lower_case_open_a_statement_each():
     contents, sentences = _springer_tail()
     sentences[3:8] = [
@@ -411,19 +433,54 @@ def test_statements_before_another_labelled_paragraph_get_their_sections(last):
     assert section_labelled_statements(contents)[:3] == ["funding", "open_data", "coi"]
 
 
-@pytest.mark.parametrize("label", ["Authors’ contributions", "Authors' contributions"])
-def test_merge_runin_statement_labels_joins_a_label_with_either_apostrophe(label):
+@pytest.mark.parametrize(
+    "label", ["Authors’ contributions", "Authors' contributions", "Consent to participate"]
+)
+def test_merge_runin_statement_labels_leaves_a_label_without_a_field_of_its_own(label):
     from bibr.structure.assembler import DocumentAssembler
     from bibr.structure.pdf_parser import _merge_runin_statement_labels
 
     assembler = DocumentAssembler()
     assembler.append(
-        f"{label} JR planned the study.", page_number=9, section_id=3, needs_segmentation=True
+        f"{label} JR obtained it.", page_number=9, section_id=3, needs_segmentation=True
     )
 
-    merged = _merge_runin_statement_labels(assembler, [[label, "JR planned the study."]])
+    assert _merge_runin_statement_labels(assembler, [[label, "JR obtained it."]]) == [
+        [label, "JR obtained it."]
+    ]
 
-    assert merged == [[f"{label} JR planned the study."]]
+
+def test_merge_runin_statement_labels_joins_a_label_closed_by_a_mark():
+    from bibr.structure.assembler import DocumentAssembler
+    from bibr.structure.pdf_parser import _merge_runin_statement_labels
+
+    assembler = DocumentAssembler()
+    assembler.append(
+        "Acknowledgments: We thank Ada.", page_number=9, section_id=3, needs_segmentation=True
+    )
+
+    assert _merge_runin_statement_labels(assembler, [["Acknowledgments:", "We thank Ada."]]) == [
+        ["Acknowledgments: We thank Ada."]
+    ]
+
+
+def test_a_label_in_a_row_of_its_own_opens_the_section_of_its_paragraph():
+    sections = [PaperSection(1, "Declarations", 1, 0, CanonicalSection.UNKNOWN)]
+    styled = "<b>Authors’ contributions</b> JR planned the study."
+    sentences = [
+        _row(1, "Authors’ contributions", 1, 1, styled),
+        _row(2, "JR planned the study.", 1, 1, styled),
+        # No label, but a heading in a paragraph of its own, and a sentence in one face.
+        _row(3, "Funding", 1, 2, "<b>Funding</b>"),
+        _row(4, "The Alpine Board paid.", 1, 3),
+        _row(5, "Acknowledgements", 1, 4, "Acknowledgements We thank the editors."),
+        _row(6, "We thank the editors.", 1, 4, "Acknowledgements We thank the editors."),
+    ]
+    contents = _contents(sections, sentences)
+
+    assert section_labelled_statements(contents) == ["author_contributions"]
+    assert contents.sections[-1].header == "Authors’ contributions"
+    assert [s.section_id for s in sentences] == [2, 2, 1, 1, 1, 1]
 
 
 def test_merge_runin_statement_labels_keeps_ethics_label_attached_to_method_prose():

@@ -452,7 +452,7 @@ def apply_section_statements(
                 source.classification_score = score
                 changed = True
                 continue
-            printed = statement_label(rows_by_id[members[0]])
+            printed = statement_label([rows_by_id[i] for i in members[:2]])
             level, parent_section_id = statement_place(source, sections)
             new = PaperSection(
                 section_id=next_id,

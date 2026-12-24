@@ -2035,9 +2035,11 @@ def _numeric_candidates(
                 reasons = _bracket_reasons(sent_text, match, nums, valid_bib_ids, max_bib)
                 if match.start() in list_labels:
                     reasons.append("list_enumeration")
-                # Raised digits beside digits on the line are exponents.
+                # Raised digits beside digits on the line are exponents, but not
+                # in a raised bracket: the print of its last digits was misread.
                 if (
                     styles
+                    and not styles[match.start()] & SUP
                     and len(
                         {styles[i] & SUP for i in range(*match.span(1)) if sent_text[i].isdigit()}
                     )
@@ -2896,19 +2898,26 @@ def _raised_candidates(
     return candidates + secondary
 
 
-def _resolve_competing_fallback_styles(
-    parenthetical: list[CitationCandidate],
+def _digits_belong_to_names(
+    bracketed: list[CitationCandidate],
     flattened: list[CitationCandidate],
-) -> tuple[list[CitationCandidate], list[CitationCandidate]]:
-    """Preserve independently proven fallback styles.
+    valid_citation_numbers: set[int],
+) -> bool:
+    """Whether the digits glued to words are no citations, as the paper cites in brackets.
 
-    Relative frequency is useful diagnostic evidence, not a candidate-local
-    rejection reason. Mixed source documents can legitimately contain both
-    parenthetical and flattened numeric citations, so each detector keeps its
-    own accepted/rejected result.
+    How often each style occurs decides nothing: a paper can print both. But
+    when bracketed numbers cite most of the list, among it the few works that
+    the glued digits could mean, the digits belong to names ("ABA2", "aao1,2").
     """
-
-    return parenthetical, flattened
+    cited, glued = (
+        {number for c in group if c.accepted for number in c.bib_ids}
+        for group in (bracketed, flattened)
+    )
+    return (
+        bool(glued)
+        and glued <= cited
+        and len(cited) > max(len(valid_citation_numbers) / 2, 2 * len(glued))
+    )
 
 
 def _dedupe_candidates(candidates: list[CitationCandidate]) -> list[CitationCandidate]:
@@ -3021,10 +3030,23 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
             for c in flattened
             if c.text_id not in occupied or occupied[c.text_id].isdisjoint(range(c.start, c.end))
         ]
-    parenthetical, flattened = _resolve_competing_fallback_styles(
-        parenthetical,
+    if _digits_belong_to_names(
+        parenthetical + [c for c in numeric if "bracket_marker" in c.evidence],
         flattened,
-    )
+        valid_citation_numbers,
+    ):
+        flattened_score = 0.0
+        flattened = [
+            replace(
+                c,
+                accepted=False,
+                confidence=0.0,
+                rejection_reasons=c.rejection_reasons + ("bracketed_style",),
+            )
+            if c.accepted
+            else c
+            for c in flattened
+        ]
     primary_numeric_sents = {
         c.text_id
         for c in numeric
@@ -3180,6 +3202,8 @@ async def detect_bib_xrefs_with_receipt(
     exact reading links and leaves the rest unlinked, as before. An
     *llm_client* always wins, and a run with one reads as it always did.
     """
+    from bibr.structure.citation_matcher import _SENTENCE_BOUNDARY_RE
+
     use_rules = bool(rule_tier3 and not llm_client)
 
     # Every tier below the LLM one is synchronous regex work over the whole
@@ -3200,11 +3224,18 @@ async def detect_bib_xrefs_with_receipt(
 
     valid_bib_ids = {reference.bib_id for reference in references}
     all_xrefs: list[PaperXref] = []
-    seen: set[tuple[int, int]] = set()
+    # A sentence links to a work once. A caption or note is one row of several
+    # sentences, so the place of the sentence in the row counts there.
+    seen: set[tuple[int, int, int]] = set()
+    sentence_ends = {
+        sent.text_id: [end.start() for end in _SENTENCE_BOUNDARY_RE.finditer(sent.text)]
+        for sent in _get_caption_and_note_sentences(sentences, sections)
+    }
 
     def _add_xrefs(xrefs: list[PaperXref]) -> None:
         for xref in xrefs:
-            key = (xref.text_id, xref.xref_id)
+            place = bisect_right(sentence_ends.get(xref.text_id, ()), xref.start or 0)
+            key = (xref.text_id, xref.xref_id, place)
             if key not in seen:
                 seen.add(key)
                 all_xrefs.append(xref)

@@ -54,7 +54,7 @@ def test_a_note_without_a_mark_is_referenced_from_nowhere():
         deferred_text_index=0,
     )
     parser._footnotes.record(
-        text="* Both authors contributed equally.",
+        text="* All prices are in euros.",
         page_number=1,
         body_section_id=0,
         deferred_text_index=0,
@@ -67,6 +67,46 @@ def test_a_note_without_a_mark_is_referenced_from_nowhere():
     notes = [s for s in contents.sections if s.synthetic_kind == "footnote"]
     assert [n.footnote_label for n in notes] == [None, "*"]
     assert [x.contents for x in contents.xrefs if x.xref_type == "foot"] == ["*"]
+
+
+@pytest.mark.parametrize(
+    ("note", "page", "referenced"),
+    [
+        ("4 Department of Medicine, Nord University, Bodø, Norway", 1, False),
+        ("9 Northwell Health, Manhasset, NY, USA", 2, False),
+        ("* Corresponding author. 149 College Street, Toronto, Canada.", 1, False),
+        ("* Jane Doe j.doe@uni.example", 1, False),
+        ("* Jane‑Ann Doe j.doe@uni.example; doe@mail.example", 1, False),
+        ("† Jane Doe and Max Roe contributed equally to this work.", 1, False),
+        ("1 The interviews were held at the University of Haifa.", 1, True),
+        ("1 This work was supported by the Ministry of Health.", 1, True),
+        ("1 The data can be had from j.doe@uni.example", 1, True),
+        ("2 Both factors contributed equally to the variance.", 1, True),
+        # A source is a list of names and places as well.
+        ("1 Jane Doe, A History of Towns (London: Faber, 1990), 5.", 1, True),
+        ("2 National Archives, London, Colonial Office Papers.", 2, True),
+        ("3 Ministry of Health, Annual Report (Oslo, 1990).", 1, True),
+        ("4 Ministry of Health, Annual Report, Oslo, 12–14.", 1, True),
+        # Later in a paper an institution is the source of something.
+        ("12 Ministry of Health, Annual Report, Oslo", 7, True),
+        ("* Fisher’s exact test, t test, and chi-square test.", 1, True),
+    ],
+)
+def test_the_mark_of_an_author_note_is_no_reference_from_the_text(note, page, referenced):
+    from bibr.paper_contents import PaperContents, PaperSentence
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(json_result=[])
+    contents = PaperContents(sentences=[], sections=[], tables=[], links=[], sections_text={})
+    parser.sentences = [PaperSentence(1, "A sentence.", 0, 1, page_number=1)]
+    parser._footnotes.record(text=note, page_number=page, body_section_id=0, deferred_text_index=0)
+    parser._deferred_last_text_id = [1]
+    parser._sentence_counter = 100
+
+    parser.create_content_sections(contents)
+
+    assert [s.text for s in contents.sentences] == [note]
+    assert [x.xref_type for x in contents.xrefs] == (["foot"] if referenced else [])
 
 
 def test_footnote_xref_skips_display_formula_anchor():

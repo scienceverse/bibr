@@ -5,8 +5,9 @@ label or a badge over the title ("RESEARCH ARTICLE", "Open Access") then stands
 in the section list as an empty section, and an author's name in the byline or
 the affiliation list opens a section that takes the text printed after it. Such
 a heading becomes a line of text again, and its rows go back to the section
-around it. This runs after the metadata is read, which reads the headings as
-the layout model gave them.
+around it. A label is no text of the paper, so it is left out like a running
+head. This runs after the metadata is read, which reads the headings as the
+layout model gave them.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from bibr.paper_contents import (
     PaperSection,
     PaperSentence,
     is_author_metadata_heading,
+    is_exact_front_matter_furniture,
 )
 from bibr.utils.text import normalize_text
 
@@ -44,6 +46,14 @@ _PART_RE = re.compile(
     r"\s*(?:part|chapter|section|book)\s+(?:\d+|[a-z]|[ivx]+|one|two|three|four|five)\b",
     re.IGNORECASE,
 )
+# A kind of article is named by its last word: "REGISTERED REPORT", "Methods note".
+_ARTICLE_TYPE_RE = re.compile(
+    r"\b(?:article|communication|letter|note|paper|protocol|report|research|review)s?\W*$",
+    re.IGNORECASE,
+)
+# A label over the title is short ("APPLIED SCIENCES AND ENGINEERING"). A longer line
+# can be the title in another language.
+_MAX_LABEL_WORDS = 6
 # The sections that can stand before a title that is printed a second time.
 _FRONT_TYPES = (CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS)
 
@@ -80,6 +90,32 @@ def _is_prose(rows: list[PaperSentence]) -> bool:
     return sum(_is_intro_prose_sentence(row.text) for row in rows) >= _MIN_INTRO_TAIL_SENTS
 
 
+def _signs_the_text(
+    name: PaperSection,
+    sections: list[PaperSection],
+    title: PaperSection | None,
+    rows_of: dict[int, list[PaperSentence]],
+) -> bool:
+    """Whether an author's name stands under the text, as at the end of a letter.
+
+    A byline stands before the text. A box or a margin column can be read before
+    it, but the abstract or the introduction is still to come then.
+    """
+    at = sections.index(name)
+    above = sections[sections.index(title) + 1 if title is not None else 0 : at]
+    text = [
+        row
+        for section in above
+        if section.level > 0 and section.section_type not in _FRONT_TYPES
+        for row in rows_of.get(section.section_id, [])
+    ]
+    # Without a title no section could take the name and its rows, so any text counts.
+    return (_is_prose(text) or (title is None and bool(text))) and not any(
+        section.section_type in (CanonicalSection.ABSTRACT, CanonicalSection.INTRODUCTION)
+        for section in sections[at + 1 :]
+    )
+
+
 def _is_on(section: PaperSection, page: int) -> bool:
     return any(prov.page_no == page for prov in section.provenance)
 
@@ -113,6 +149,25 @@ def _title_section(
     return best if best is not None and rank(best) < 3 else None
 
 
+def _is_front_line(header: str) -> bool:
+    """Whether a heading under the title is an article type, a badge, an affiliation or a date.
+
+    Any other one there ("Simple Summary", "Highlights") heads a text of its own, also
+    when that text was read as part of the abstract and the heading looks empty.
+    """
+    from bibr.extract.front_matter import _INSTITUTION_WORD_RE
+    from bibr.extract.title_subtitle import _is_date_or_citation
+    from bibr.structure.parse_headings import _is_title_kicker
+
+    return bool(
+        _is_title_kicker(header)
+        or is_exact_front_matter_furniture(header)
+        or _ARTICLE_TYPE_RE.search(header)
+        or _INSTITUTION_WORD_RE.search(header)
+        or _is_date_or_citation(header)
+    )
+
+
 def _front_labels(
     contents: PaperContents,
     title: PaperSection | None,
@@ -121,9 +176,9 @@ def _front_labels(
 ) -> list[PaperSection]:
     """Those of the headings that can be labels of the first page.
 
-    They head no text and are printed over the title, or before the abstract or
-    introduction with nothing else in between. An article type may have caught
-    the byline, and can be read after the abstract it stands over.
+    They head no text and are printed over the title, or are front lines before the
+    abstract or introduction with nothing else in between. An article type may have
+    caught the byline, and can be read after the abstract it stands over.
     """
     from bibr.structure.parse_headings import _is_title_kicker
     from bibr.structure.section_classifier import _classify_lookup
@@ -168,7 +223,7 @@ def _front_labels(
             label = bare
         elif at < opening_at:
             clear = clear and bare
-            label = clear
+            label = clear and _is_front_line(section.header)
         else:
             label = kicker and empty and _stands_over(section, abstract)
         if (
@@ -181,6 +236,30 @@ def _front_labels(
         ):
             labels.insert(0, section)
     return labels
+
+
+def _is_no_text(label: PaperSection, title: PaperSection | None, title_key: list[str]) -> bool:
+    """Whether a label only says what kind of article this is, or that it is open access.
+
+    Over the title, a short line in capitals is one too, as journals print their
+    sections there ("PLANT SCIENCES"), unless it is a part of the title or the title
+    is in capitals as well. Any other line can be a title: the first half of this one,
+    or this one in another language. A notice ("Retraction") tells about the paper.
+    """
+    from bibr.structure.parse_headings import _NOTICE_KICKER_RE, _is_title_kicker
+
+    if _NOTICE_KICKER_RE.search(label.header):
+        return False
+    if _is_title_kicker(label.header) or is_exact_front_matter_furniture(label.header):
+        return True
+    return (
+        title is not None
+        and _stands_over(label, title)
+        and label.header.isupper()
+        and not title.header.isupper()
+        and len(label.header.split()) <= _MAX_LABEL_WORDS
+        and f" {' '.join(_key(label.header))} " not in f" {' '.join(title_key)} "
+    )
 
 
 def _print_as_row(contents: PaperContents, section: PaperSection, target_id: int, at: int) -> None:
@@ -235,7 +314,7 @@ def _dissolve(contents: PaperContents, section: PaperSection, target_id: int) ->
 def unsection_page_labels(
     contents: PaperContents, paper_title: str | None, authors: Iterable[tuple[str, str]]
 ) -> list[str]:
-    """Turn page labels and author names boxed as headings back into text.
+    """Leave out page labels boxed as headings and turn author names back into text.
 
     Returns the headings. Input without pages has the headings its file declares
     and is left alone.
@@ -288,7 +367,11 @@ def unsection_page_labels(
             continue  # The name heads what this author wrote.
         if section in bylines and is_author_metadata_heading(previous.header) and page in pages:
             target_id = previous.section_id
-        elif page != first_page:
+        elif page != first_page or (
+            section in bylines
+            and not opens_text
+            and _signs_the_text(section, sections, title, rows_of)
+        ):
             continue
         else:
             target_id = title.section_id if title is not None else 0
@@ -296,7 +379,8 @@ def unsection_page_labels(
                 # The title's text ends here, or starts for a label printed before it.
                 at = min(at, sections.index(title) + 1)
         done.append(section.header)
-        _print_as_row(contents, section, target_id, at)
+        if section in bylines or not _is_no_text(section, title, title_key):
+            _print_as_row(contents, section, target_id, at)
         if opens_text:
             section.header, section.header_is_synthetic = "Introduction", True
         else:
@@ -316,5 +400,5 @@ def unsection_page_labels(
             done.append(section.header)
     if done:
         _rebuild_sections_text(contents, section_ids)
-        logger.info("Turned %d headings that name no section into text: %s", len(done), done)
+        logger.info("Took %d headings that name no section out of the list: %s", len(done), done)
     return done

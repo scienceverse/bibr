@@ -13,13 +13,163 @@ import pytest
 
 from bibr.config import GlobalSettings
 from bibr.extract import ref_extractor as ex
-from bibr.extract.ref_field_repair import lone_container_as_title, repair_ner_reference_fields
+from bibr.extract.ref_field_repair import (
+    drop_container_stops,
+    lone_container_as_title,
+    repair_ner_reference_fields,
+)
 from bibr.paper_contents import PaperContents
 
 
 def _repair(fields: dict, text: str) -> tuple[dict, list[str]]:
     fired = repair_ner_reference_fields(fields, text)
     return fields, fired
+
+
+# --- author_list_cut -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("byline", "between", "whole"),
+    [
+        (
+            "Zwir, I., Del-Val, C.,",
+            " Kähonen, ¨ M., Lyytikäinen, L.-P., Van Der Rijst, R., 2020. ",
+            "Zwir, I., Del-Val, C., Kähonen, M., Lyytikäinen, L.-P., Van Der Rijst, R.,",
+        ),
+        ("Zwir, I.,", " & Cloninger, C.R. (2020). ", "Zwir, I., & Cloninger, C.R."),
+        # What stands before the year is no list of names.
+        ("Zwir, I.,", " Genes and Temperament, 2nd ed. 2020. ", "Zwir, I.,"),
+        ("Zwir, I.,", " 2020. ", "Zwir, I.,"),
+    ],
+)
+def test_byline_takes_the_names_up_to_the_year(byline, between, whole):
+    text = f"{byline}{between}The genetics of temperament. Mol. Psychiatry 25, 2275–2294."
+    fields, fired = _repair({"authors": byline, "title": "The genetics of temperament"}, text)
+    assert fields["authors"] == whole
+    assert ("author_list_cut" in fired) == (whole != byline)
+
+
+# --- title_in_work ---------------------------------------------------------------
+
+
+def test_proceedings_named_after_the_title_become_the_container():
+    title = "MindBridge: a virtual platform for emotional analysis"
+    work = "2025 4th International Technology Conference on Smart Computing"
+    text = f"Gow S, Kell A. {title}. In: {work}. IEEE; 2025."
+    fields, fired = _repair({"authors": "Gow S, Kell A", "title": f"{title}. In: {work}"}, text)
+    assert (fields["title"], fields["container"]) == (title, work)
+    assert "title_in_work" in fired
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"title": "Life in: a study of rooms and halls"},
+        {"title": "What is held in? In: and out of the house", "container": "J Rooms"},
+    ],
+)
+def test_in_inside_a_title_opens_no_work(fields):
+    text = f"Kell A. {fields['title']}. J Rooms. 2020;4:1–9."
+    fields, fired = _repair(dict(fields), text)
+    assert "title_in_work" not in fired
+
+
+def test_a_title_read_over_the_editors_ends_before_them():
+    title, book = "Influences on eye movements", "The Handbook of Eye Movements"
+    editors = "Simon P. Kell, and Stefan Moss"
+    text = f"Rayne, K. (2011) {title}, in {editors} (Eds.), {book} (2011; online edn)"
+    fields, fired = _repair({"title": f"{title} {book}", "editors": editors, "year": 2011}, text)
+    assert (fields["title"], fields["container"]) == (title, book)
+    assert "title_in_work" in fired
+
+
+# --- volume_not_page, page_not_issue ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tail", "number", "volume", "page"),
+    [
+        ("(2013) 7. doi: 10.1234/abc.55", "7", "7", None),
+        ("(2013) 7.", "7", "7", None),
+        ("(2013) p. 7.", "7", None, "7"),
+        ("2013, 7.", "7", None, "7"),
+        # The number of an article.
+        ("(2013) 126543.", "126543", None, "126543"),
+    ],
+)
+def test_the_one_number_behind_the_year_is_the_volume(tail, number, volume, page):
+    text = f"Suli S. Protein levels in anxiety disorders. Front Integr Neurosci. {tail}"
+    fields, _ = _repair(
+        {
+            "title": "Protein levels in anxiety disorders",
+            "container": "Front Integr Neurosci",
+            "year": 2013,
+            "first_page": number,
+        },
+        text,
+    )
+    assert (fields.get("volume"), fields.get("first_page")) == (volume, page)
+
+
+@pytest.mark.parametrize(
+    ("printed", "issue", "page"),
+    [
+        ("5:14", None, "14"),
+        ("5(14)", "14", None),
+        ("15:14", "14", None),
+        ("5:14 (2018), pages not given", "14", None),
+    ],
+)
+def test_the_number_behind_a_colon_is_a_page(printed, issue, page):
+    text = f"Dest, D. (2018). The one health concept. Front. Vet. Sci. {printed}."
+    fields, _ = _repair(
+        {
+            "title": "The one health concept",
+            "container": "Front. Vet. Sci.",
+            "year": 2018,
+            "volume": "5",
+            "issue": "14",
+        },
+        text,
+    )
+    assert (fields.get("issue"), fields.get("first_page")) == (issue, page)
+
+
+# --- closing_stop ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Filtration rate and outcomes.", "Filtration rate and outcomes"),
+        ("Lung injury (part two).", "Lung injury (part two)"),
+        ("Heat shock in E. coli and allies, etc.", "Heat shock in E. coli and allies, etc."),
+        ("The rise of the U.S.", "The rise of the U.S."),
+    ],
+)
+def test_the_stop_that_closes_a_title_in_print_is_left_out(title, expected):
+    fields, _ = _repair({"title": title}, f"Park S. {title} Nat Med. 2018;43:1688–98.")
+    assert fields["title"] == expected
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [
+        (
+            ["Nat Med.", "Life (Basel).", "Science.", "Front Immunol", None],
+            ["Nat Med", "Life (Basel)", "Science", "Front Immunol", None],
+        ),
+        # Here the stops belong to the short forms.
+        (["Nat. Med.", "Cell Metab.", "Science"], ["Nat. Med.", "Cell Metab.", "Science"]),
+    ],
+)
+def test_the_stop_behind_a_journal_is_left_out_unless_the_list_spells_short_forms_with_it(
+    printed, expected
+):
+    entries = [{"title": "A title", "container": name} for name in printed]
+    drop_container_stops(entries)
+    assert [fields["container"] for fields in entries] == expected
 
 
 # --- web_lead_title ------------------------------------------------------------
@@ -887,6 +1037,19 @@ def test_ner_parse_path_applies_the_repairs(monkeypatch):
     )
     assert refs[0] is not None
     assert refs[0].title == "AWS Wavelength"
+
+
+def test_ner_parse_path_leaves_out_the_stop_behind_a_journal(monkeypatch):
+    class _Parser:
+        def parse_batch(self, texts, batch_size=32):
+            return [{"title": "A study of tides", "container": "Nat Med."} for _ in texts]
+
+    monkeypatch.setattr(ex, "_get_ner_parser", lambda settings, memory_mode=None: _Parser())
+    extractor = ex.ReferenceExtractor(contents=None, file_hash="x", settings=GlobalSettings())
+    (ref,) = extractor._parse_references_ner_aligned(
+        ["Kell A. A study of tides. Nat Med. (2016) 22:238–49."]
+    )
+    assert ref.container == "Nat Med"
 
 
 # --- container repairs (#321) --------------------------------------------------

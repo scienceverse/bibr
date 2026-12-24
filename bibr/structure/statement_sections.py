@@ -76,13 +76,15 @@ def _label_patterns() -> dict[CanonicalSection, re.Pattern[str]]:
     }
 
 
-def statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | None:
-    """The statement a row opens with a label for, and the label as printed.
+def statement_label(paragraph: list[PaperSentence]) -> tuple[CanonicalSection, str] | None:
+    """The statement a paragraph opens with a label for, and the label as printed.
 
     The label has to stand apart from the sentence: closed by a colon, a full
     stop or a dash, or set in a face (bold, italic) that ends where it ends.
     "Funding Agencies should ..." in the paragraph's own face is a sentence.
+    It can be a row of its own before the sentence.
     """
+    first = paragraph[0]
     text = first.text
     for section_type, pattern in _label_patterns().items():
         match = pattern.match(text)
@@ -92,7 +94,9 @@ def statement_label(first: PaperSentence) -> tuple[CanonicalSection, str] | None
         if match.group("close").strip():
             return section_type, label
         if not text[match.end() :].strip():
-            return None  # the row is the label alone: a heading, not a paragraph
+            if len(paragraph) < 2 or paragraph[1].paragraph_id != first.paragraph_id:
+                return None  # the paragraph is the label alone: a heading
+            text = f"{text.rstrip()} {paragraph[1].text}"
         markup = inline_markup.transfer(text, first.styled_source)
         if markup is None:
             return None
@@ -171,11 +175,15 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
 
     The paragraph moves to a new section typed for the statement and headed by
     the label; its text does not change, so the label stays in the row. Only
-    after the last Introduction, Methods or Results row, and out of a
-    Discussion only from the run of labelled paragraphs that closes it.
-    Returns the section types set.
+    after the last Introduction, Methods or Results row or in the masthead
+    ("OPEN ACCESS" over a margin column), and out of a Discussion only from the
+    run of labelled paragraphs that closes it. Returns the section types set.
     """
-    from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
+    from bibr.structure.implicit_sections import (
+        _insert_after_source,
+        _is_masthead_label,
+        _rebuild_sections_text,
+    )
 
     sections = {section.section_id: section for section in contents.sections}
     paragraphs = _paragraphs(contents.sentences)
@@ -189,11 +197,13 @@ def section_labelled_statements(contents: PaperContents) -> list[str]:
         default=-1,
     )
     moves: list[tuple[list[PaperSentence], PaperSection, CanonicalSection, str]] = []
-    for index, paragraph in enumerate(paragraphs[last_body + 1 :], start=last_body + 1):
+    for index, paragraph in enumerate(paragraphs):
         source = sections.get(paragraph[0].section_id)
         if source is None or source.section_type not in _SOURCE_TYPES:
             continue
-        hit = statement_label(paragraph[0])
+        if index <= last_body and not _is_masthead_label(source):
+            continue
+        hit = statement_label(paragraph)
         if hit is None or hit[0] == source.section_type:
             continue
         if source.section_type == CanonicalSection.DISCUSSION and not all(

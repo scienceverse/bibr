@@ -515,6 +515,20 @@ class TestDocxParserImages:
         assert len(fig_sections) == 1
         assert fig_sections[0].header == "Figure 1"
 
+    def test_a_caption_refers_to_another_figure(self):
+        def build(doc):
+            for caption in ("Figure 1: A red dot.", "Figure 2: Colours as in Figure 1."):
+                doc.add_picture(io.BytesIO(_png_bytes()))
+                doc.add_paragraph(caption, style="Caption")
+
+        parser = DocxParser(_make_docx_bytes(build))
+        contents = parser.parse()
+        parser.apply_segmentation(contents, [])
+        parser.create_content_sections(contents)
+        assert [(x.xref_type, x.xref_id, x.contents) for x in contents.xrefs] == [
+            ("figure", contents.figures[0].figure_id, "Figure 1")
+        ]
+
 
 # ----- Display math -----
 

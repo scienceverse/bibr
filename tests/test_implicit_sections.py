@@ -3349,6 +3349,70 @@ def test_headingless_introduction_after_a_box_is_split_off(
     assert contents.sections[1].section_type == CanonicalSection.UNKNOWN
 
 
+@pytest.mark.parametrize(
+    ("opening_box", "abstract_goes_on", "is_split"),
+    [
+        ([90, 245, 490, 700], True, True),
+        # Set like the abstract, it can be the rest of the abstract.
+        ([115, 245, 720, 700], True, False),
+        # The article can have begun before this page.
+        ([90, 245, 490, 700], False, False),
+    ],
+)
+def test_headingless_introduction_under_the_end_of_a_second_abstract_is_split_off(
+    opening_box, abstract_goes_on, is_split
+):
+    """Page 2 opens with the end of the abstract in a second language. The layout model
+    labels it abstract, so the text under it was filed under the abstract as well."""
+    from types import SimpleNamespace
+
+    from bibr.extract.front_matter import FrontMatterResolution
+
+    def row(text_id, text, section_id, page, box):
+        provenance = [Provenance(page_no=page, bbox=tuple(box))]
+        return PaperSentence(text_id, text, section_id, text_id, page, provenance=provenance)
+
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Resumen", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(3, "HIGHLIGHTS", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(4, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    end = [row(4, "El efecto se mantuvo durante todo un año.", 1, 2, [113, 65, 722, 213])]
+    sentences = [
+        row(1, "Stimulation improved memory in this trial.", 1, 1, [115, 257, 721, 306]),
+        row(2, "La estimulación mejoró la memoria en este ensayo.", 2, 1, [114, 629, 721, 689]),
+        row(3, "- Larger studies are warranted.", 3, 1, [744, 460, 901, 545]),
+        *(end if abstract_goes_on else []),
+        *(row(i + 5, text, 1, 2, opening_box) for i, text in enumerate(_RESUMED)),
+        row(9, "Forty adults took part.", 4, 3, [90, 80, 490, 300]),
+    ]
+    contents = _make_contents(sections, sentences)
+    # The second title ended the selected record: every later paragraph is one of its own.
+    contents.front_matter_resolution = FrontMatterResolution(
+        candidates=tuple(SimpleNamespace(candidate_id=s, text_ids=(s,)) for s in range(1, 10)),
+        blocks=(),
+        selected_block_id="b1",
+        selection_method="record_agreement",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1}),
+        allowed_section_ids=frozenset({1}),
+    )
+
+    _normalize(contents)
+
+    opening = {s.section_id for s in sentences if s.text in _RESUMED}
+    if is_split:
+        intro = next(
+            s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION
+        )
+        assert opening == {intro.section_id}
+        assert [s.header for s in contents.sections[2:4]] == ["HIGHLIGHTS", "Introduction"]
+        assert end[0].section_id == 1
+    else:
+        assert opening == {1}
+
+
 def _boxed_opening(*before_the_box, box_type=CanonicalSection.UNKNOWN, opening_page=2):
     """An article without an "Introduction" heading: the abstract, ``before_the_box``
     (heading or None for the title, number of sentences), a box that also holds the

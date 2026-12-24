@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from bibr.extract.front_role import build_front_regions
@@ -990,3 +992,38 @@ def test_superscript_byline_marks_confirm_leading_digit_range_affiliation():
         ("Morn", "West University, York"),
         ("Moss", "East College, Leeds"),
     ]
+
+
+_JOINED = "Departments of ¹Medicine and ⁴Surgery, West University, ⁵Heart Center, York"
+
+
+@pytest.mark.parametrize(
+    ("print_styles", "addresses"),
+    [
+        (True, ["Medicine; Heart Center, York", "Surgery, West University"]),
+        # Without the raised print only a number behind a comma opens an address.
+        (False, ["Heart Center, York", ""]),
+    ],
+)
+def test_an_address_with_raised_keys_in_it_is_cut_at_them(print_styles, addresses):
+    plain = _JOINED.translate(str.maketrans("¹⁴⁵", "145"))
+    rows = [
+        {"label": "text", "content": "Lena Silva1,5, Omar Morn4"},
+        {"label": "text", "content": plain},
+    ]
+    if print_styles:
+        rows[0]["_styled"] = "Lena Silva<sup>1,5</sup>, Omar Morn<sup>4</sup>"
+        rows[1]["_styled"] = re.sub(r"(?<=\s)([145])", r"<sup>\1</sup>", plain)
+    inp = build_tagger_input(build_front_regions([rows]))
+    tags = label(
+        inp,
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1,5"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AUTHOR_MARK", "4"),
+        ("AFFILIATION", plain),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == addresses

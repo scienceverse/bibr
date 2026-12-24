@@ -266,3 +266,19 @@ def test_a_caption_decides_before_the_page_does(caption, label):
         _region(2, "figure_title", caption, _BELOW),
     ]
     assert _labels(page) == [(1, label)]
+
+
+def test_a_caption_refers_to_another_table():
+    pages = [
+        _captioned_table("Table 1. Participants"),
+        _captioned_table("Table 2. Scores of the groups in Table 1"),
+    ]
+    parser = PDFParser(pages)
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [])
+    parser.create_content_sections(contents)
+
+    captions = {s.text_id: s.text for s in contents.sentences}
+    assert [(captions[x.text_id], x.contents, x.tier) for x in contents.xrefs] == [
+        ("Table 2. Scores of the groups in Table 1", "Table 1", "label")
+    ]

@@ -7,7 +7,13 @@ cross-references and plain-text URLs in sentences.
 import logging
 import re
 
-from bibr.paper_contents import PaperFigure, PaperSentence, PaperTable, PaperXref
+from bibr.paper_contents import (
+    PaperContents,
+    PaperFigure,
+    PaperSentence,
+    PaperTable,
+    PaperXref,
+)
 from bibr.structure.equation_labels import EQUATION_LABEL
 from bibr.structure.float_labels import (
     FIGURE_WORD,
@@ -22,6 +28,7 @@ from bibr.structure.float_labels import (
     opening_label,
     printed_label,
 )
+from bibr.utils.inline_markup import SUP, StyleAligner
 from bibr.utils.text import URL_RE as URL_RE  # URL_RE re-exported here
 from bibr.utils.text import collapse_ws
 
@@ -68,6 +75,8 @@ _NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*\d+)?"
 # ("ditctab20121en.pdf" → "tab20121"), "config 3" → "fig 3", "unstable S1" —
 # while still allowing an OCR-flattened marker glued to the word
 # ("9Table 1"). Mirrors EQUATION_XREF_RE.
+# A letter glued to a short form makes another word of it: "FIGO stage",
+# "TBLC", "FIGS".
 _LABEL_SEP = rf"\s*(?:[{RANGE_DASHES}]|,?\s*(?:&|\band\b)|,)\s*"
 
 
@@ -75,7 +84,7 @@ def _float_xref_re(word: str) -> re.Pattern[str]:
     return re.compile(
         rf"(?<![A-Za-z])(?P<supplement>{SUPPLEMENT_WORD})?(?P<word>{word})\s*"
         rf"(?P<labels>{NUMBERED_LABEL}(?:{_LABEL_SEP}{NUMBERED_LABEL})*"
-        rf"|{LETTERED_LABEL}(?:{_LABEL_SEP}{LETTERED_LABEL})*)",
+        rf"|(?<!fig|tab|tbl){LETTERED_LABEL}(?:{_LABEL_SEP}{LETTERED_LABEL})*)",
         re.IGNORECASE,
     )
 
@@ -471,10 +480,28 @@ def _mentioned_numbers(
     return mentioned
 
 
+def _without_raised_digits(sent: PaperSentence) -> str:
+    """The text with each raised digit blanked out, at the same offsets.
+
+    Raised digits cite works and are no part of a label: "Table 1<sup>10,11</sup>"
+    reads "Table 110,11" as plain text.
+    """
+    source = sent.styled_source or ""
+    styles = StyleAligner(source).styles_for(sent.text) if "<sup>" in source else None
+    if styles is None:
+        return sent.text
+    return "".join(
+        "\0" if style & SUP and char.isdigit() else char
+        for char, style in zip(sent.text, styles, strict=True)
+    )
+
+
 def detect_xrefs(
     sentences: list[PaperSentence],
     tables: list[PaperTable],
     figures: list[PaperFigure],
+    *,
+    captions: list[PaperSentence] | None = None,
 ) -> list[PaperXref]:
     """Detect cross-references to tables, figures, supplementary materials,
     equations, and sections in sentences.
@@ -503,6 +530,9 @@ def detect_xrefs(
         Tables available for cross-referencing.
     figures : list[PaperFigure]
         Figures available for cross-referencing.
+    captions : list[PaperSentence], optional
+        Read these instead of *sentences*, which then only tell which figure or
+        table a number without a printed label means.
 
     Returns
     -------
@@ -513,11 +543,14 @@ def detect_xrefs(
 
     # Display formulas leave text[] for equation[]. They have no
     # exported text_id to anchor an xref.
-    sentences = [
-        sent
-        for sent in sentences
-        if not sent.is_display_formula and _XREF_PRESCAN_RE.search(sent.text)
-    ]
+    sentences, rows = (
+        [
+            sent
+            for sent in part
+            if not sent.is_display_formula and _XREF_PRESCAN_RE.search(sent.text)
+        ]
+        for part in (sentences, sentences if captions is None else captions)
+    )
 
     float_patterns = (
         (
@@ -543,12 +576,13 @@ def detect_xrefs(
         ),
     )
 
-    for sent in sentences:
+    for sent in rows:
+        text = _without_raised_digits(sent)
         # Table and figure xrefs, supplements named by a label included
         # ("Table S1", "Supplementary Figure 2"): one row per printed label.
         float_spans: list[tuple[int, int]] = []
         for kind, pattern, index in float_patterns:
-            for m in pattern.finditer(sent.text):
+            for m in pattern.finditer(text):
                 labels = _mention_labels(m)
                 if labels is None:
                     continue
@@ -572,9 +606,12 @@ def detect_xrefs(
                     )
 
         # Supplementary named refs (Supplemental Material, Supplementary Data 2)
-        # that no table/figure mention above already covers.
-        for m in SUPP_NAMED_XREF_RE.finditer(sent.text):
-            if any(start < m.end() and m.start() < end for start, end in float_spans):
+        # that no table/figure mention above already covers. A sentence that is
+        # nothing else ("Supplementary Material 1.") names a file of the list.
+        for m in SUPP_NAMED_XREF_RE.finditer(text):
+            if m.group() == text.strip(" .:") or any(
+                start < m.end() and m.start() < end for start, end in float_spans
+            ):
                 continue
             if m.group(1):
                 nums = _expand_nums(m.group(1))
@@ -602,7 +639,7 @@ def detect_xrefs(
                 )
 
         # Equation xrefs — no validation
-        for m in EQUATION_XREF_RE.finditer(sent.text):
+        for m in EQUATION_XREF_RE.finditer(text):
             if _is_software_version_mention(m):
                 continue
             for label in _equation_labels(m):
@@ -619,7 +656,7 @@ def detect_xrefs(
                 )
 
         # Section xrefs — no validation
-        for m in SECTION_XREF_RE.finditer(sent.text):
+        for m in SECTION_XREF_RE.finditer(text):
             # For section refs like "§2.1", extract the major number as xref_id
             if number := printed_number(m.group(1)):
                 xrefs.append(
@@ -634,3 +671,52 @@ def detect_xrefs(
                 )
 
     return xrefs
+
+
+# The words before the label that a caption opens with: none in "Figure 2",
+# "Extended Data" in "Extended Data Fig. 1".
+_OPENING_WORDS_RE = re.compile(r"(?!See\b)(?:[A-Z][\w-]*\s+){0,3}")
+# A figure or table of another work: "Adapted from Smith et al., Figure 3",
+# "([12], Table 1)", "(Smith et al. 2019, Table 1)", and with the source after
+# it "Figure 3 of ref. 12", "Figure 3 in Smith et al.".
+_CITED_BEFORE_RE = re.compile(
+    r"\b(?:adapted|modified|redrawn|reprinted|reproduced)\b[^;]*?"
+    r"\b(?:from|after)\s+(?:\[|refs?\b|(?-i:[A-Z]))(?:[^.;]|\b(?:al|refs?)\.)*$"
+    r"|(?:\[[\d,\s–-]+\]|\([^()]*\b(?:19|20)\d\d[a-z]?),\s*$",
+    re.IGNORECASE,
+)
+_CITED_AFTER_RE = re.compile(
+    r"[^\s.,;)]*,?\s*(?:with\s+permission\b|(?:(?:of|in|from|by)\s+)?(?:\[\d|refs?\b)"
+    r"|(?:of|in|from|by)\s+[A-Z][\w’'-]+\s+(?:et\s+al\b|(?:and|&)\s+[A-Z]|\(\d))"
+)
+
+
+def detect_caption_xrefs(contents: PaperContents) -> list[PaperXref]:
+    """Detect what the captions and notes of a paper refer to.
+
+    Must be called once they are sentences of *contents*, each in a section of
+    its own. The label a caption opens with, and any other mention of the
+    figure or table it belongs to, refers to nothing. Nor does the source of
+    something that comes from another work.
+    """
+    own = {t.section_id: ("table", t.table_id) for t in contents.tables}
+    own |= {f.section_id: ("figure", f.figure_id) for f in contents.figures}
+    notes = {s.section_id for s in contents.sections if s.synthetic_kind == "footnote"}
+    captions = {
+        s.text_id: s for s in contents.sentences if s.section_id in own or s.section_id in notes
+    }
+    found = detect_xrefs(
+        [s for s in contents.sentences if s.text_id not in captions],
+        contents.tables,
+        contents.figures,
+        captions=list(captions.values()),
+    )
+    return [
+        xref
+        for xref in found
+        if (text := captions[xref.text_id].text)
+        and own.get(captions[xref.text_id].section_id) != (xref.xref_type, xref.xref_id)
+        and not _OPENING_WORDS_RE.fullmatch(text, 0, xref.start)
+        and not _CITED_BEFORE_RE.search(text, max(0, xref.start - 300), xref.start)
+        and not _CITED_AFTER_RE.match(text, xref.end)
+    ]
