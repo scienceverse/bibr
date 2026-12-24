@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _caption(
     caption_id: str,
@@ -465,3 +467,45 @@ def test_a_caption_between_two_figures_has_the_one_on_the_papers_usual_side():
 def test_a_caption_between_two_figures_abstains_without_a_usual_side():
     assert _paper_with_a_caption_between_two_figures(["above"]) is None
     assert _paper_with_a_caption_between_two_figures(["above", "below", "above"]) is None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a caption joined to the right figure is still marked "
+        '"explicit_number_mismatch" when the figure\'s running number is another one '
+        "than the printed number"
+    ),
+)
+def test_correct_assignment_with_shifted_provisional_id_records_pair_not_mismatch():
+    captions = [
+        _caption("c1", "Figure 1. First plot.", "figure", 1, (50, 210, 450, 240), 1),
+        _caption("c2", "Figure 2. Second plot.", "figure", 1, (550, 760, 950, 790), 4),
+    ]
+    targets = [
+        _target("figure:1", "figure", 1, (50, 50, 450, 200), 0),
+        _target("figure:2", "figure", 1, (50, 450, 450, 600), 2),
+        _target("figure:3", "figure", 1, (550, 550, 950, 750), 3),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["c2"].object_id == "figure:3"
+    assert "explicit_number_mismatch" not in assigned["c2"].reasons
+
+
+def test_order_consistent_alignment_handles_intervening_uncaptioned_figure():
+    captions = [
+        _caption("c1", "Figure 1. First plot.", "figure", 1, (100, 210, 900, 240), 1),
+        _caption("c2", "Figure 2. Second plot.", "figure", 1, (100, 810, 900, 840), 4),
+    ]
+    targets = [
+        _target("figure:1", "figure", 1, (100, 50, 900, 200), 0),
+        _target("figure:2", "figure", 1, (100, 450, 900, 550), 2),
+        _target("figure:3", "figure", 1, (100, 650, 900, 800), 3),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["c1"].object_id == "figure:1"
+    assert assigned["c2"].object_id == "figure:3"

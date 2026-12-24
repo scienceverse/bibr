@@ -1537,3 +1537,85 @@ async def test_article_type_that_names_a_method_does_not_unseat_the_abstract():
         ("METHODS", "method"),
     ]
     assert sections[1][2] == ["METHODS NOTE"]
+
+
+@pytest.mark.parametrize(
+    ("repeated", "answered_type"),
+    [
+        pytest.param(
+            "Mateo Alejandro Morales Ríos",
+            "intro",
+            id="author",
+        ),
+        pytest.param(
+            "Universidade Estadual de Campinas",
+            "acknowledgment",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "#123: a heading that only repeats an affiliation keeps the section "
+                    "type a model gave it"
+                ),
+            ),
+            id="affiliation",
+        ),
+    ],
+)
+async def test_heading_that_repeats_an_author_or_affiliation_is_no_typed_section(
+    repeated, answered_type
+):
+    """On a cover page the layout model takes names and institutions for headings.
+
+    Such a heading may go, or stay without a type as other cover-page headings do.
+    """
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Effects of Coastal Warming on Kelp Forest Recovery"
+    author = "Mateo Alejandro Morales Ríos"
+    affiliation = "Universidade Estadual de Campinas"
+
+    def label(text: str) -> str:
+        return "paragraph_title" if text == repeated else "text"
+
+    cover = [
+        region("paragraph_title", "Research Article", (100, 50, 350, 75)),
+        region("doc_title", title, (100, 90, 900, 140)),
+        region(label(author), author, (100, 155, 600, 175)),
+        region(label(affiliation), affiliation, (100, 180, 600, 200)),
+        region("paragraph_title", "Posted Date: September 29th, 2026", (100, 230, 550, 255)),
+    ]
+    article = [
+        region("doc_title", title, (100, 60, 900, 110)),
+        region("text", author, (100, 120, 600, 140)),
+        region("text", affiliation, (100, 150, 600, 170)),
+        region("paragraph_title", "Abstract", (100, 200, 400, 220)),
+        region(
+            "text",
+            "We measured kelp recovery at twelve sites over six years.",
+            (100, 230, 900, 300),
+        ),
+        region("paragraph_title", "Introduction", (100, 400, 400, 420)),
+        region(
+            "text",
+            "Kelp forests provide vital habitat along temperate coasts.",
+            (100, 430, 900, 480),
+        ),
+    ]
+
+    def answer(_text: str, _authors_text: str) -> CoreMetadataLLM:
+        return CoreMetadataLLM(
+            title=title,
+            authors=[
+                AuthorLLM(given="Mateo Alejandro", family="Morales Ríos", affiliation=affiliation)
+            ],
+        )
+
+    paper = await post_parse_pages(
+        [cover, article], llm_client=ReadingLlmClient(answer, {repeated: answered_type})
+    )
+
+    assert [author.family for author in paper.metadata.authors] == ["Morales Ríos"]
+    type_of = {section.header: section.section_type for section in paper.contents.sections}
+    assert type_of["Introduction"] == CanonicalSection.INTRODUCTION
+    assert type_of.get(repeated, CanonicalSection.UNKNOWN) == CanonicalSection.UNKNOWN

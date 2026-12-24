@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 
 import pypdfium2
+import pytest
 
 from bibr.ocr.native_text import fill_native_text_and_fonts, get_native_text_in_bbox
 from bibr.ocr.pdf_inspection import inspect_pdf, inspection_from_dict, inspection_to_dict
@@ -306,3 +307,24 @@ def test_stripping_changes_only_the_loaded_page():
         assert "For Review Only" in doc[0].get_textpage().get_text_range()
     finally:
         doc.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: the page image for the layout model and the text recognition still shows the "
+        "diagonal watermark"
+    ),
+)
+def test_a_page_is_rendered_without_its_diagonal_watermark():
+    from PIL import ImageChops
+
+    from bibr.ocr.image_utils import render_pdf_pages_with_index
+
+    def rendered(content: bytes):
+        return render_pdf_pages_with_index(_pdf(content), dpi=72)[0][1].convert("RGB")
+
+    clean = rendered(_body())
+    assert clean.convert("L").getextrema()[0] < 128  # the body text is there
+
+    assert ImageChops.difference(rendered(_REVIEW_WATERMARK + _body()), clean).getbbox() is None

@@ -925,3 +925,45 @@ def test_line_over_its_own_text_is_kept_when_the_page_prints_it_before(line):
     rows = _rows_of_a_page(["We had two aims.", line], line)
 
     assert rows == [f"We had two aims. {line}", line, "The next paragraph runs on."]
+
+
+def test_pull_quote_in_paragraph_title_is_not_duplicated_in_body_text():
+    pull_quote = (
+        "Managers across every industry repeatedly overlook how small frontline teams adapt "
+        "when strategy collides with daily reality."
+    )
+    parser = PDFParser(
+        [
+            [
+                {
+                    "index": 0,
+                    "label": "doc_title",
+                    "content": "Magazine Feature Article",
+                    "bbox_2d": [50, 20, 950, 60],
+                },
+                {
+                    "index": 1,
+                    "label": "paragraph_title",
+                    "content": "Introduction",
+                    "bbox_2d": [50, 70, 500, 100],
+                },
+                {
+                    "index": 2,
+                    "label": "text",
+                    "content": f"First sentence here. {pull_quote}",
+                    "bbox_2d": [50, 110, 550, 250],
+                },
+                {
+                    "index": 3,
+                    "label": "paragraph_title",
+                    "content": pull_quote,
+                    "bbox_2d": [600, 140, 950, 240],
+                },
+            ]
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[t] for t in parser.assembler.segmentable_texts])
+
+    occurrences = sum(pull_quote in sentence.text for sentence in contents.sentences)
+    assert occurrences == 1

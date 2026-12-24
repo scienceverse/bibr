@@ -3245,3 +3245,145 @@ def test_a_front_matter_row_without_a_box_keeps_its_place():
     )
     rows = _front_matter_module()._down_each_column([low, no_box, high])
     assert rows == [high, low, no_box]
+
+
+async def test_a_name_like_heading_on_a_later_page_does_not_hide_the_first_pages_byline():
+    """The language model types "Author List" as acknowledgment, so only the search for a
+    missing byline finds the names below it."""
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Long-Term Outcomes After Coronary Intervention in Older Adults"
+    pages = [
+        [
+            region("doc_title", title, (90, 60, 900, 90)),
+            region("paragraph_title", "Author List", (90, 120, 900, 140)),
+            region("text", "Nora Lind, David Holm, Priya Nair", (90, 145, 900, 175)),
+            region("paragraph_title", "Abstract", (90, 220, 900, 240)),
+            region(
+                "text",
+                "We followed a national cohort of adults over five years.",
+                (90, 250, 900, 320),
+            ),
+        ],
+        [
+            region("paragraph_title", "Introduction", (90, 100, 900, 120)),
+            region(
+                "text",
+                "Cardiovascular risk rises steadily after age seventy.",
+                (90, 130, 900, 200),
+            ),
+        ],
+        [
+            region("paragraph_title", "Clinical Perspective", (90, 100, 900, 120)),
+            region(
+                "text",
+                "What is new: risk increases steadily in the oldest age group.",
+                (90, 130, 900, 170),
+            ),
+        ],
+    ]
+
+    def answer(_text: str, authors_text: str) -> CoreMetadataLLM:
+        names = [("Nora", "Lind"), ("David", "Holm"), ("Priya", "Nair")]
+        return CoreMetadataLLM(
+            title=title,
+            authors=[
+                AuthorLLM(given=given, family=family)
+                for given, family in names
+                if family in authors_text
+            ],
+        )
+
+    paper = await post_parse_pages(
+        pages, llm_client=ReadingLlmClient(answer, {"Author List": "acknowledgment"})
+    )
+
+    assert [author.family for author in paper.metadata.authors] == ["Lind", "Holm", "Nair"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "read"),
+    [
+        (
+            [
+                ("1 Department of Biology, Northfield University, Northfield, USA", 72, 140),
+                ("2 School of Public Health, Riverdale University, Riverdale, USA", 72, 158),
+                ("3 Center for Genomics, Westbridge Institute, Westbridge, USA", 72, 176),
+                ("4 National Health Research Institute, Division of Epidemiology,", 72, 194),
+                ("Postbaccalaureate Fellowship Program, Clinical Research Branch,", 72, 212),
+                ("Clinical Epidemiology Campus, Oakridge, MD 20801, United States", 72, 230),
+                ("5 Department of Medicine, Eastlake Hospital, Eastlake, USA", 72, 248),
+            ],
+            # Printed lines 1, 2, 3, 4a, 4b, 4c, 5 are read as 2, 1, 4a, 3, 4b, 5, 4c.
+            (1, 0, 3, 2, 4, 6, 5),
+        ),
+        (
+            [
+                ("1 Department of Biology, Northfield University,", 72, 140),
+                ("Northfield, USA", 72, 158),
+                ("2 School of Public Health, Riverdale, USA", 72, 176),
+                ("3 Center for Genomics, Westbridge, USA", 320, 141),
+                ("4 National Health Research Institute,", 320, 159),
+                ("Oakridge, USA", 320, 177),
+                ("5 Eastlake Hospital, Eastlake, USA", 320, 195),
+            ],
+            # Only the lines of the left column are read out of order.
+            (2, 0, 1, 3, 4, 5, 6),
+        ),
+    ],
+    ids=["one_column", "two_columns"],
+)
+def test_same_column_affiliation_lines_keep_vertical_order_when_region_order_inverts(lines, read):
+    """*lines* are in the printed order: text, left edge and top edge."""
+    from bibr.extract.core_metadata import render_author_context, render_block_context
+
+    module = _front_matter_module()
+    title = "Seasonal patterns in community health surveillance across five clinics"
+    byline = "Ada Reed1,2, Ben Cole3,4, Cara Diaz4,5"
+    abstract = "Abstract Background We studied seasonal clinic records across five centres."
+    printed = [text for text, _left, _top in lines]
+    width = 210.0 if any(left > 72 for _text, left, _top in lines) else 448.0
+    layout_regions = [
+        ("doc_title", title, (72.0, 60.0, 540.0, 95.0), 16.0, True),
+        ("text", byline, (72.0, 108.0, 480.0, 124.0), 9.0, False),
+        *(
+            ("text", text, (float(left), float(top), left + width, top + 14.0), 9.0, False)
+            for text, left, top in (lines[index] for index in read)
+        ),
+        ("abstract", abstract, (72.0, 290.0, 540.0, 340.0), 9.0, False),
+    ]
+    contents = _contents(
+        [
+            _paragraph(
+                index + 1,
+                text,
+                paragraph_id=index + 1,
+                bbox=bbox,
+                label=label,
+                font_size=font_size,
+                font_bold=font_bold,
+            )
+            for index, (label, text, bbox, font_size, font_bold) in enumerate(layout_regions)
+        ],
+        region_summaries=[
+            RegionSummary(
+                page=1,
+                index=index,
+                label=label,
+                bbox=bbox,
+                font_size=font_size,
+                font_bold=font_bold,
+                section_id=0,
+                content=text,
+            )
+            for index, (label, text, bbox, font_size, font_bold) in enumerate(layout_regions)
+        ],
+    )
+
+    candidates = module.collect_front_matter_candidates(contents)
+    assert [candidate.raw_text for candidate in candidates] == [title, byline, *printed, abstract]
+
+    resolution, _ = module.resolve_front_matter(contents)
+    author_context = render_author_context(resolution, full_text=render_block_context(resolution))
+    assert author_context.splitlines() == [byline, *printed]

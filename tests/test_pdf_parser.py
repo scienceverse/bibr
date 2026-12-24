@@ -548,6 +548,32 @@ class TestLabelTreatment:
         assert "Page 1" in contents.detected_footers
         assert len(contents.sentences) == 1
 
+    @pytest.mark.parametrize(
+        "between",
+        [[], [_region(1, "paragraph_title", "Manuscript Number: JMED-0412", [100, 110, 500, 130])]],
+        ids=["title_next", "manuscript_number_between"],
+    )
+    async def test_cover_sheet_disclaimer_is_not_the_title(self, between):
+        """A manuscript's cover sheet prints "Disclaimer: ..." in large type above the title."""
+        from bibr.paper_contents import CanonicalSection
+        from tests.layout_pages import post_parse_pages
+
+        disclaimer = "Disclaimer: This manuscript and its contents are confidential."
+        title = "Sleep Deprivation Impairs Memory Consolidation in Adults"
+        page = [
+            _region(0, "doc_title", disclaimer, [100, 60, 900, 95]),
+            *between,
+            _region(2, "doc_title", title, [100, 360, 900, 420]),
+            _region(3, "text", "Body text.", [100, 450, 900, 500]),
+        ]
+
+        paper = await post_parse_pages([page])
+
+        assert paper.metadata.title == title
+        type_of = {section.header: section.section_type for section in paper.contents.sections}
+        assert type_of[title] == CanonicalSection.TITLE
+        assert type_of.get(disclaimer, CanonicalSection.UNKNOWN) == CanonicalSection.UNKNOWN
+
 
 # ---------------------------------------------------------------------------
 # Page number propagation

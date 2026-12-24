@@ -2278,3 +2278,76 @@ def test_a_table_with_its_caption_in_its_own_text_is_no_figure():
     )
 
     assert [table.label for table in _parse(pages).tables] == ["4"]
+
+
+def test_stacked_legend_list_below_multiple_figures_captions_each_figure():
+    """A page of three figures, one above the other, with their three legends below them."""
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(
+        [
+            [
+                _region(0, "image", bbox=[100, 60, 900, 220], image_b64="fig1"),
+                _region(1, "image", bbox=[100, 240, 900, 400], image_b64="fig2"),
+                _region(2, "image", bbox=[100, 420, 900, 580], image_b64="fig3"),
+                _region(3, "figure_title", "Figure 1. First condition.", bbox=[100, 600, 900, 630]),
+                _region(
+                    4, "figure_title", "Figure 2. Second condition.", bbox=[100, 640, 900, 670]
+                ),
+                _region(5, "figure_title", "Figure 3. Third condition.", bbox=[100, 680, 900, 710]),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    body = _body_sentence_texts(parser, contents)
+
+    assert [(fig.label, fig.caption, len(fig.parts)) for fig in contents.figures] == [
+        ("1", "Figure 1. First condition.", 1),
+        ("2", "Figure 2. Second condition.", 1),
+        ("3", "Figure 3. Third condition.", 1),
+    ]
+    assert body == []
+
+
+def test_unlabelled_caption_inside_table_box_is_not_replayed_as_body():
+    from tests.layout_pages import parse_pages, region
+
+    # The table's reading has the column name, so nothing is lost without the caption's text.
+    table_html = "<table><tr><th>Group</th><th>Mean change</th></tr><tr><td>Light</td><td>2.1</td></tr></table>"
+    contents = parse_pages(
+        [
+            [
+                region("doc_title", "Test Paper", (50, 20, 950, 60)),
+                region("paragraph_title", "Introduction", (50, 65, 950, 85)),
+                region("text", "Introductory paragraph of the paper.", (50, 90, 950, 115)),
+                region("figure_title", "Table 1. Summary statistics.", (100, 120, 900, 145)),
+                region("table", table_html, (100, 150, 900, 500)),
+                region("figure_title", "Mean change", (520, 160, 560, 290)),
+            ]
+        ]
+    )
+
+    assert [table.caption for table in contents.tables] == ["Table 1. Summary statistics."]
+    assert "Mean change" not in [sentence.text for sentence in contents.sentences]
+
+
+def test_table_region_inside_figure_area_is_not_standalone_table():
+    table_html = "<table><tr><th>X</th><th>Y</th></tr><tr><td>1</td><td>2</td></tr></table>"
+    contents = _parse(
+        [
+            [
+                _region(0, "image", "", bbox=[100, 100, 480, 300], image_b64="a"),
+                _region(1, "table", table_html, bbox=[520, 100, 900, 300]),
+                _region(2, "image", "", bbox=[100, 320, 900, 500], image_b64="b"),
+                _region(
+                    3,
+                    "figure_title",
+                    "Figure 1. Workflow with the numbers of cases in each step.",
+                    bbox=[100, 510, 900, 550],
+                ),
+            ]
+        ]
+    )
+
+    assert [figure.label for figure in contents.figures] == ["1"]
+    assert contents.tables == []

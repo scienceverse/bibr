@@ -488,3 +488,38 @@ def test_the_pdf_of_a_jats_file_is_repaired(monkeypatch):
     fuse.fuse_jats_with_pdf(MagicMock(), _pdf(_table(_FALSE), _LINE))
 
     assert _read(seen[0]) == "F(2, 41) = 7.36, p < .001"
+
+
+async def test_a_ligature_mapped_to_a_wrong_letter_is_read_as_printed():
+    """The text may be put right in the font table, in the text layer or in the parsed text."""
+    from bibr.ocr.pdf_inspection import inspect_pdf
+    from tests.layout_pages import post_parse_pages, region
+
+    characters = {ord(letter): letter for letter in "Thect wrsmalinbog."}
+    characters[0x0B] = "R"
+    line = b"The e\x0bects were small in both groups."
+    pdf = _named_pdf(line, b"11 /f_f", _stream(_table(characters, digits=2)))
+    box = (50, 50, 950, 200)
+    inspection = inspect_pdf(
+        repaired_font_tables(pdf),
+        [[region("text", "", box)]],
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+    printed = inspection.layout_results[0][0]["content"]
+
+    paper = await post_parse_pages(
+        [
+            [
+                region("doc_title", "Sleep and Memory in Two Groups of Adults", (50, 10, 950, 40)),
+                region("text", printed, box),
+            ]
+        ]
+    )
+
+    assert [row.text for row in paper.contents.sentences] == [
+        "The effects were small in both groups."
+    ]

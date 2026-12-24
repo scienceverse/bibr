@@ -542,3 +542,38 @@ def test_two_captions_side_by_side_stay_apart():
         "Figure 1. Left panel results by",
         "Figure 2. Right panel results.",
     ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#134: a legend printed in an L shape around its figure is not joined; its "
+        "first half goes to the body text"
+    ),
+)
+def test_l_shaped_legend_around_a_figure_is_one_caption():
+    """A scanned page: the legend begins left of the figure and goes on below it."""
+    page = [
+        _region(0, "image", bbox=[360, 100, 920, 480], image_b64="fig3"),
+        _region(
+            1,
+            "figure_title",
+            "Fig. 3 A genetic pathway controlling early segmentation in larval",
+            [60, 410, 340, 560],
+        ),
+        _region(
+            2,
+            "figure_title",
+            "development of wild-type and mutant embryos stained with antibody.",
+            [360, 490, 920, 560],
+        ),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.label == "3"
+    assert figure.caption.startswith("Fig. 3 A genetic pathway")
+    assert figure.caption.endswith("stained with antibody.")
+    assert not any("genetic pathway" in text for text in body)
+    assert not any("stained with antibody" in text for text in body)

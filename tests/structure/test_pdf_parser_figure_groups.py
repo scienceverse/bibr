@@ -400,3 +400,62 @@ def test_panels_are_grouped_when_the_next_caption_stands_beside_another_figure()
     ]
 
     assert _parts_by_label(page) == {"1": ["1a", "1b"], "2": ["2"]}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: on a page without a caption, the four panels that are lettered a to d "
+        "become one figure each"
+    ),
+)
+def test_figure_only_page_groups_adjacent_panels_into_one_figure():
+    """The letters show that the panels belong together. Pages of pictures without
+    letters or a caption can hold several figures (see test_pdf_parser_media_ownership)."""
+    boxes = {
+        "a": [100, 100, 480, 400],
+        "b": [520, 100, 900, 400],
+        "c": [100, 450, 480, 750],
+        "d": [520, 450, 900, 750],
+    }
+    page = []
+    for letter, (left, top, right, bottom) in boxes.items():
+        page.append(
+            _region(len(page), "figure_title", letter, bbox=[left, top - 28, left + 20, top - 8])
+        )
+        page.append(
+            _region(len(page), "image", bbox=[left, top, right, bottom], image_b64=f"p-{letter}")
+        )
+
+    figures = PDFParser([page]).parse().figures
+
+    assert [[part.image_b64 for part in figure.parts] for figure in figures] == [
+        ["p-a", "p-b", "p-c", "p-d"]
+    ]
+
+
+def test_stacked_caption_above_figures_keep_their_own_panel_rows():
+    pages = [
+        [
+            _region(0, "figure_title", "Figure 1. Upper two-row figure.", [100, 50, 900, 80]),
+            _region(1, "image", bbox=[100, 90, 480, 200], image_b64="1a"),
+            _region(2, "image", bbox=[520, 90, 900, 200], image_b64="1b"),
+            _region(3, "image", bbox=[100, 215, 480, 325], image_b64="1c"),
+            _region(4, "image", bbox=[520, 215, 900, 325], image_b64="1d"),
+            _region(5, "figure_title", "Figure 2. Lower two-row figure.", [100, 355, 900, 385]),
+            _region(6, "image", bbox=[100, 395, 480, 505], image_b64="2a"),
+            _region(7, "image", bbox=[520, 395, 900, 505], image_b64="2b"),
+            _region(8, "image", bbox=[100, 520, 480, 630], image_b64="2c"),
+            _region(9, "image", bbox=[520, 520, 900, 630], image_b64="2d"),
+        ]
+    ]
+
+    figures = {
+        figure.label: [part.image_b64 for part in figure.parts]
+        for figure in PDFParser(pages).parse().figures
+    }
+
+    assert figures == {
+        "1": ["1a", "1b", "1c", "1d"],
+        "2": ["2a", "2b", "2c", "2d"],
+    }

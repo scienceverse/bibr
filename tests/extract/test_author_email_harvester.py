@@ -3037,3 +3037,18 @@ def test_a_drawn_envelope_counts_in_the_author_list_on_the_last_page():
     AuthorEmailHarvester(scoped, document=paper).harvest(authors)
     assert [a.email for a in authors] == ["tides7@west.edu", "bea.moss@east.edu"]
     assert _flags(authors) == [True, False]
+
+
+def test_an_empty_email_from_the_language_model_is_exported_as_null():
+    from bibr.export.json_export import _export_author
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.schemas import AuthorLLM
+
+    authors = CoreMetadataExtractor._convert_llm_authors(
+        [
+            AuthorLLM(given="Jane", family="Doe", email=None),
+            AuthorLLM(given="John", family="Roe", email=""),
+        ]
+    )
+
+    assert [_export_author(author).email for author in authors] == [None, None]

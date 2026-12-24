@@ -240,3 +240,49 @@ def test_mismapped_tounicode_stx_accent_does_not_become_a_hyphen():
     assert "dans le texte" in tl_content
     assert "-" not in tl_content
     assert "-" not in regions[0][0].get("content", "")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        '#154: an accent in another word ("García") makes a first name divided at the '
+        'line end keep its hyphen ("Eliza-veta")'
+    ),
+)
+def test_composed_accent_in_surname_does_not_keep_wrapped_first_name_hyphen():
+    """Composing a surname's accent in an English paper must not keep a wrapped name's hyphen."""
+    content = (
+        _bt("Visual Attention and Memory Recall in Experimental Studies", 72.0, 740.0)
+        + _bt("Participants completed the memory recall task under two experimental", 72.0, 710.0)
+        + _bt("conditions and reported their confidence ratings after every trial.", 72.0, 694.0)
+        + _bt("The results confirmed our hypothesis across all age groups.", 72.0, 678.0)
+        + _bt("The analysis follows Eliza-", 72.0, 580.0)
+        + _name(_plain("veta Garc") + [("ı", "´")] + _plain("a and colleagues."), x=72.0, y=564.0)
+    )
+    pdf_bytes = _pdf(content)
+    bbox_body = [50.0, 40.0, 950.0, 175.0]
+    bbox_cite = [50.0, 240.0, 950.0, 320.0]
+
+    regions = [
+        [
+            {"label": "text", "bbox_2d": bbox_body, "content": ""},
+            {"label": "text", "bbox_2d": bbox_cite, "content": ""},
+        ]
+    ]
+    fill_regions_from_native_text(pdf_bytes, regions, min_chars=5)
+    text_layer = read_text_layer(
+        pdf_bytes,
+        [
+            [
+                {"label": "text", "bbox_2d": bbox_body, "content": ""},
+                {"label": "text", "bbox_2d": bbox_cite, "content": ""},
+            ]
+        ],
+    )
+
+    assert regions[0][1]["_native_text_used"] is True
+    assert text_layer.pages[0].ok
+    assert "García" in regions[0][1]["content"]
+    expected = "The analysis follows Elizaveta García and colleagues."
+    assert regions[0][1]["content"] == expected
+    assert text_layer.layout_results[0][1]["content"] == expected

@@ -473,3 +473,51 @@ def test_cross_page_capitalized_institutional_continuation_joins_while_new_parag
         "An intentionally incomplete fragment",
         "A New Paragraph starts here.",
     )
+
+
+def test_run_in_statements_stand_under_their_printed_labels():
+    """The statement tagger comes first, then the run-in labels, as in a run."""
+    from bibr.statement_tagger.pipeline import apply_section_statements, content_blocks
+    from tests.statement_tagger.test_pipeline import KeywordTagger
+
+    sections = [
+        PaperSection(
+            1, "2. Materials and Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"
+        ),
+        PaperSection(2, "4. Conclusions", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"),
+        PaperSection(3, "References", 1, 0, CanonicalSection.REFERENCES, 1.0, "exact_alias"),
+    ]
+    labelled = [
+        ("Author Contributions", "A.K. and B.M. contributed to the design and the writing."),
+        ("Funding", "This research was funded by the Alpine Science Board, grant 42."),
+        ("Institutional Review Board Statement", "Approved by the Northbridge Ethics Board."),
+        ("Informed Consent Statement", "Informed consent was obtained from all participants."),
+        ("Data Availability Statement", "Data are available on request from the authors."),
+        ("Acknowledgements", "We thank the greenhouse technicians for assistance."),
+        ("Conflicts of Interest", "The authors declare no conflicts of interest."),
+    ]
+    sentences = [
+        _row(1, "Samples were collected at two field sites.", 1, 1),
+        _row(2, PROSE, 2, 2),
+        *(
+            _row(number, f"{label}: {text}", 2, number)
+            for number, (label, text) in enumerate(labelled, start=3)
+        ),
+        _row(10, "Roe J. Field protocol. Flora. 2022.", 3, 10),
+    ]
+    contents = _contents(sections, sentences)
+    blocks = content_blocks(contents)
+    statements = KeywordTagger().tag([block.text for block in blocks])
+
+    apply_section_statements(contents, statements, blocks)
+    section_labelled_statements(contents)
+
+    section_of = {section.section_id: section for section in contents.sections}
+    placed = [section_of[sentence.section_id] for sentence in contents.sentences]
+    assert [section.header for section in placed] == [
+        "2. Materials and Methods",
+        "4. Conclusions",
+        *(label for label, _text in labelled),
+        "References",
+    ]
+    assert {section.level for section in placed} == {1}

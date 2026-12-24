@@ -3452,3 +3452,112 @@ def test_what_follows_a_box_is_not_always_an_introduction(why):
         _apply_positional_intro_fallback(contents)
 
     assert [s.section_id for s in sentences] == [5, 3, 3, 3, 3, 4]
+
+
+def test_implicit_intro_stops_at_untyped_printed_heading_section():
+    """No list of headings has "OSSERVAZIONE PERSONALE", and no model gave it a type."""
+    from bibr.extract.front_matter import (
+        FrontMatterBlock,
+        FrontMatterCandidate,
+        FrontMatterResolution,
+    )
+
+    title = PaperSection(
+        1,
+        "Causa rara di noduli polmonari: l'iperplasia bronchiale focale",
+        1,
+        0,
+        CanonicalSection.TITLE,
+        1.0,
+        "title",
+    )
+    case = PaperSection(2, "OSSERVAZIONE PERSONALE", 1, 0, CanonicalSection.UNKNOWN, 0.0, None)
+    discussion = PaperSection(
+        3, "DISCUSSIONE E CONCLUSIONI", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"
+    )
+    sentences = [
+        PaperSentence(
+            1,
+            "Sotto il profilo clinico la diagnosi preoperatoria resta complessa.",
+            1,
+            1,
+            page_number=2,
+        ),
+        PaperSentence(
+            2,
+            "La forma focale si presenta spesso come nodulo solitario asintomatico.",
+            1,
+            2,
+            page_number=2,
+        ),
+        PaperSentence(
+            3,
+            "Paziente di anni 52, ricoverato per riscontro radiologico toracico.",
+            2,
+            3,
+            page_number=3,
+        ),
+        PaperSentence(
+            4,
+            "Fu sottoposto a resezione segmentaria con decorso postoperatorio regolare.",
+            2,
+            4,
+            page_number=4,
+        ),
+        PaperSentence(
+            10,
+            "Il caso descritto conferma i dati riportati dalla letteratura.",
+            3,
+            5,
+            page_number=5,
+        ),
+    ]
+    contents = _make_contents([title, case, discussion], sentences, detected_title=title.header)
+    candidates = tuple(
+        FrontMatterCandidate(
+            candidate_id=f"c{sent.text_id}",
+            source_kind="paragraph",
+            reading_order=idx,
+            page=sent.page_number,
+            bbox=None,
+            region_label="text",
+            font_size=None,
+            font_bold=None,
+            section_id=sent.section_id,
+            text_ids=(sent.text_id,),
+            paragraph_id=sent.paragraph_id,
+            raw_text=sent.text,
+            normalized_text=sent.text.casefold(),
+            roles=frozenset(),
+        )
+        for idx, sent in enumerate(sentences[:4], start=1)
+    )
+    contents.front_matter_resolution = FrontMatterResolution(
+        candidates=candidates,
+        blocks=(
+            FrontMatterBlock(
+                block_id="selected",
+                candidate_ids=tuple(c.candidate_id for c in candidates),
+                title_candidate_ids=(),
+            ),
+        ),
+        selected_block_id="selected",
+        selection_method="test",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1, 2, 3, 4}),
+        allowed_section_ids=frozenset({1, 2}),
+    )
+
+    llm_client = MagicMock()
+    llm_client._cap_input.side_effect = lambda text: text
+    llm_client.invoke_structured = AsyncMock(
+        return_value=FrontMatterResult(
+            segments=[FrontMatterSegment(first_text_id=1, section_type="intro")]
+        )
+    )
+
+    asyncio.run(detect_implicit_sections(contents, file_hash="case-report", llm_client=llm_client))
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
+    assert "Paziente di anni 52" in contents.sections_text.get(2, "")

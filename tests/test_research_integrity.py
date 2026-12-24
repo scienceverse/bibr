@@ -876,3 +876,95 @@ def test_export_joins_the_parse_on_the_folded_key():
     assert [(row["text"], row["institution"], row["author_ids"]) for row in out["affiliation"]] == [
         ("Dept of Public Health & Care, Universitat Bern", "Universität Bern", [1])
     ]
+
+
+async def test_affiliation_department_unescapes_and_collapses_newlines():
+    contents = _contents([(1, "Intro", CanonicalSection.INTRODUCTION, ["Hi."])])
+    metadata = PaperMetadata(
+        doi="",
+        title="T",
+        authors=[
+            _author(
+                1,
+                "Ann",
+                "Lee",
+                "Department of Biology,\r\nDivision of Genetics, Northfield University, Leeds, UK; "
+                "School of Medicine,\r\nSection of Immunology, Riverdale Hospital, Bristol, UK",
+            )
+        ],
+    )
+    result = ResearchIntegrityLLM.model_validate(
+        {
+            "affiliations": [
+                {
+                    "index": 1,
+                    "institution": "Northfield University",
+                    "department": r"Department of Biology,\nDivision of Genetics",
+                    "city": "Leeds",
+                    "country": "UK",
+                },
+                {
+                    "index": 2,
+                    "institution": "Riverdale Hospital",
+                    "department": "School of Medicine,\r\nSection of Immunology",
+                    "city": "Bristol",
+                    "country": "UK",
+                },
+            ]
+        }
+    )
+    await _run_structured(contents, metadata, result)
+    assert metadata.affiliations[0].department == "Department of Biology, Division of Genetics"
+    assert metadata.affiliations[1].department == "School of Medicine, Section of Immunology"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: all affiliations go into one question to the language model, so "
+        "another affiliation can change the parse of an unchanged one"
+    ),
+)
+async def test_structured_affiliation_parse_isolates_or_caches_per_item(monkeypatch):
+    """One affiliation is asked about twice, each time next to another one.
+
+    Only the call to the service is replaced, so the split or the cache can be in the
+    client or in front of it.
+    """
+    from bibr.clients.llm import LLMClient
+    from bibr.clients.prompts import prompt_text
+
+    alpha = "Department of Physics, University of Alpha, Oxford, UK"
+    chemistry = "Department of Chemistry, Institute of Beta, Munich, Germany"
+    molecular = "Department of Molecular Biology, Institute of Beta, Munich, Germany"
+    names = {alpha: "University of Alpha", chemistry: "Institute of Beta"}
+    names[molecular] = names[chemistry]
+
+    async def answer(_self, _response_model, messages, *_args, **_kwargs):
+        question = prompt_text(messages[0]["content"])
+        asked = sorted((text for text in names if text in question), key=question.index)
+        read = dict(names)
+        if molecular in asked and len(asked) > 1:
+            read[alpha] = "Alpha University"  # another affiliation changes the answer
+        return ResearchIntegrityLLM.model_validate(
+            {
+                "affiliations": [
+                    {"index": index, "institution": read[text]}
+                    for index, text in enumerate(asked, start=1)
+                ]
+            }
+        )
+
+    monkeypatch.setattr(LLMClient, "_invoke_structured", answer)
+    client = LLMClient()
+
+    async def institution_of_alpha(other: str) -> str | None:
+        contents = _contents([(1, "Intro", CanonicalSection.INTRODUCTION, ["Hello."])])
+        authors = [_author(1, "Alice", "Smith", alpha), _author(2, "Bob", "Jones", other)]
+        metadata = PaperMetadata(doi="", title="T", authors=authors)
+        await extract_structured_integrity(contents, metadata, client, "hash")
+        (row,) = (item for item in metadata.affiliations if item.text == alpha)
+        return row.institution
+
+    assert await institution_of_alpha(chemistry) == "University of Alpha"
+    assert await institution_of_alpha(molecular) == "University of Alpha"

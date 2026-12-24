@@ -504,3 +504,53 @@ class TestTocAnchorGuard:
         # Following headings do NOT fold under CONTENTS.
         assert by[2].parent_section_id != 1
         assert by[3].parent_section_id != 1
+
+
+_AFTER_THE_REFERENCES = [
+    [
+        ("doc_title", "Effects of Light on Plant Growth in Two Greenhouses"),
+        ("paragraph_title", "Introduction"),
+        ("text", "Plants grow faster in light than in darkness, as many have shown."),
+        ("paragraph_title", "References"),
+        ("reference_content", "1. Roe J. Field protocol for light studies. Flora. 2022;1:1-9."),
+        ("paragraph_title", "A Priori Strategy"),
+        ("text", "The plan for the analysis was written before the data were collected."),
+    ]
+]
+
+
+_REFERENCES_OF_THE_PREVIOUS_ARTICLE = [
+    [
+        ("paragraph_title", "References"),
+        ("reference_content", "1. Roe J. Field protocol for light studies. Flora. 2022;1:1-9."),
+        ("doc_title", "Wing Patterns of a Small Butterfly in Two Valleys"),
+        ("text", "Ada Lovelace and Carl Gray"),
+        ("paragraph_title", "A gene controlling wing size"),
+        ("text", "The size of the wing depends on one gene, as we show here."),
+    ]
+]
+
+
+@pytest.mark.parametrize(
+    ("pages", "header"),
+    [
+        (_AFTER_THE_REFERENCES, "A Priori Strategy"),
+        (_REFERENCES_OF_THE_PREVIOUS_ARTICLE, "A gene controlling wing size"),
+    ],
+    ids=["heading_behind_the_references", "references_of_the_previous_article"],
+)
+async def test_a_single_heading_that_begins_with_the_word_a_is_no_appendix(pages, header):
+    from tests.layout_pages import post_parse_pages, region
+
+    paper = await post_parse_pages(
+        [
+            [
+                region(label, text, (100, 40 + 100 * row, 900, 90 + 100 * row))
+                for row, (label, text) in enumerate(page)
+            ]
+            for page in pages
+        ]
+    )
+
+    (section,) = (s for s in paper.contents.sections if s.header == header)
+    assert section.section_type != CanonicalSection.APPENDIX

@@ -1779,3 +1779,82 @@ def test_a_comment_that_repeats_its_byline_over_the_addresses_defines_the_number
     # A heading that names one author of two is not the byline.
     rows = [(3, "Ada Kell1", text) for _, _, text in rows]
     assert _numbered("Ada Kell and Bo Lund", *rows) == ["", ""]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#117: affiliations printed in the margin column of page 1, with the authors' "
+        "names in brackets behind them, reach no author"
+    ),
+)
+async def test_margin_column_affiliations_with_bracketed_names_reach_their_authors():
+    """The Lancet prints "Institution (Prof A B Name PhD, C D Name MD); ..." beside the abstract."""
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Long-Term Outcomes of Therapy in Adults"
+    medicine = "Department of Medicine, Northbridge University, Northbridge, UK"
+    health = "School of Public Health, Southwell College, Southwell, UK"
+    page = [
+        region("doc_title", title, (260, 80, 940, 140)),
+        region("text", "Alice B Smith, Carol D Jones, Edward F Brown", (260, 150, 940, 190)),
+        region("paragraph_title", "Summary", (260, 210, 940, 230)),
+        region(
+            "text",
+            "Background We conducted a multicentre randomised trial across forty hospitals.",
+            (260, 240, 940, 420),
+        ),
+        region(
+            "text",
+            f"{medicine} (Prof A B Smith PhD, C D Jones MD); {health} (E F Brown PhD)",
+            (40, 440, 230, 880),
+        ),
+        region("paragraph_title", "Introduction", (260, 500, 940, 520)),
+        region(
+            "text",
+            "Long-term outcomes after therapy remain uncertain in adults.",
+            (260, 530, 940, 800),
+        ),
+    ]
+
+    def answer(_text: str, authors_text: str) -> CoreMetadataLLM:
+        def printed(affiliation: str) -> str:
+            return affiliation if affiliation in authors_text else ""
+
+        return CoreMetadataLLM(
+            title=title,
+            authors=[
+                AuthorLLM(given="Alice B", family="Smith", affiliation=printed(medicine)),
+                AuthorLLM(given="Carol D", family="Jones", affiliation=printed(medicine)),
+                AuthorLLM(given="Edward F", family="Brown", affiliation=printed(health)),
+            ],
+        )
+
+    paper = await post_parse_pages([page], llm_client=ReadingLlmClient(answer))
+
+    assert [author.family for author in paper.metadata.authors] == ["Smith", "Jones", "Brown"]
+    assert [author.affiliation for author in paper.metadata.authors] == [medicine, medicine, health]
+
+
+def test_llm_reasoning_note_is_rejected_as_affiliation():
+    frame = _frame((1, "Department of Physics, University of Leeds. 1 Some note."))
+    authors = [
+        _author(
+            1,
+            "Jane",
+            "Doe",
+            "(Note: Paper just says '1' - wait, no affiliation is listed on page 1)",
+        ),
+        _author(
+            2,
+            "John",
+            "Roe",
+            "(Note: Paper just says '1' - wait, maybe Department of Physics, University of Leeds)",
+        ),
+    ]
+
+    CoreMetadataExtractor._normalize_author_affiliations(authors, frame)
+
+    assert authors[0].affiliation == ""
+    assert not authors[1].affiliation.startswith("(Note:")

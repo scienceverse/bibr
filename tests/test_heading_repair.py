@@ -1,5 +1,7 @@
 """Unit tests for repair_heading_artifacts (bibr/structure/text_repair.py)."""
 
+import pytest
+
 from bibr.structure.text_repair import repair_heading_artifacts, strip_heading_watermark_text
 
 
@@ -147,6 +149,43 @@ class TestWatermarkAndGutterText:
         for text in ("3 Methods", "A Priori Strategy", "Title of a paper\r\nwith two lines"):
             assert strip_heading_watermark_text(text) == text
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason="#123: two watermark letters on a line of their own above a heading stay in it",
+    )
+    @pytest.mark.parametrize(
+        ("text", "heading"),
+        [
+            ("rv\r\nConfounding baseline factors", "Confounding baseline factors"),
+            ("fo\r\nSubgroup sensitivity analyses", "Subgroup sensitivity analyses"),
+        ],
+        ids=["rv", "fo"],
+    )
+    def test_two_watermark_letters_above_a_heading_are_dropped(self, text, heading):
+        # A review stamp in the margin ("for peer review") left two of its letters.
+        assert strip_heading_watermark_text(text) == heading
+        # A Roman section number on its own line is no watermark.
+        assert strip_heading_watermark_text("IV\r\nPROPOSED ARCHITECTURE").startswith("IV")
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="#123: two watermark letters on a line of their own below a heading stay in it",
+    )
+    @pytest.mark.parametrize(
+        ("text", "heading"),
+        [
+            ("IV PROPOSED ARCHITECTURE \r\nRE", "IV PROPOSED ARCHITECTURE"),
+            ("V SYSTEM EVALUATION \r\nED", "V SYSTEM EVALUATION"),
+        ],
+        ids=["RE", "ED"],
+    )
+    def test_two_watermark_letters_below_a_heading_are_dropped(self, text, heading):
+        # Two letters of a diagonal "RETRACTED" stamp.
+        assert strip_heading_watermark_text(text) == heading
+        # A short last word of the heading stays.
+        kept = strip_heading_watermark_text("THE USE OF GENERATIVE\r\nAI")
+        assert kept.split() == ["THE", "USE", "OF", "GENERATIVE", "AI"]
+
 
 def test_parser_opens_the_section_without_the_watermark_letter():
     from bibr.structure.pdf_parser import PDFParser
@@ -193,3 +232,18 @@ def test_a_cyrillic_heading_is_not_replaced_by_a_spaced_alias(monkeypatch):
     table = text_repair._compact_alias_display({"m": ("материалы и методы",)})
     monkeypatch.setattr(text_repair, "_COMPACT_ALIAS_DISPLAY", table)
     assert repair_heading_artifacts("Изинг") == "Изинг"
+
+
+def test_garbled_mdpi_outline_prefixed_headings_are_cleaned():
+    assert (
+        repair_heading_artifacts(
+            strip_heading_watermark_text(
+                "22Electrical Impedance Measurements 2.2. Electrical Impedance Measurements"
+            )
+        )
+        == "2.2. Electrical Impedance Measurements"
+    )
+    assert (
+        repair_heading_artifacts(strip_heading_watermark_text("4Conclusions 4. Conclusions"))
+        == "4. Conclusions"
+    )

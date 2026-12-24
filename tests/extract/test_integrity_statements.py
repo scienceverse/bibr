@@ -4109,3 +4109,88 @@ def test_other_matter_stays_where_no_other_section_is_headed_by_interests(
     )
 
     assert text in (_shadow_values(contents).coi_statement or "")
+
+
+def _active_statement(header: str, sentence: str, field: str) -> str | None:
+    """The active-mode value for a section typed as a run without a classifier types it."""
+    from bibr.extract.integrity_statements import (
+        render_integrity_statement,
+        resolve_integrity_statements,
+    )
+    from bibr.structure.section_classifier import _classify_lookup_full
+
+    section_type, score, trusted = _classify_lookup_full(header)
+    source = "exact_alias"
+    if not trusted:
+        section_type, score, source = CanonicalSection.UNKNOWN, 0.0, None
+    contents = _contents([(1, header, section_type, source, score, [sentence])])
+    resolution = resolve_integrity_statements(contents, mode="active")
+    return render_integrity_statement(contents, resolution, field)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#146: in active mode the statement resolver does not know this common wording",
+)
+@pytest.mark.parametrize(
+    ("header", "sentence", "field"),
+    [
+        (
+            "Acknowledgements",
+            "No funds, grants, or other support were received.",
+            "funding_statement",
+        ),
+        ("Conflicts of interest", "No competing interests were disclosed.", "coi_statement"),
+        (
+            "Methods",
+            "Country-specific ethics approval was obtained for all sites.",
+            "ethics_statement",
+        ),
+    ],
+    ids=["no_support", "none_disclosed", "country_specific"],
+)
+def test_active_mode_finds_common_statement_wordings(header, sentence, field):
+    assert _active_statement(header, sentence, field) == sentence
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#146: in active mode the statement resolver does not know this heading",
+)
+@pytest.mark.parametrize(
+    ("header", "sentence", "field"),
+    [
+        (
+            "Declaration of interests",
+            "The authors have nothing to disclose.",
+            "coi_statement",
+        ),
+        (
+            "Data sharing",
+            "Deidentified participant data will be shared upon reasonable request.",
+            "data_availability",
+        ),
+        (
+            "Disclosures",
+            "Dr. Smith received speaker fees from Example Pharma.",
+            "coi_statement",
+        ),
+    ],
+    ids=["declaration_of_interests", "data_sharing", "disclosures"],
+)
+def test_active_mode_reads_the_statement_under_its_usual_heading(header, sentence, field):
+    assert _active_statement(header, sentence, field) == sentence
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#146: in active mode the funding statement stops in the middle of a sentence",
+)
+def test_active_mode_does_not_stop_inside_a_clause():
+    funding = "This work was supported by NIH grant R01-12345"
+    sentence = f"{funding}, and the authors declare no competing interests."
+
+    value = _active_statement("Acknowledgements", sentence, "funding_statement")
+
+    assert value is not None
+    assert value.rstrip(" .,") in {funding, sentence.rstrip(".")}

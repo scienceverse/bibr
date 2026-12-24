@@ -1,5 +1,7 @@
 """Tests for footnote handling in PDFParser."""
 
+import pytest
+
 
 def test_footnote_xref_targets_the_footnote_text():
     """A footnote xref points at the footnote's own text row (``text_id``), the
@@ -187,3 +189,31 @@ def test_paper_figure_has_body_section_id_field():
     tbl_fields = {f.name for f in fields(PaperTable)}
     assert "_body_section_id" in fig_fields
     assert "_body_section_id" in tbl_fields
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a note whose box overlaps the caption box is exported in the caption and "
+        "again as a footnote"
+    ),
+)
+def test_vision_footnote_overlapping_caption_box_is_not_duplicated():
+    from tests.layout_pages import parse_pages, region
+
+    note = "Asterisks indicate p < 0.05."
+    # The note's box lies half outside the caption's, so the layout step keeps both.
+    contents = parse_pages(
+        [
+            [
+                region("doc_title", "Test Paper", (50, 20, 950, 60)),
+                region("paragraph_title", "Results", (50, 65, 950, 85)),
+                region("text", "See Figure 1.", (50, 90, 950, 115)),
+                region("image", "", (100, 120, 900, 400)),
+                region("figure_title", f"Figure 1. Survival curves. {note}", (100, 410, 900, 480)),
+                region("vision_footnote", note, (100, 450, 900, 505)),
+            ]
+        ]
+    )
+
+    assert sum(note in sentence.text for sentence in contents.sentences) == 1

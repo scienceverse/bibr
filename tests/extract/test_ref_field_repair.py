@@ -5,11 +5,16 @@ emitted for it (trimmed to the fields the rule reads), so the tests pin both
 the repair and the "leave well-formed fields alone" guards next to it.
 """
 
+import re
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
 import pytest
 
 from bibr.config import GlobalSettings
 from bibr.extract import ref_extractor as ex
 from bibr.extract.ref_field_repair import lone_container_as_title, repair_ner_reference_fields
+from bibr.paper_contents import PaperContents
 
 
 def _repair(fields: dict, text: str) -> tuple[dict, list[str]]:
@@ -1337,3 +1342,54 @@ def test_lone_container_as_title_ignores_org_urls():
     }
     assert not lone_container_as_title(in_proc_fields, in_proc_segment)
     assert in_proc_fields["container"] == "Proceedings of the Web Conference"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        '#146: a book-chapter DOI loses its last part ("_14") when the text layer has a '
+        "space where the page prints an underscore"
+    ),
+)
+async def test_springer_chapter_doi_keeps_the_part_behind_a_space():
+    contents = PaperContents(
+        sentences=[],
+        sections=[],
+        tables=[],
+        links=[],
+        sections_text={},
+    )
+    extractor = ex.ReferenceExtractor(
+        contents,
+        file_hash="h",
+        llm_client=MagicMock(),
+        seg_strategy="geom",
+        parse_strategy="ner",
+    )
+    entry = (
+        "Doe, J. (2012). Chapter title. In Book Title (pp. 101-120). Springer. "
+        "https://doi.org/10.1007/978-3-642-28362-8 14"
+    )
+
+    async def one_entry(ref_text: str, _strategy: str) -> list[str]:
+        return [ref_text]
+
+    def parse(texts: list[str]) -> list[dict]:
+        return [
+            {
+                "title": "Chapter title",
+                "authors": "Doe, J.",
+                "doi": re.search(r"10\.\d{4,9}/\S+", text).group(),
+            }
+            for text in texts
+        ]
+
+    parser = MagicMock()
+    parser.parse_batch.side_effect = parse
+    with (
+        patch.object(extractor, "_segment_references", side_effect=one_entry),
+        patch("bibr.extract.ref_extractor._get_ner_parser", return_value=parser),
+    ):
+        (reference,) = await extractor.extract(pd.DataFrame({"text": [entry], "page_number": [9]}))
+
+    assert reference.doi == "10.1007/978-3-642-28362-8_14"

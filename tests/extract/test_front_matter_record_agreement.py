@@ -1985,3 +1985,70 @@ def test_a_copyright_line_confirms_only_a_bare_row_of_its_holders_names(name_row
 
     assert front_matter._copyright_named_row((_candidate("Олена Приклад", set()), copyright_row))
     assert front_matter._copyright_named_row((name_row, copyright_row)) is None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#117: when a cover sheet and the title page both print the authors, the numbered "
+        "affiliations of the title page do not reach the author question"
+    ),
+)
+async def test_numbered_affiliations_of_the_title_page_are_used_behind_a_cover_sheet():
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Long-Term Outcomes in a National Cardiovascular Cohort"
+    abstract = "We followed a national cohort of adults across twenty hospitals for ten years."
+    cardiology = "Department of Cardiology, Northbridge University, Northbridge, UK"
+    medicine = "Department of Medicine, Southwell University, Southwell, UK"
+    cover_sheet = [
+        region("text", "Manuscript Number: CV-2022-0001", (100, 20, 900, 45)),
+        region("doc_title", title, (100, 60, 900, 90)),
+        region("text", "Nora Lind, David Holm, Priya Nair", (100, 110, 900, 130)),
+        region(
+            "text",
+            "Northbridge University; University of Northbridge; Southwell University",
+            (100, 150, 900, 170),
+        ),
+        region("paragraph_title", "Abstract", (100, 190, 300, 210)),
+        region("abstract", abstract, (100, 220, 900, 280)),
+    ]
+    title_page = [
+        region("paragraph_title", title, (100, 200, 900, 240)),
+        region("text", "Nora Lind1,2, David Holm1, Priya Nair2", (100, 260, 900, 280)),
+        region("text", f"1 {cardiology}; 2 {medicine}", (100, 290, 900, 340)),
+    ]
+    text_page = [
+        region("paragraph_title", "Abstract", (100, 100, 300, 120)),
+        region("abstract", abstract, (100, 130, 900, 200)),
+        region("paragraph_title", "Introduction", (100, 300, 300, 320)),
+        region(
+            "text",
+            "Cardiovascular risk rises steadily after age seventy.",
+            (100, 330, 900, 400),
+        ),
+    ]
+
+    def answer(_text: str, authors_text: str) -> CoreMetadataLLM:
+        def printed(*affiliations: str) -> str:
+            return "; ".join(item for item in affiliations if item in authors_text)
+
+        return CoreMetadataLLM(
+            title=title,
+            authors=[
+                AuthorLLM(given="Nora", family="Lind", affiliation=printed(cardiology, medicine)),
+                AuthorLLM(given="David", family="Holm", affiliation=printed(cardiology)),
+                AuthorLLM(given="Priya", family="Nair", affiliation=printed(medicine)),
+            ],
+        )
+
+    paper = await post_parse_pages(
+        [cover_sheet, title_page, text_page], llm_client=ReadingLlmClient(answer)
+    )
+
+    assert [author.affiliation for author in paper.metadata.authors] == [
+        f"{cardiology}; {medicine}",
+        cardiology,
+        medicine,
+    ]

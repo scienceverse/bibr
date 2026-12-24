@@ -282,3 +282,96 @@ def test_a_legend_list_that_does_not_fit_the_figures_stays_text(pages):
     captions, _other = _figures_and_other_text(pages)
 
     assert not any(captions)
+
+
+def test_separate_legend_list_binds_to_figure_with_same_printed_label():
+    contents = PDFParser(
+        [
+            [
+                _region(0, "doc_title", "Manuscript Title", [50, 50, 950, 100]),
+                _region(1, "text", "Results are plotted in Figure 1.", [50, 120, 950, 180]),
+            ],
+            [
+                _region(0, "paragraph_title", "Figure Legends", [50, 50, 400, 90]),
+                _region(
+                    1,
+                    "figure_title",
+                    "Figure 1. Growth curve across temperatures.",
+                    [50, 110, 950, 170],
+                ),
+            ],
+            [
+                _region(0, "image", "", [100, 150, 900, 600], image_b64="fig1"),
+                _region(1, "text", "Figure 1", [450, 620, 550, 650]),
+            ],
+        ]
+    ).parse()
+
+    assert len(contents.figures) == 1
+    assert contents.figures[0].label == "1"
+    assert contents.figures[0].caption == "Figure 1. Growth curve across temperatures."
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: the metadata table of a repository cover sheet is counted as table 1, so "
+        "the paper's Table 1 gets table_id 2"
+    ),
+)
+async def test_cover_sheet_metadata_table_does_not_shift_table_numbering():
+    from bibr.export.json_export import _export_paper_payload
+    from tests.layout_pages import post_parse_pages, region
+
+    def table(*rows: tuple[str, str]) -> str:
+        cells = "".join(f"<tr><td>{left}</td><td>{right}</td></tr>" for left, right in rows)
+        return f"<table>{cells}</table>"
+
+    paper = await post_parse_pages(
+        [
+            [
+                region(
+                    "text",
+                    "HAL is a multi-disciplinary open access archive for the deposit and "
+                    "dissemination of scientific research documents.",
+                    (50, 50, 950, 100),
+                ),
+                region(
+                    "table",
+                    table(("HAL Id", "hal-01234567"), ("Submitted on", "3 Mar 2021")),
+                    (50, 120, 950, 300),
+                ),
+            ],
+            [
+                region("doc_title", "Actual Article Title", (50, 50, 950, 100)),
+                region("figure_title", "Table 1. Experimental results.", (50, 200, 950, 230)),
+                region("table", table(("Group", "Mean"), ("A", "4.2")), (50, 240, 950, 450)),
+            ],
+        ]
+    )
+
+    tables = _export_paper_payload(paper)["table"]
+    assert [table["table_id"] for table in tables if table["label"] == "1"] == [1]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=("#146: a caption printed on the page before its figure is not joined to the figure"),
+)
+def test_caption_on_facing_page_attaches_to_adjacent_page_figure():
+    contents = PDFParser(
+        [
+            [
+                _region(
+                    0,
+                    "figure_title",
+                    "Figure 1. Plate shown on facing page.",
+                    [100, 700, 900, 780],
+                )
+            ],
+            [_region(0, "image", "", [100, 100, 900, 800], image_b64="plate1")],
+        ]
+    ).parse()
+
+    assert len(contents.figures) == 1
+    assert contents.figures[0].caption == "Figure 1. Plate shown on facing page."

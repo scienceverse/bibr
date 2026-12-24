@@ -2417,3 +2417,130 @@ def test_a_framed_correspondence_note_read_as_a_table_names_the_author(cell, cap
     extractor._email_harvester.harvest(authors)
     assert authors[0].email == ("tides7@west.edu" if email else None)
     assert [a.corresponding for a in authors] == [bool(email), False]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#108: journal, ISSN, volume, year and pages printed in the table of a repository "
+        "cover sheet are not read"
+    ),
+)
+async def test_repository_cover_sheet_table_gives_the_bibliographic_fields():
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Causa rara di noduli polmonari: l'iperplasia bronchiale focale"
+    abstract = "Gli autori descrivono un raro caso clinico osservato nel reparto chirurgico."
+    journal = "Bollettino della Società Clinica Emiliana"
+    cells = [
+        ("Titolo", title),
+        ("Autori", "Ferraro, Giovanni; Conti, Andrea"),
+        ("Rivista", journal),
+        ("ISSN", "0391-8421"),
+        ("Volume", "64"),
+        ("Anno", "1981"),
+        ("Pagine", "23-31"),
+    ]
+    rows = "".join(f"<tr><td>{name}</td><td>{value}</td></tr>" for name, value in cells)
+    pages = [
+        [
+            region("text", "Archivio Istituzionale della Ricerca", (100, 40, 900, 70)),
+            region("table", f"<table>{rows}</table>", (100, 120, 900, 520)),
+        ],
+        [
+            region("doc_title", title, (100, 50, 900, 80)),
+            region("text", "G. Ferraro, A. Conti", (100, 90, 900, 120)),
+            region("paragraph_title", "RIASSUNTO", (100, 130, 900, 160)),
+            region("text", abstract, (100, 170, 900, 200)),
+            region("paragraph_title", "DISCUSSIONE E CONCLUSIONI", (100, 300, 900, 330)),
+            region(
+                "text",
+                "Il caso descritto conferma i dati della letteratura clinica.",
+                (100, 340, 900, 370),
+            ),
+        ],
+    ]
+
+    def answer(text: str, _authors_text: str) -> CoreMetadataLLM:
+        def printed(value: str, evidence: str = "") -> str | None:
+            return value if (evidence or value) in text else None
+
+        return CoreMetadataLLM(
+            title=title,
+            abstract=abstract,
+            authors=[
+                AuthorLLM(given="G.", family="Ferraro"),
+                AuthorLLM(given="A.", family="Conti"),
+            ],
+            journal=printed(journal),
+            issn=printed("0391-8421"),
+            volume=printed("64", evidence="Volume"),
+            published=printed("1981"),
+            first_page=printed("23", evidence="23-31"),
+            last_page=printed("31", evidence="23-31"),
+        )
+
+    paper = await post_parse_pages(pages, llm_client=ReadingLlmClient(answer))
+
+    metadata = paper.metadata
+    assert (metadata.journal, metadata.issn, metadata.volume) == (journal, "0391-8421", "64")
+    assert (metadata.published, metadata.first_page, metadata.last_page) == ("1981", "23", "31")
+
+
+def test_probation_correspondence_footnote_does_not_trigger_val_author_ungrounded():
+    from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
+    from bibr.extract.front_matter import resolve_front_matter
+    from bibr.models import PaperAuthor
+    from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
+
+    contents = PaperContents(
+        sections=[
+            PaperSection(0, "Root", 0, None),
+            PaperSection(
+                1,
+                "Effects of Sleep Deprivation on Memory Consolidation",
+                1,
+                0,
+                section_type=CanonicalSection.TITLE,
+            ),
+            PaperSection(2, "Abstract", 1, 0, section_type=CanonicalSection.ABSTRACT),
+            PaperSection(
+                3,
+                "Footnote 1",
+                1,
+                0,
+                section_type=CanonicalSection.FOOTNOTE,
+                synthetic_kind="footnote",
+            ),
+        ],
+        sentences=[
+            PaperSentence(
+                1,
+                "We examined memory consolidation across two nights of sleep.",
+                2,
+                1,
+                page_number=1,
+            ),
+            PaperSentence(
+                2,
+                "Email: Alice Smith, asmith@univ.edu",
+                3,
+                2,
+                page_number=1,
+            ),
+        ],
+        tables=[],
+        links=[],
+        sections_text={},
+    )
+    resolution, _ = resolve_front_matter(contents)
+    byline = build_byline_group(resolution)
+    authors = [
+        PaperAuthor(author_id=1, given="Alice", family="Smith", affiliation=""),
+        PaperAuthor(author_id=2, given="Bob", family="Jones", affiliation=""),
+    ]
+
+    codes = [issue.code for issue in assess_author_grounding(authors, byline)]
+
+    assert "VAL_AUTHOR_UNGROUNDED" not in codes
