@@ -20,6 +20,8 @@ from bibr.ocr.table_tsr import (
     TableObject,
     TableRecognizer,
     decode_table_objects,
+    join_cell_words,
+    join_cell_words_html,
     normalize_words_to_crop,
     objects_in_table,
     padded_table_box,
@@ -278,6 +280,84 @@ class TestDecoding:
         assert [len(p) for p in _continuation_pieces(first, blank)] == [1, 1]
 
 
+class TestLinesOfACell:
+    @pytest.mark.parametrize(
+        ("words", "text", "html"),
+        [
+            # A raised mark stands before or after its word, a lowered one between two.
+            ([("χ", 1, 10, 6, 20), ("2", 6, 6, 9, 12)], "χ 2", "χ <sup>2</sup>"),
+            (
+                [("η", 1, 10, 6, 20), ("p", 6, 17, 9, 23), ("2", 10, 7, 13, 13)],
+                "η p 2",
+                "η <sub>p</sub> <sup>2</sup>",
+            ),
+            # An exponent can stand right above an index. LaTeX sets both at 0.7 of the size.
+            (
+                [("η", 1, 10, 6, 20), ("p", 6, 16.7, 9, 23.7), ("2", 5.9, 5, 9, 12)],
+                "η p 2",
+                "η <sub>p</sub> <sup>2</sup>",
+            ),
+            (
+                [("5", 1, 13, 4, 20), ("(2)", 6, 10, 12, 20), ("7", 1, 25, 4, 32)]
+                + [("(3)", 6, 22, 12, 32)],
+                "5 (2) 7 (3)",
+                None,
+            ),
+            (
+                [("in", 1, 10, 9, 20), ("the", 12, 10, 24, 20), ("past", 1, 22, 15, 32)]
+                + [("a", 15, 18.3, 18, 24.3), ("year", 20, 22, 40, 32)],
+                "in the past a year",
+                "in the past <sup>a</sup> year",
+            ),
+            (
+                [("GFR,", 1, 10, 12, 20), ("mL/min/1.73", 14, 10, 40, 20)]
+                + [("m", 1, 24.5, 5, 29), ("2", 5, 21, 7, 25)],
+                "GFR, mL/min/1.73 m 2",
+                "GFR, mL/min/1.73 m <sup>2</sup>",
+            ),
+            # An underscore lies just below the letters.
+            (
+                [("CEAS", 1, 10, 20, 20), ("_", 20, 20.5, 24, 21.5), ("Self", 24, 10, 40, 20)],
+                "CEAS _ Self",
+                None,
+            ),
+            # A bracket is as high as the lines it holds together, and they stay three lines.
+            (
+                [("{", 1, 10, 3, 44), ("Mean", 5, 10, 20, 20), ("(SD)", 4, 22, 20, 32)]
+                + [("range", 6, 34, 30, 44)],
+                "Mean { (SD) range",
+                None,
+            ),
+            # The boxes of some fonts end where the letters end. "Black" and "KO" are low there.
+            (
+                [("juicy", 1, 13, 14, 23), ("in", 16, 13, 19, 20), ("Japanese", 21, 13, 40, 23)]
+                + [("Black", 3, 22.7, 16, 30), ("beef", 18, 22.7, 28, 30)],
+                "juicy in Japanese Black beef",
+                None,
+            ),
+            (
+                [("Myeloid", 6, 13, 24, 23), ("KO", 1, 23, 8, 30), ("vs.", 10, 25.3, 16, 30)]
+                + [("WT", 18, 23, 26, 30)],
+                "Myeloid KO vs. WT",
+                None,
+            ),
+            # Two lines stay two lines, also when the second is set smaller.
+            ([("Mean", 5, 10, 20, 20), ("(SD)", 1, 22, 20, 29)], "Mean (SD)", None),
+            (
+                [("Mean", 5, 10, 20, 20), ("(SD)", 3, 22, 16, 28), ("[min]", 1, 30, 16, 36)],
+                "Mean (SD) [min]",
+                None,
+            ),
+            ([("(n", 1, 22, 8, 29), ("=", 9, 24, 12, 27), ("5)", 13, 22, 20, 29)], "(n = 5)", None),
+        ],
+    )
+    def test_a_small_mark_stays_on_the_line_of_its_word(self, words, text, html):
+        assert join_cell_words(words[::-1]) == text
+        if html:
+            tags = {"2": "<sup>2</sup>", "p": "<sub>p</sub>", "a": "<sup>a</sup>"}
+            assert join_cell_words_html(text, words, [tags.get(w[0]) for w in words]) == html
+
+
 class TestPlaceOnThePage:
     def test_the_padded_box_keeps_its_margin_and_stays_on_the_page(self):
         assert padded_table_box([100, 200, 900, 600], (500, 1000)) == (92.0, 196.0, 908.0, 604.0)
@@ -308,9 +388,10 @@ class TestRowsOfPrintedLines:
     """Each line is (y, texts), a text for each column; rows are the model's boxes."""
 
     @staticmethod
-    def _table(lines, rows, *, header=0.1, height=0.04):
+    def _table(lines, rows, *, header=0.1, height=0.04, missed_columns=()):
         n = len(lines[0][1])
-        dets = [(1, 0.99, (i / n, 0.0, (i + 1) / n, 1.0)) for i in range(n)]
+        found = [i for i in range(n) if i not in missed_columns]
+        dets = [(1, 0.99, (i / n, 0.0, (i + 1) / n, 1.0)) for i in found]
         dets += [(2, 0.99, (0.0, top, 1.0, bottom)) for top, bottom in rows]
         dets.append((3, 0.99, (0.0, 0.0, 1.0, header)))
         words = [
@@ -408,6 +489,54 @@ class TestRowsOfPrintedLines:
         rows = [(0.0, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
         assert self._read(lines, rows, header=0.2)[0] == ["Year n", "2019 120", "2020 130"]
 
+    @pytest.mark.parametrize(
+        ("header", "read"),
+        [
+            # The model's box is right about years and other numbers in a header,
+            (0.2, 2),
+            # also when it ends above the names, unless these are the first group of the rows,
+            (0.1, 1),
+            # but a row of numbers with a name is data.
+            (0.3, 2),
+            (0.5, 2),
+        ],
+    )
+    def test_numbers_in_the_header(self, header, read):
+        lines = [
+            (0.02, ["", "Women", "Men"]),
+            (0.12, ["", "2019", "2020"]),
+            (0.22, ["A", "12.5", "14.8"]),
+            (0.32, ["B", "15.1", "16.2"]),
+            (0.42, ["C", "18.3", "19.4"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)]
+        assert self._table(lines, rows, header=header).header_rows == read
+
+    @pytest.mark.parametrize(
+        ("second", "read"),
+        [
+            (["", "lnTIS", "THEIL"], 2),
+            (["Outcome", "lnTIS", "THEIL"], 1),  # it can be a row of data
+            (["", "lnTIS", ""], 1),
+            (["", "year 1", "year 2"], 1),
+        ],
+    )
+    def test_the_header_goes_on_with_a_row_that_only_names_columns(self, second, read):
+        lines = [
+            (0.02, ["", "OLS", "GMM"]),
+            (0.12, second),
+            (0.22, ["Age", "12.5", "14.8"]),
+            (0.32, ["", "(0.46)", "(0.33)"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)]
+        assert self._table(lines, rows).header_rows == read
+        # Column numbers name nothing, so the names stand below them.
+        lines[0] = (0.02, ["", "(1)", "(2)"])
+        assert self._table(lines, rows).header_rows == (2 if read == 2 or second[0] else 1)
+        # Without numbers below it the row is one of the table's texts.
+        words = [(y, [text and "text" for text in texts]) for y, texts in lines[2:]]
+        assert self._table([*lines[:2], *words], rows).header_rows == 1
+
     def test_a_row_that_the_model_missed_is_added(self):
         lines = [
             (0.02, ["Group", "Mean", "p"]),
@@ -424,6 +553,26 @@ class TestRowsOfPrintedLines:
             ["C", "18.3", "0.12"],
             ["D", "19.8", "0.31"],
         ]
+
+    @pytest.mark.parametrize("missed", [0, 1, 2, 3])
+    def test_a_column_that_the_model_missed_is_added(self, missed):
+        lines = [
+            (0.02, ["Place", "Kind", "Mean", "p"]),
+            (0.12, ["Amusement", "Playground", "12.5", "0.02"]),
+            (0.22, ["", "Beach", "15.1", "0.04"]),
+            (0.32, ["Work", "Office", "18.3", ""]),
+            (0.42, ["", "", "19.8", ""]),
+            (0.52, ["", "", "20.4", ""]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, missed_columns=[missed]) == [texts for _, texts in lines]
+
+    @pytest.mark.parametrize("between", [["Beach", "", "", "", ""], ["—", "—", "—", "—", "—"]])
+    def test_a_few_words_or_signs_between_two_columns_are_not_a_column(self, between):
+        lines = [(0.02, ["Place", "", "Mean"])]
+        lines += [(0.12 + 0.1 * n, [f"Place {n}", t, f"{n}.5"]) for n, t in enumerate(between)]
+        rows = [(0.1 * n, 0.1 * n + 0.1) for n in range(6)]
+        assert {len(row) for row in self._read(lines, rows, missed_columns=[1])} == {2}
 
     @pytest.mark.parametrize("missed", [0, 1])
     def test_a_note_below_the_table_stands_in_a_row_of_its_own(self, missed):
@@ -454,16 +603,20 @@ class TestRowsOfPrintedLines:
 
 
 class TestWhichReadingIsKept:
-    _WORDS = [
-        (f"r{r}c{c}", c / 3, r / 4, c / 3 + 0.1, r / 4 + 0.1) for r in range(4) for c in range(3)
-    ]
-
-    def _choice(self, *, rows=4, cols=3, notes=()):
-        """Boxes for the first *rows* and *cols* only."""
+    @staticmethod
+    def _choice(*, rows=4, cols=3, last_column=4, notes=()):
+        """Boxes for the first *rows* and *cols* only, and *last_column* texts in the last column."""
         dets = [(1, 0.99, (c / 3, 0.0, (c + 1) / 3 - 0.2, 1.0)) for c in range(cols)]
         dets += [(2, 0.99, (0.0, r / 4, 1.0, r / 4 + 0.12)) for r in range(rows)]
-        prediction = decode_table_objects(table_objects(dets), [*self._WORDS, *notes])
-        return reason_to_keep_text_layer(prediction)
+        words = [
+            (f"r{r}c{c}", c / 3, r / 4, c / 3 + 0.1, r / 4 + 0.1)
+            for r in range(4)
+            for c in range(3)
+            if c < 2 or r < last_column
+        ]
+        return reason_to_keep_text_layer(
+            decode_table_objects(table_objects(dets), [*words, *notes])
+        )
 
     def test_the_model_is_trusted_when_it_has_all_words(self):
         assert self._choice() is None
@@ -473,8 +626,10 @@ class TestWhichReadingIsKept:
         # One row with everything else below it is no table either.
         assert self._choice(rows=1) == "no_grid"
 
-    def test_a_missing_column_loses_words(self):
-        assert self._choice(cols=2) == "words_lost"
+    def test_words_outside_all_columns_are_lost(self):
+        assert self._choice(cols=2, last_column=1) == "words_lost"
+        # A whole column is added, so no word is lost.
+        assert self._choice(cols=2) is None
 
     def test_a_note_below_the_last_row_is_no_loss(self):
         notes = [("Notes", 0.0, 0.93, 0.2, 0.96), ("on" * 20, 0.0, 0.97, 0.9, 1.0)]

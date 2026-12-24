@@ -236,9 +236,9 @@ The table model (`bibr/ocr/table_tsr.py`) looks at the image of a page that
 has a table and says where the rows, columns, header and merged cells are. It
 does not read text: every word and number comes from the PDF. bibr corrects
 the model's rows with the printed lines. A row that the model missed is added,
-and two printed rows in one box are divided. The table rebuilt from glyph
-positions stays when the model finds no rows and columns, or when its table
-would lose words.
+two printed rows in one box are divided, and a note below the last row gets a
+row of its own. The table rebuilt from glyph positions stays when the model
+finds no rows and columns, or when more than a tenth of the words found no cell.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the

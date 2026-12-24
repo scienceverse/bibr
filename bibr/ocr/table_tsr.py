@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from bibr.ocr.table_headers import _is_numeric_cell, _is_numeric_data_row
+from bibr.ocr.table_headers import _COLUMN_NUMBER_RE, _is_numeric_cell, _is_numeric_data_row
 from bibr.ocr.text_layer_tables import RebuiltTable, _cell_text, _median
 
 if TYPE_CHECKING:
@@ -56,6 +56,11 @@ _NMS_1D_IOU = 0.45
 _LETTER_RE = re.compile(r"[^\W\d_]")
 # When more rows than this hold two lines of values, the table puts two values into a cell.
 _MAX_JOINED_ROW_SHARE = 1 / 3
+# Texts between two columns of the model in this share of the lines are a column it has missed.
+_MISSED_COLUMN_SHARE = 0.4
+# A word lower than this, compared with the full height of its cell's words, can be raised or
+# lowered. LaTeX sets such marks at 0.7 of the text's size.
+_MARK_HEIGHT = 0.72
 # A table that holds less of its words than this is refused.
 _MIN_KEPT_SHARE = 0.90
 _Word = tuple[str, float, float, float, float]
@@ -284,7 +289,41 @@ def assign_words_to_boxes(
     return assigned
 
 
-def _word_lines(words: Sequence[_Word]) -> list[list[_Word]]:
+def _center_y(words: Sequence[_Word]) -> float:
+    return sum((w[2] + w[4]) / 2.0 for w in words) / len(words)
+
+
+def _one_above_the_other(a: _Word, b: _Word) -> bool:
+    """Whether the narrower of two words has more than half of its width in common with the other."""
+    return min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * min(a[3] - a[1], b[3] - b[1])
+
+
+def _exponent_above_index(a: _Word, b: _Word, line_y: float, full_h: float) -> bool:
+    """Whether two words are the exponent and the index behind one letter, as in "ηp²"."""
+    upper, lower = sorted((a, b), key=lambda w: w[2])
+    return (
+        upper[0].isdigit()
+        and max(len(upper[0]), len(lower[0])) <= 2
+        and _center_y([upper]) < line_y - 0.15 * full_h
+        and _center_y([lower]) > line_y + 0.15 * full_h
+    )
+
+
+def _left_to_right(line: Sequence[_Word], line_y: float, full_h: float) -> list[_Word]:
+    """The words of a line in reading order: an index comes before the exponent above it."""
+    ordered = sorted(line, key=lambda w: w[1])
+    for n in range(len(ordered) - 1):
+        a, b = ordered[n], ordered[n + 1]
+        if (
+            a[2] < b[2]
+            and _one_above_the_other(a, b)
+            and _exponent_above_index(a, b, line_y, full_h)
+        ):
+            ordered[n], ordered[n + 1] = b, a
+    return ordered
+
+
+def _lines_by_center(words: Sequence[_Word]) -> list[list[_Word]]:
     """Cluster PDF words by the vertical centers of their glyph boxes."""
     med_h = _median([max(1e-4, w[4] - w[2]) for w in words]) or 0.01
     sorted_w = sorted(words, key=lambda w: ((w[2] + w[4]) / 2.0, w[1]))
@@ -301,16 +340,52 @@ def _word_lines(words: Sequence[_Word]) -> list[list[_Word]]:
     return lines
 
 
+def _word_lines(words: Sequence[_Word]) -> list[list[_Word]]:
+    """The printed lines of a cell, top to bottom, each sorted left to right.
+
+    By its own center, a raised or lowered mark ("χ²", "in the past yearᵃ") would be a line
+    above or below the words it belongs to. So the small words at one height join the nearest
+    line that they touch or, like an underscore, just miss. In some fonts every word without
+    long letters is that small, but it stands under a word of the line above. A mark only
+    ever stands under another mark.
+    """
+    if not words:
+        return []
+    heights = [max(1e-4, w[4] - w[2]) for w in words]
+    # Half of a short cell's words can be marks. A bracket can be as high as several lines.
+    full_h = max(h for h in heights if h <= 1.8 * _median(heights))
+    small_h = _MARK_HEIGHT * full_h
+    lines = _lines_by_center([w for w, h in zip(words, heights, strict=True) if h >= small_h])
+    small = _lines_by_center([w for w, h in zip(words, heights, strict=True) if h < small_h])
+    places = [(_center_y(line), full_h) for line in lines]
+    while small:
+        # The closest first, so that a line has all its words when those below it are compared.
+        group = min(small, key=lambda ws: min(abs(_center_y(ws) - y) for y, _ in places))
+        small.remove(group)
+        y, h = _center_y(group), max(w[4] - w[2] for w in group)
+        for distance, i in sorted((abs(y - place), i) for i, (place, _) in enumerate(places)):
+            line_y, line_h = places[i]
+            if distance < (line_h + h) / 2.0 + 0.45 * full_h and not any(
+                _one_above_the_other(a, b) and not _exponent_above_index(a, b, line_y, full_h)
+                for a in group
+                for b in lines[i]
+            ):
+                lines[i].extend(group)
+                break
+        else:
+            lines.append(group)
+            places.append((y, h))
+    ordered = sorted(zip(places, lines, strict=True), key=lambda part: part[0][0])
+    return [_left_to_right(line, line_y, full_h) for (line_y, _), line in ordered]
+
+
 def join_cell_words(words: Sequence[_Word]) -> str:
     """Group cell words into visual lines and join them with de-hyphenation."""
     if not words:
         return ""
     if len(words) == 1:
         return words[0][0]
-    line_strs = [
-        " ".join(w[0] for w in sorted(ln, key=lambda x: x[1])) for ln in _word_lines(words)
-    ]
-    return _cell_text(line_strs)
+    return _cell_text([" ".join(w[0] for w in line) for line in _word_lines(words)])
 
 
 def join_cell_words_html(
@@ -325,32 +400,12 @@ def join_cell_words_html(
         return html_lib.escape(plain_text)
     from bibr.utils.inline_markup import transfer as transfer_inline_markup
 
-    indexed = list(zip(words, word_htmls, strict=True))
-    if len(indexed) == 1:
-        source = indexed[0][1] if indexed[0][1] is not None else html_lib.escape(indexed[0][0][0])
-    else:
-        med_h = _median([max(1e-4, w[4] - w[2]) for w in words]) or 0.01
-        sorted_items = sorted(
-            indexed, key=lambda item: ((item[0][2] + item[0][4]) / 2.0, item[0][1])
-        )
-        lines: list[list[tuple[tuple[str, float, float, float, float], str | None]]] = []
-        cur_yc = 0.0
-        for item in sorted_items:
-            w = item[0]
-            yc = (w[2] + w[4]) / 2.0
-            if lines and abs(yc - cur_yc) <= 0.55 * med_h:
-                lines[-1].append(item)
-                cur_yc = sum((x[0][2] + x[0][4]) / 2.0 for x in lines[-1]) / len(lines[-1])
-            else:
-                lines.append([item])
-                cur_yc = yc
-        source = "\n".join(
-            " ".join(
-                h if h is not None else html_lib.escape(w[0])
-                for w, h in sorted(ln, key=lambda x: x[0][1])
-            )
-            for ln in lines
-        )
+    html_by_word_id = {id(w): h for w, h in zip(words, word_htmls, strict=True)}
+    sources = [
+        [html_by_word_id[id(w)] or html_lib.escape(w[0]) for w in line]
+        for line in _word_lines(words)
+    ]
+    source = "\n".join(map(" ".join, sources))
     transferred = transfer_inline_markup(plain_text, source)
     return transferred if transferred is not None else html_lib.escape(plain_text)
 
@@ -362,6 +417,30 @@ def _line_cells(line: Sequence[_Word], cols: Sequence[_Band]) -> dict[int, str]:
         col = _nearest_band(x0, x1, cols)
         cells[col] = f"{cells[col]} {text}" if col in cells else text
     return cells
+
+
+def _add_missed_columns(
+    cols: list[_Band], words: Sequence[_Word], header_bottom: float
+) -> list[_Band]:
+    """The model's columns and those it has missed: texts below each other between two columns."""
+    lines = [line for line in _lines_by_center(words) if _center_y(line) >= header_bottom]
+    edges = [-1.0, *(edge for left, right, _ in cols for edge in (left, right)), 2.0]
+    found = list(cols)
+    for left, right in zip(edges[::2], edges[1::2], strict=True):
+        between = [
+            [
+                word
+                for word in line
+                if word[1] >= left and word[3] <= right and any(map(str.isalnum, word[0]))
+            ]
+            for line in lines
+        ]
+        filled = [line for line in between if line]
+        if len(filled) >= max(2, _MISSED_COLUMN_SHARE * len(lines)):
+            x0 = min(word[1] for line in filled for word in line)
+            x1 = max(word[3] for line in filled for word in line)
+            found.append((x0, x1, 0.0))
+    return sorted(found)
 
 
 def _add_missed_rows(
@@ -447,13 +526,50 @@ def _rows_of_lines(
     """The model's rows, corrected with the lines that are printed, and the words of a note below them."""
     if not words:
         return rows, []
-    lines = _word_lines(words)
+    lines = _lines_by_center(words)
     bands = [(_median([w[2] for w in line]), _median([w[4] for w in line])) for line in lines]
     cells = [_line_cells(line, cols) for line in lines]
     rows = _add_missed_rows(rows, bands, cells, len(cols))
     rows = _divide_joined_rows(rows, bands, cells, header_bottom) or rows
     note = [line for line, (top, _) in zip(lines, bands, strict=True) if top >= rows[-1][1]]
     return rows, [word for line in note for word in line]
+
+
+def _count_header_rows(
+    rows: Sequence[_Band],
+    header_boxes: Sequence[tuple[float, float]],
+    texts: Sequence[Sequence[str]],
+) -> int:
+    """The number of header rows: those in the model's header box, corrected with their text."""
+    if len(rows) < 2:
+        return 0
+    count = 0
+    for y0, y1, _ in rows[:-1]:
+        if not any(min(y1, b1) - max(y0, b0) >= 0.5 * (y1 - y0) for b0, b1 in header_boxes):
+            break
+        count += 1
+    # The box can reach into the data. A row of numbers that belongs to the header, such as the
+    # years of a study, has no name.
+    while count > 1 and texts[count - 1][0].strip() and _is_numeric_data_row(texts[count - 1]):
+        count -= 1
+    count = max(1, count)
+
+    # Or it ends above a row that names every column: one without a name of its own, or below
+    # column numbers ("(1) (2) (3)").
+    while count < len(rows) - 1:
+        first, *names = (text.strip() for text in texts[count])
+        above = [text.strip() for row in texts[:count] for text in row[1:] if text.strip()]
+        below = [text for row in texts[count + 1 : count + 3] for text in row[1:]]
+        if (
+            not names
+            or not all(names)
+            or (first and not all(map(_COLUMN_NUMBER_RE.fullmatch, above)))
+            or any(ch.isdigit() for name in names for ch in name)
+            or not any(map(_is_numeric_cell, below))
+        ):
+            break
+        count += 1
+    return count
 
 
 def decode_table_objects(
@@ -492,6 +608,7 @@ def decode_table_objects(
         return TablePrediction(rebuilt=None)
 
     header_bottom = max((h[3] for h in col_hdrs), default=0.0)
+    cols = _add_missed_columns(cols, words_rel, header_bottom)
     rows, note = _rows_of_lines(rows, words_rel, cols, header_bottom)
     in_note = {id(w) for w in note}
     table_words = [w for w in words_rel if id(w) not in in_note]
@@ -511,24 +628,7 @@ def decode_table_objects(
         row_words[r].extend(ws)
         row_cell_texts[r][c] = join_cell_words(ws)
 
-    # A header row lies at least half in a header box of the model and holds no numeric data.
-    hdr_rows: set[int] = set()
-    for r_idx, (ry0, ry1, _) in enumerate(rows):
-        rh = max(1e-6, ry1 - ry0)
-        overlaps_hdr = any(
-            max(0.0, min(ry1, hy1) - max(ry0, hy0)) / rh >= 0.50 for _, hy0, _, hy1, _ in col_hdrs
-        )
-        if not overlaps_hdr:
-            continue
-        if r_idx >= 1 and _is_numeric_data_row(row_cell_texts[r_idx]):
-            break
-        hdr_rows.add(r_idx)
-
-    n_hdr = 0
-    while n_hdr in hdr_rows and n_hdr < nrows - 1:
-        n_hdr += 1
-    if n_hdr == 0 and nrows >= 2:
-        n_hdr = 1
+    n_hdr = _count_header_rows(rows, [(y0, y1) for _, y0, _, y1, _ in col_hdrs], row_cell_texts)
 
     # Merged cells (class 5).
     span_rects: list[tuple[int, int, int, int, float]] = []

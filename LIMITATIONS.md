@@ -431,8 +431,9 @@ With `--regions` (`include_regions=true` in the API),
   becomes 10−10, and a reader can take `p < 10⁻¹⁰` for `p < 10`. This concerns about
   50 p-values in 12 of the new papers. The superscript is kept in `text.formatted` and
   `table.html`, though OCR can lose it there as well.
-- The local table model can infer cells and place PDF words in them
-  (`table_tsr`). When bibr uses glyph positions alone (`table_rebuilt`,
+- The local table model looks at the page and says where rows and columns are, and
+  bibr puts the PDF's words into them (`table_tsr`). It can take two narrow columns
+  for one. When bibr uses glyph positions alone (`table_rebuilt`,
   `TEXT_LAYER_TABLE_REBUILT`), a merged cell may split or a wrapped line may
   become a new row. Check merged headers and row counts against the PDF.
 - The local formula model can recover LaTeX for display equations
