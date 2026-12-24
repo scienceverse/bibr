@@ -173,7 +173,7 @@ OCR_BASE_URL=https://ocr.example.org
 ```
 
 If the server uses another name for the model, set `OCR_PADDLE_SERVED_MODEL`.
-`paddle-http` ignores `OCR_MODEL`:
+`bibr chew` and the library ignore `OCR_MODEL` here; only `bibr serve` reads it:
 
 ```bash
 OCR_BACKEND=paddle-http

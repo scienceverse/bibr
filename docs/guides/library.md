@@ -577,7 +577,7 @@ with GLM for a failed recognition call. Pass a concrete `ocr="glm-*"` value
 when GLM is the deliberate choice.
 
 An external Paddle server needs its address, and the name of the model if the
-server does not call it `paddle-ocr-vl-1.8`. `paddle-http` ignores `OCR_MODEL`:
+server does not call it `paddle-ocr-vl-1.8`. The library ignores `OCR_MODEL` here:
 
 ```bash
 OCR_BACKEND=paddle-http
