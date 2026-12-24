@@ -1763,8 +1763,6 @@ def build_table_structure(
         if any(w.html_text is not None for w in all_words):
             tsr_meta["words_html"] = [w.html_text for w in all_words]
         tsr_meta["turn"] = turn
-        tsr_meta["h_rules"] = h_rules
-        tsr_meta["v_rules"] = v_rules
     return RebuiltTable("".join(out), grid, header_rows)
 
 

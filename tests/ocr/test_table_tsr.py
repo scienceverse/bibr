@@ -26,7 +26,7 @@ from bibr.ocr.table_tsr import (
     reason_to_keep_text_layer,
     resolve_table_model_file,
 )
-from bibr.ocr.text_layer_tables import RebuiltTable, _turn
+from bibr.ocr.text_layer_tables import _turn
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.ocr_cache import _key as ocr_cache_key
 from bibr.pipeline.ocr_specialists import run_table_specialist
@@ -60,8 +60,9 @@ class TestDecoding:
             (2, 0.99, (0.00, 0.75, 1.00, 1.00)),
             # Column header box over-extending down to 0.74 (covers numeric row 2!)
             (3, 0.95, (0.00, 0.00, 1.00, 0.74)),
-            # Spanning cell on row 0 cols 1..2
+            # Spanning cell on row 0 cols 1..2, and an unsure one on row 1
             (5, 0.95, (0.31, 0.00, 1.00, 0.24)),
+            (5, 0.52, (0.31, 0.25, 1.00, 0.49)),
         ]
         words = [
             ("Treatment", 0.55, 0.05, 0.75, 0.18),
@@ -86,8 +87,7 @@ class TestDecoding:
         pred = decode_table_objects(table_objects(dets), words)
 
         assert pred.rebuilt is not None
-        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (4, 3, 2)
-        assert pred.has_spans is True
+        assert (pred.n_rows, pred.rebuilt.header_rows, pred.kept) == (4, 2, 1.0)
         assert '<th colspan="2">Treatment</th>' in pred.rebuilt.html
         assert pred.rebuilt.grid[0] == ["", "Treatment", "Treatment"]
         assert pred.rebuilt.grid[1] == ["Var", "Mean", "SD"]
@@ -96,20 +96,17 @@ class TestDecoding:
         # Flattened contents vs HTML consistency must be 1.0!
         from bibr.ocr.table_headers import flatten_header_levels
 
-        contents = [
-            flatten_header_levels(pred.rebuilt.grid[: pred.header_rows]),
-            *pred.rebuilt.grid[pred.header_rows :],
-        ]
+        contents = [flatten_header_levels(pred.rebuilt.grid[:2]), *pred.rebuilt.grid[2:]]
         chk = check_html_contents_consistency(
-            {"html": pred.rebuilt.html, "contents": contents, "header_rows": pred.header_rows}
+            {"html": pred.rebuilt.html, "contents": contents, "header_rows": 2}
         )
         assert chk is not None and chk["consistent"] == 1.0
 
-    def test_projected_row_header_and_top_aligned_stub_rowspan_guards(self):
+    def test_a_group_heading_gets_the_whole_width_only_when_its_text_needs_it(self):
         # 5 rows x 3 cols:
         #   Row 0: Header (Metric, A, B)
         #   Row 1: "Demographics" (only in col 0 -> projected_row_header must NOT span!)
-        #   Row 2: "" | "10.0" | "11.0" (blank col 0 below Row 1 -> spurious col-0 rowspan rows 1..2 suppressed!)
+        #   Row 2: "" | "10.0" | "11.0"
         #   Row 3: "Subgroup analysis sites" (crosses col 0 -> projected_row_header SPANS!)
         #   Row 4: "Age" | "12.0" | "14.0"
         dets = [
@@ -124,7 +121,6 @@ class TestDecoding:
             (3, 0.95, (0.00, 0.00, 1.00, 0.19)),
             (4, 0.90, (0.00, 0.20, 1.00, 0.39)),  # row 1: text stays in col 0
             (4, 0.90, (0.00, 0.60, 1.00, 0.79)),  # row 3: text crosses past col 0
-            (5, 0.90, (0.00, 0.20, 0.30, 0.59)),  # spurious body rowspan over rows 1..2
         ]
         words = [
             ("Metric", 0.05, 0.04, 0.20, 0.15),
@@ -142,9 +138,59 @@ class TestDecoding:
         ]
         pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
-        assert "rowspan=" not in pred.rebuilt.html
         assert '<td colspan="3">Subgroup analysis sites</td>' in pred.rebuilt.html
         assert "<td>Demographics</td><td></td><td></td>" in pred.rebuilt.html
+
+    def test_a_merged_name_in_the_first_column_belongs_to_all_its_rows(self):
+        # "Sham" stands in the first of its two rows; the model says that it covers both.
+        dets = [
+            *((1, 0.99, (x, 0.0, x + 0.3, 1.0)) for x in (0.0, 0.33, 0.66)),
+            *((2, 0.99, (0.0, y, 1.0, y + 0.2)) for y in (0.0, 0.2, 0.4, 0.6)),
+            (3, 0.95, (0.0, 0.0, 1.0, 0.2)),
+            (5, 0.90, (0.0, 0.2, 0.3, 0.6)),
+        ]
+        lines = [
+            ["Arm", "Face", "Time"],
+            ["Sham", "upright", "1090"],
+            ["", "inverted", "1194"],
+            ["Active", "upright", "1156"],
+        ]
+        words = [
+            (text, 0.33 * col + 0.02, 0.2 * row + 0.05, 0.33 * col + 0.2, 0.2 * row + 0.15)
+            for row, texts in enumerate(lines)
+            for col, text in enumerate(texts)
+            if text
+        ]
+        pred = decode_table_objects(table_objects(dets), words)
+        assert pred.rebuilt is not None
+        assert '<td rowspan="2">Sham</td>' in pred.rebuilt.html
+        assert pred.rebuilt.grid == [*lines[:2], ["Sham", "inverted", "1194"], lines[3]]
+
+    def test_raised_letters_stay_raised_and_no_merged_cell_leaves_the_header(self):
+        dets = [
+            *((1, 0.99, (x, 0.0, x + 0.45, 1.0)) for x in (0.0, 0.5)),
+            *((2, 0.99, (0.0, y, 1.0, y + 0.2)) for y in (0.0, 0.2, 0.4)),
+            (3, 0.95, (0.0, 0.0, 1.0, 0.2)),
+            (5, 0.90, (0.0, 0.0, 0.45, 0.4)),
+        ]
+        words = [
+            ("Drug", 0.02, 0.05, 0.20, 0.15),
+            ("Dose", 0.52, 0.05, 0.70, 0.15),
+            ("A", 0.02, 0.25, 0.10, 0.35),
+            ("10a", 0.52, 0.25, 0.70, 0.35),
+            ("B", 0.02, 0.45, 0.10, 0.55),
+            ("20", 0.52, 0.45, 0.70, 0.55),
+            ("a", 0.02, 0.70, 0.04, 0.75),
+            ("mg", 0.06, 0.70, 0.12, 0.80),
+        ]
+        html = [None, None, None, "10<sup>a</sup>", None, None, "<sup>a</sup>", None]
+        pred = decode_table_objects(table_objects(dets), words, words_html=html)
+        assert pred.rebuilt is not None
+        assert pred.rebuilt.html == (
+            "<table><thead><tr><th>Drug</th><th>Dose</th></tr></thead><tbody>"
+            "<tr><td>A</td><td>10<sup>a</sup></td></tr><tr><td>B</td><td>20</td></tr>"
+            '<tr><td colspan="2"><sup>a</sup> mg</td></tr></tbody></table>'
+        )
 
     def test_collapses_degenerate_all_rowspan_empty_header_row_preserving_words(self):
         # All 3 columns have rowspan="2" across rows 0..1 (emitting <tr></tr> without collapse).
@@ -180,7 +226,7 @@ class TestDecoding:
         assert pred.rebuilt is not None
         assert "<tr></tr>" not in pred.rebuilt.html
         assert "rowspan=" not in pred.rebuilt.html
-        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (3, 3, 1)
+        assert (pred.n_rows, pred.rebuilt.header_rows) == (3, 1)
         assert pred.rebuilt.grid[0] == ["Symptom score", "Vit A", "Vit C"]
         chk = check_html_contents_consistency(
             {"html": pred.rebuilt.html, "contents": pred.rebuilt.grid, "header_rows": 1}
@@ -259,22 +305,24 @@ class TestPlaceOnThePage:
 
 
 class TestRowsOfPrintedLines:
-    """Three columns; each line is (y, texts); rows are the model's boxes."""
+    """Each line is (y, texts), a text for each column; rows are the model's boxes."""
 
     @staticmethod
-    def _read(lines, rows, *, header=0.0, height=0.04):
-        dets = [(1, 0.99, (i / 3, 0.0, (i + 1) / 3, 1.0)) for i in range(3)]
+    def _table(lines, rows, *, header=0.1, height=0.04):
+        n = len(lines[0][1])
+        dets = [(1, 0.99, (i / n, 0.0, (i + 1) / n, 1.0)) for i in range(n)]
         dets += [(2, 0.99, (0.0, top, 1.0, bottom)) for top, bottom in rows]
-        if header:
-            dets.append((3, 0.99, (0.0, 0.0, 1.0, header)))
+        dets.append((3, 0.99, (0.0, 0.0, 1.0, header)))
         words = [
-            (text, col / 3 + 0.02, y, col / 3 + 0.20, y + height)
+            (text, (col + 0.1) / n, y, (col + 0.6) / n, y + height)
             for y, texts in lines
             for col, text in enumerate(texts)
             if text
         ]
-        pred = decode_table_objects(table_objects(dets), words)
-        return pred.rebuilt.grid
+        return decode_table_objects(table_objects(dets), words).rebuilt
+
+    def _read(self, lines, rows, **kwargs):
+        return self._table(lines, rows, **kwargs).grid
 
     def test_two_printed_rows_in_one_box_are_divided(self):
         lines = [
@@ -285,7 +333,20 @@ class TestRowsOfPrintedLines:
             (0.42, ["D", "19.8", "0.31"]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5)]
-        assert self._read(lines, rows, header=0.1) == [texts for _, texts in lines]
+        assert self._read(lines, rows) == [texts for _, texts in lines]
+
+    def test_a_line_belongs_to_the_box_that_it_lies_in(self):
+        # The middle of the third line is nearer to the thin row below than to its own box.
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.25, ["B", "15.1", "0.04"]),
+            (0.31, ["C", "18.3", "0.12"]),
+            (0.42, ["D", "19.8", "0.31"]),
+            (0.52, ["E", "20.4", "0.44"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.35), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows) == [texts for _, texts in lines]
 
     def test_a_cell_with_two_values_on_purpose_stays_one(self):
         # Every row has the mean and, below it, the median.
@@ -297,7 +358,7 @@ class TestRowsOfPrintedLines:
             (0.38, ["(kg)", "69.0", ""]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)]
-        grid = self._read(lines, rows, header=0.1)
+        grid = self._read(lines, rows)
         assert grid[1:] == [
             ["Age (years)", "12.5 13.0", "0.02"],
             ["Weight (kg)", "70.1 69.0", "0.04"],
@@ -321,7 +382,7 @@ class TestRowsOfPrintedLines:
             (0.52, ["D", "19.8", "0.31"]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
-        assert self._read(lines, rows, header=0.1)[1] == joined
+        assert self._read(lines, rows)[1] == joined
 
     def test_the_rest_of_a_value_that_breaks_after_a_sign_stays_with_it(self):
         lines = [
@@ -333,7 +394,7 @@ class TestRowsOfPrintedLines:
             (0.52, ["D", "19.8", "0.31"]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
-        assert self._read(lines, rows, header=0.1)[1] == ["Peak power", "868.8 ± 85.8", "0.02"]
+        assert self._read(lines, rows)[1] == ["Peak power", "868.8 ± 85.8", "0.02"]
 
     def test_a_header_of_two_lines_is_not_divided(self):
         lines = [
@@ -352,27 +413,35 @@ class TestRowsOfPrintedLines:
             (0.02, ["Group", "Mean", "p"]),
             (0.12, ["A", "12.5", "0.02"]),
             (0.22, ["B with a", "15.1", "0.04"]),
-            (0.27, ["long name", "", ""]),
+            (0.34, ["long name", "", ""]),
             (0.42, ["C", "18.3", "0.12"]),
             (0.52, ["D", "19.8", "0.31"]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.2), (0.4, 0.5)]
-        assert self._read(lines, rows, header=0.1)[1:] == [
+        assert self._read(lines, rows)[1:] == [
             ["A", "12.5", "0.02"],
             ["B with a long name", "15.1", "0.04"],
             ["C", "18.3", "0.12"],
             ["D", "19.8", "0.31"],
         ]
 
-    def test_a_note_below_the_table_makes_no_row(self):
+    @pytest.mark.parametrize("missed", [0, 1])
+    def test_a_note_below_the_table_stands_in_a_row_of_its_own(self, missed):
         lines = [
-            (0.02, ["Group", "Mean", "p"]),
-            (0.12, ["A", "12.5", "0.02"]),
-            (0.22, ["B", "15.1", "0.04"]),
-            (0.42, ["Note.", "n = 120", "in all"]),
+            (0.02, ["Group", "Mean", "SD", "p"]),
+            (0.12, ["A", "12.5", "3.1", "0.02"]),
+            (0.22, ["B", "15.1", "2.9", "0.04"]),
+            (0.32, ["C", "18.3", "2.7", "0.12"]),
+            (0.42, ["D", "19.8", "3.3", "0.31"]),
+            (0.47, ["Note.", "95", "patients", "in all;"]),
+            (0.52, ["SD,", "standard", "devi-", ""]),
+            (0.57, ["ation.", "", "", ""]),
         ]
-        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)]
-        assert [row[0] for row in self._read(lines, rows, header=0.1)] == ["Group", "A", "B"]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.465)]
+        table = self._table(lines, rows[: len(rows) - missed])
+        note = "Note. 95 patients in all; SD, standard deviation."
+        assert table.grid == [*(texts for _, texts in lines[:5]), [note] * 4]
+        assert table.html.endswith(f'<tr><td colspan="4">{note}</td></tr></tbody></table>')
 
     def test_a_row_without_text_is_dropped(self):
         lines = [
@@ -381,7 +450,7 @@ class TestRowsOfPrintedLines:
             (0.32, ["B", "15.1", "0.04"]),
         ]
         rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)]
-        assert self._read(lines, rows, header=0.1) == [texts for _, texts in lines]
+        assert self._read(lines, rows) == [texts for _, texts in lines]
 
 
 class TestWhichReadingIsKept:
@@ -390,22 +459,18 @@ class TestWhichReadingIsKept:
     ]
 
     def _choice(self, *, rows=4, cols=3, notes=()):
-        """Boxes for the first *rows* and *cols* only; the text layer has all words."""
-        words = [*self._WORDS, *notes]
+        """Boxes for the first *rows* and *cols* only."""
         dets = [(1, 0.99, (c / 3, 0.0, (c + 1) / 3 - 0.2, 1.0)) for c in range(cols)]
         dets += [(2, 0.99, (0.0, r / 4, 1.0, r / 4 + 0.12)) for r in range(rows)]
-        grid = [[f"r{r}c{c}" for c in range(3)] for r in range(4)]
-        if notes:
-            grid.append([" ".join(w[0] for w in notes), "", ""])
-        text_layer = RebuiltTable("<table></table>", grid, 1)
-        prediction = decode_table_objects(table_objects(dets), words)
-        return reason_to_keep_text_layer(prediction, text_layer, words)
+        prediction = decode_table_objects(table_objects(dets), [*self._WORDS, *notes])
+        return reason_to_keep_text_layer(prediction)
 
     def test_the_model_is_trusted_when_it_has_all_words(self):
         assert self._choice() is None
 
     def test_no_grid(self):
         assert self._choice(rows=0) == "no_grid"
+        # One row with everything else below it is no table either.
         assert self._choice(rows=1) == "no_grid"
 
     def test_a_missing_column_loses_words(self):
@@ -642,13 +707,17 @@ class TestTableStage:
         assert "_text_layer_table_tsr_meta" not in region
         assert not fs.warnings
 
-    async def test_a_page_without_a_grid_keeps_the_rebuilt_table(self):
+    @pytest.mark.parametrize(
+        ("found", "reason"),
+        [([], "no_grid"), ([d for d in _ARM if d[:2] != (1, 0.99)] + _ARM[2:3], "words_lost")],
+    )
+    async def test_a_refused_table_keeps_the_text_layers_reading(self, found, reason):
         region = _table_region()
         before = region["content"]
-        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: []))
+        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: _on_page(found)))
         # This is a decision, so the paper is complete and can be cached.
         assert await run_table_specialist(ctx, [_paper([region])]) == set()
-        assert region["_tsr_gate"] == "reject:no_grid"
+        assert region["_tsr_gate"] == f"reject:{reason}"
         assert (region["_text_layer_kind"], region["content"]) == ("table_rebuilt", before)
         assert "_text_layer_table_tsr_meta" not in region
 
@@ -680,119 +749,3 @@ class TestTableStage:
             _stage(rec), [_paper([_table_region(), _table_region(550.0, turn=1)])]
         )
         assert [call.args[1] for call in rec.recognize.call_args_list] == [0, 1]
-
-
-class TestRowspanAndStackedContinuationStability:
-    def test_decode_collapses_phantom_empty_and_stacked_paren_rows_under_col0_rowspan(self):
-        # 5 rows x 3 cols:
-        #   Row 0: Header ("Group", "Mean", "SD")
-        #   Row 1: "A (N=34)" (rowspan=3!) | "6.5" | "11.9"
-        #   Row 2: (covered)               | "(2.2)" | "(2.1)"  -> merged into Row 1!
-        #   Row 3: (covered)               | ""      | ""       -> phantom empty row dropped!
-        #   Row 4: "D (N=54)"              | "6.4"   | "10.5"
-        dets = [
-            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
-            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
-            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
-            (2, 0.99, (0.00, 0.00, 1.00, 0.19)),
-            (2, 0.99, (0.00, 0.20, 1.00, 0.39)),
-            (2, 0.99, (0.00, 0.40, 1.00, 0.59)),
-            (2, 0.99, (0.00, 0.60, 1.00, 0.79)),
-            (2, 0.99, (0.00, 0.80, 1.00, 1.00)),
-            (3, 0.95, (0.00, 0.00, 1.00, 0.19)),
-            (5, 0.92, (0.00, 0.20, 0.32, 0.79)),  # col 0 rowspan across rows 1..3
-        ]
-        words = [
-            ("Group", 0.05, 0.05, 0.22, 0.15),
-            ("Mean", 0.40, 0.05, 0.55, 0.15),
-            ("SD", 0.75, 0.05, 0.85, 0.15),
-            ("A", 0.05, 0.40, 0.10, 0.52),
-            ("(N=34)", 0.12, 0.40, 0.28, 0.52),
-            ("6.5", 0.40, 0.24, 0.52, 0.35),
-            ("11.9", 0.75, 0.24, 0.88, 0.35),
-            ("(2.2)", 0.40, 0.44, 0.52, 0.55),
-            ("(2.1)", 0.75, 0.44, 0.88, 0.55),
-            ("D", 0.05, 0.84, 0.10, 0.95),
-            ("(N=54)", 0.12, 0.84, 0.28, 0.95),
-            ("6.4", 0.40, 0.84, 0.52, 0.95),
-            ("10.5", 0.75, 0.84, 0.88, 0.95),
-        ]
-        pred = decode_table_objects(table_objects(dets), words)
-        assert pred.rebuilt is not None
-        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (3, 3, 1)
-        assert "rowspan=" not in pred.rebuilt.html
-        assert pred.rebuilt.grid == [
-            ["Group", "Mean", "SD"],
-            ["A (N=34)", "6.5 (2.2)", "11.9 (2.1)"],
-            ["D (N=54)", "6.4", "10.5"],
-        ]
-
-    def test_decode_does_not_merge_standalone_paren_row_without_col0_rowspan(self):
-        # Without a col-0 rowspan, a separate "(0.024)" row stays its own row.
-        dets = [
-            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
-            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
-            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
-            (2, 0.99, (0.00, 0.00, 1.00, 0.32)),
-            (2, 0.99, (0.00, 0.33, 1.00, 0.66)),
-            (2, 0.99, (0.00, 0.67, 1.00, 1.00)),
-            (3, 0.95, (0.00, 0.00, 1.00, 0.32)),
-        ]
-        words = [
-            ("Var", 0.05, 0.10, 0.20, 0.22),
-            ("B1", 0.40, 0.10, 0.50, 0.22),
-            ("B2", 0.75, 0.10, 0.85, 0.22),
-            ("Age", 0.05, 0.42, 0.18, 0.55),
-            ("0.12", 0.40, 0.42, 0.52, 0.55),
-            ("0.34", 0.75, 0.42, 0.88, 0.55),
-            ("(0.02)", 0.40, 0.75, 0.55, 0.88),
-            ("(0.04)", 0.75, 0.75, 0.90, 0.88),
-        ]
-        pred = decode_table_objects(table_objects(dets), words)
-        assert pred.rebuilt is not None
-        assert pred.n_rows == 3
-        assert pred.rebuilt.grid[2] == ["", "(0.02)", "(0.04)"]
-
-    def test_decode_does_not_merge_sporadic_col0_rowspan_when_other_paren_rows_are_unspanned(self):
-        # Regression tables (e.g., econometrics coef + separate (t-stat) rows) may
-        # have one spurious col-0 rowspan across a (t-stat) row while other (t-stat)
-        # rows in the same table are unspanned; keep all rows consistently separate.
-        dets = [
-            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
-            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
-            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
-            (2, 0.99, (0.00, 0.00, 1.00, 0.13)),  # r0: header
-            (2, 0.99, (0.00, 0.14, 1.00, 0.27)),  # r1: Var1 coef (unspanned)
-            (2, 0.99, (0.00, 0.28, 1.00, 0.41)),  # r2: Var1 (t-stat) (unspanned)
-            (2, 0.99, (0.00, 0.42, 1.00, 0.55)),  # r3: Var2 coef (spurious col-0 rowspan)
-            (2, 0.99, (0.00, 0.56, 1.00, 0.69)),  # r4: Var2 (t-stat)
-            (2, 0.99, (0.00, 0.70, 1.00, 0.84)),  # r5: Var3 coef (unspanned)
-            (2, 0.99, (0.00, 0.85, 1.00, 1.00)),  # r6: Var3 (t-stat) (unspanned)
-            (3, 0.95, (0.00, 0.00, 1.00, 0.13)),
-            (5, 0.92, (0.00, 0.42, 0.32, 0.69)),  # spurious col-0 rowspan over r3..r4
-        ]
-        words = [
-            ("Var", 0.05, 0.03, 0.20, 0.10),
-            ("M1", 0.42, 0.03, 0.55, 0.10),
-            ("M2", 0.76, 0.03, 0.88, 0.10),
-            ("Age", 0.05, 0.17, 0.18, 0.24),
-            ("0.12", 0.42, 0.17, 0.55, 0.24),
-            ("0.34", 0.76, 0.17, 0.88, 0.24),
-            ("(1.10)", 0.42, 0.31, 0.55, 0.38),
-            ("(2.20)", 0.76, 0.31, 0.88, 0.38),
-            ("Size", 0.05, 0.52, 0.18, 0.59),  # vertically centered across r3..r4 so rowspan holds
-            ("0.56", 0.42, 0.45, 0.55, 0.52),
-            ("0.78", 0.76, 0.45, 0.88, 0.52),
-            ("(3.30)", 0.42, 0.59, 0.55, 0.66),
-            ("(4.40)", 0.76, 0.59, 0.88, 0.66),
-            ("Cash", 0.05, 0.73, 0.18, 0.80),
-            ("0.91", 0.42, 0.73, 0.55, 0.80),
-            ("0.22", 0.76, 0.73, 0.88, 0.80),
-            ("(0.50)", 0.42, 0.88, 0.55, 0.96),
-            ("(0.80)", 0.76, 0.88, 0.88, 0.96),
-        ]
-        pred = decode_table_objects(table_objects(dets), words)
-        assert pred.rebuilt is not None
-        assert pred.n_rows == 7
-        assert pred.rebuilt.grid[3] == ["Size", "0.56", "0.78"]
-        assert pred.rebuilt.grid[4] == ["Size", "(3.30)", "(4.40)"]

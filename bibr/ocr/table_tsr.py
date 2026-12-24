@@ -16,7 +16,6 @@ import gc
 import html as html_lib
 import logging
 import re
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -25,13 +24,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from bibr.ocr.table_headers import _is_numeric_cell, _is_numeric_data_row, complete_header
+from bibr.ocr.table_headers import _is_numeric_cell, _is_numeric_data_row
 from bibr.ocr.text_layer_tables import RebuiltTable, _cell_text, _median
 
 if TYPE_CHECKING:
     from PIL import Image
-
-    from bibr.ocr.text_layer_tables import RulingLine
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +53,11 @@ _N_CLASSES = 16
 _SCORE_THRESHOLD = 0.50
 _SPAN_SCORE_THRESHOLD = 0.55
 _NMS_1D_IOU = 0.45
-_PAREN_CONT_CELL_RE = re.compile(r"^\s*(?:(?:\([^)]+\)|\[[^\]]+\])(?:\s*[*∗†‡a-z])*\s*)+$")
-# A cell whose text ends like this goes on in the next line: "868.82 ±" / "85.76".
-_UNFINISHED_CELL_RE = re.compile(r"(?:[±+(\[,;:/=<>~–−-]|\bto|\band)$")
 _LETTER_RE = re.compile(r"[^\W\d_]")
 # When more rows than this hold two lines of values, the table puts two values into a cell.
 _MAX_JOINED_ROW_SHARE = 1 / 3
+# A table that holds less of its words than this is refused.
+_MIN_KEPT_SHARE = 0.90
 _Word = tuple[str, float, float, float, float]
 _Band = tuple[float, float, float]
 
@@ -83,11 +79,9 @@ class TablePrediction:
 
     rebuilt: RebuiltTable | None
     n_rows: int = 0
-    n_cols: int = 0
-    header_rows: int = 0
-    has_spans: bool = False
-    bottom: float = 1.0
-    """Where the last row ends, as a share of the table's box."""
+    """Its rows, without a note below them."""
+    kept: float = 0.0
+    """The share of the words, by their letters, that stands in a cell."""
 
 
 def resolve_table_model_file(
@@ -240,23 +234,6 @@ def normalize_words_to_crop(
     return out
 
 
-def normalize_rules_to_crop(
-    rules_turned: Sequence[RulingLine],
-    crop_norm_bbox: tuple[float, float, float, float],
-    turn: int = 0,
-) -> list[RulingLine]:
-    """Apply the exact same crop transform as for words. The rules are already upright."""
-    from bibr.ocr.text_layer_tables import RulingLine
-
-    coords = [(r.orientation, r.x0, r.y0, r.x1, r.y1) for r in rules_turned]
-    normalized = normalize_words_to_crop(coords, crop_norm_bbox, turn)
-    return [
-        RulingLine(rule.orientation, x0, y0, x1, y1)
-        for rule, (_, x0, y0, x1, y1) in zip(rules_turned, normalized, strict=True)
-        if x1 > x0 or y1 > y0
-    ]
-
-
 def assign_words_to_boxes(
     words: Sequence[tuple[str, float, float, float, float]],
     boxes: Sequence[tuple[float, float, float, float]],
@@ -334,20 +311,6 @@ def join_cell_words(words: Sequence[_Word]) -> str:
         " ".join(w[0] for w in sorted(ln, key=lambda x: x[1])) for ln in _word_lines(words)
     ]
     return _cell_text(line_strs)
-
-
-def compute_char_coverage(
-    words_rel: Sequence[tuple[str, float, float, float, float]], grid: Sequence[Sequence[str]]
-) -> float:
-    """Fraction of PDF non-whitespace characters present in the cells of the table."""
-    pdf_chars = Counter(ch for w in words_rel for ch in w[0].casefold() if not ch.isspace())
-    if not pdf_chars:
-        return 1.0
-    out_chars = Counter(
-        ch for row in grid for cell in row for ch in cell.casefold() if not ch.isspace()
-    )
-    matched = sum((pdf_chars & out_chars).values())
-    return round(matched / sum(pdf_chars.values()), 4)
 
 
 def join_cell_words_html(
@@ -435,49 +398,37 @@ def _divide_joined_rows(
     """The rows, divided where one box holds two printed rows, and without those that hold no line.
 
     A line starts a row of its own when it has a text, and a number in a column in which the
-    lines above it already have one. A number in brackets belongs to the number above it, and
-    so does the rest of a value that breaks after a sign. When many rows look like this, the
-    table puts two values into a cell on purpose (a median under the mean, a p-value under its
-    estimate) and stays as it is. So does the header.
+    lines above it already have one. A number in brackets belongs to the number above it. When
+    many rows look like this, the table puts two values into a cell on purpose (a median under
+    the mean, a p-value under its estimate) and stays as it is. So does the header.
     """
     # For each row its parts: the lines of a part and the columns in which they have a number.
     parts: list[list[tuple[list[int], set[int]]]] = [[] for _ in rows]
-    texts_above: dict[int, str] = {}
-    at = 0
     for n, (texts, (y0, y1)) in enumerate(zip(cells, bands, strict=True)):
         if y1 <= rows[0][0] or y0 >= rows[-1][1]:
             continue
-        at = max(at, _nearest_band(y0, y1, rows))
-        own = parts[at]
-        if not own:
-            texts_above = {}
+        own = parts[_nearest_band(y0, y1, rows)]
         numbers = {
             col
             for col, text in texts.items()
-            if col
-            and text[:1] not in "([±"
-            and _is_numeric_cell(text)
-            and not _UNFINISHED_CELL_RE.search(texts_above.get(col, ""))
+            if col and text[:1] not in "([±" and _is_numeric_cell(text)
         }
         named = any(_LETTER_RE.search(t) and not _is_numeric_cell(t) for t in texts.values())
         in_body = (y0 + y1) / 2.0 >= header_bottom
         if not own or (in_body and named and numbers & own[-1][1]):
             own.append(([n], numbers))
-            texts_above = dict(texts)
         else:
             own[-1][0].append(n)
             own[-1][1].update(numbers)
-            texts_above.update(texts)
 
     with_numbers = [own for own in parts if any(numbers for _, numbers in own)]
     joined = sum(len(own) > 1 for own in with_numbers)
     on_purpose = joined > _MAX_JOINED_ROW_SHARE * len(with_numbers)
     divided: list[_Band] = []
-    for row, own in zip(rows, parts, strict=True):
+    for (top, bottom, score), own in zip(rows, parts, strict=True):
         if len(own) == 1 or (own and on_purpose):
-            divided.append(row)
+            divided.append((top, bottom, score))
         elif own:
-            top, bottom, score = row
             edges = [
                 min(top, bands[own[0][0][0]][0]),
                 *(
@@ -492,15 +443,17 @@ def _divide_joined_rows(
 
 def _rows_of_lines(
     rows: list[_Band], words: Sequence[_Word], cols: Sequence[_Band], header_bottom: float
-) -> list[_Band]:
-    """The model's rows, corrected with the lines that are printed."""
+) -> tuple[list[_Band], list[_Word]]:
+    """The model's rows, corrected with the lines that are printed, and the words of a note below them."""
     if not words:
-        return rows
+        return rows, []
     lines = _word_lines(words)
     bands = [(_median([w[2] for w in line]), _median([w[4] for w in line])) for line in lines]
     cells = [_line_cells(line, cols) for line in lines]
     rows = _add_missed_rows(rows, bands, cells, len(cols))
-    return _divide_joined_rows(rows, bands, cells, header_bottom) or rows
+    rows = _divide_joined_rows(rows, bands, cells, header_bottom) or rows
+    note = [line for line, (top, _) in zip(lines, bands, strict=True) if top >= rows[-1][1]]
+    return rows, [word for line in note for word in line]
 
 
 def decode_table_objects(
@@ -508,12 +461,12 @@ def decode_table_objects(
     words_rel: Sequence[_Word],
     *,
     words_html: Sequence[str | None] | None = None,
-    h_rules_rel: Sequence[RulingLine] = (),
-    v_rules_rel: Sequence[RulingLine] = (),
 ) -> TablePrediction:
-    """Put the words of a table into the cells that its detected *objects* form."""
-    from bibr.ocr.table_tsr_rules import refine_header
+    """Put the words of a table into the cells that its detected *objects* form.
 
+    Words below the last row are a note. They become a last row over the whole width, so
+    that they do not run into the cells above them.
+    """
     cols_raw: list[_Band] = []
     rows_raw: list[_Band] = []
     col_hdrs: list[tuple[float, float, float, float, float]] = []
@@ -538,13 +491,20 @@ def decode_table_objects(
     if not rows or not cols:
         return TablePrediction(rebuilt=None)
 
-    rows = _rows_of_lines(rows, words_rel, cols, max((h[3] for h in col_hdrs), default=0.0))
+    header_bottom = max((h[3] for h in col_hdrs), default=0.0)
+    rows, note = _rows_of_lines(rows, words_rel, cols, header_bottom)
+    in_note = {id(w) for w in note}
+    table_words = [w for w in words_rel if id(w) not in in_note]
+    markup: dict[int, str | None] = {}
+    if words_html is not None and len(words_html) == len(words_rel):
+        markup = {id(w): h for w, h in zip(words_rel, words_html, strict=True)}
+
     nrows, ncols = len(rows), len(cols)
     raw_boxes = [
         (cols[c][0], rows[r][0], cols[c][1], rows[r][1]) for r in range(nrows) for c in range(ncols)
     ]
-    raw_assigned = assign_words_to_boxes(words_rel, raw_boxes)
-    row_words: list[list[tuple[str, float, float, float, float]]] = [[] for _ in range(nrows)]
+    raw_assigned = assign_words_to_boxes(table_words, raw_boxes)
+    row_words: list[list[_Word]] = [[] for _ in range(nrows)]
     row_cell_texts: list[list[str]] = [[""] * ncols for _ in range(nrows)]
     for idx, ws in enumerate(raw_assigned):
         r, c = divmod(idx, ncols)
@@ -570,7 +530,7 @@ def decode_table_objects(
     if n_hdr == 0 and nrows >= 2:
         n_hdr = 1
 
-    # Spanning cells (class 5), guarded against spurious body col-0 rowspans on top-aligned stubs.
+    # Merged cells (class 5).
     span_rects: list[tuple[int, int, int, int, float]] = []
     for sx0, sy0, sx1, sy1, sc_ in spans:
         rs = [
@@ -584,18 +544,7 @@ def decode_table_objects(
             if (max(0.0, min(cx1, sx1) - max(cx0, sx0)) / max(1e-6, cx1 - cx0)) >= 0.45
         ]
         if rs and cs and (len(rs) > 1 or len(cs) > 1):
-            r0, r1, c0, c1 = min(rs), max(rs), min(cs), max(cs)
-            if r0 >= n_hdr and r1 > r0 and c0 == c1:
-                ws_span = [w for r in range(r0, r1 + 1) for w in raw_assigned[r * ncols + c0]]
-                if ws_span and max(w[4] for w in ws_span) <= rows[r0][1] + 0.005:
-                    continue
-            span_rects.append((r0, r1, c0, c1, sc_))
-
-    n_hdr, recovered = refine_header(
-        n_hdr, cols, row_cell_texts, row_words, span_rects, h_rules_rel, v_rules_rel
-    )
-    span_rects.extend(recovered)
-    n_hdr = complete_header(n_hdr, row_cell_texts, span_rects)
+            span_rects.append((min(rs), max(rs), min(cs), max(cs), sc_))
 
     # Projected row headers (class 4): only emit full-row colspan when text crosses past col 0
     # and trailing columns contain no numeric data cells.
@@ -677,140 +626,20 @@ def decode_table_objects(
         )
         for (r0, r1, c0, c1) in unique_cells
     ]
-    assigned = assign_words_to_boxes(words_rel, cell_boxes)
-    cell_text_map = {
-        rect: join_cell_words(ws) for rect, ws in zip(unique_cells, assigned, strict=True)
+    assigned = assign_words_to_boxes(table_words, cell_boxes)
+
+    def _with_markup(text: str, words: list[_Word]) -> str:
+        return join_cell_words_html(text, words, [markup.get(id(w)) for w in words])
+
+    cell_text = {rect: join_cell_words(ws) for rect, ws in zip(unique_cells, assigned, strict=True)}
+    cell_html = {
+        rect: _with_markup(cell_text[rect], ws)
+        for rect, ws in zip(unique_cells, assigned, strict=True)
     }
-    cell_html_map: dict[tuple[int, int, int, int], str] = {}
-    if words_html is not None and len(words_html) == len(words_rel) and any(words_html):
-        html_by_word_id = {id(w): h for w, h in zip(words_rel, words_html, strict=True)}
-        for rect, ws in zip(unique_cells, assigned, strict=True):
-            cell_html_map[rect] = join_cell_words_html(
-                cell_text_map[rect], ws, [html_by_word_id.get(id(w)) for w in ws]
-            )
-
-    # Collapse phantom empty body rows inside a rowspan (or overlapping an
-    # adjacent row) and merge stacked parenthesized/bracketed continuation
-    # lines (e.g. "(SD)", "(t-stat)") covered by a col-0 stub rowspan back into
-    # the measurement row above them.
-    if nrows > n_hdr + 1:
-        drop_rows: set[int] = set()
-        for r in range(n_hdr, nrows):
-            has_own_text = any(
-                owner.get((r, c), (r, r, c, c))[0] == r
-                and bool(cell_text_map.get(owner.get((r, c), (r, r, c, c)), ""))
-                for c in range(ncols)
-            )
-            if not has_own_text:
-                covered_by_span = any(owner.get((r, c), (r, r, c, c))[0] < r for c in range(ncols))
-                if covered_by_span:
-                    drop_rows.add(r)
-
-        merge_candidates: list[tuple[int, list[int]]] = []
-        for r in range(n_hdr, nrows - 1):
-            if r in drop_rows or (r + 1) in drop_rows:
-                continue
-            c0_rect = owner.get((r + 1, 0), (r + 1, r + 1, 0, 0))
-            if not (
-                c0_rect[0] <= r and c0_rect[1] >= r + 1 and c0_rect[2] == 0 and c0_rect[3] == 0
-            ):
-                continue
-            if any(
-                owner.get((r + 1, c), (r + 1, r + 1, c, c)) != (r + 1, r + 1, c, c)
-                for c in range(1, ncols)
-            ):
-                continue
-            cont_cols = [c for c in range(1, ncols) if cell_text_map.get((r + 1, r + 1, c, c), "")]
-            if not cont_cols:
-                continue
-            if not all(
-                _PAREN_CONT_CELL_RE.match(cell_text_map[(r + 1, r + 1, c, c)]) for c in cont_cols
-            ):
-                continue
-            can_merge = True
-            for c in cont_cols:
-                p_rect = owner.get((r, c), (r, r, c, c))
-                if p_rect != (r, r, c, c):
-                    can_merge = False
-                    break
-                p_txt = cell_text_map.get(p_rect, "")
-                if (
-                    not p_txt
-                    or "(" in p_txt
-                    or "[" in p_txt
-                    or not any(ch.isdigit() for ch in p_txt)
-                ):
-                    can_merge = False
-                    break
-            if can_merge:
-                merge_candidates.append((r, cont_cols))
-
-        if merge_candidates:
-            candidate_cont_rows = {r + 1 for r, _ in merge_candidates}
-            unspanned_paren_rows = 0
-            for rr in range(n_hdr, nrows):
-                if rr in drop_rows or rr in candidate_cont_rows:
-                    continue
-                row_vals = [
-                    cell_text_map.get((rr, rr, c, c), "")
-                    for c in range(1, ncols)
-                    if owner.get((rr, c), (rr, rr, c, c)) == (rr, rr, c, c)
-                    and cell_text_map.get((rr, rr, c, c), "")
-                ]
-                if row_vals and all(_PAREN_CONT_CELL_RE.match(v) for v in row_vals):
-                    unspanned_paren_rows += 1
-            if unspanned_paren_rows == 0 or len(merge_candidates) >= 2 * unspanned_paren_rows:
-                for r, cont_cols in merge_candidates:
-                    for c in cont_cols:
-                        p_rect = (r, r, c, c)
-                        c_rect = (r + 1, r + 1, c, c)
-                        p_orig = cell_text_map[p_rect]
-                        c_orig = cell_text_map[c_rect]
-                        if cell_html_map and (p_rect in cell_html_map or c_rect in cell_html_map):
-                            p_html = cell_html_map.get(p_rect, html_lib.escape(p_orig))
-                            c_html = cell_html_map.get(c_rect, html_lib.escape(c_orig))
-                            cell_html_map[p_rect] = f"{p_html} {c_html}"
-                        cell_text_map[p_rect] = f"{p_orig} {c_orig}"
-                    drop_rows.add(r + 1)
-
-        if drop_rows:
-            kept_after = [r for r in range(nrows) if r not in drop_rows]
-            if kept_after:
-                remap = {old_r: new_r for new_r, old_r in enumerate(kept_after)}
-                new_owner = {}
-                new_text_map: dict[tuple[int, int, int, int], str] = {}
-                new_html_map: dict[tuple[int, int, int, int], str] = {}
-                new_unique: list[tuple[int, int, int, int]] = []
-                seen_new: set[tuple[int, int, int, int]] = set()
-                for old_r in kept_after:
-                    nr = remap[old_r]
-                    for c in range(ncols):
-                        old_rect = owner.get((old_r, c), (old_r, old_r, c, c))
-                        r0, r1, c0, c1 = old_rect
-                        span_kept = [remap[rr] for rr in range(r0, r1 + 1) if rr in remap]
-                        if not span_kept:
-                            continue
-                        new_rect = (min(span_kept), max(span_kept), c0, c1)
-                        new_owner[(nr, c)] = new_rect
-                        if new_rect not in seen_new:
-                            seen_new.add(new_rect)
-                            new_unique.append(new_rect)
-                            new_text_map[new_rect] = cell_text_map.get(old_rect, "")
-                            if old_rect in cell_html_map:
-                                new_html_map[new_rect] = cell_html_map[old_rect]
-                rows = [rows[r] for r in kept_after]
-                nrows = len(rows)
-                owner = new_owner
-                unique_cells = new_unique
-                cell_text_map = new_text_map
-                cell_html_map = new_html_map
-
     # Build expanded rectangular grid (matches parse_table's span expansion 1:1).
     grid: list[list[str]] = [
-        [cell_text_map.get(owner.get((r, c), (r, r, c, c)), "") for c in range(ncols)]
-        for r in range(nrows)
+        [cell_text[owner.get((r, c), (r, r, c, c))] for c in range(ncols)] for r in range(nrows)
     ]
-    has_spans = any(r0 != r1 or c0 != c1 for (r0, r1, c0, c1) in unique_cells)
 
     def _emit_rows(r_range: range, tag: str) -> str:
         parts: list[str] = []
@@ -830,47 +659,42 @@ def decode_table_objects(
                     attrs += f' rowspan="{rspan}"'
                 if cspan > 1:
                     attrs += f' colspan="{cspan}"'
-                txt = (
-                    cell_html_map[rect]
-                    if rect in cell_html_map
-                    else html_lib.escape(cell_text_map.get(rect, ""))
-                )
-                parts.append(f"<{tag}{attrs}>{txt}</{tag}>")
+                parts.append(f"<{tag}{attrs}>{cell_html[rect]}</{tag}>")
             parts.append("</tr>")
         return "".join(parts)
 
-    out = ["<table>"]
-    if n_hdr > 0:
-        out.append("<thead>" + _emit_rows(range(0, n_hdr), "th") + "</thead>")
-    if n_hdr < nrows:
-        out.append("<tbody>" + _emit_rows(range(n_hdr, nrows), "td") + "</tbody>")
-    out.append("</table>")
-    html_str = "".join(out)
-
+    head = _emit_rows(range(0, n_hdr), "th")
+    body = _emit_rows(range(n_hdr, nrows), "td")
+    if note:
+        text = join_cell_words(note)
+        grid.append([text] * ncols)
+        width = f' colspan="{ncols}"' if ncols > 1 else ""
+        body += f"<tr><td{width}>{_with_markup(text, note)}</td></tr>"
+    html_str = "".join(
+        (
+            "<table>",
+            f"<thead>{head}</thead>" if head else "",
+            f"<tbody>{body}</tbody>" if body else "",
+            "</table>",
+        )
+    )
+    in_cells = sum(len(w[0]) for ws in (*assigned, note) for w in ws)
     return TablePrediction(
         rebuilt=RebuiltTable(html_str, grid, n_hdr),
         n_rows=nrows,
-        n_cols=ncols,
-        header_rows=n_hdr,
-        has_spans=has_spans,
-        bottom=max(row[1] for row in rows),
+        kept=round(in_cells / max(1, sum(len(w[0]) for w in words_rel)), 4),
     )
 
 
-def reason_to_keep_text_layer(
-    prediction: TablePrediction, text_layer: RebuiltTable, words_rel: Sequence[_Word]
-) -> str | None:
+def reason_to_keep_text_layer(prediction: TablePrediction) -> str | None:
     """Why the table that the text layer gives on its own is the safer one, or ``None``.
 
-    The predicted table is the better one in general. It is refused only without a grid and
-    when it loses words that the text layer's own table has.
+    The predicted table is the better one in general. It is refused only when it has no
+    rows and columns or when many of the words did not find a cell.
     """
     if prediction.rebuilt is None or prediction.n_rows < 2:
         return "no_grid"
-    # A note below the last row can stand in the box of the table. It is no loss.
-    words = [w for w in words_rel if (w[2] + w[4]) / 2.0 < prediction.bottom]
-    kept = compute_char_coverage(words, prediction.rebuilt.grid)
-    if kept < 0.90 and compute_char_coverage(words, text_layer.grid) - kept >= 0.05:
+    if prediction.kept < _MIN_KEPT_SHARE:
         return "words_lost"
     return None
 

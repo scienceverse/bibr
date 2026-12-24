@@ -329,30 +329,20 @@ def _read_table(table: _Table, objects: list[TableObject]) -> str:
     """Build the table from what the model found on its page and say which reading was kept."""
     from bibr.ocr.table_tsr import (
         decode_table_objects,
-        normalize_rules_to_crop,
         normalize_words_to_crop,
         objects_in_table,
         padded_table_box,
         reason_to_keep_text_layer,
     )
-    from bibr.ocr.text_layer_tables import RebuiltTable
 
     region, meta, turn = table.region, table.meta, table.turn
     box = padded_table_box(meta["crop_bbox"], table.image.size)
-    words = normalize_words_to_crop(meta["words_turned"], box, turn)
     prediction = decode_table_objects(
         objects_in_table(objects, box, turn),
-        words,
+        normalize_words_to_crop(meta["words_turned"], box, turn),
         words_html=meta.get("words_html"),
-        h_rules_rel=normalize_rules_to_crop(meta.get("h_rules", ()), box, turn),
-        v_rules_rel=normalize_rules_to_crop(meta.get("v_rules", ()), box, turn),
     )
-    text_layer = RebuiltTable(
-        str(region.get("content") or ""),
-        region["_text_layer_table_rows"],
-        int(region.get("_text_layer_table_header_rows") or 0),
-    )
-    reason = reason_to_keep_text_layer(prediction, text_layer, words)
+    reason = reason_to_keep_text_layer(prediction)
     if reason is not None or prediction.rebuilt is None:
         return f"reject:{reason}"
     region["content"] = prediction.rebuilt.html
