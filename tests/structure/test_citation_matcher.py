@@ -906,7 +906,8 @@ class TestMultiYearCite:
         left = _sent(3, "As seen (Grant, 2009; Lee &")
         right = _sent(7, "Hale, 2011; Moser, 2015), this holds.")
         xrefs, _, candidates = match_with_candidates([left, right], refs)
-        assert [(x.text_id, x.xref_id) for x in xrefs] == [(3, 1), (7, 3)]
+        # "Lee & Hale" is cut in two and linked where its year stands.
+        assert [(x.text_id, x.xref_id) for x in xrefs] == [(3, 1), (7, 2), (7, 3)]
         texts = {3: left.text, 7: right.text}
         assert all(texts[c.text_id][c.start : c.end] == c.raw for c in candidates)
 
@@ -1361,3 +1362,254 @@ class TestResolveCitationsByRules:
     def test_no_references_and_no_citations(self):
         assert self._resolve([], "Okafor (2018)") == [(10, "Okafor (2018)", ())]
         assert self._resolve([_ref(1, "Okafor, C.", year=2018)]) == []
+
+
+class TestPrintedForms:
+    """Ways in which papers print a citation that name its work beyond doubt."""
+
+    REFS = [
+        _ref(1, "Zeni, S., Laudanna, I., & Hein, E.", year=2020, title="Eyes"),
+        _ref(2, "Vorms, M., & Hahn, U.", year=2022, title="Truth"),
+        _ref(3, "Corina, D., & Singleton, J.", year=2009, title="Signs"),
+    ]
+
+    @pytest.mark.parametrize("rules", [False, True])
+    @pytest.mark.parametrize(
+        ("text", "bib_id"),
+        [
+            ("Zeni et al., (2020) used natural scenes.", 1),
+            ("As in Zeni, et al., (2020) and others.", 1),
+            ("According to Corina & Singleton, (2009) children look away.", 3),
+            ("In a study by Vorms and colleagues (2022), it did.", 2),
+            ("Vorms and co-workers (2022) found it.", 2),
+            ("We took Zeni et al.’s (2020) scenes.", 1),
+            ("We took Zeni et al's (2020) scenes.", 1),
+            ("This agrees with Zeni et al.'s results (2020) in part.", 1),
+            ("This agrees with Zeni et al.'s findings (2020) in part.", 1),
+            ("It was not so in Corina and Singleton’ study (2009).", 3),
+        ],
+    )
+    def test_names_before_a_year_in_parentheses(self, text, bib_id, rules):
+        xrefs = detect_author_year_xrefs([_sent(1, text)], self.REFS, rules=rules)
+        assert [x.xref_id for x in xrefs] == [bib_id]
+
+    def test_a_year_that_follows_a_semicolon_belongs_to_the_names_before_it(self):
+        refs = [
+            _ref(1, "Batterink, L., Reber, P., & Paller, K.", year=2015, year_suffix="a"),
+            _ref(2, "Batterink, L., Reber, P., & Paller, K.", year=2015, year_suffix="b"),
+            _ref(3, "Batterink, L., & Paller, K.", year=2017),
+            _ref(4, "Batterink, L., & Paller, K.", year=2019),
+            _ref(5, "Meeks, J.", year=2011),
+        ]
+        text = "Learners know it (Batterink et al., 2015a; 2015b; 2017, 2019; Meeks, 2011)."
+        _x, _a, candidates = match_with_candidates([_sent(1, text)], refs)
+        linked = [c for c in candidates if c.accepted]
+        assert [(c.raw, c.bib_ids) for c in linked] == [
+            ("Batterink et al., 2015a", (1,)),
+            ("2015b", (2,)),
+            ("2017, 2019", (3,)),
+            ("2017, 2019", (4,)),
+            ("Meeks, 2011", (5,)),
+        ]
+        assert all(text[c.start : c.end] == c.raw for c in linked)
+
+    def test_a_year_after_a_body_without_one_is_not_the_author_s_before_it(self):
+        refs = [_ref(1, "Jones, A.", year=2008), _ref(2, "Jones, A.", year=2011)]
+        text = "It is common (Jones, 2008; Office for National Statistics; 2011)."
+        assert [x.xref_id for x in detect_author_year_xrefs([_sent(1, text)], refs)] == [1]
+
+    def test_a_number_after_a_semicolon_is_no_year_of_the_names_before_it(self):
+        refs = [_ref(1, "Meeks, J.", year=2011), _ref(2, "Meeks, J.", year=2024)]
+        text = "It was approved (Meeks, 2011; 2024-74) by the board."
+        assert [x.xref_id for x in detect_author_year_xrefs([_sent(1, text)], refs)] == [1]
+
+    def test_an_abbreviation_in_parentheses_does_not_hide_the_group(self):
+        refs = [
+            _ref(1, "Czajkowski, S., Powell, L., & Adler, N.", year=2015),
+            _ref(2, "Ministry of Health and Child Care (Zimbabwe)", year=2020),
+        ]
+        sents = [
+            _sent(1, "A trial (see The Behavioral Trials (ORBIT) model; Czajkowski et al., 2015)."),
+            _sent(2, "The burden fell (Ministry of Health & Child Care (Zimbabwe), 2020)."),
+        ]
+        assert [(x.text_id, x.xref_id) for x in _rule_xrefs(sents, refs)] == [(1, 1), (2, 2)]
+
+    @pytest.mark.parametrize(
+        ("text", "bib_ids"),
+        [
+            ("(Smith & Lee, 2008, for a recent discussion see Clevinger & Mace, 2024)", [1, 2]),
+            ("(Conti, 2021, in Clevinger & Mace, 2024)", [2]),
+            ("Smith and Lee (2008, as cited in Clevinger & Mace, 2024) say so.", [1, 2]),
+        ],
+    )
+    def test_a_work_named_after_see_or_in_has_its_own_names(self, text, bib_ids):
+        refs = [
+            _ref(1, "Smith, A., & Lee, B.", year=2008),
+            _ref(2, "Clevinger, A., & Mace, J.", year=2024),
+            # The year of the second work is not another year of the first.
+            _ref(3, "Smith, A., & Lee, B.", year=2024),
+            _ref(4, "Conti, P.", year=2024),
+        ]
+        xrefs = detect_author_year_xrefs([_sent(1, text)], refs)
+        assert sorted(x.xref_id for x in xrefs) == bib_ids
+
+    def test_a_reprint_names_the_edition_listed(self):
+        refs = [_ref(1, "Arnheim, R.", year=2004)]
+        text = "According to Arnheim (1954/2004) a good work is in balance."
+        assert [x.xref_id for x in detect_author_year_xrefs([_sent(1, text)], refs)] == [1]
+
+    def test_an_edited_book_is_cited_by_its_editors(self):
+        refs = [_ref(1, None, year=2008, editors="Granger, S., & Meunier, F.")]
+        text = "This is phraseology (Granger & Meunier, 2008)."
+        assert [x.xref_id for x in detect_author_year_xrefs([_sent(1, text)], refs)] == [1]
+
+    def test_the_leading_authors_named_tell_two_works_of_a_year_apart(self):
+        refs = [
+            _ref(1, "Burlaka, V., Burlaka, J., Klochkov, V., Bryant, J., & Parker, S.", year=2026),
+            _ref(
+                2,
+                "Burlaka, V., Klochkov, V., Serdyuk, O., Tadese, H., Kohli, H., & Hong, J.",
+                year=2026,
+            ),
+        ]
+        text = "Stress is high (Burlaka, Burlaka, et al., 2026; Burlaka, Klochkov, et al., 2026)."
+        assert [x.xref_id for x in detect_author_year_xrefs([_sent(1, text)], refs)] == [1, 2]
+
+    def test_a_word_before_the_names_holds_no_place_among_the_authors(self):
+        refs = [
+            _ref(1, "Lee, A., & Park, B.", year=2010),
+            _ref(2, "Park, B., & Lee, A.", year=2010),
+        ]
+        text = "It was built before (Model by Lee & Park, 2010)."
+        assert [x.xref_id for x in detect_author_year_xrefs([_sent(1, text)], refs)] == [1]
+
+    def test_a_work_cut_by_a_column_break_is_linked_where_its_year_stands(self):
+        refs = [
+            _ref(1, "Graziano, M., & Cooke, D.", year=2006),
+            _ref(2, "Rizzolatti, G.", year=1997),
+            _ref(3, "Fogassi, L.", year=1996),
+            _ref(4, "Cooke, D.", year=2006),
+        ]
+        sents = [
+            _sent(1, "It has a neural basis (Rizzolatti, 1997; Graziano and"),
+            _sent(2, "Cooke 2006; Fogassi, 1996). It is plastic."),
+        ]
+        _x, _a, candidates = match_with_candidates(sents, refs)
+        assert [(c.text_id, c.raw, c.bib_ids) for c in candidates if c.accepted] == [
+            (1, "Rizzolatti, 1997", (2,)),
+            (2, "Cooke 2006", (1,)),
+            (2, "Fogassi, 1996", (3,)),
+        ]
+
+    def test_initials_end_a_name_where_the_comma_is_lost(self):
+        assert extract_families("Lohmann J Butz MV") == ["Lohmann", "Butz"]
+        assert extract_families("Sarrut D Etxebeste A Muñoz E") == ["Sarrut", "Etxebeste", "Muñoz"]
+        # One author: a name in capitals, and a generation after the initials.
+        assert extract_families("DE SOUZA AB", rules=True) == ["DE SOUZA"]
+        assert extract_families("Burdsall HH Jr") == ["Burdsall HH Jr"]
+
+
+class TestGroupAuthors:
+    """A body, or a title in the author's place, is cited by its whole name."""
+
+    REFS = [
+        _ref(1, "American Diabetes Association", year=None, title="Signs"),
+        _ref(2, "American Diabetes Association Professional Practice Committee", year=2024),
+        _ref(3, "The jamovi project", year=2020, title="jamovi"),
+        _ref(4, None, year=2020, title="The Physical Activity Readiness Questionnaire"),
+        _ref(5, "Health Service", year=2019, title="A"),
+        _ref(6, "HSE", year=None, title="Hypos"),
+        _ref(7, None, year=None, title="Samples"),
+    ]
+
+    @pytest.mark.parametrize(
+        ("text", "bib_id"),
+        [
+            ("(American Diabetes Association, n.d.)", 1),
+            ("(American Diabetes Association, n.d., para. 2)", 1),
+            ("(jamovi project, 2020)", 3),
+            ("(see The jamovi project, 2020)", 3),
+            ("(a module of The jamovi project, 2020)", 3),
+            ("(‘The Physical Activity Readiness Questionnaire’, 2020)", 4),
+            ("(Health Service Executive (HSE), n.d.)", 6),
+        ],
+    )
+    def test_the_whole_name_links(self, text, bib_id):
+        assert [x.xref_id for x in _rule_xrefs([_sent(1, text)], self.REFS)] == [bib_id]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "(National Health Service Board, 2019)",
+            "(American Diabetes Association, 2023)",
+            "(Diabetes Association, n.d.)",
+            "(n.d., not detected in Health samples)",
+            "(data on Samples, n.d.)",
+        ],
+    )
+    def test_part_of_a_name_or_another_year_links_nothing(self, text):
+        assert _rule_xrefs([_sent(1, text)], self.REFS) == []
+
+    @pytest.mark.parametrize(
+        ("text", "bib_ids"),
+        [
+            ("(World Health Organization, 2018, n.d.)", [1]),
+            ("(Prince, 2010, and World Health Organization, n.d.)", [3]),
+            ("(Prince, 2010, Jones, n.d.)", [3]),
+        ],
+    )
+    def test_a_work_without_a_year_leaves_the_dated_ones_before_it(self, text, bib_ids):
+        refs = [
+            _ref(1, "World Health Organization", year=2018),
+            _ref(2, "World Health Organization", year=None),
+            _ref(3, "Prince, M.", year=2010),
+        ]
+        assert sorted(x.xref_id for x in _rule_xrefs([_sent(1, text)], refs)) == bib_ids
+
+    @pytest.mark.parametrize(
+        ("text", "bib_ids"),
+        [
+            # The last of several authors, and the end of a longer name.
+            ("(Prince & World Health Organization, 2019)", [2]),
+            ("(Prince, World Health Organization, 2019)", [2]),
+            ("(Prince & The World Health Organization, 2019)", [2]),
+            ("(NSW Department of Health, 2019)", []),
+            ("(Institute for Public Health, 2019)", []),
+            # Words that open the citation are no part of the name.
+            ("(See World Health Organization, 2019)", [1]),
+            ("According to the World Health Organization (2019), it is.", [1]),
+            ("The Department of Health (2019) says so.", [3]),
+        ],
+    )
+    def test_a_name_that_goes_on_is_another_one(self, text, bib_ids):
+        refs = [
+            _ref(1, "World Health Organization", year=2019),
+            _ref(2, "Prince, M., & World Health Organization", year=2019),
+            _ref(3, "Department of Health", year=2019),
+            _ref(4, "New South Wales Department of Health", year=2019),
+            _ref(5, "Public Health", year=2019),
+        ]
+        assert [x.xref_id for x in _rule_xrefs([_sent(1, text)], refs)] == bib_ids
+
+    @pytest.mark.parametrize(
+        ("cite", "authors"),
+        [
+            ("(SAMHSA, 2014)", "Substance Abuse and Mental Health Services Administration"),
+            ("NASEM (2014)", "National Academies of Sciences, Engineering, and Medicine"),
+            (
+                "(WHO & UNHCR, 2014)",
+                "World Health Organization, & United Nations High Commissioner for Refugees",
+            ),
+        ],
+    )
+    def test_initials_of_a_name_with_and_or_of_two_bodies(self, cite, authors):
+        from bibr.structure.citation_matcher import resolve_citations_by_rules
+
+        refs = [_ref(1, authors, year=2014), _ref(2, "Wang, H., and Ou, N.", year=2014)]
+        assert resolve_citations_by_rules([(1, cite)], refs)[0][2] == (1,)
+
+    def test_initials_of_several_people_are_no_body(self):
+        from bibr.structure.citation_matcher import resolve_citations_by_rules
+
+        refs = [_ref(1, "Wang H and Ou N", year=2014)]
+        assert resolve_citations_by_rules([(1, "(WHO, 2014)")], refs)[0][2] == ()
