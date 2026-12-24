@@ -49,7 +49,8 @@ bibr` installs the same package; then run `bibr` directly.
 
 This installs core bibr: the `bibr` command, the Python library, native DOCX, JATS,
 HTML and ePub parsing, LLM extraction through any OpenAI-compatible endpoint (OpenAI,
-Groq, Ollama, a local model server), and bibr's own trained models (layout
+Ollama, a local model server, or Groq with `LLM_PROVIDER=openai` and
+`LLM_BASE_URL=https://api.groq.com/openai/v1`), and bibr's own trained models (layout
 detection, sentence splitting, the section and paper classifiers, the front-matter
 and reference models). None of them needs PyTorch: the neural models run through
 **ONNX Runtime**. Core has no `torch`, no `transformers` and no OpenCV, so it installs
@@ -63,8 +64,10 @@ explains the ONNX and PyTorch runtimes.
 The Google and Anthropic SDKs are extras: `google` for `LLM_PROVIDER=google`
 (the default cloud provider in XL mode without a `.env`) and the `gemini` OCR backend,
 `anthropic` for `LLM_PROVIDER=anthropic` and the `anthropic` OCR backend. `bibr setup`
-installs the one the provider you choose needs. A run that needs a missing one stops
-before any work and names the extra, and so do `bibr doctor` and `--dry-run`.
+installs the one the provider you choose needs. A run whose LLM needs a missing one
+stops before any work and names the extra, and so do `bibr doctor` and `--dry-run`.
+For the `gemini` and `anthropic` OCR backends they check only the API key; a missing
+extra is reported when the first page needs OCR.
 
 There is no setup step: by default, bibr runs in standard mode (local models, no LLM,
 no API key). `bibr setup` is optional and sets up bibr XL (OCR + LLM); see the
@@ -80,7 +83,7 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 
 | Extra | Adds | When you need it |
 |---|---|---|
-| `torch` | `transformers`, `torch`, `torchvision`, `pytorch-crf`, `opencv-python-headless`, `sentencepiece` | The PyTorch runtime for bibr's local models. Core already runs them through ONNX Runtime; add this for training parity, Apple MPS, `torch.compile` on the serve layout model, transformers-based OCR, OpenCV post-processing, the CRF reference segmenter (`REF_SEG_STRATEGY=crf`), and as the fallback runtime if an ONNX bundle cannot be resolved. |
+| `torch` | `transformers`, `torch`, `torchvision`, `pytorch-crf`, `opencv-python-headless`, `sentencepiece` | The PyTorch runtime for bibr's local models. Core already runs them through ONNX Runtime; add this for training parity, Apple MPS, `torch.compile` on the serve layout model, the older CRF reference segmenter (`REF_SEG_STRATEGY=crf` with `REF_TEXT_SEG_MODEL_ID=null`), and as the fallback runtime if an ONNX bundle cannot be resolved. |
 | `ml` | `bibr[torch]` | Older name for `torch`; it means the same thing. |
 | `local` | `vllm-mlx` on Apple Silicon | Local OCR and LLM serving on Apple Silicon. On Linux with an NVIDIA GPU, local serving comes from the `vllm` extra instead. |
 | `local-mlx` | `vllm-mlx` (macOS, Apple Silicon only) | Pinning the vLLM-MLX local-LLM backend directly on Apple Silicon (`local` covers this automatically on macOS). |
@@ -132,8 +135,10 @@ uv pip install --reinstall-package onnxruntime-gpu "onnxruntime-gpu[cuda,cudnn]=
 
 `1.26.0` is the version `uv.lock` pins, the last `onnxruntime-gpu` release on
 PyPI built for CUDA 12. In a project that installed `bibr[gpu]` from PyPI, use
-the version that install chose (`uv pip show onnxruntime-gpu`). With pip, the
-command is `python -m pip install --force-reinstall --no-deps
+the version that install chose (`uv pip show onnxruntime-gpu`). For a `uv tool`
+install, add `--python "$(uv tool dir)/bibr/bin/python"` (Windows:
+`.../bibr/Scripts/python.exe`) to both `uv pip` commands, or copy the command that
+`bibr doctor` prints. With pip, the command is `python -m pip install --force-reinstall --no-deps
 "onnxruntime-gpu==<version>"`. `bibr setup` runs this step itself when it
 installs the `gpu` extra. Its recommended plan includes the extra on Linux x86_64
 with an Ampere or newer NVIDIA card, and leaves it out elsewhere.
@@ -220,7 +225,7 @@ leaves three things behind, each safe to delete:
 
 | What | Where | Remove with |
 |---|---|---|
-| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `uv run hf cache ls` lists the cache and `uv run hf cache rm model/<repo>` removes one repository (run them before removing bibr), or delete the folders by hand. Other tools may share this cache. |
+| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
 | Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the models as [optimized for your processor](../guides/model-runtime.md#optimized-model-graphs), about 3 GB, and the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
 

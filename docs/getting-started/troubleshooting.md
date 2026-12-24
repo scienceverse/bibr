@@ -101,7 +101,8 @@ produces an error.
 ```
 
 **Why.** The Google and Anthropic SDKs are extras, not part of core bibr. A run whose
-LLM or cloud OCR needs one stops before any work.
+LLM needs one stops before any work. With `--ocr gemini` or `--ocr anthropic`, a PDF
+that needs OCR fails when the OCR starts.
 
 **Fix.** Install the [extra](install.md#extras) in the environment where
 bibr runs. For example, use `uv tool install --python 3.13 'bibr[google]'`

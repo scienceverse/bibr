@@ -6,22 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-23
+## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they
-are printed and finds the header of a table more reliably. Standard mode fills
-in institutions and reads the title page of Word files. `bibr batch` publishes
-its results every 10 minutes while it runs. OCR and LLM can now be turned on
-separately with `--ocr` and `--llm`; `--xl` still means both.
+are printed and puts more of the numbers in a table under the right column name.
+Standard mode fills in institutions and reads the title page of Word files.
+`bibr batch` publishes its results every 10 minutes while it runs. OCR and LLM can
+now be turned on separately with `--ocr` and `--llm`; `--xl` still means both.
 
 New installations work again: those of bibr 0.9.5 made since 15 December 2026
 fail on every paper, because they get `tokenizers` 1.0.0.
+
+Of 300 new papers, 98.0% passed our check of title, DOI, author names and reference
+list in standard mode (bibr 0.9.5: 94.3%). In 87.7%, the title, the DOI and all author
+names were right and no reference was missing or extra (82.0%). No main measure became
+clearly worse. All results are on the
+[limitations page](LIMITATIONS.md#on-300-new-papers).
 
 **When you upgrade**
 
 - Python 3.11 needs to be 3.11.5 or later.
 - The first run can take up to a minute longer, because bibr writes new
-  optimized model graphs. `--ocr` and `--xl` also download PaddleOCR-VL 1.8.
+  optimized model graphs. With an NVIDIA GPU on Linux, or on Apple Silicon,
+  `--ocr` and `--xl` also download PaddleOCR-VL 1.8.
 - Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for
   `bibr serve`, change it.
 - The export stays at schema 13.0. Text IDs can change when you process a paper
@@ -150,14 +157,14 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   scanned papers with `--ocr`, the share of affiliations that match the
   publisher's rose from 27% to 76%, that of author names from 93% to 99%, and
   that of linked citations from 80% to 94%. Display formulas stay LaTeX.
-- **Surnames end where the paper prints their end (`--ocr` and `--xl`).** The
-  text of a PDF joins a name and the raised letters behind it, as in
-  `Marshalld,e`. The LLM sometimes kept such a letter (`Omera` for `Omer`) or
+- **Surnames end where the paper prints their end (`--llm`, `--ocr` and
+  `--xl`).** The text of a PDF joins a name and the raised letters behind it, as
+  in `Marshalld,e`. The LLM sometimes kept such a letter (`Omera` for `Omer`) or
   took the end of a name for one (`Madalis` for `Madaliso`): in one test, 7 of
-  1,737 authors. bibr now checks these surnames against the raised letters on
-  the page. On scans, it also recognises the ORCID icon in front of a raised
-  letter, which cost a surname its last letter, and no longer drops the authors
-  of a paper in which every name carries such a letter.
+  1,737 authors. With `--llm` and `--xl`, bibr now checks these surnames against
+  the raised letters on the page. On scans, it also recognises the ORCID icon in
+  front of a raised letter, which cost a surname its last letter, and no longer
+  drops the authors of a paper in which every name carries such a letter.
 - **Formulas in PDFs are read with the right letters.** In many PDFs that Springer
   and BioMed Central published in 2026, the font of the formulas names wrong
   letters. bibr read `F(1, 23) = 14.98` as `𝐹𝐹𝐹𝐹𝐹 23𝐹 𝛼 𝐹4𝛼98`, and in some
@@ -184,14 +191,17 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   first row that leaves columns without a name belongs to the header too: a
   title over several columns, column numbers such as "(1) (2) (3)", or the
   caption. Of 691 tables whose header rows the publisher marks, 96% get the
-  right number instead of 80%.
+  right number instead of 80%. On the 300 new papers, `--ocr` and `--xl` rose from
+  86% to 97%; standard mode was at 96% before and stays there.
 - **The columns of a table keep their names.** In Standard mode, a caption printed
   close above a table got mixed into the names of the columns: "Number of
-  profiles" became "a e t Number of profiles". The end of a long name could also
-  land in the next column, as in "Mean score P" and "value". Of the numbers in the
-  tables of 112 papers, 93% now stand under the right name instead of 76%. With
-  `--ocr` and `--xl`, a caption that the OCR model takes for the first row of a
-  table is its caption again.
+  profiles" became "a e t Number of profiles". A word of a name could also land in
+  the column beside it, as in "Mean score P" and "value" for "Mean score" and "P
+  value". Of the numbers in the tables of 112 papers used in development, 93% now
+  stand under the right name instead of 76%; on the 300 new papers, 93% instead of
+  87%. With PaddleOCR-VL (`--ocr` and `--xl` on NVIDIA GPUs and
+  Apple Silicon), a caption that the OCR model takes for the first row of a table is
+  its caption again.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided
   at a line end. In Standard mode, one in four papers had one. It stopped three of
   Metacheck's p-value modules in R, on 29 of 420 papers.
@@ -265,12 +275,12 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   follows it in many papers. (Standard mode)
 - A caption of a figure or table keeps the line with its label when the layout
   box cuts that line off, as in many Frontiers papers. (Standard mode)
-- Ranges of citations, figures, tables and equations are read with every dash that
-  journals print, also with a minus sign or a non-breaking hyphen: "(3−5)" links
-  references 3, 4 and 5. Citations after "ranging from" are no longer taken for
-  the ends of a scale.
-- A DOI or link at the end of a reference stays with it where two references run
-  together. bibr gave it to the second one.
+- Ranges of citations, figures, tables and equations are also read when the journal
+  prints a minus sign, a figure dash or a non-breaking hyphen in them: "(3−5)" links
+  references 3, 4 and 5.
+- Where two references with the year in brackets run together, each keeps its own
+  authors and its DOI. The first authors of the second reference stood at the end of
+  the first.
 - A mention such as "Figure 3" points to the right figure or table in more
   papers where bibr missed the printed label. In a PDF, a figure without a
   caption takes the label printed next to it. A figure or table that still has
@@ -289,7 +299,7 @@ fail on every paper, because they get `tokenizers` 1.0.0.
   and without AVX-512 can still differ in a few sentences and references.
 - On a CPU, a paper's subject field and section types no longer depend on the
   papers `bibr batch` or `bibr serve` reads at the same time.
-- Long table cells stay whole when several XML, Word or Markdown papers are read
+- Long table cells stay whole when several XML, Word or PDF papers are read
   at once. Some cells were cut to 50 characters in `table[].html`.
 - HTML, PDF and JATS tables keep row-spanning values in their original
   columns when a row ends early.
@@ -374,8 +384,6 @@ fail on every paper, because they get `tokenizers` 1.0.0.
 - Model provenance reports explicit overrides per run, even when the selected
   revision matches a cached default. Tree models reject malformed index arrays
   before inference.
-- Bulk job polling works with custom stores that delegate or disable the
-  optional `get_many` method.
 - Standalone paper and section classifiers now honor changes to the model,
   revision, device and runtime between calls, including re-enabling a model.
 - Cancelling layout, streaming OCR or paper assembly now settles outstanding
@@ -1650,7 +1658,7 @@ by an earlier version, carries neither.
   identical results and no clear change in peak memory. `ML_ONNX_THREADS`
   (default `0`, the CPUs the process may use) and `ML_ONNX_SPINNING` (default
   `false`) set either back; see
-  [Configuration](docs/guides/configuration.md#cpu-threads).
+  [Local model runtime](docs/guides/model-runtime.md#cpu-threads).
 - The sentence segmenter batches its texts shortest first, because it pads every
   text in a batch to the longest one. On 24 papers (1,183 texts) on four threads
   this took 345 CPU-seconds instead of 464 and 651 MB instead of 902. In the

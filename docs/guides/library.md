@@ -296,13 +296,13 @@ chew` CLI flags:
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
 | `refs` | `--refs` | Reference parser: `"ner"` (default), `"llm"` (batched LLM), `"llm-chunked"` (region-aligned chunk parsing), `"ref-llm"` (dedicated fine-tuned parser), or `"off"` / `False` to skip references |
 | `ref_seg` | `--ref-seg` | Reference segmentation strategy: `"geom"` (default), `"region"`, `"llm"`, `"crf"` |
-| `no_llm` | `--no-llm` | Structure only. Skips LLM calls, inline statistics, bibliography linking and Crossref, plus authors and references for PDF or DOCX. For a born-digital PDF, add `ocr=False` to read the text layer. Use `mode="standard"` to keep local metadata extraction |
+| `no_llm` | `--no-llm` | Structure only. Skips LLM calls, inline statistics, bibliography linking and Crossref, plus the authors of a PDF or DOCX. References are read only from JATS XML that tags their parts (`<element-citation>`). For a born-digital PDF, add `ocr=False` to read the text layer. Use `mode="standard"` to keep local metadata extraction |
 | `device` | `--device` | Force compute device: `"cuda"`, `"mps"`, `"cpu"` |
 | `crossref` | `--crossref` / `--no-crossref` | Tri-state: `True` runs Crossref/resolver reference enrichment for this call, `False` skips it, omitted/`None` follows `CROSSREF_ENRICH` (off by default) |
 | `equations` | `--no-equations` (inverted) | Control extraction of inline statistics into `stat` |
 | `pages` | `--pages` | Page range to process, 1-based (e.g. `"1-5"`) |
 | `figure_images` | `--figure-images` | Include figure images in the output, as `data:` URIs |
-| `include_diagnostics` | `--diagnostics` | Include candidate details for citations, captions, reference yield and identity checks |
+| `include_diagnostics` | `--diagnostics` | Include candidate details for citations, captions and reference yield |
 | `include_regions` | `--regions` | Include the `extraction.regions` debug payload (per-region bbox/font/content) |
 | `include_region_meta` | `--region-meta` | Include `extraction.text_regions`: per-sentence layout features (`bbox`, `font_size`, `region_type`, …) keyed by `text_id` (opt-in v4-training metadata, distinct from `extraction.regions`) |
 | `ocr_url` | `--ocr-url` | URL for an external OCR server: Paddle (`paddle-http`) unless `ocr` (or, without `ocr`, `OCR_BACKEND`) names a GLM backend, then `glm-http`; an explicit cloud vision `ocr` ignores it |
@@ -318,8 +318,11 @@ chew` CLI flags:
 
 `ocr_backend`, `llm_backend` and `memory_mode` are accepted as other names for
 `ocr`, `llm` and `memory`. An option name `chew()` does not know raises
-`TypeError` listing the valid ones; a value it does not accept (`refs="x"`,
-`mode="fastest"`) raises `InvalidOptionError`, also a `ValueError`.
+`TypeError` listing the valid ones. A wrong value for `ocr`, `refs`, `ref_seg`,
+`mode` or `consolidate` (`refs="x"`, `mode="fastest"`) raises `InvalidOptionError`,
+also a `ValueError`. An unknown `llm` raises `InputValidationError`, and wrong
+`pages` a `ValueError`. bibr does not check `memory`, `device` and `crossref` before
+it starts.
 
 ```python
 result = bibr.chew("paper.pdf", refs="off", pages="1-5")
@@ -364,8 +367,8 @@ If `fill` supplied the DOI, the second call can still fill gaps. The
 receipt at `extraction.diagnostics.consolidation` records which fields came
 from matches and survives JSON and Parquet round trips. Keep it with the
 bibliography. Older receipts that list `doi` count as registry-supplied even
-when the earlier version only changed its spelling. A partial input with
-no `extraction` block supports filling gaps only.
+when the earlier version only changed its spelling. A `Result` needs the full
+export, with its `extraction` block.
 
 ## Reference lists
 
@@ -448,7 +451,7 @@ key, as they do in BibTeX.
 
 The CLI equivalent is `bibr references results/ -o refs.bib` (`--format`,
 `--prefer record`, `--no-check-note`; without `-o` it writes to standard
-output). bibr serve answers `GET /papers/jobs/{id}/references?format=` (see the
+output and needs `--format`). bibr serve answers `GET /papers/jobs/{id}/references?format=` (see the
 [REST API](../reference/rest-api.md#get-papersjobsidreferences)), and the MCP
 servers have `export_references` and, over stdio, `save_references` (see
 [MCP](mcp.md)).
@@ -518,9 +521,9 @@ and the ones you are most likely to catch are importable from `bibr`:
 | Exception | Raised when | Also a |
 |---|---|---|
 | `bibr.InputFileNotFoundError` | the path does not exist (`error_code` `"file_not_found"`), before any model loads | `InputValidationError`, `FileNotFoundError` |
-| `bibr.InputValidationError` | the file is refused as input, such as a legacy `.doc` (`error_code` `"invalid_input"`) | |
+| `bibr.InputValidationError` | the file is refused as input, such as a legacy `.doc` (`error_code` `"invalid_input"`), or `llm=` names an unknown backend | |
 | `bibr.ProcessingError` | the file could not be processed; `error_code` says why, `failed_stage` where | |
-| `bibr.InvalidOptionError` | an option value is not accepted, such as an unknown `ocr=` backend, before any model loads | `ConfigurationError`, `ValueError` |
+| `bibr.InvalidOptionError` | the value of `ocr=`, `refs=`, `ref_seg=`, `mode=` or `consolidate=` is not accepted, before any model loads | `ConfigurationError`, `ValueError` |
 | `bibr.ConfigurationError` | a setting in `.env` or the environment is invalid, or a local LLM backend cannot start | |
 | `bibr.UpstreamServiceError` | an OCR server, LLM or other service the run needs failed | |
 
@@ -564,20 +567,22 @@ example `logging.basicConfig(level=logging.INFO)`.
 
 `ocr="paddle"` asks for a local OCR model and lets bibr pick the runtime. It
 is what an XL run uses when no OCR backend is set; a standard run reads the text
-layer instead. It chooses one runtime at startup. Linux x86_64 tries `paddle-vllm` when an NVIDIA GPU with at least
-8 GB VRAM is detected, followed by `glm-llama`; other Linux machines go
-directly to `glm-llama`. Apple Silicon tries `paddle-rapid-mlx`,
+layer instead. It chooses one runtime at startup. Linux x86_64 tries `paddle-vllm`
+when it finds an NVIDIA GPU with at least 8 GB of memory and compute capability 8.0
+or higher (Ampere or newer), followed by `glm-llama`. Other Linux machines, and runs
+whose LLM uses `llama-cpp`, go directly to `glm-llama`. Apple Silicon tries `paddle-rapid-mlx`,
 `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`.
 Fallback is startup-only, so a ready Paddle runtime is not silently replaced
 with GLM for a failed recognition call. Pass a concrete `ocr="glm-*"` value
 when GLM is the deliberate choice.
 
-The normal external-Paddle configuration uses the served alias and profile:
+An external Paddle server needs its address, and the name of the model if the
+server does not call it `paddle-ocr-vl-1.8`. The library ignores `OCR_MODEL` here:
 
 ```bash
 OCR_BACKEND=paddle-http
-OCR_MODEL=paddle-ocr-vl-1.8
-OCR_PROFILE=paddle
+OCR_BASE_URL=https://ocr.example.org
+OCR_PADDLE_SERVED_MODEL=team-science-ocr
 ```
 
 Custom `ocr_model` aliases must also set `OCR_PROFILE` (`paddle` or `glm`) so
@@ -646,7 +651,7 @@ models are loaded and unloaded to fit available GPU/RAM:
 | Mode | Description | Use when |
 |---|---|---|
 | `balanced` | Keeps layout + segmenter loaded; OCR stays resident unless a local LLM needs the memory | Default when neither low-memory condition below applies |
-| `aggressive` | Loads/unloads models between phases | Auto-selected for ≤8 GB system RAM, a CUDA GPU below 12 GB of VRAM that a managed local LLM server shares, or one of 8 GB or less (unless nothing in the run can load onto the card: a CPU-only install reading the text layer, or with cloud or remote OCR) |
+| `aggressive` | Loads/unloads models between phases | Auto-selected for ≤8 GB system RAM, a CUDA GPU below 12 GB of VRAM that a managed local LLM server shares, or one of 8 GB or less (unless nothing in the run can load onto the card: a CPU-only install that reads the text layer, uses cloud OCR, or gets `ocr_url=` or `--ocr-url` for the run; `OCR_BASE_URL` does not count) |
 | `keep_all` | Keeps models loaded for the duration of the run | Explicit opt-in when all selected models fit in memory |
 
 Leave `memory` unset to get the auto-detected default; pass it explicitly

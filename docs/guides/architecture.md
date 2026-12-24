@@ -28,8 +28,9 @@ Two runtime options are available:
 Pipeline shutdown releases owned models, servers, and clients. Cancellation
 during local server startup or sentence segmentation waits for the underlying
 worker to finish before disposing its result or releasing the model lock.
-Cancellation can therefore take as long as the blocking operation; server
-startup still relies on the selected backend's own timeout.
+The startup of a local OCR or LLM server receives a stop signal and ends within
+seconds. Sentence segmentation and calls to `llmster` have none, so cancelling
+them can take as long as the operation itself.
 
 ## Pipeline stages
 
@@ -48,9 +49,10 @@ Checks MIME type, file corruption, and encryption. Refuses unsupported formats (
 (default 200), counted from the first page processed (the start of `--pages`,
 or page 1). Pages beyond the cap are dropped without a warning in the
 console or the export; for a long document, compare the length of the export's
-`extraction.pages` list with the PDF's page count. Render-pixel and dimension
-limits reject oversized pages before rasterization. Size memory for the
-processed pages and concurrent files.
+`extraction.pages` list with the PDF's page count. A page over the render-pixel
+or dimension limits is rendered at the largest whole DPI that fits, down to 24
+(`PAGE_DPI_REDUCED`); a page that is still too large is rejected before
+rasterization. Size memory for the processed pages and concurrent files.
 
 **DOCX limits.** A table cell spanning more than 1,000 grid columns is read as
 1,000 wide. A table's grid cells are its rows × its widest row, plus 100 for
@@ -81,8 +83,10 @@ sentence. For a JATS display, bibr prefers a supplied TeX alternative or
 a TeX annotation for the full expression. It can also read plain text or
 flatten MathML. DOCX uses the text of the Word equation. Flattening can
 lose layout such as the distinction between a fraction and adjacent symbols.
-A separate printed label stays out of the expression. A JATS display with
-only a label and an image has no expression to export.
+In JATS and DOCX, a separate printed label stays out of the expression. In a PDF,
+a printed number next to the formula is added to it, as `\tag{1}` or, for plain
+text, as `(1)`, and also recorded in `label`. A JATS display with only a label and
+an image has no expression to export.
 
 JATS section, equation and supplement links follow the declared XML ID
 through renumbering. A missing or ambiguous target leaves `target_id` null.
@@ -90,8 +94,8 @@ For mentions without an ID, the exporter can use printed labels. An equation
 number can stand for its position when the paper has no equation labels.
 
 **HTML and ePub limits.** An HTML file over 48 MiB is rejected at validation
-as invalid input, before the pure-Python html5lib parser reads it. HTML is
-read in the encoding its byte-order mark names (UTF-8, or UTF-16 as Word's
+as invalid input, before the HTML parser (`lxml`, or `html5lib` with
+`PIPELINE_HTML_PARSER=html5lib`) reads it. HTML is read in the encoding its byte-order mark names (UTF-8, or UTF-16 as Word's
 "Save as Unicode" writes it), else its `<meta charset>`, else as UTF-8 when
 the bytes decode as UTF-8 and as windows-1252 when they do not; an ePub
 chapter in the encoding its byte-order mark or XML declaration names.
@@ -99,9 +103,9 @@ chapter in the encoding its byte-order mark or XML declaration names.
 **Headings and reference lists in DOCX and HTML.** DOCX headings come from
 Word's heading styles (`Title`, `Heading 1`-`6`) and outline levels; HTML
 headings from `<h1>`-`<h6>`. A manuscript whose author bolded the headings by
-hand has neither, so in a document with no heading style, outline level or
-heading element a short paragraph that is bold throughout is a level-1
-heading (not one opening "Figure" or "Table", ending in `,` `;` `:`, or a
+hand has few or none of these. So in an HTML file with no heading element, or a
+DOCX with fewer than three section headings by style or outline level, a short
+paragraph that is bold throughout is a level-1 heading (not one opening "Figure" or "Table", ending in `,` `;` `:`, or a
 sentence of more than six words ending in a full stop). In any document, a
 paragraph whose whole text is a references heading ("References", "6.
 Literatur", the languages of the reference-heading grammar) heads the
@@ -240,9 +244,9 @@ page; regions whose two readings differ by at least `OCR_CONSENSUS_THRESHOLD`
 `OCR_ESCALATION_BACKEND` re-reads those and the reading closest to the other two
 is kept; without one the primary reading stays and the region is flagged. A
 GLM-OCR server used this way needs `--max-model-len` above the GLM profile's
-16384 generation tokens, or every request is refused. Each
-compared region carries `_ocr_consensus`, and the paper an
-`OCR_RECOGNIZERS_DISAGREE` warning. With `PIPELINE_SCAN_ARTICLE_SPLIT=true`,
+16384 generation tokens, or every request is refused. A paper with a region over
+the threshold gets an `OCR_RECOGNIZERS_DISAGREE` warning; the export names the
+second recognizer as `ocr_backend` where its reading was kept. With `PIPELINE_SCAN_ARTICLE_SPLIT=true`,
 the parse stage drops the regions of neighbouring articles from scanned pages:
 the previous article's tail when it holds that article's references, floats
 above the paper's title, and everything from a later `doc_title` that follows
@@ -254,7 +258,7 @@ the paper's own references (`SCAN_ARTICLE_SPLIT` warning).
 
 - Maps region labels to content handlers via `LABEL_TREATMENT` dispatch dict
 - Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served)
-- Reconstructs heading hierarchy, incorporates PDF outline hints, and handles multi-study scopes
+- Reconstructs heading hierarchy, uses the PDF outline as a hint when `PIPELINE_OUTLINE_HEADINGS=true` (off by default), and handles multi-study scopes
 - Extracts tables, figures, footnotes, URL links, and inline figure/table references
 - Assigns captions and preserves ordered physical parts when figures or tables span multiple regions/pages
 
@@ -266,7 +270,7 @@ Post-parse pipeline runs after structure parsing:
 - **Study hierarchy** -- regex markers such as Study 1 and Experiment A establish separate section scopes before classification (`section_tree.py`)
 - **Metadata extraction** -- selected front-matter rows ground title, authors, abstract, and publication fields. JATS and HTML/ePub can supply preparsed metadata, avoiding the core metadata LLM call
 - **Paper classification** -- the default v2 `jhu-clsp/mmBERT-small` hierarchical multitask model (`scienceverse/bibr-paper-classifier`) predicts paper type and OECD L1/L2 domains from structured document context (title, page-1 banner, journal, keywords, structure stats, section headings, abstract, and opening excerpt); confidence gates and LLM fallback are described in [Classifiers](classifiers.md)
-- **Reference extraction** -- segmentation (default `geom`, a local geometry model, cascading through region anchors -> LLM -> CRF when geometry is absent or unconfident, then checked against a segmentation of the section's printed lines that pools the geometry model's line votes with numbering, author/year onsets, hanging indent, layout boxes and DOI links, and replaces a fallback, under-yielding or clearly weaker result) locates each reference; parsing (default `ner`, a local encoder-CRF model, with `llm` for opt-in batched LLM parsing) extracts structured fields
+- **Reference extraction** -- segmentation (default `geom`: a line tagger, then a geometry model; when neither is confident, region anchors, the LLM in XL mode, and a text segmenter follow. Unless the line tagger answered confidently, the result is then checked against a segmentation of the section's printed lines that pools the geometry model's line votes with numbering, author/year onsets, hanging indent, layout boxes and DOI links, and replaces a fallback, under-yielding or clearly weaker result) locates each reference; parsing (default `ner`, a local encoder-CRF model, with `llm` for opt-in batched LLM parsing) extracts structured fields
 - **Citation linking** -- 3-tier hybrid approach: numeric bracket/superscript citations, author-year citations, then LLM fallback (`citation_linker.py`)
 - **Equation extraction** -- regex + LLM fallback for statistical reporting decomposition (`equation_extractor.py`)
 - **IMRaD enforcement** -- deduplication of Abstract and References by classification-source trust; repeated Methods/Results/Discussion remain valid
@@ -317,7 +321,8 @@ it off; it runs only with the `ner` parse strategy.
 Extraction and enrichment have separate completion evidence, so a failed or delayed
 external lookup need not force OCR and extraction to run again. The
 integrity-statement resolver defaults to `PIPELINE_INTEGRITY_STATEMENT_MODE=shadow`:
-it records typed evidence while preserving the compatibility scalar fields.
+it exports the same statement fields as before and only logs, at `DEBUG` level, how its
+own choice compares with them.
 
 ### 5. Enrich (`bibr/enrich/references.py`)
 
@@ -408,8 +413,9 @@ PDF OCR starts with PP-DocLayoutV4 regions. A standard run that names no OCR rou
 reads them from the text layer and starts no OCR runtime. In XL mode (or when an
 OCR route is chosen), `OCR_BACKEND=paddle` selects a
 concrete runtime transactionally at startup: Linux x86_64 tries
-`paddle-vllm` (PaddleOCR-VL-1.8) when an NVIDIA GPU with at least 8 GB VRAM
-is detected, then `glm-llama`; without that GPU it uses `glm-llama` directly.
+`paddle-vllm` (PaddleOCR-VL-1.8) when it finds an NVIDIA GPU of the Ampere generation
+or newer with at least 8 GiB of memory and the run's LLM does not use llama.cpp, then
+`glm-llama`; otherwise it uses `glm-llama` directly.
 Apple Silicon tries
 `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`.
 The selected backend/model/profile becomes the OCR runtime identity used in
@@ -512,7 +518,7 @@ Pipeline orchestrator (`bibr/local/pipeline.py`). Loads models sequentially to f
 | `bibr/local/pipeline.py` | `LocalPipeline` orchestrator with memory management |
 | `bibr/local/layout.py` | PP-DocLayoutV4 layout detector |
 | `bibr/local/segmenter.py` | wtpsplit-lite sentence segmenter |
-| `bibr/local/ocr.py`, `bibr/local/vllm_ocr.py`, `bibr/local/mlx_vlm_ocr.py`, `bibr/local/rapid_mlx.py`, `bibr/local/ocr_cloud.py` | OCR backends behind `bibr/ocr/registry.py`: managed `paddle-vllm` / `glm-llama` / `paddle-*-mlx` / `glm-rapid-mlx` servers, `paddle-http` / `glm-http` external servers, and the cloud vision LLMs |
+| `bibr/local/ocr.py`, `bibr/local/vllm_ocr.py`, `bibr/local/mlx_vlm_ocr.py`, `bibr/local/rapid_mlx.py`, `bibr/local/ocr_cloud.py` | OCR backends behind `bibr/ocr/registry.py`: managed `paddle-vllm` / `glm-llama` / `paddle-rapid-mlx` / `paddle-mlx-vlm` / `glm-rapid-mlx` servers, `paddle-http` / `glm-http` external servers, and the cloud vision LLMs |
 | `bibr/pipeline/` | The stage pipeline (`stages/`), run context, resources and caches shared by the local and serve entry points |
 
 Memory management modes control GPU VRAM usage: `aggressive` (load/unload per phase), `balanced` (keep layout + segmenter resident; OCR also stays resident across chunks unless a local LLM server needs the VRAM), `keep_all` (everything loaded).
@@ -541,7 +547,7 @@ Public multipart bodies never cross that process boundary. The request flow is:
 ```
 POST /papers/extract
   -> API admission + explicit multipart bounds
-     (one file, ten unique options at most 64 bytes each)
+     (one file, eleven unique options at most 64 bytes each)
   -> one multipart spool (at most 1 MiB in memory)
   -> owner-only disk file (50 MiB file limit; 51 MiB body envelope)
   -> leased UUID/size/SHA-256/options descriptor
