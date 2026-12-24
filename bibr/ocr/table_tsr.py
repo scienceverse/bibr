@@ -51,12 +51,14 @@ _CLS_SPANNING_CELL = 5
 _N_CLASSES = 16
 
 _SCORE_THRESHOLD = 0.50
+# From this score on, a column that the model is unsure about can fill a gap between two others.
+_UNSURE_COLUMN_SCORE = 0.10
 _SPAN_SCORE_THRESHOLD = 0.55
 _NMS_1D_IOU = 0.45
 _LETTER_RE = re.compile(r"[^\W\d_]")
 # When more rows than this hold two lines of values, the table puts two values into a cell.
 _MAX_JOINED_ROW_SHARE = 1 / 3
-# Texts between two columns of the model in this share of the lines are a column it has missed.
+# Texts in a gap between the columns in this share of the lines are a column of their own.
 _MISSED_COLUMN_SHARE = 0.4
 # A word lower than this, compared with the full height of its cell's words, can be raised or
 # lowered. LaTeX sets such marks at 0.7 of the text's size.
@@ -419,10 +421,27 @@ def _line_cells(line: Sequence[_Word], cols: Sequence[_Band]) -> dict[int, str]:
     return cells
 
 
+def _add_unsure_columns(
+    cols: list[_Band], unsure: Sequence[_Band], words: Sequence[_Word]
+) -> list[_Band]:
+    """The sure columns, and those of the others that lie beside them and hold words of their own."""
+    found = list(cols)
+    centers = [(word[1] + word[3]) / 2.0 for word in words]
+    for x0, x1, score in sorted(unsure, key=lambda col: -col[2]):
+        centers = [x for x in centers if not any(left <= x <= right for left, right, _ in found)]
+        beside = all(
+            min(x1, right) - max(x0, left) <= 0.2 * min(x1 - x0, right - left)
+            for left, right, _ in found
+        )
+        if beside and any(x0 <= x <= x1 for x in centers):
+            found.append((x0, x1, score))
+    return sorted(found)
+
+
 def _add_missed_columns(
     cols: list[_Band], words: Sequence[_Word], header_bottom: float
 ) -> list[_Band]:
-    """The model's columns and those it has missed: texts below each other between two columns."""
+    """The columns and those that the model has missed: texts below each other in a gap."""
     lines = [line for line in _lines_by_center(words) if _center_y(line) >= header_bottom]
     edges = [-1.0, *(edge for left, right, _ in cols for edge in (left, right)), 2.0]
     found = list(cols)
@@ -543,16 +562,17 @@ def _count_header_rows(
     """The number of header rows: those in the model's header box, corrected with their text."""
     if len(rows) < 2:
         return 0
-    count = 0
+    in_box = 0
     for y0, y1, _ in rows[:-1]:
         if not any(min(y1, b1) - max(y0, b0) >= 0.5 * (y1 - y0) for b0, b1 in header_boxes):
             break
+        in_box += 1
+    # The box can reach into the data. Below its last row of words it can hold numbers that belong
+    # to the header, such as the years of a study, but these have no name.
+    words = [n for n in range(1, in_box) if not _is_numeric_data_row(texts[n])]
+    count = 1 + max(words, default=0)
+    while count < in_box and not texts[count][0].strip():
         count += 1
-    # The box can reach into the data. A row of numbers that belongs to the header, such as the
-    # years of a study, has no name.
-    while count > 1 and texts[count - 1][0].strip() and _is_numeric_data_row(texts[count - 1]):
-        count -= 1
-    count = max(1, count)
 
     # Or it ends above a row that names every column: one without a name of its own, or below
     # column numbers ("(1) (2) (3)").
@@ -584,12 +604,15 @@ def decode_table_objects(
     that they do not run into the cells above them.
     """
     cols_raw: list[_Band] = []
+    unsure_cols: list[_Band] = []
     rows_raw: list[_Band] = []
     col_hdrs: list[tuple[float, float, float, float, float]] = []
     proj_hdrs: list[tuple[float, float, float, float, float]] = []
     spans: list[tuple[float, float, float, float, float]] = []
     for cls, sc, x0, y0, x1, y1 in objects:
         if sc < _SCORE_THRESHOLD:
+            if cls == _CLS_COLUMN:
+                unsure_cols.append((x0, x1, sc))
             continue
         if cls == _CLS_COLUMN:
             cols_raw.append((x0, x1, sc))
@@ -608,6 +631,8 @@ def decode_table_objects(
         return TablePrediction(rebuilt=None)
 
     header_bottom = max((h[3] for h in col_hdrs), default=0.0)
+    in_rows = [w for w in words_rel if rows[0][0] <= (w[2] + w[4]) / 2.0 <= rows[-1][1]]
+    cols = _add_unsure_columns(cols, unsure_cols, in_rows)
     cols = _add_missed_columns(cols, words_rel, header_bottom)
     rows, note = _rows_of_lines(rows, words_rel, cols, header_bottom)
     in_note = {id(w) for w in note}
@@ -803,7 +828,9 @@ def _page_objects(logits: np.ndarray, boxes: np.ndarray) -> list[TableObject]:
     """What the model found on a page. One box can stand for two things, a row and a group's heading."""
     scores = 1.0 / (1.0 + np.exp(-logits[0, :, : _CLS_SPANNING_CELL + 1].astype(np.float64)))
     found: list[TableObject] = []
-    for query, cls in np.argwhere(scores >= _SCORE_THRESHOLD).tolist():
+    least = np.full(scores.shape[1], _SCORE_THRESHOLD)
+    least[_CLS_COLUMN] = _UNSURE_COLUMN_SCORE
+    for query, cls in np.argwhere(scores >= least).tolist():
         cx, cy, w, h = boxes[0, query].tolist()
         box = (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0)
         found.append(TableObject(cls, float(scores[query, cls]), *box))

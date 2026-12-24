@@ -388,10 +388,13 @@ class TestRowsOfPrintedLines:
     """Each line is (y, texts), a text for each column; rows are the model's boxes."""
 
     @staticmethod
-    def _table(lines, rows, *, header=0.1, height=0.04, missed_columns=()):
+    def _table(lines, rows, *, header=0.1, height=0.04, missed_columns=(), unsure_columns=()):
         n = len(lines[0][1])
         found = [i for i in range(n) if i not in missed_columns]
         dets = [(1, 0.99, (i / n, 0.0, (i + 1) / n, 1.0)) for i in found]
+        dets += [
+            (1, 0.2 + i / 100, (x0, 0.0, x1, 1.0)) for i, (x0, x1) in enumerate(unsure_columns)
+        ]
         dets += [(2, 0.99, (0.0, top, 1.0, bottom)) for top, bottom in rows]
         dets.append((3, 0.99, (0.0, 0.0, 1.0, header)))
         words = [
@@ -511,6 +514,9 @@ class TestRowsOfPrintedLines:
         ]
         rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)]
         assert self._table(lines, rows, header=header).header_rows == read
+        # The name can stand in the first of several rows.
+        lines[3] = (0.32, ["", "15.1", "16.2"])
+        assert self._table(lines, rows, header=header).header_rows == read
 
     @pytest.mark.parametrize(
         ("second", "read"),
@@ -566,6 +572,25 @@ class TestRowsOfPrintedLines:
         ]
         rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
         assert self._read(lines, rows, missed_columns=[missed]) == [texts for _, texts in lines]
+
+    def test_an_unsure_column_fills_a_gap(self):
+        # A long text has many lines, and its number and name only one.
+        lines = [
+            (0.02, ["No.", "Study", "Findings"]),
+            (0.12, ["1", "Ames", "Fewer"]),
+            *((0.17 + 0.05 * n, ["", "", f"text {n}"]) for n in range(6)),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.5)]
+        findings = "Fewer text 0 text 1 text 2 text 3 text 4 text 5"
+        third = 1 / 3
+        read = self._read(
+            lines, rows, missed_columns=[0, 1], unsure_columns=[(third, 2 * third), (0.0, third)]
+        )
+        assert read == [["No.", "Study", "Findings"], ["1", "Ames", findings]]
+        # Not one that lies over a sure one, nor one without words of its own.
+        unsure = [(0.0, 0.5), (0.27, third), (0.6, 0.7), (0.55, 0.66)]
+        read = self._read(lines, rows, missed_columns=[1], unsure_columns=unsure)
+        assert read == [["No. Study", "Findings"], ["1 Ames", findings]]
 
     @pytest.mark.parametrize("between", [["Beach", "", "", "", ""], ["—", "—", "—", "—", "—"]])
     def test_a_few_words_or_signs_between_two_columns_are_not_a_column(self, between):
@@ -672,7 +697,9 @@ class TestPageModel:
             boxes[0, 5] = [0.5, 0.25, 0.8, 0.1]
             logits[0, 5, 2] = 3.0  # a row that is also the heading of a group
             logits[0, 5, 4] = 0.5
-            logits[0, 6, 1] = -0.1  # just below one half
+            logits[0, 6, 2] = -0.1  # just below one half
+            logits[0, 8, 1] = -0.1  # a column can still fill a gap,
+            logits[0, 9, 1] = -3.0  # but not with a score below 0.1
             logits[0, 7, 10] = 5.0  # a row of a turned table
             return [logits, boxes]
 
@@ -680,7 +707,7 @@ class TestPageModel:
         page = Image.new("L", (850, 1100), 255)
         [first, second] = rec.recognize_batch([(page, 0), (page, 0)])
         assert first == second == rec.recognize(page)
-        assert [obj.cls for obj in first] == [2, 4]
+        assert [obj.cls for obj in first] == [2, 4, 1]
         assert first[0].score == pytest.approx(0.953, abs=1e-3)
         assert first[0][2:] == pytest.approx((0.1, 0.2, 0.9, 0.3))
         assert all(x.shape == (1, 3, 768, 768) and x.dtype == np.float32 for x in seen)
