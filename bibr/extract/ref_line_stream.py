@@ -164,8 +164,8 @@ class LineStream:
     # The rows of a references section split in two at a page break were
     # added in front of the located ones.
     split_section: bool = False
-    # A page of the section is rotated. Its lines' boxes are turned into the
-    # layout frame, but their point geometry (indent, gaps, the geometry
+    # A page of the section shows its text sideways. Its lines' boxes are turned
+    # into the layout frame, but their point geometry (indent, gaps, the geometry
     # model's features) is not, so the stream's votes there are unreliable.
     rotated: bool = False
     # The targets of the PDF's link annotations: a line break one of them runs
@@ -1610,6 +1610,16 @@ def numbered_entries(entries: Sequence[str]) -> list[bool]:
             )
         )
     return flags
+
+
+def has_full_numbering(entries: Sequence[str]) -> bool:
+    """Whether the entries print the numbers 1, 2, 3 up to their count, in one style."""
+    markers = [_parse_marker(collapse_ws(entry)) or ("", 0) for entry in entries]
+    return (
+        len(entries) >= _MIN_CHAIN
+        and len({_marker_family(kind) for kind, _ in markers}) == 1
+        and [number for _, number in markers] == list(range(1, len(entries) + 1))
+    )
 
 
 def typical_entry_length(*segmentations: Sequence[str]) -> float:

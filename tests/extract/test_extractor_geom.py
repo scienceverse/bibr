@@ -1,6 +1,8 @@
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from bibr.extract.ref_extractor import ReferenceExtractor
 from bibr.paper_contents import PaperContents
 from bibr.processing_warnings import WarningCode
@@ -365,6 +367,57 @@ async def test_geom_segment_count_gate_skipped_without_regions():
         out = await ex._segment_references(ref_text, "geom")
     assert out == expected
     ex.llm_client.segment_references.assert_not_awaited()
+
+
+_COLON_ENTRIES = [
+    "Alvarez M: Civic assemblies: Participation and legitimacy. Oxford University Press; 2012.",
+    "Bauer K: Local governance: Networks and accountability. Cambridge University Press; 2013.",
+    "Chen L: Electoral systems: Representation in practice. Routledge; 2014.",
+    "Diaz R: Coalition politics: Bargaining under uncertainty. Princeton University Press; 2015.",
+    "Evans P: Digital campaigning: Mobilization and turnout. Sage; 2016.",
+    "Foster A: Party reform: Causes and consequences of change. Oxford University Press; 2017.",
+]
+
+
+@pytest.mark.parametrize("tier", ["geom", "geom_tagger"])
+async def test_one_span_over_a_list_of_many_years_cascades(tier):
+    """A confident answer of one span over a whole list found no entry boundary.
+
+    The region floor cannot tell when the layout labelled the entries ``text``:
+    there is then no reference onset to compare with.
+    """
+    ref_text = "\n".join(_COLON_ENTRIES)
+    ex = _extractor(_GEO)
+    segmenter = MagicMock(threshold=0.5)
+    segmenter.segment_spans.return_value = ([(0, len(ref_text))], 0.96, 1, 1)
+    with (
+        patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=segmenter),
+        patch(
+            "bibr.extract.ref_extractor._get_geom_tagger",
+            return_value=segmenter if tier == "geom_tagger" else None,
+        ),
+        patch("bibr.extract.ref_extractor.segment_by_anchors", return_value=_COLON_ENTRIES),
+        patch.object(ex, "_save_seg_training_data"),
+        patch.object(ex._settings, "REF_GEOM_TAGGER_MODEL_ID", "m"),
+    ):
+        out = await ex._segment_references(ref_text, "geom")
+    assert out == _COLON_ENTRIES
+    declined = {a.strategy: a.reason_flags[0] for a in ex._segmentation_attempts if not a.selected}
+    assert declined[tier] == "one_span_over_a_list"
+    assert any(w.code == WarningCode.REF_SEG_GEOM_CASCADE for w in ex.contents.processing_warnings)
+
+
+async def test_one_span_over_a_single_work_is_kept():
+    # One work can print its year several times, and a second one.
+    ref_text = (
+        "World Health Organization. Global report 2015-2016. Geneva: WHO; 2016. "
+        "Accessed 3 May 2016. https://example.org/2016/report-2016.pdf"
+    )
+    ex = _extractor(_GEO)
+    segmenter = MagicMock()
+    segmenter.segment_spans.return_value = ([(0, len(ref_text))], 0.96, 1, 1)
+    with patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=segmenter):
+        assert await ex._segment_references(ref_text, "geom") == [ref_text]
 
 
 # A located 20-entry list on pages 1-2 and a second, unrelated 20-entry list on

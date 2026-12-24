@@ -12,6 +12,7 @@ from bibr.extract.ref_line_stream import (
     StreamLine,
     _is_dash_start,
     build_line_stream,
+    has_full_numbering,
     is_merged_entry,
     link_dois_for_segments,
     segment_line_stream,
@@ -862,6 +863,91 @@ async def test_confident_but_merged_geom_result_gives_way_to_the_stream():
         "Brown, K. (2020). Another study of matters. Journal of Things, 3, 4-5.",
         "Clark, L. (2021). Third study. Journal of Stuff, 1, 2-3.",
     ]
+
+
+_COLUMN_ENTRIES = {
+    "Adams": "Adams, P. (2001). One. J, 1, 2.",
+    "Baker": "Baker, Q. (2002). Two. J, 3, 4.",
+    "Clark": "Clark, R. (2003). Three. J, 5, 6.",
+}
+
+
+@pytest.mark.parametrize(
+    ("boxes", "expected"),
+    [
+        # The layout model read the foot of a page with one column first.
+        (
+            {"Baker": (45.0, 300.0, 560.0, 340.0), "Clark": (45.0, 800.0, 500.0, 840.0)}
+            | {"Adams": (46.0, 60.0, 540.0, 100.0)},
+            ["Adams", "Baker", "Clark"],
+        ),
+        # Two columns: the second one starts higher than the first one ends.
+        (
+            {"Adams": (45.0, 700.0, 480.0, 740.0), "Baker": (45.0, 800.0, 480.0, 840.0)}
+            | {"Clark": (520.0, 60.0, 960.0, 100.0)},
+            ["Adams", "Baker", "Clark"],
+        ),
+    ],
+)
+async def test_entries_of_a_page_with_one_column_run_from_top_to_bottom(boxes, expected):
+    contents = _contents(
+        [(1, box, "reference_content", _COLUMN_ENTRIES[name]) for name, box in boxes.items()], []
+    )
+
+    def spans(ref_text: str) -> list[tuple[int, int]]:
+        found = [(ref_text.find(text), text) for text in _COLUMN_ENTRIES.values()]
+        return [(start, start + len(text)) for start, text in sorted(found)]
+
+    refs, _receipt = await _extract_with_geom_spans(contents, spans)
+
+    assert [ref.title.split(",")[0] for ref in refs] == expected
+    text_ids = {name: index for index, name in enumerate(boxes)}
+    assert [ref.text_id for ref in refs] == [text_ids[name] for name in expected]
+
+
+async def test_stream_with_the_full_numbering_beats_a_confident_result_with_a_merged_pair():
+    # Entry 10 ends without a full stop and geom misses the start of entry 11.
+    # One pair in twelve costs too little quality for the override margin, but
+    # the printed numbers 1 to 12 say how many entries there are.
+    entries = [
+        f"{i}. Author{chr(64 + i)} A. Study {i} on network systems. "
+        f"IEEE Trans., {2005 + i}, pp. 11-18."
+        for i in range(1, 13)
+    ]
+    entries[9] = "10. Chen Z., Liu Q. Fast image dehazing. 2018. Springer, Berlin, Heidelberg"
+    entries[10] = "11. Rao A., Verma R. Road surface monitoring. Proc. Conf., 2020, pp. 11-18."
+    lines = [_line(text, 1, 50.0, 100.0 + 15.0 * i) for i, text in enumerate(entries)]
+    contents = _contents([(1, (45.0, 95.0, 900.0, 300.0), "text", "\r\n".join(entries))], lines)
+
+    def eleven_spans(ref_text: str) -> list[tuple[int, int]]:
+        starts = [ref_text.find(entry[:12]) for entry in entries if entry != entries[10]]
+        ends = [*starts[1:], len(ref_text)]
+        return [
+            (start, len(ref_text[:end].rstrip())) for start, end in zip(starts, ends, strict=True)
+        ]
+
+    refs, receipt = await _extract_with_geom_spans(contents, eleven_spans)
+
+    strategies = {attempt.strategy: attempt for attempt in receipt.attempts}
+    assert strategies["line_stream"].selected
+    assert "full_numbering" in strategies["line_stream"].reason_flags
+    assert len(refs) == 12
+
+
+@pytest.mark.parametrize(
+    ("entries", "full"),
+    [
+        (["1. A.", "2. B.", "3. C."], True),
+        (["[1] A.", "[2] B.", "[3] C."], True),
+        (["1. A.", "2. B."], False),
+        (["2. A.", "3. B.", "4. C."], False),
+        (["1. A.", "2. B.", "4. C."], False),
+        (["1. A.", "Smith, J. B.", "3. C."], False),
+        (["2. B.", "1. A.", "3. C."], False),
+    ],
+)
+def test_full_numbering_runs_from_one_to_the_number_of_entries(entries, full):
+    assert has_full_numbering(entries) is full
 
 
 async def test_stream_replaces_a_region_recovery_result_unless_clearly_worse():

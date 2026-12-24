@@ -74,6 +74,7 @@ from bibr.structure.floats_normalize import (
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.parse_headings import (
     _FRONT_ABSTRACT_HEADING_ALIASES,
+    _REFERENCE_ENTRY_SIGNAL_RE,
     HeadingHandlersMixin,
     _hint_alias_key,
     is_short_declaration_answer,
@@ -384,8 +385,12 @@ class PDFParser(HeadingHandlersMixin):
         ``paragraph_title``, so the addresses were read as abstract and a name
         opened a section that took the rest of the abstract with it. Only
         while the abstract is the current section, on its first two pages.
+
+        Numbered addresses under the abstract can also be labelled as
+        references. They are a note when they name an institution, carry no
+        year, "et al." or DOI, and the printed reference heading is still to come.
         """
-        if label not in {"text", "paragraph_title"}:
+        if label not in {"text", "paragraph_title", "reference", "reference_content"}:
             return False
         if page_number > self._first_page_number + 1:
             return False
@@ -401,6 +406,12 @@ class PDFParser(HeadingHandlersMixin):
         if not is_abstract:
             return False
         text = " ".join(content.split())
+        if label in {"reference", "reference_content"}:
+            return (
+                bool(_AUTHOR_NOTE_EVIDENCE_RE.search(text))
+                and not _REFERENCE_ENTRY_SIGNAL_RE.search(text)
+                and self._printed_reference_heading_follows()
+            )
         if label == "paragraph_title":
             return bool(_AUTHOR_NAME_ONLY_RE.fullmatch(text)) and not _LETTERED_HEADING_RE.match(
                 text
@@ -1850,11 +1861,14 @@ class PDFParser(HeadingHandlersMixin):
 
             if treatment == "abandon":
                 continue
-            if treatment in {"content", "heading"} and self._is_abstract_author_note(
-                effective_label, content, page_number
-            ):
+            if treatment in {
+                "content",
+                "heading",
+                "section_hint",
+            } and self._is_abstract_author_note(effective_label, content, page_number):
                 # V3 boxes these notes as footnotes; V4 calls them text or a
-                # heading, which filed them into the abstract or split it.
+                # heading, which filed them into the abstract or split it, or
+                # references, which opened the reference list on the first page.
                 treatment = "footnote"
 
             # Text read from the PDF text layer is not OCR output: the late

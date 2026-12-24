@@ -980,6 +980,11 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
                 self._early_reference_limit = self._body_before_bibliography(positions[0])
         return self._reference_heading_positions
 
+    def _printed_reference_heading_follows(self) -> bool:
+        """Whether a printed references heading is still to come in reading order."""
+        here = self._source_region_index
+        return any(position > here for position in self._printed_reference_heading_positions())
+
     def _body_before_bibliography(self, heading: int) -> int:
         """Find strong evidence of article prose before the first bibliography.
 
@@ -1060,11 +1065,12 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return False
         if _hint_alias_key(current.header) in _SINGULAR_REFERENCE_HEADINGS:
             return False
-        here = self._source_region_index
-        positions = self._printed_reference_heading_positions()
-        if not any(position > here for position in positions):
+        if not self._printed_reference_heading_follows():
             return False
-        return here < self._early_reference_limit or not _REFERENCE_ENTRY_SIGNAL_RE.search(content)
+        return (
+            self._source_region_index < self._early_reference_limit
+            or not _REFERENCE_ENTRY_SIGNAL_RE.search(content)
+        )
 
     def _promotable_content_heading(self, text: str, region_meta: dict | None = None) -> str | None:
         """Return repaired heading text when a body row is a trusted section.

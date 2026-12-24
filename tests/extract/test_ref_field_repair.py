@@ -205,6 +205,19 @@ def test_access_date_without_a_url_is_still_cut_from_the_title():
     assert "title_url_tail" in fired
 
 
+def test_date_of_access_printed_after_a_link_is_no_part_of_it():
+    link = "https://www.kbv.de/html/bundesarztregister.php"
+    fields, fired = _repair(
+        {"title": "Statistische Informationen", "url": f"{link}. 2025-06-19."},
+        f"Statistische Informationen. 2023. {link}. 2025-06-19.",
+    )
+    assert fields["url"] == link
+    assert "url_date_tail" in fired
+    dated = "https://example.org/archive/report.2025-06-19"
+    fields, fired = _repair({"title": "A report", "url": dated}, f"A report. {dated}")
+    assert fields["url"] == dated
+
+
 def test_web_phrase_left_hanging_before_a_url_tagged_apart_is_cut():
     head = (
         "Convenção Internacional dos Direitos da Pessoa com Deficiência (CDPD). "

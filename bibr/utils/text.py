@@ -188,6 +188,21 @@ _DOI_URL_PREFIXES = (
 # reference locators (segment_filter).
 DOI_BODY = r"10\.\d{4,9}/"
 
+# What a record or a publisher prints after a DOI. A number right before it is the end of
+# the DOI, printed on a line of its own; before a name it is the number of the next
+# reference. Where only one word is read, the first word of a longer label must end the
+# text: "Google" is left of "Google Scholar", but "22. Google. (2020)" is an author.
+AFTER_DOI = (
+    r"(?:PM[Ii][Dd]|PMCID|PubMed|Epub|Cross[Rr]ef|Medline|MEDLINE|Scopus|CAS"
+    r"|Google(?=\s+Scholar|\s*$)|View(?=\s+(?:in\s+)?Article|\s*$)|Web(?=\s+of\s+Science|\s*$)"
+    r"|Full(?=\s+Text|\s*$)|Article(?=\s+(?:CAS|PubMed|Google)|\s*$)"
+    r"|Last(?=\s+(?:accessed|visited|viewed|retrieved)|\s*$)"
+    r"|Accessed|Retrieved|Available|Cited|Visited|Viewed)(?![A-Za-z])"
+)
+# The number of a list entry, up to the text on the same line. Of the numbers with a leading
+# zero only two digits are one ("08. Silva"); "003" is the end of a DOI.
+ENTRY_NUMBER = rf"(?:[1-9]\d{{0,2}}|0[1-9])[.,)]?[^\S\r\n]+(?!{AFTER_DOI})"
+
 # A DOI as printed in running text, for the paper-DOI extractors
 # (doi_identity, front_matter). The suffix class stops at whitespace and prose
 # punctuation. Wiley's 1996–2004 SICI DOIs

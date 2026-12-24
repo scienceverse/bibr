@@ -74,8 +74,9 @@ logger = logging.getLogger(__name__)
 # drops a glyph with no character at code 2 as a hyphen.
 # Version 28 keeps a caption's label line that its layout box cuts off.
 # Version 29 reads the letters of math fonts as plain letters, false ones corrected.
-# Version 30 settles line-end hyphens by the words of the whole document, and reads the
-# signs of more publishers' math fonts.
+# Version 30 settles line-end hyphens by the words of the whole document, reads the
+# signs of more publishers' math fonts, and reads the lines of a page turned by /Rotate
+# as the page is shown.
 _CACHE_FORMAT_VERSION = 30
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that

@@ -28,7 +28,8 @@ text itself, without retraining:
   ("Deppe, U. et al.");
 * a title that kept the closing quote of a quoted-title style ("…in Sumatra,”"),
   or a short quoted title right after the byline left untagged ("Ardupilot,
-  “MissionPlanner,” https://…").
+  “MissionPlanner,” https://…");
+* a link that took in the date of access printed after it.
 
 Each rule fires only on a clear textual signal and leaves fields that look well
 formed alone: a cut keeps the part of the title before the signal, sibling
@@ -1133,6 +1134,21 @@ def _rule_title_quoted_after_byline(fields: dict[str, Any], text: str) -> bool:
     return True
 
 
+# A date of access that the link span took in ("….php. 2025-06-19"). The space before it
+# would be lost on export and leave a link that leads nowhere.
+_URL_DATE_TAIL_RE = re.compile(r"[.,;]?\s+(?:19|20)\d{2}-\d{1,2}-\d{1,2}[.,;]?$")
+
+
+def _rule_url_date_tail(fields: dict[str, Any], _text: str) -> bool:
+    """A link ends before the date printed after it."""
+    url = fields.get("url")
+    match = _URL_DATE_TAIL_RE.search(url) if isinstance(url, str) else None
+    if match is None:
+        return False
+    fields["url"] = url[: match.start()]
+    return True
+
+
 # Trailing issue/volume/status noise glued onto the end of a container span
 # ("NIHR Open Res. in progress", "die hochschule. No.").
 _CONTAINER_TRAILING_NOISE_RE = re.compile(
@@ -1552,6 +1568,7 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("year_not_page_token", _rule_year_not_page_token),
     ("year_not_access_date", _rule_year_not_access_date),
     ("year_from_text", _rule_year_from_text),
+    ("url_date_tail", _rule_url_date_tail),
     ("container_trailing_noise", _rule_container_trailing_noise),
     ("container_city_publisher_tail", _rule_container_city_publisher_tail),
     ("container_leading_prefix", _rule_container_leading_prefix),

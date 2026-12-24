@@ -12,7 +12,14 @@ from functools import lru_cache
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from bibr.utils.text import CONTROL_CHAR_RE, DOI_BODY, URL_RE, normalize_unicode
+from bibr.utils.text import (
+    AFTER_DOI,
+    CONTROL_CHAR_RE,
+    DOI_BODY,
+    ENTRY_NUMBER,
+    URL_RE,
+    normalize_unicode,
+)
 
 if TYPE_CHECKING:
     from bibr.utils.link_targets import LinkTargets
@@ -814,12 +821,23 @@ def _midword_join(m: "re.Match[str]") -> str:
     return m.group(1)
 
 
+# The number of the next reference on one line with a name: a capital, a letter of another
+# script ("12) 山田") or a particle ("8. von Elm E", "9 d'Alembert J").
+_NEXT_REFERENCE = (
+    ENTRY_NUMBER + r"(?:[^\W\d_a-z]"
+    r"|['’]?(?:van|von|de|der|den|del|della|di|da|das|dos|du|la|le|el|al|ten|ter|d|t)\b)"
+)
+_NEXT_REFERENCE_RE = re.compile(_NEXT_REFERENCE)
+# What can follow a DOI that ends its sentence, though it starts with a digit: the next
+# reference, and a date of access ("2025-05-10").
+_DOI_DOT_NEXT = rf"(?!{_NEXT_REFERENCE})(?!(?:19|20)\d{{2}}-\d{{1,2}}-\d{{1,2}}(?!\d))"
+
 # A permissive DOI continuation can absorb adjacent prose or a URL. Keep the documented
 # continuation grammar rather than narrowing it in ways that reject legitimate suffixes.
 _DOI_DOT_WRAP_RE = re.compile(
     r"(10\.\d{4,9}/[-._;()/:A-Za-z0-9]*[A-Za-z0-9]\.)"
     r"[ \t]*\r?\n?[ \t]*"
-    r"(?!\d{1,4}[.,]\s+(?!PMID|PMCID|PubMed)[A-Z])"
+    rf"(?!\d{{1,4}}[.,]\s+(?!{AFTER_DOI})[A-Z]){_DOI_DOT_NEXT}"
     r"(?!\d{1,2}\.\d{1,2}\s+[A-Z])"
     r"(?!https?:|www\.)"
     r"(?=[a-z0-9][-._;()/:a-z0-9]*[.\d])"
@@ -831,7 +849,7 @@ _DOI_DOT_WRAP_RE = re.compile(
 _DOI_DOT_WRAP_PLAIN_RE = re.compile(
     r"(10\.(?!1146/)\d{4,9}/[-._;()/:A-Za-z0-9]*[A-Za-z0-9]\.)"
     r"[ \t]*\r?\n?[ \t]*"
-    r"(?!\d{1,4}[.,]\s+[A-Z])"
+    rf"(?!\d{{1,4}}[.,]\s+[A-Z]){_DOI_DOT_NEXT}"
     r"(?!\d{1,2}\.\d{1,2}\s+[A-Z])"
     r"(?!https?:|www\.)"
     r"(?=[a-z0-9][-._;()/:a-z0-9]*[.\d])"
@@ -915,7 +933,6 @@ _URL_PATH_CHARS = r"A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-"
 _URL_CRLF_WRAP_RE = re.compile(rf"(?<=[{_URL_PATH_CHARS}])[ \t]*\r?\n[ \t]*(?=[{_URL_PATH_CHARS}])")
 _PCT_HEX2_RE = re.compile(r"[0-9A-Fa-f]{2}")
 _HEX_DIGITS = frozenset("0123456789ABCDEFabcdef")
-_REF_ENUM_TOKEN_RE = re.compile(r"\d{1,3}[.)]?$")
 _YEAR_PUNCT_TOKEN_RE = re.compile(r"(?:19|20)\d{2}[,;:]")
 _STANDALONE_YEAR_TOKEN_RE = re.compile(r"(?:19|20)\d{2}[.,;:)]*$")
 _CAP_WORD_RE = re.compile(r"[A-Z][a-z]")
@@ -1317,9 +1334,10 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
         return True
     # Rule 1: digit -> digit (mid-number / registrant-internal). A complete DOI
     # ending ".x" has a letter before the wrap, so the page-range guard is free.
-    # Guard against swallowing a following numbered reference item (".../2870\n8. D.A. Kosyu")
-    # or a publication year line ("DOI: 10.24425/jwld.2024.151557\n2024, No. 62"),
-    # while still joining URL endings followed by a citation cue (".../16217\n534. Accessed 1 Feb").
+    # Guard against swallowing a following numbered reference item (".../2870\n8. D.A. Kosyu",
+    # "...M14-0697\n8. von Elm E") or a publication year line ("DOI:
+    # 10.24425/jwld.2024.151557\n2024, No. 62"), while still joining URL endings followed by a
+    # citation cue (".../16217\n534. Accessed 1 Feb") and DOI endings before a label ("PubMed").
     if last.isdigit() and first.isdigit():
         if _YEAR_PUNCT_TOKEN_RE.fullmatch(right):
             return False
@@ -1329,13 +1347,7 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
             and not _CITATION_AFTER_RE.match(following)
         ):
             return False
-        return not (
-            _REF_ENUM_TOKEN_RE.fullmatch(right)
-            and following[:1].isupper()
-            and not following.startswith(("PMID", "PMCID", "PubMed"))
-            and not _CITATION_AFTER_RE.match(following)
-            and (not in_doi_body or bool(re.search(r"\d{4}$", left)))
-        )
+        return not _NEXT_REFERENCE_RE.match(f"{right} {following}")
     # Rule 2: continuation starts with a URL-structural char.
     if first in "./:)":
         return True
