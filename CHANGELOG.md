@@ -9,17 +9,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they
-are printed and finds the header of a table more reliably. Standard mode fills
-in institutions and reads the title page of Word files. `bibr batch` publishes
-its results every 10 minutes while it runs. OCR and LLM can now be turned on
-separately with `--ocr` and `--llm`; `--xl` still means both.
+are printed and puts more of the numbers in a table under the right column name.
+Standard mode fills in institutions and reads the title page of Word files.
+`bibr batch` publishes its results every 10 minutes while it runs. OCR and LLM can
+now be turned on separately with `--ocr` and `--llm`; `--xl` still means both.
 
 New installations work again: those of bibr 0.9.5 made since 15 December 2026
 fail on every paper, because they get `tokenizers` 1.0.0.
 
-On 300 new papers, standard mode got the title, DOI, author names and reference
-list right in 98.0% (bibr 0.9.5: 94.3%), and no main measure became clearly worse.
-All results are on the [limitations page](LIMITATIONS.md#on-300-new-papers).
+Of 300 new papers, 98.0% passed our check of title, DOI, author names and reference
+list in standard mode (bibr 0.9.5: 94.3%), and 87.7% had no mistake in any of the four
+(82.0%). No main measure became clearly worse. All results are on the
+[limitations page](LIMITATIONS.md#on-300-new-papers).
 
 **When you upgrade**
 
@@ -189,13 +190,15 @@ All results are on the [limitations page](LIMITATIONS.md#on-300-new-papers).
   first row that leaves columns without a name belongs to the header too: a
   title over several columns, column numbers such as "(1) (2) (3)", or the
   caption. Of 691 tables whose header rows the publisher marks, 96% get the
-  right number instead of 80%.
+  right number instead of 80%. On the 300 new papers, `--ocr` and `--xl` rose from
+  86% to 97%; standard mode was at 96% before and stays there.
 - **The columns of a table keep their names.** In Standard mode, a caption printed
   close above a table got mixed into the names of the columns: "Number of
   profiles" became "a e t Number of profiles". A word of a name could also land in
   the column beside it, as in "Mean score P" and "value" for "Mean score" and "P
-  value". Of the numbers in the tables of 112 papers, 93% now stand under the right
-  name instead of 76%. With PaddleOCR-VL (`--ocr` and `--xl` on NVIDIA GPUs and
+  value". Of the numbers in the tables of 112 papers used in development, 93% now
+  stand under the right name instead of 76%; on the 300 new papers, 93% instead of
+  87%. With PaddleOCR-VL (`--ocr` and `--xl` on NVIDIA GPUs and
   Apple Silicon), a caption that the OCR model takes for the first row of a table is
   its caption again.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided
@@ -1654,7 +1657,7 @@ by an earlier version, carries neither.
   identical results and no clear change in peak memory. `ML_ONNX_THREADS`
   (default `0`, the CPUs the process may use) and `ML_ONNX_SPINNING` (default
   `false`) set either back; see
-  [Configuration](docs/guides/configuration.md#cpu-threads).
+  [Local model runtime](docs/guides/model-runtime.md#cpu-threads).
 - The sentence segmenter batches its texts shortest first, because it pads every
   text in a batch to the longest one. On 24 papers (1,183 texts) on four threads
   this took 345 CPU-seconds instead of 464 and 651 MB instead of 902. In the

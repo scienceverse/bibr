@@ -20,8 +20,9 @@ on its own.
 
 > **Alpha.** Expect bugs and uneven extraction quality, and check important fields against
 > the paper. On [300 new open-access papers](https://bibr.org/limitations/#on-300-new-papers),
-> bibr 0.10.0 got the title, DOI, author names and reference list right in 98%.
-> Affiliations, headings and tables are harder: see
+> 98% passed our check of title, DOI, author names and reference list with bibr 0.10.0,
+> and 88% had no mistake in any of the four. Affiliations, corresponding authors, ethics
+> statements and the numbers in tables need a closer look: see
 > [where bibr is strong and where it isn't](https://bibr.org/limitations/). Evaluation is
 > strongest for English-language social-science papers. The
 > [JATS benchmark](https://github.com/scienceverse/bibr-jats-eval), an earlier test of
@@ -68,9 +69,10 @@ no LLM and no API key.
   download, bibr on a CPU writes about 3 GB of optimised model graphs to
   `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
-  scan has none and needs an OCR backend or bibr XL (`--xl`): see
-  [Troubleshooting](https://bibr.org/getting-started/troubleshooting/). Word, JATS,
-  HTML and ePub files need no OCR.
+  scan has none and needs OCR (`--ocr` or `--xl`). For that you need an NVIDIA GPU or
+  Apple Silicon, an OCR server of your own, or a cloud provider's key; a CPU alone is
+  very slow. See [Troubleshooting](https://bibr.org/getting-started/troubleshooting/).
+  Word, JATS, HTML and ePub files need no OCR.
 
 ## What you get
 
