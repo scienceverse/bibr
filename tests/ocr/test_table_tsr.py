@@ -471,6 +471,56 @@ class TestRowsOfPrintedLines:
         ]
 
     @pytest.mark.parametrize(
+        ("women", "men", "divided"),
+        [
+            # Whatever the number of decimals.
+            ([("Women", "9 (45.5)")], [("Men", "10 (50)")], True),
+            # More lines of the lower row: a p-value, a second line of the name.
+            ([("Women", "9 (45)"), ("", "0.02")], [("Men", "10 (50)"), ("", "0.04")], True),
+            ([("Women", "9 (45)"), ("in all", "(1.2)")], [("Men", "10 (50)")], True),
+            # Other numbers below: a p-value and its estimate.
+            ([("Women", "0.027")], [("Men", "0.638")], False),
+            # The names go on.
+            ([("women", "9 (45)")], [("(men)", "10 (50)")], False),
+            # The numbers stand beside the heading, a line above their names.
+            ([("Low", "9 (45)"), ("High", "")], [("Low", "10 (50)"), ("High", "")], False),
+            ([("Women", "9 (45)"), ("65-74", "")], [("Men", "10 (50)"), ("65-74", "")], False),
+            # One box of two is not enough.
+            ([("Women", "9 (45)")], [("Men", "0.638")], False),
+            ([("Women", "9 (45)")], [("men", "10 (50)")], False),
+            ([("Women", "9 (45)")], [("Low", "10 (50)"), ("High", "")], False),
+        ],
+    )
+    def test_boxes_with_rows_of_their_own_are_divided(self, women, men, divided):
+        boxes = [[("Young", "11 (55)"), *women], [("Old", "6 (30)"), *men]]
+        lines = [(0.02, ["Group", "n (%)"])]
+        for top, box in zip((0.12, 0.32), boxes, strict=True):
+            lines += [(top + 0.06 * i, list(texts)) for i, texts in enumerate(box)]
+        grid = self._read(lines, [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)])
+        names = [row[0] for row in grid[1:]]
+        if divided:
+            assert names[0::2] == ["Young", "Old"]
+            assert [row[1][:2] for row in grid[1:]] == ["11", "9 ", "6 ", "10"]
+        else:
+            assert names == [" ".join(name for name, _ in box) for box in boxes]
+
+    @pytest.mark.parametrize("name", ["", "2018 [35]", "et al."])
+    def test_a_box_whose_lines_have_no_name_of_their_own_stays_one_row(self, name):
+        # A list of studies with the sample size and, below it, the mean age.
+        lines = [
+            (0.02, ["Study", "Country", "Sample"]),
+            (0.12, ["Kumar", "India", "135"]),
+            (0.18, [name, "Low income", "60"]),
+            (0.32, ["Park", "Korea", "3615"]),
+            (0.38, [name, "High income", "72.5"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)]
+        assert self._read(lines, rows)[1:] == [
+            [f"Kumar {name}".strip(), "India Low income", "135 60"],
+            [f"Park {name}".strip(), "Korea High income", "3615 72.5"],
+        ]
+
+    @pytest.mark.parametrize(
         ("second", "joined"),
         [
             (["(years)", "(4.1)", ""], ["Age (years)", "12.5 (4.1)", "0.02"]),
@@ -564,6 +614,27 @@ class TestRowsOfPrintedLines:
         # Without numbers below it the row is one of the table's texts.
         words = [(y, [text and "text" for text in texts]) for y, texts in lines[2:]]
         assert self._table([*lines[:2], *words], rows).header_rows == 1
+
+    @pytest.mark.parametrize(
+        ("first", "names", "read"),
+        [
+            # A column without a name shows that the header goes on.
+            (["", "Diabetes", ""], ["Age", "uOR (95% CI)", "aOR (95 CI)"], 2),
+            (["", "Diabetes", ""], ["Age", "uOR (99.9%-CI)", "aOR"], 2),
+            (["", "Diabetes", ""], ["Age", "uOR 95", "aOR"], 1),
+            (["", "Diabetes", "Stroke"], ["Age", "uOR (95% CI)", "aOR (95% CI)"], 1),
+        ],
+    )
+    def test_the_header_goes_on_until_every_column_has_a_name(self, first, names, read):
+        lines = [
+            (0.02, first),
+            (0.12, names),
+            (0.22, ["Women", "", ""]),  # a heading, not the first row with numbers
+            (0.32, ["15-24", "2.69", "1.83"]),
+            (0.42, ["25-34", "9.63", "6.94"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)]
+        assert self._table(lines, rows).header_rows == read
 
     def test_a_row_that_the_model_missed_is_added(self):
         lines = [

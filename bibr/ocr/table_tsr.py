@@ -56,7 +56,10 @@ _UNSURE_COLUMN_SCORE = 0.10
 _SPAN_SCORE_THRESHOLD = 0.55
 _NMS_1D_IOU = 0.45
 _LETTER_RE = re.compile(r"[^\W\d_]")
-# When more rows than this hold two lines of values, the table puts two values into a cell.
+_DECIMAL_RE = re.compile(r"\d+(\.\d+)?")
+# "95% CI" is a name, although it has a number.
+_INTERVAL_RE = re.compile(r"\b9\d(\.\d)?\s?%?\s?-?C\.?I\b")
+# When more rows than this hold two lines of values, the table can put two values into a cell.
 _MAX_JOINED_ROW_SHARE = 1 / 3
 # Texts in a gap between the columns in this share of the lines are a column of their own.
 _MISSED_COLUMN_SHARE = 0.4
@@ -67,6 +70,8 @@ _MARK_HEIGHT = 0.72
 _MIN_KEPT_SHARE = 0.90
 _Word = tuple[str, float, float, float, float]
 _Band = tuple[float, float, float]
+# A printed row inside a row of the model: its lines, and its numbers by column.
+_Part = tuple[list[int], dict[int, str]]
 
 
 class TableObject(NamedTuple):
@@ -489,6 +494,32 @@ def _add_missed_rows(
     return sorted(found)
 
 
+def _are_printed_rows(joined: Sequence[Sequence[_Part]], cells: Sequence[dict[int, str]]) -> bool:
+    """Whether most boxes hold several rows of their own, not lines with values of one row.
+
+    Rows of their own have the same kind of numbers: "11 (55)" and "9 (45)", not "0.027" and
+    "1.54 (1.06–2.29)". They have a name in the first column, which does not go on from the
+    line above ("Age" and "(years)"). And the last line has a number too. A name below the last number shows that the numbers
+    stand a line higher than their names, beside the heading of the cell.
+    """
+    same_kind = [
+        _DECIMAL_RE.sub("0", upper[col]) == _DECIMAL_RE.sub("0", lower[col])
+        for parts in joined
+        for (_, upper), (_, lower) in pairwise(parts)
+        for col in upper.keys() & lower.keys()
+    ]
+    names = [cells[lines[0]].get(0, "") for parts in joined for lines, _ in parts[1:]]
+    own_name = [
+        bool(_LETTER_RE.search(name)) and not (name[0].islower() or name[0] == "(")
+        for name in names
+    ]
+    ends_with_number = [
+        any(col and _is_numeric_cell(text) for col, text in cells[parts[-1][0][-1]].items())
+        for parts in joined
+    ]
+    return all(2 * sum(votes) > len(votes) for votes in (same_kind, own_name, ends_with_number))
+
+
 def _divide_joined_rows(
     rows: list[_Band],
     bands: Sequence[tuple[float, float]],
@@ -499,31 +530,31 @@ def _divide_joined_rows(
 
     A line starts a row of its own when it has a text, and a number in a column in which the
     lines above it already have one. A number in brackets belongs to the number above it. When
-    many rows look like this, the table puts two values into a cell on purpose (a median under
-    the mean, a p-value under its estimate) and stays as it is. So does the header.
+    many rows look like this, the table can put two values into a cell on purpose (a median
+    under the mean, a p-value under its estimate) and then stays as it is. So does the header.
     """
-    # For each row its parts: the lines of a part and the columns in which they have a number.
-    parts: list[list[tuple[list[int], set[int]]]] = [[] for _ in rows]
+    parts: list[list[_Part]] = [[] for _ in rows]
     for n, (texts, (y0, y1)) in enumerate(zip(cells, bands, strict=True)):
         if y1 <= rows[0][0] or y0 >= rows[-1][1]:
             continue
         own = parts[_nearest_band(y0, y1, rows)]
         numbers = {
-            col
+            col: text
             for col, text in texts.items()
             if col and text[:1] not in "([±" and _is_numeric_cell(text)
         }
         named = any(_LETTER_RE.search(t) and not _is_numeric_cell(t) for t in texts.values())
         in_body = (y0 + y1) / 2.0 >= header_bottom
-        if not own or (in_body and named and numbers & own[-1][1]):
+        if not own or (in_body and named and numbers.keys() & own[-1][1].keys()):
             own.append(([n], numbers))
         else:
-            own[-1][0].append(n)
-            own[-1][1].update(numbers)
+            own[-1] = ([*own[-1][0], n], numbers | own[-1][1])
 
     with_numbers = [own for own in parts if any(numbers for _, numbers in own)]
-    joined = sum(len(own) > 1 for own in with_numbers)
-    on_purpose = joined > _MAX_JOINED_ROW_SHARE * len(with_numbers)
+    joined = [own for own in with_numbers if len(own) > 1]
+    on_purpose = len(joined) > _MAX_JOINED_ROW_SHARE * len(with_numbers) and not _are_printed_rows(
+        joined, cells
+    )
     divided: list[_Band] = []
     for (top, bottom, score), own in zip(rows, parts, strict=True):
         if len(own) == 1 or (own and on_purpose):
@@ -576,17 +607,18 @@ def _count_header_rows(
     while count < in_box and not texts[count][0].strip():
         count += 1
 
-    # Or it ends above a row that names every column: one without a name of its own, or below
-    # column numbers ("(1) (2) (3)").
+    # Or it ends above a row that names every column: one without a name of its own, one below
+    # column numbers ("(1) (2) (3)"), or one below a header that leaves a column without a name.
     while count < len(rows) - 1:
         first, *names = (text.strip() for text in texts[count])
-        above = [text.strip() for row in texts[:count] for text in row[1:] if text.strip()]
+        above = ["".join(column).strip() for column in zip(*texts[:count], strict=True)][1:]
+        below = next((row[1:] for row in texts[count + 1 :] if "".join(row[1:]).strip()), [])
         if (
             not names
             or not all(names)
-            or (first and not all(map(_COLUMN_NUMBER_RE.fullmatch, above)))
-            or any(ch.isdigit() for name in names for ch in name)
-            or not any(map(_is_numeric_cell, texts[count + 1][1:]))
+            or (first and all(above) and not all(map(_COLUMN_NUMBER_RE.fullmatch, above)))
+            or any(ch.isdigit() for name in names for ch in _INTERVAL_RE.sub("", name))
+            or not any(map(_is_numeric_cell, below))
         ):
             break
         count += 1

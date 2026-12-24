@@ -28,8 +28,8 @@ column name.
   30.5%. We also used these papers to improve the reading. In 300 other papers it is
   15.6% instead of 25.8%.
 - bibr corrects the model where the printed words show more than it found. It adds
-  missed rows and columns, divides two rows that share a box, and counts all lines of
-  a header as header rows. Raised and lowered marks stay with the word they belong to.
+  missed rows and columns, divides rows that share a box, and counts all lines of a
+  header as header rows. Raised and lowered marks stay with the word they belong to.
 - A name in the first column that stands for several rows is more often one merged
   cell. `contents` repeats it in each of these rows, where it often left the later
   rows empty.
