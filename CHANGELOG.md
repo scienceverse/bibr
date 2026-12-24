@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
+  paragraphs, statements and grant numbers against the publisher's XML. New
+  measures: numbers in the right row and column of a table, with and without the
+  right row label and column name, and p-values with a power of ten that a
+  program can read.
+- `evaluation.paper_shares` gives the share of papers without any mistake for
+  each measure, and the shares with something missing, something false, or both.
+- `evaluation.evaluate` accepts each printed version of a title or a name when the
+  gold lists several (`title_alternatives`, `name_alternatives`).
+
+### Fixed
+
+- `evaluation.grobid_tei` (converter 1.1): in one of GROBID's typed blocks, only
+  the sections whose heading fits get the type. "Publisher's note" no longer
+  becomes a conflict of interest statement.
+
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they

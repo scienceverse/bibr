@@ -7,6 +7,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 import pandas as pd
 import pytest
@@ -645,6 +646,64 @@ class TestGoldDoiPrinted:
         gt = {"title": "T", "doi": "10.5555/x", "abstract": "A", "authors": []}
         ext = {"title": "T", "doi": "10.5555/x", "abstract": "A", "authors": []}
         assert score_paper(ext, gt)["doi_match"] == 1.0
+
+
+class TestPrintedInTwoLanguages:
+    """A title or a name in two languages: each printed version is right, a mixture is not."""
+
+    GOLD: ClassVar[dict] = {
+        "source": {"file_name": "a.pdf"},
+        "metadata": {
+            "title": "Sleep of Placeholder Nurses",
+            "doi": "10.5555/a",
+            "title_alternatives": ["가상 간호사의 수면"],
+        },
+        "author": [
+            {
+                "given": "Min-ji",
+                "family": "Kim",
+                "name_alternatives": [
+                    {"given": "민지", "family": "김"},
+                    {"given": "", "family": "김민지"},  # as the page prints it
+                ],
+            },
+            {"given": "Ada", "family": "Quill"},
+        ],
+        "bib": [],
+    }
+
+    def _score(self, tmp_path, title: str, *names: tuple[str, str]) -> dict:
+        import json as _json
+
+        from evaluation.evaluate import (
+            extract_comparable_from_json,
+            load_ground_truth_gold,
+            score_paper,
+        )
+
+        (tmp_path / "a.json").write_text(_json.dumps(self.GOLD), encoding="utf-8")
+        gold = load_ground_truth_gold([tmp_path]).iloc[0].to_dict()
+        authors = [{"given": given, "family": family} for given, family in names]
+        extracted = {"metadata": {"title": title}, "author": authors}
+        return score_paper(extract_comparable_from_json(extracted), gold)
+
+    @pytest.mark.parametrize("title", ["Sleep of placeholder nurses", "가상 간호사의 수면"])
+    @pytest.mark.parametrize("name", [("Min-ji", "Kim"), ("민지", "김"), ("", "김민지")])
+    def test_each_printed_version_is_right(self, tmp_path, title, name):
+        scores = self._score(tmp_path, title, name, ("Ada", "Quill"))
+        for metric in ("title_soft", "title_exact_norm", "authors_exact_f1", "authors_fullname_f1"):
+            assert scores[metric] == 1.0, metric
+
+    def test_another_title_and_a_mixed_name_are_wrong(self, tmp_path):
+        scores = self._score(tmp_path, "가상 간호사의 식사", ("Min-ji", "김"), ("Ada", "Quill"))
+        assert scores["title_soft"] == 0.0
+        assert scores["authors_exact_f1"] < 1.0
+
+    def test_both_versions_as_two_authors_are_one_too_many(self, tmp_path):
+        names = ("Min-ji", "Kim"), ("민지", "김"), ("Ada", "Quill")
+        assert (
+            self._score(tmp_path, "Sleep of Placeholder Nurses", *names)["authors_exact_f1"] < 1.0
+        )
 
 
 class TestSaveResultsNoneHandling:

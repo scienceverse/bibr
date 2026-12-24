@@ -410,7 +410,8 @@ def load_ground_truth_gold(
     of the predictions being scored.
 
     Returns a DataFrame with columns: doi, doi_printed, file_name, title,
-    authors, keywords, abstract, reference_count, references.
+    title_alternatives, authors, keywords, abstract, reference_count,
+    references.
     """
     gold_dirs = [Path(d) for d in gold_dirs]
     existing = [d for d in gold_dirs if d.exists()]
@@ -438,6 +439,8 @@ def load_ground_truth_gold(
                 continue
 
             extracted = extract_comparable_from_json(data, is_gold=True)
+            for author, row in zip(extracted["authors"], data.get("author", []), strict=True):
+                author["name_alternatives"] = row.get("name_alternatives") or []
             info = data.get("metadata") or data.get("info") or {}
             # Use canonical DOI and PDF filename from the gold record itself.
             # `doi` (paper_id fallback) is the JOIN KEY; `doi_printed` is what
@@ -455,6 +458,7 @@ def load_ground_truth_gold(
                     "doi_printed": info.get("doi") or "",
                     "file_name": file_name,
                     "title": extracted.get("title", ""),
+                    "title_alternatives": info.get("title_alternatives") or [],
                     "authors": extracted.get("authors", []),
                     "keywords": extracted.get("keywords", []),
                     "abstract": extracted.get("abstract", ""),
@@ -1277,6 +1281,34 @@ def ref_field_counts(
     return counts
 
 
+def _printed_title(extracted: str, ground_truth: dict) -> str:
+    """The gold title in the language of the extracted one.
+
+    A paper can print its title and its authors' names in two languages. Gold
+    then lists the others as ``title_alternatives`` and, for an author, as
+    ``name_alternatives``. Each printed version is right, but one that mixes
+    them is not: the extraction is scored against the one that fits it best.
+    """
+    versions: list[str] = [ground_truth.get("title") or ""]
+    versions += ground_truth.get("title_alternatives") or []
+    return max(versions, key=lambda version: title_soft_match(extracted, version) or 0.0)
+
+
+def _printed_authors(extracted: list[dict], gold: list[dict]) -> list[dict]:
+    """The gold authors, each under the printed name that fits an extracted author best."""
+
+    def fit(author: dict) -> float:
+        exact = (authors_exact_f1([e], [author]) or 0.0 for e in extracted)
+        similar = (authors_fullname_f1([e], [author]) or 0.0 for e in extracted)
+        return max(exact, default=0.0) + max(similar, default=0.0)
+
+    out = []
+    for author in gold:
+        others = [{**author, **name} for name in author.get("name_alternatives") or []]
+        out.append(max([author, *others], key=fit) if others else author)
+    return out
+
+
 def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
     """Compute all metrics for one paper.
 
@@ -1289,7 +1321,7 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
         A score is None when the ground truth lacks the field.
     """
     e_title = extracted.get("title") or ""
-    g_title = ground_truth.get("title") or ""
+    g_title = _printed_title(e_title, ground_truth)
     e_doi = extracted.get("doi") or ""
     # Gold loader provides doi_printed (page authority); the plain doi column
     # doubles as join key with a paper_id fallback. Legacy Crossref GT only
@@ -1301,7 +1333,7 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
     e_abstract = extracted.get("abstract") or ""
     g_abstract = ground_truth.get("abstract") or ""
     e_authors = extracted.get("authors") or []
-    g_authors = ground_truth.get("authors") or []
+    g_authors = _printed_authors(e_authors, ground_truth.get("authors") or [])
     e_refs = extracted.get("references") or []
     g_refs = ground_truth.get("references") or []
     e_ref_count = extracted.get("reference_count") or 0
