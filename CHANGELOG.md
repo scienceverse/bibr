@@ -163,7 +163,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Signs that some publishers' fonts name wrongly or not at all are read as they are
   printed: Greek letters, `·`, `→` and `=` in journals of the Royal Society of
   Chemistry, brackets, `+`, `=` and `−` in some Nature journals, `±` and `−` in
-  Hindawi journals, `≥` and `©` in PDFs with Advent's fonts.
+  Hindawi journals, `≥` and `©` in PDFs with Advent's fonts, Greek letters in Frontiers
+  journals ("β-blocker" was "b-blocker"), `=`, `×` and `+` in JCO Precision Oncology
+  ("N = 674" was "N 5 674"), `≥` and `≤` in MathematicalPi, the decimal point and the
+  slash in formulas set with TeX, and the Greek letters and brackets of MathTime.
+- The raised ring that TeX papers print for a degree sign ("30 ◦C") is `°`. The tick
+  and the cross that a table draws with Wingdings are `✓` and `✗`, not "ü" and "û".
 - Joined letters such as "ff" are read when a font gives another letter for them
   ("eRects" for "effects").
 - A raised citation number after a full stop ("sites.16 Country") ends its sentence.

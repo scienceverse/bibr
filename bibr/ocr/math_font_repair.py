@@ -34,8 +34,9 @@ import io
 import logging
 import re
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,18 @@ _MATH_PI_MAP: dict[int, int] = {
     0x0036: 0x00B1,  # '6' -> '±'
     0x002C: 0x003C,  # ',' -> '<'
     0x002E: 0x003E,  # '.' -> '>'
+}
+# The other codes of MathematicalPi-One, from the table that Rockefeller's journals keep
+# with it. Its capitals that look like Latin ones stand there as Latin letters.
+_MATH_PI_ONE_MAP: dict[int, int] = {
+    **_MATH_PI_MAP,
+    **dict(
+        zip(
+            map(ord, "#$%-0789=?CDFGJLPQRSVWYabcdefghijklmnopqrstuvwxyz"),
+            map(ord, "≤≥≦‴″∓°′∇·ΨΔΦΓΞΛΠΘPΣΩϐΥαβψδϵϕγηιξκλμνοπϑρστθωφχυζ"),
+            strict=True,
+        )
+    ),
 }
 
 # Wiley / Elsevier Advent AdvP4C4E74 math symbol font encoding.
@@ -89,6 +102,15 @@ _TEX_CM_MATHS_SYMBOLS_MAP: dict[int, int] = {
     0x00FE: 0x002B,  # 'þ' -> '+'
     0x00F0: 0x0028,  # 'ð' -> '('
     0x00DE: 0x0029,  # 'Þ' -> ')'
+    0x0021: 0x2192,  # '!' -> '→'
+}
+
+# TeX's italic letters. In its encoding these three codes are other signs, and the font
+# has no "=", ":" or ";": "mmol=l" is printed "mmol/l", and "0:07" is 0.07.
+_TEX_ITALIC_MAP: dict[int, int] = {
+    0x003A: 0x002E,  # ':' -> '.'
+    0x003B: 0x002C,  # ';' -> ','
+    0x003D: 0x002F,  # '=' -> '/'
 }
 
 # APA's journals from 2021 on, read off the printed pages. AdvPSMP13 holds the
@@ -101,6 +123,7 @@ _ADVPSMP13_MAP: dict[int, int] = {
 _ADVP7DA6_MAP: dict[int, int] = {
     0x0061: 0x03B1,  # 'a' -> 'α'
     0x0068: 0x03B7,  # 'h' -> 'η'
+    0x0072: 0x03C1,  # 'r' -> 'ρ'
 }
 _ADVP6658_MAP: dict[int, int] = {
     0x006E: 0x25A0,  # 'n' -> '■', the mark that ends an article
@@ -140,6 +163,26 @@ _ADVPS44A44B_MAP: dict[int, int] = {
 _ADVOT8817665D_MAP: dict[int, int] = {
     0x0024: 0x2265,  # '$' -> '≥'
 }
+# One sign each, compared with the text of the publisher.
+_ADVTIR_SYMB_MAP: dict[int, int] = {
+    0x0039: 0x00D7,  # '9' -> '×'
+}
+_ESSTIX_NINE_MAP: dict[int, int] = {
+    0x0065: 0x03B5,  # 'e' -> 'ε'
+}
+_GREEK_MEDIUM_MAP: dict[int, int] = {
+    0x006B: 0x03BA,  # 'k' -> 'κ'
+}
+# The tick and the cross in tables, as the bare code or as Windows reports it.
+_WINGDINGS_MAP: dict[int, int] = {
+    0x00FB: 0x2717,  # 'û' -> '✗'
+    0x00FC: 0x2713,  # 'ü' -> '✓'
+    0xF0FB: 0x2717,
+    0xF0FC: 0x2713,
+}
+# A font of icons whose table gives the unknown character for the logo of ORCID. As a
+# private code it is left out like any other icon.
+_ACADEMICONS_MAP: dict[int, int] = {0xFFFD: 0xE840}
 
 # Adobe's Symbol font (0x20 to 0xFE, see SYMBOL.TXT at unicode.org) and those made like it.
 # "SymbolStd-Medium" is another one, with Latin letters: ITC Symbol.
@@ -166,10 +209,16 @@ _SYMBOL_MAP: dict[int, int] = {
 }
 
 LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
+    "academicons": _ACADEMICONS_MAP,
     "advmacmthsyn": _ADVP4C4E74_MAP,
+    # Frontiers' Symbol font, italic and upright: thirteen letters were compared.
+    "advot2f02755f.i": _SYMBOL_MAP,
+    "advot3f84ef53": _SYMBOL_MAP,
+    "advot463cc31e": _MATH_PI_MAP,
     "advot8817665d": _ADVOT8817665D_MAP,
     "advp4c4e74": _ADVP4C4E74_MAP,
     "advp4c4e46": _ADVP4C4E46_MAP,
+    "advp4c4e51": _TEX_ITALIC_MAP,
     "advp6658": _ADVP6658_MAP,
     "advp7da6": _ADVP7DA6_MAP,
     "advp7ded": _ADVP7DED_MAP,
@@ -182,13 +231,26 @@ LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "advps586b": _MATH_PI_MAP,
     "advpsmp13": _ADVPSMP13_MAP,
     "advpsunvgmp": _MATH_PI_MAP,
+    "advtir_symb": _ADVTIR_SYMB_MAP,
+    "esstix-nine": _ESSTIX_NINE_MAP,
+    "greek_medium": _GREEK_MEDIUM_MAP,
     "macmthsyn": _ADVP4C4E74_MAP,
-    "mathematicalpi-one": _MATH_PI_MAP,
+    "mathematicalpi-one": _MATH_PI_ONE_MAP,
     "mathematicalpi-four": _MATH_PI_MAP,
-    "mathematicalpi-1": _MATH_PI_MAP,
+    "mathematicalpi-1": _MATH_PI_ONE_MAP,
     "mathematicalpi-4": _MATH_PI_MAP,
+    "tex_cm_bold_maths_symbols": _TEX_CM_MATHS_SYMBOLS_MAP,
+    "tex_cm_maths_italic": _TEX_ITALIC_MAP,
     "tex_cm_maths_symbols": _TEX_CM_MATHS_SYMBOLS_MAP,
+    "wingdings": _WINGDINGS_MAP,
+    "wingdings-regular": _WINGDINGS_MAP,
 }
+
+# The ring that TeX's authors raise for a degree sign: "30 ◦C". Behind a digit or before
+# the C it stands for nothing else. Elsewhere it is an operator.
+_RINGS = (0x25E6, 0x2218)
+_RING_FONT_RE = re.compile(r"cm_(?:bold_)?maths|cmsy|mtsy|math")
+_RING_MAP: dict[int, int] = dict.fromkeys(_RINGS, 0x00B0)
 
 
 def _pairs(table: str) -> dict[str, str]:
@@ -229,12 +291,45 @@ _PI_FONT_RE = re.compile(r"(?:math|comm)[\w -]*pi")
 # names in Advent's Symbol font are the codes of Adobe's.
 TEX_SYMBOLS = "−·×∗÷⋄±∓⊕⊖⊗⊘⊙◯°•≍≡⊆⊇≤≥⪯⪰∼≈⊂⊃≪≫≺≻"
 _ADVENT_SYMBOLS = {**{f"C{n}": sign for n, sign in enumerate(TEX_SYMBOLS)}, "C138": "]"}
+_SYMBOL_NAMES = {f"C{code}": sign for code, sign in _SYMBOLS.items()}
 _TEX_SIGNS: dict[str, dict[str, str]] = {
     "advp4c4e74": _ADVENT_SYMBOLS,
+    "advp4c9543": _ADVENT_SYMBOLS,
     "advmacmthsyn": _ADVENT_SYMBOLS,
     "macmthsyn": _ADVENT_SYMBOLS,
-    "advpssym": {f"C{code}": sign for code, sign in _SYMBOLS.items()},
+    "advp697c": _SYMBOL_NAMES,
+    "advpssym": _SYMBOL_NAMES,
     "advp4c4e59": {f"C{18 + n}": accent for n, accent in enumerate("`´ˇ˘¯˚¸")},
+}
+
+# MathTime (MTMI, MTSYN, MTEX ...) hands out codes from 2 on as well. The table in the PDF
+# has the glyphs with an Adobe name; these are TeX's own names, which it leaves out.
+_MATHTIME_FONT_RE = re.compile(r"r?mt(?:mi|sy|ex)n?b?")
+_MATHTIME_SIGNS: dict[str, str] = {
+    **_pairs(
+        """
+        Gamma1 Γ  Delta1 Δ  Theta1 Θ  Lambda1 Λ  Xi1 Ξ  Pi1 Π  Sigma1 Σ  Upsilon1 Υ
+        Phi1 Φ  Psi1 Ψ  Omega1 Ω  epsilon1 ϵ  theta1 ϑ  pi1 ϖ  rho1 ϱ  sigma1 ς  phi1 ϕ
+        lscript ℓ  prime ′  circledot ⊙  bardbl ‖  vextendsingle |  vextenddouble ‖
+        """
+    ),
+    # The large signs of a formula: "parenleftbigg", "summationdisplay".
+    **{
+        name + size: sign
+        for name, sign in _pairs(
+            """
+            parenleft (  parenright )  bracketleft [  bracketright ]  braceleft {
+            braceright }  floorleft ⌊  floorright ⌋  ceilingleft ⌈  ceilingright ⌉
+            angbracketleft ⟨  angbracketright ⟩  slash /  radical √
+            """
+        ).items()
+        for size in ("big", "Big", "bigg", "Bigg")
+    },
+    **{
+        name + size: sign
+        for name, sign in _pairs("summation ∑  product ∏  integral ∫").items()
+        for size in ("text", "display")
+    },
 }
 
 
@@ -248,7 +343,10 @@ def font_repair_map(font_name: str) -> dict[int, int] | None:
     if not font_name:
         return None
     name = normalize_pdf_font_name(font_name)
-    return _SYMBOL_MAP if _SYMBOL_FONT_RE.fullmatch(name) else LEGACY_MATH_FONT_MAPS.get(name)
+    if _SYMBOL_FONT_RE.fullmatch(name):
+        return _SYMBOL_MAP
+    fixed = LEGACY_MATH_FONT_MAPS.get(name)
+    return {**_RING_MAP, **(fixed or {})} if _RING_FONT_RE.search(name) else fixed
 
 
 def repair_legacy_math_code(font_name: str, code: int) -> int:
@@ -262,6 +360,8 @@ def repair_legacy_math_code(font_name: str, code: int) -> int:
 def _numbered_glyph_signs(font_name: str) -> dict[str, str] | None:
     """The signs behind *font_name*'s glyph names, or ``None`` if it does not number them."""
     name = normalize_pdf_font_name(font_name)
+    if _MATHTIME_FONT_RE.fullmatch(name):
+        return _MATHTIME_SIGNS
     return _PI_SIGNS if _PI_FONT_RE.search(name) else _TEX_SIGNS.get(name)
 
 
@@ -467,6 +567,19 @@ def _document_signs(pdf: Any) -> _Signs:
     return signs
 
 
+def _is_degree_sign(unicode_at: Callable[[int], int], index: int, count: int) -> bool:
+    """Whether the ring at *index* stands behind a digit or before the C of "°C"."""
+
+    def neighbours(places: range) -> str:
+        """The next two printed characters."""
+        codes = (unicode_at(place) for place in places)
+        return "".join(islice((chr(code) for code in codes if not chr(code).isspace()), 2))
+
+    before = neighbours(range(index - 1, max(-1, index - 5), -1))
+    after = neighbours(range(index + 1, min(count, index + 5)))
+    return before[:1].isdecimal() or after[:1] in ("C", "F") and not after[1:].isalnum()
+
+
 def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int, int]:
     """``{char index: code point}`` of the chars that a math font draws as another sign.
 
@@ -535,6 +648,9 @@ def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int
             sign = numbered[code]
             if sign is not None:
                 repairs[index] = ord(sign)
-        elif code in fixed:
+        elif code in fixed and (
+            code not in _RINGS
+            or _is_degree_sign(lambda place: raw.FPDFText_GetUnicode(handle, place), index, count)
+        ):
             repairs[index] = fixed[code]
     return repairs
