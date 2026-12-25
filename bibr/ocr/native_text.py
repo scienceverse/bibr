@@ -32,7 +32,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
@@ -347,8 +347,13 @@ _TOUCHING_GAP = 0.01
 # Two words, or two numbers, are at least this part of the line's usual word space apart. A
 # narrower gap between their letters or digits is uneven letter spacing or a thin space.
 _WORD_SPACE_SHARE = 0.5
-# A line with fewer spaces than one in this many glyphs has lost some of them.
+# ... and this part where the letter has such a gap behind it nearly everywhere on the line, as
+# "e" has in one font ("inde|pe|nde|nce").
+_WORD_SPACE_SHARE_WIDE_LETTER = 0.75
+# A line with fewer spaces than one in this many glyphs has lost some of them. One that has more
+# than one in the second number has them all: a wide gap that is left is inside a word.
 _GLYPHS_PER_SPACE_MAX = 15
+_GLYPHS_PER_SPACE_FULL = 8
 # The most glyphs looked at to find where a list of raised marks begins.
 _RAISED_LIST_MAX = 24
 # The middle of a raised mark is at least this part of the line height above that of the line.
@@ -562,18 +567,27 @@ def _is_tight_word_gap(
     return gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR)
 
 
-def _usual_word_space(
+class _LineSpaces(NamedTuple):
+    """How wide the spaces of a line are, in line heights, and the letters set apart like them."""
+
+    usual: float | None
+    wide_letters: frozenset[str]
+
+
+def _line_spaces(
     records: list[tuple[str, float, float, bool]],
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
     k: int,
-    known: dict[int, float | None],
-) -> float | None:
-    """The usual space between two words on the line of glyph *k*, in line heights.
+    known: dict[int, _LineSpaces],
+) -> _LineSpaces:
+    """The usual space between two words on the line of glyph *k*, and its wide letters.
 
-    It is the median of the gaps with whitespace in them. A line with hardly any has lost
-    them, so there its other wide gaps count, too. None where fewer than two gaps besides the
-    one behind glyph *k* show how wide the spaces are. *known* keeps the answer for all the
-    glyphs of the line, so each line is measured once.
+    The space is the median of the gaps with whitespace in them. A line with hardly any has
+    lost them, so there its other wide gaps count, too. None where fewer than two gaps besides
+    the one behind glyph *k* show how wide the spaces are. A wide letter has a gap behind it
+    in most other places inside the words of the line, and in two at least; only a line that
+    kept its spaces shows that. *known* keeps the answer for all the glyphs of the line, so
+    each line is measured once.
     """
     if k in known:
         return known[k]
@@ -582,24 +596,37 @@ def _usual_word_space(
         start -= 1
     spaces: list[float] = []
     others: list[float] = []
+    seen: Counter[str] = Counter()
+    wide: Counter[str] = Counter()
     end = start
     while end + 1 < len(glyphs):
-        (ra, _, la), (rb, _, lb) = glyphs[end], glyphs[end + 1]
+        (ra, char, la), (rb, _, lb) = glyphs[end], glyphs[end + 1]
         gap = _same_line_gap(la, lb)
         if gap is None:
             break
         if any(records[index][0].isspace() for index in range(ra + 1, rb)):
             spaces.append(gap)
-        elif gap >= _TIGHTEST_GAP_MIN:
-            others.append(gap)
+        else:
+            seen[char] += 1
+            if gap >= _TIGHTEST_GAP_MIN:
+                others.append(gap)
+                wide[char] += 1
         end += 1
+    if _GLYPHS_PER_SPACE_FULL * len(spaces) < end - start:
+        wide.clear()
     needed = 2
     if _GLYPHS_PER_SPACE_MAX * len(spaces) < end - start:
         spaces += others
         needed += 1  # The gap behind glyph *k* is one of them.
-    usual = statistics.median(spaces) if len(spaces) >= needed else None
-    known.update(dict.fromkeys(range(start, end + 1), usual))
-    return usual
+    line = _LineSpaces(
+        usual=statistics.median(spaces) if len(spaces) >= needed else None,
+        # The gap behind glyph *k* is one of the wide ones.
+        wide_letters=frozenset(
+            char for char, count in wide.items() if 2 * (count - 1) > seen[char] - 1 >= 2
+        ),
+    )
+    known.update(dict.fromkeys(range(start, end + 1), line))
+    return line
 
 
 def _in_spaced_capitals(
@@ -705,7 +732,7 @@ def _repair_word_boundaries(
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
     ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
-    tight line (:func:`_is_tight_word_gap`, :func:`_usual_word_space`). Printed whitespace
+    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). Printed whitespace
     and printed line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
@@ -725,7 +752,7 @@ def _repair_word_boundaries(
     # ("mail jane@uni.edu"). Preserve that space inside the matched run.
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
-    word_spaces: dict[int, float | None] = {}
+    lines: dict[int, _LineSpaces] = {}
     for k in range(n_pairs):
         ra, ca, la = glyphs[k]
         rb, cb, lb = glyphs[k + 1]
@@ -798,8 +825,13 @@ def _repair_word_boundaries(
                 ):
                     continue
                 if (ca.isalpha() and cb.isalpha()) or (ca.isdigit() and cb.isdigit()):
-                    usual = _usual_word_space(records, glyphs, k, word_spaces)
-                    if usual is None or gap < _WORD_SPACE_SHARE * usual:
+                    line = _line_spaces(records, glyphs, k, lines)
+                    share = (
+                        _WORD_SPACE_SHARE_WIDE_LETTER
+                        if ca in line.wide_letters
+                        else _WORD_SPACE_SHARE
+                    )
+                    if line.usual is None or gap < share * line.usual:
                         continue
             else:
                 in_word = [n[0] for n in near if n is not None and n[0] < word_gap_min]

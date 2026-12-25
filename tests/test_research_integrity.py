@@ -869,6 +869,17 @@ def test_a_postal_address_for_correspondence_is_no_affiliation_of_its_own(row, k
     assert [a.text for a in metadata.affiliations] == [listed] + ([row] if keep else [])
 
 
+def test_the_same_school_in_another_country_is_an_affiliation_of_its_own():
+    from bibr.extract.research_integrity import _apply_affiliation_rules
+    from bibr.models import Affiliation
+
+    listed = "School of Psychology, University of Nottingham, UK"
+    row = "School of Psychology, University of Nottingham, Malaysia"
+    metadata = PaperMetadata(doi="", title="T", affiliations=[Affiliation(text=row)])
+    assert _apply_affiliation_rules(metadata, [listed], [[1]])
+    assert [a.text for a in metadata.affiliations] == [listed, row]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 

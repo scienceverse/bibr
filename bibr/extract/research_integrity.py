@@ -475,7 +475,9 @@ def _apply_affiliation_rules(
     ]
 
     def place(row: Affiliation) -> tuple[str, ...]:
-        unit = (row.institution, row.department, row.city)
+        # A university can have the same school in two countries. Where a city is printed, the
+        # country is left out: one paper prints "China" and "P.R. China".
+        unit = (row.institution, row.department, row.city or row.country)
         return tuple(affiliation_key(part or "") for part in unit)
 
     listed = {place(row) for row in rows}

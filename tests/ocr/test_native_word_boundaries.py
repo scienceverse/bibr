@@ -321,6 +321,16 @@ def test_a_word_gap_is_at_least_half_as_wide_as_the_spaces_of_the_line(line, wid
     assert narrow in _repair_line(line, gap=1.0, space=3.0)
 
 
+def test_a_letter_with_a_gap_behind_it_everywhere_ends_no_word():
+    """One Word font sets every "e" so. A gap as wide as the line's spaces still parts words,
+    and so does one on a line that lost spaces: there it stands behind the last letters."""
+    line = "inde~pe~nde~nce of the~ir town"
+    assert _repair_line(line, gap=1.2, space=2.2) == "independence of their town"
+    assert _repair_line(line, gap=1.2, space=1.5) == "inde pe nde nce of the ir town"
+    line = "sharp~drop~in~crop~yields~reported by the council"
+    assert _repair_line(line, gap=1.2, space=2.2) == line.replace("~", " ")
+
+
 @pytest.mark.parametrize("line", ["standar~d", "El~ectroni~c", "the standar~d"])
 def test_a_line_with_too_few_spaces_to_compare_with_stays(line):
     assert _repair_line(line, gap=1.0, space=1.5) == line.replace("~", "")

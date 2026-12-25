@@ -1094,3 +1094,90 @@ def test_a_raised_key_in_front_of_the_name_in_a_note_keys_the_address_behind_it(
         "Department of Soils, West University" if raised else "",
         "Department of Ships, East University",
     ]
+
+
+_THREE_ADDRESSES = [
+    "1 Department of Soils, West University",
+    "2 Department of Ships, East University",
+    "3 Department of Trees, North University",
+]
+
+
+def _link_byline(byline: str, *notes: str, marked: str = ""):
+    """The authors of a byline over three numbered addresses. ``marked``: signs with a tag."""
+    rows = [
+        {"label": "text", "content": text, "_styled": re.sub(r"(\d)", r"<sup>\1</sup>", text)}
+        for text in (byline, *_THREE_ADDRESSES, *notes)
+    ]
+    inp = build_tagger_input(build_front_regions([rows]))
+    fields = dict.fromkeys(("Lena", "Omar", "Bea"), "GIVEN")
+    fields |= dict.fromkeys(("Silva", "Morn", "Tilman"), "FAMILY")
+    # The tagger leaves a number at the start of the line untagged.
+    found = re.findall(rf"{'|'.join(fields)}|(?<!^)\d|[{re.escape(marked or ' ')}]", byline)
+    spans = [(fields.get(word, "AUTHOR_MARK"), word) for word in found if word != " "]
+    for address in _THREE_ADDRESSES:
+        spans += [("AFF_MARK", address[0]), ("AFFILIATION", address[2:])]
+    tags = label(inp, *spans)
+    return assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+
+
+@pytest.mark.parametrize(
+    ("byline", "linked"),
+    [
+        # Numbers in front of the names, with a sign, a bracket or a title between.
+        ("1*Lena Silva, 2Omar Morn, 3Bea Tilman", (0, 1, 2)),
+        ("1)Lena Silva, 2)Omar Morn, 3)Bea Tilman", (0, 1, 2)),
+        ("1 Prof. (Dr.) Lena Silva, 2 Er. Omar Morn, 3 Smt. Bea Tilman", (0, 1, 2)),
+        # One number for two names: whose is whose is not clear, so nobody gets an address.
+        ("1Lena Silva, Omar Morn, 2Bea Tilman", (None, None, None)),
+        # A number that ends the title or counts the line stands in front of the first name.
+        ("2 Lena Silva,1 Omar Morn,2 Bea Tilman,3", (0, 1, 2)),
+        ("2 Lena Silva1, Omar Morn2, Bea Tilman*,3", (0, 1, 2)),
+        ("2 Lena Silva,1Omar Morn,2Bea Tilman, PhD, M.Sc.,3", (0, 1, 2)),
+        ("2 Lena Silva,1 Omar Morn,2 Bea Tilman", (0, 1, None)),
+    ],
+)
+def test_numbers_in_front_of_the_names_and_behind_them(byline, linked):
+    addresses = [address[2:] for address in _THREE_ADDRESSES]
+    assert [author.affiliation for author in _link_byline(byline)] == [
+        "" if index is None else addresses[index] for index in linked
+    ]
+
+
+def test_a_sign_in_front_of_a_name_is_not_the_mark_of_the_name_before():
+    authors = _link_byline(
+        "1Lena Silva, 2*Omar Morn, 3Bea Tilman", "*Corresponding author", marked="*"
+    )
+    assert [author.corresponding for author in authors] == [False, True, False]
+
+
+def test_the_second_note_of_a_footnote_does_not_key_its_address_for_the_first():
+    """ "¹Equal contribution. ²Correspondence: Department of Ships": the address is the second's."""
+    note = "1 Equal contribution. 2 Correspondence: Department of Ships, East University"
+    rows = [
+        {"label": "text", "content": "Lena Silvaa,1, Omar Mornb,1", "_styled": None},
+        {"label": "text", "content": "a Department of Soils, West University"},
+        {"label": "text", "content": "b Department of Trees, North University"},
+        {"label": "footnote", "content": note, "_styled": re.sub(r"(\d)", r"<sup>\1</sup>", note)},
+    ]
+    rows[0]["_styled"] = "Lena Silva<sup>a,1</sup>, Omar Morn<sup>b,1</sup>"
+    inp = build_tagger_input(build_front_regions([rows]))
+    tags = label(
+        inp,
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silvaa"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Mornb"),
+        ("AUTHOR_MARK", "1"),
+        ("AFF_MARK", "a"),
+        ("AFFILIATION", "Department of Soils, West University"),
+        ("AFF_MARK", "b"),
+        ("AFFILIATION", "Department of Trees, North University"),
+        ("AFFILIATION", "Department of Ships, East University"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [author.affiliation for author in got.byline.authors] == [
+        "Department of Soils, West University",
+        "Department of Trees, North University",
+    ]

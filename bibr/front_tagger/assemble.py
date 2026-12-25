@@ -1804,6 +1804,8 @@ def _printed_key(text: str) -> str | None:
 
 
 _KEY_LIST_SEPARATORS = frozenset({",", "-", "–", "—", "and", "&"})
+# The longest part of a degree behind a name ("MBBS", "FRCPC").
+_MAX_DEGREE_LETTERS = 5
 _GLUED_DIGIT_KEY_PREFIX_RE = re.compile(
     r"^([1-9]\d?(?:\s*[-–—,]\s*[1-9]\d?)*)([A-ZÀ-Þ][^\W\d_]{3,})$"
 )
@@ -1830,10 +1832,18 @@ def _note_key(inp: TaggerInput, tags, start: int) -> str | None:
         first -= 1
         if _field(tags[first]) == "AFFILIATION":
             return None
-    key = _printed_key(words[first].text)
-    if key is None or not key.isdigit() or tags[first] != "O" or not all(_raised(inp, first)):
+
+    def raised_number(i: int) -> bool:
+        return (_printed_key(words[i].text) or "").isdigit() and all(_raised(inp, i))
+
+    # "¹Equal contribution. ²Correspondence: Department of X": a second note begins between them.
+    if (
+        tags[first] != "O"
+        or not raised_number(first)
+        or any(raised_number(i) for i in range(first + 1, start))
+    ):
         return None
-    return key
+    return _printed_key(words[first].text)
 
 
 def _untagged_line_keys(
@@ -2016,40 +2026,91 @@ def _read_detached_marks(authors: list[_Author], inp: TaggerInput, keys: Collect
 def _read_marks_in_front(
     authors: list[_Author], inp: TaggerInput, tags, keys: Collection[str]
 ) -> bool:
-    """Read the numbers of a byline that sets them in front of the names: "¹Ada Kell, ²Omar Moss".
+    """Read the numbers of a byline that sets them in front of the names: "¹Ada Kell, ²*Omar Moss".
 
     Read as usual, each is the mark of the name before it, and the last author has none. So
-    every name must have one in front, also the first, and none may follow the last.
+    the first name must have one in front, and none may follow the last. Where a name between
+    them has none ("¹Ada Kell, Bea Till, ²Omar Moss"), whose number is whose is not clear, and
+    nobody keeps one.
     """
+    if len(authors) < 2:
+        return False
     words = inp.words
 
-    def number(i: int, region: int) -> bool:
-        if not 0 <= i < len(words) or words[i].region != region:
-            return False
-        key = _printed_key(words[i].text)
-        return key is not None and key.isdigit() and _field(tags[i]) in (None, "AUTHOR_MARK")
+    def is_mark(i: int, region: int) -> bool:
+        return (
+            0 <= i < len(words)
+            and words[i].region == region
+            and _field(tags[i]) in (None, "AUTHOR_MARK")
+        )
 
-    read: list[list[str]] = []
+    def is_number(i: int, region: int) -> bool:
+        return is_mark(i, region) and (_printed_key(words[i].text) or "").isdigit()
+
+    def is_sign(i: int, region: int) -> bool:
+        return is_mark(i, region) and words[i].text in _SYMBOL_MARKS
+
+    def is_title(i: int, region: int) -> bool:
+        """A word of "1) Ada Kell", "²Prof. (Dr.) Omar Moss" or "³Er. Bea Till"."""
+        text = words[i].text if is_mark(i, region) and tags[i] == "O" else ""
+        return (
+            text in {".", "(", ")"}
+            or text.casefold() in _HONORIFICS
+            or (text.isalpha() and words[i + 1].text == ".")
+        )
+
+    def is_degree(i: int, region: int) -> bool:
+        """A word of "Omar Moss, PhD, M.Sc.,²"."""
+        text = words[i].text if is_mark(i, region) and tags[i] == "O" else ""
+        return (
+            text in {",", "."}
+            or text.casefold() in _CREDENTIALS
+            or (text.isalpha() and text[0].isupper() and len(text) <= _MAX_DEGREE_LETTERS)
+        )
+
+    read: list[tuple[list[str], list[int]]] = []
     for author in authors:
         region = words[author.first_word].region
         i = author.first_word - 1
-        # "²Prof. Omar Moss"
-        while i >= 0 and tags[i] == "O" and words[i].text.casefold() in {".", *_HONORIFICS}:
+        signs: list[int] = []
+        while is_sign(i, region) or is_title(i, region):
+            if is_sign(i, region):
+                signs.insert(0, i)
             i -= 1
-        marks: list[str] = []
-        while number(i, region) or (marks and i >= 0 and words[i].text == ","):
-            marks.insert(0, words[i].text)
+        numbers: list[int] = []
+        while is_number(i, region) or (numbers and i >= 0 and words[i].text == ","):
+            numbers.insert(0, i)
             i -= 1
-        if not marks:
-            return False
-        read.append(_mark_keys(marks))
-    last = authors[-1].last_word if authors else 0
-    if len(authors) < 2 or number(last + 1, words[last].region):
+        nearest = next((i for i in numbers if words[i].text != ","), 0)
+        if (
+            nearest
+            and words[nearest - 1].end == words[nearest].start
+            and words[numbers[-1]].end < words[numbers[-1] + 1].start
+        ):
+            return False  # "Ada Kell,¹ Omar Moss": it is set off from the second name
+        read.append((_mark_keys([words[i].text for i in numbers]), signs))
+    region = words[authors[-1].last_word].region
+    i = authors[-1].last_word + 1
+    while is_sign(i, region) or is_degree(i, region):
+        i += 1
+    numbered = [numbers for numbers, _ in read if numbers]
+    if (
+        len(numbered) < 2
+        or not read[0][0]
+        or is_number(i, region)
+        or not any(number in keys for numbers in numbered for number in numbers)
+    ):
         return False
-    if not any(mark in keys for marks in read for mark in marks):
-        return False
-    for author, marks in zip(authors, read, strict=True):
-        author.marks = [*marks, *filter(_is_symbol, author.marks)]
+    for index, (author, (marks, signs)) in enumerate(zip(authors, read, strict=True)):
+        own = [mark for mark in author.marks if _is_symbol(mark)]
+        if len(numbered) == len(authors):
+            # The sign in front of the next name was read as one of this name's.
+            following = read[index + 1][1] if index + 1 < len(read) else []
+            for mark in _mark_keys([words[i].text for i in following if tags[i] != "O"]):
+                if mark in own:
+                    own.remove(mark)
+            own = [*marks, *_mark_keys([words[i].text for i in signs]), *own]
+        author.marks = own
     return True
 
 
