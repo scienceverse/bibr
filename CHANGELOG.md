@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 Standard mode puts fewer numbers of a table into the wrong row or under the wrong
-column name.
+column name, and names the tables to check first.
 
 **When you upgrade**
 
@@ -20,6 +20,15 @@ column name.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
   setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
   from the positions of the words alone.
+
+### Added
+
+- Standard mode names the tables whose numbers may stand in the wrong row or column.
+  The new warning `VAL_TABLE_SUSPECT` in `extraction.validation.issues` gives their
+  numbers and pages, and `evidence_ids` their `table_id` (`table:2`). `bibr chew`,
+  `bibr inspect` and the demo show it. It never holds back a result. In our tests it
+  named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
+  others.
 
 ### Changed
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from bibr.ocr.table_headers import complete_header, detect_header_rows
+from bibr.ocr.table_headers import complete_header, detect_header_rows, has_number_column
 from bibr.ocr.text_layer_tables import RulingLine, build_table_structure
 from tests.ocr.test_phase1_tables_and_math_fonts import _placed
 
@@ -204,3 +204,20 @@ def test_a_title_over_ruled_columns_names_none_of_them():
     table = build_table_structure(_placed(lines, [100.0, 120.0, 140.0, 160.0]), rules=rules)
     assert table.grid == [["Item", "Summer", "Summer", "Winter", "Winter"], *rows]
     assert table.header_rows == 2
+
+
+@pytest.mark.parametrize(
+    ("column", "holds_numbers"),
+    [
+        (["31", "27"], True),
+        (["12 (40%)", "0.82*", "none", "n/a"], True),
+        (["31", "", "27", "", ""], True),
+        (["31", "27", "yes", "no", "yes"], False),
+        (["31"], False),
+        (["Confidence interval", "Odds ratio"], False),
+    ],
+)
+def test_a_column_of_numbers_has_two_or_more_and_at_least_half(column, holds_numbers):
+    assert has_number_column([["Age", text] for text in column]) is holds_numbers
+    # Numbers in the first column name the rows.
+    assert not has_number_column([[text, "Age"] for text in column])

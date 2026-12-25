@@ -39,7 +39,7 @@ TSR_DEFAULT_MODEL_ID = "scienceverse/bibr-ae3-tl"
 TSR_DEFAULT_REVISION = "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f"
 TSR_MODEL_FILE = "weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx"
 # Part of the OCR cache key: raise it when the same boxes give another table.
-TSR_NORMALIZER_VERSION = "ae3-tl-v1"
+TSR_NORMALIZER_VERSION = "ae3-tl-v2"
 
 # The model takes a page as a square, whatever the page's shape.
 _INPUT_SIDE = 768
@@ -75,6 +75,12 @@ _MIN_KEPT_SHARE = 0.80
 # A table without a header is a list when this share of its lines are entries. In the lists that
 # were tried it is 0.68 to 1, in the other tables at most 0.6.
 _MIN_ENTRY_SHARE = 2 / 3
+# Signs that a table was hard to read: a row or a column with a lower score than these, more
+# cells below the header, more merged cells.
+_SURE_ROW_SCORE = 0.70
+_SURE_COLUMN_SCORE = 0.90
+_MANY_CELLS = 150
+_MANY_MERGED_CELLS = 3
 _Word = tuple[str, float, float, float, float]
 _Band = tuple[float, float, float]
 # A printed row inside a row of the model: its lines, and its numbers by column.
@@ -101,6 +107,8 @@ class TablePrediction:
     """Its rows, without a note below them."""
     kept: float = 0.0
     """The share of the words, by their letters, that stands in a cell."""
+    doubtful: bool = False
+    """Whether some values may well stand in the wrong row or column."""
 
 
 def resolve_table_model_file(
@@ -801,6 +809,29 @@ def _count_header_rows(
     return count
 
 
+def _is_doubtful(
+    rows: Sequence[_Band], cols: Sequence[_Band], n_merged: int, body: Sequence[Sequence[str]]
+) -> bool:
+    """Whether the table shows at least two signs of a hard one.
+
+    One sign alone is common in tables that were read right. The rows and columns that bibr
+    added have a low score, so they count as unsure ones.
+    """
+    word_among_numbers = False
+    for column in list(zip(*body, strict=True))[1:]:
+        filled = [cell for cell in column if cell]
+        numbers = sum(_is_numeric_cell(cell) for cell in filled)
+        word_among_numbers |= len(filled) / 2 <= numbers < len(filled)
+    signs = (
+        min(score for _, _, score in rows) < _SURE_ROW_SCORE,
+        min(score for _, _, score in cols) < _SURE_COLUMN_SCORE,
+        len(body) * len(cols) > _MANY_CELLS,
+        n_merged > _MANY_MERGED_CELLS,
+        word_among_numbers,
+    )
+    return sum(signs) >= 2
+
+
 def decode_table_objects(
     objects: Sequence[TableObject],
     words_rel: Sequence[_Word],
@@ -1000,6 +1031,9 @@ def decode_table_objects(
             parts.append("</tr>")
         return "".join(parts)
 
+    # A row with one text over the whole width is a heading and holds no values.
+    values = [row for row in grid[n_hdr:] if len(set(row)) > 1]
+    doubtful = _is_doubtful(rows, cols, len(spans), values)
     head = _emit_rows(range(0, n_hdr), "th")
     body = _emit_rows(range(n_hdr, nrows), "td")
     if note:
@@ -1019,6 +1053,7 @@ def decode_table_objects(
         rebuilt=RebuiltTable(html_str, grid, n_hdr),
         n_rows=nrows,
         kept=round(kept / max(1, sum(len(w[0]) for w in words_rel)), 4),
+        doubtful=doubtful,
     )
 
 

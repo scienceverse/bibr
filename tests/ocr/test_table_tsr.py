@@ -1115,6 +1115,125 @@ class TestWhichReadingIsKept:
         assert self._choice(notes=notes) is None
 
 
+class TestDoubtfulTables:
+    """Two signs of a hard table make it doubtful. The default table has none."""
+
+    SIGNS = {"row": 0.69, "column": 0.89, "lines": 51, "merged": 4, "words": ("none",)}
+    LIMITS = {"row": 0.70, "column": 0.90, "lines": 50, "merged": 3, "words": ()}
+
+    @staticmethod
+    def _doubtful(
+        *,
+        row=0.99,
+        column=0.99,
+        lines=8,
+        merged=0,
+        words=(),
+        names=(),
+        missed_row=None,
+        heading=False,
+    ):
+        """Three columns and *lines* rows: a name, a number (or one of *words*) and 1.5."""
+        height = 1 / (lines + 1)
+        dets = [
+            (1, score, (c / 3, 0.0, (c + 1) / 3, 1.0))
+            for c, score in enumerate((0.99, 0.99, column))
+        ]
+        dets += [
+            (2, row if r == lines else 0.99, (0.0, r * height, 1.0, (r + 1) * height))
+            for r in range(lines + 1)
+            if r != missed_row
+        ]
+        dets.append((3, 0.99, (0.0, 0.0, 1.0, height)))
+        dets += [(5, 0.99, (0.34, r * height, 1.0, (r + 1) * height)) for r in range(3, 3 + merged)]
+        texts = [("Item", "Mean", "SD")]
+        texts += [
+            (
+                names[r] if r < len(names) else f"i{r}",
+                words[r] if r < len(words) else str(r),
+                "" if 2 <= r < 2 + merged else "1.5",
+            )
+            for r in range(lines)
+        ]
+        if heading:
+            dets.append((4, 0.99, (0.0, height, 1.0, 2 * height)))
+            texts[1] = ("Patients", "without", "")
+        placed = [
+            (text, c / 3 + 0.02, (r + 0.2) * height, c / 3 + 0.2, (r + 0.8) * height)
+            for r, cells in enumerate(texts)
+            for c, text in enumerate(cells)
+            if text
+        ]
+        prediction = decode_table_objects(table_objects(dets), placed)
+        assert prediction.rebuilt is not None
+        assert len(prediction.rebuilt.grid) == lines + 1
+        assert (prediction.rebuilt.grid[1] == ["Patients without"] * 3) == heading
+        return prediction.doubtful
+
+    @pytest.mark.parametrize("one", SIGNS)
+    def test_it_takes_two_signs(self, one):
+        sign = {one: self.SIGNS[one]}
+        assert not self._doubtful(**sign)
+        for other in self.SIGNS.keys() - {one}:
+            assert self._doubtful(**sign, **{other: self.SIGNS[other]})
+            # A value at the limit is no sign.
+            assert not self._doubtful(**sign, **{other: self.LIMITS[other]})
+
+    def test_words_count_only_among_numbers(self):
+        assert self._doubtful(row=0.69, words=("a",) * 4)
+        # Something else: a column of words with a few numbers, an empty cell, the names
+        # of the rows, and a heading over the whole width.
+        assert not self._doubtful(row=0.69, words=("a",) * 5)
+        assert not self._doubtful(row=0.69, words=("",))
+        assert not self._doubtful(row=0.69, names=("1", "2", "3", "4", "5", "All"))
+        assert not self._doubtful(row=0.69, heading=True)
+
+    def test_an_added_row_or_column_is_an_unsure_one(self):
+        assert self._doubtful(column=0.89, missed_row=4)
+        dets = [(1, 0.99, (0.0, 0.0, 0.3, 1.0)), (1, 0.99, (0.7, 0.0, 1.0, 1.0))]
+        dets += [(2, 0.69, (0.0, r / 4, 1.0, (r + 1) / 4)) for r in range(4)]
+        words = [
+            (text, x, r / 4 + 0.05, x + 0.1, r / 4 + 0.2)
+            for r, texts in enumerate((("Item", "Mean", "SD"), *((n, "2", "1") for n in "abc")))
+            for x, text in zip((0.05, 0.45, 0.75), texts, strict=True)
+        ]
+        assert decode_table_objects(table_objects(dets), words).doubtful
+        two_columns = [w for w in words if w[1] != 0.45]
+        assert not decode_table_objects(table_objects(dets), two_columns).doubtful
+
+    def test_the_rest_of_an_interval_is_no_unsure_row(self):
+        # The model is not sure of the column, nor that "6.0)" is a row. It is none.
+        dets = [(1, 0.99, (0.0, 0.0, 0.5, 1.0)), (1, 0.89, (0.5, 0.0, 1.0, 1.0))]
+        dets += [
+            (2, score, (0.0, r / 4, 1.0, (r + 1) / 4))
+            for r, score in enumerate((0.99, 0.99, 0.51, 0.99))
+        ]
+        dets.append((3, 0.99, (0.0, 0.0, 1.0, 0.25)))
+        texts = (("Group", "Mean"), ("Boys", "5.1 (4.0–"), ("", "6.0)"), ("Girls", "7.2 (5.5–8.8)"))
+        words = [
+            (text, x, r / 4 + 0.05, x + 0.2, r / 4 + 0.2)
+            for r, cells in enumerate(texts)
+            for x, text in zip((0.05, 0.55), cells, strict=True)
+            if text
+        ]
+        prediction = decode_table_objects(table_objects(dets), words)
+        assert prediction.n_rows == 3
+        assert not prediction.doubtful
+
+    def test_the_entries_of_a_list_are_sure(self):
+        # The model has one row for all, which is not sure, and neither is a column.
+        dets = [(1, 0.99, (0.0, 0.0, 0.3, 1.0)), (1, 0.51, (0.3, 0.0, 1.0, 1.0))]
+        dets.append((2, 0.51, (0.0, 0.0, 1.0, 1.0)))
+        words = [
+            (text, x, r / 4 + 0.05, x + 0.1, r / 4 + 0.2)
+            for r, texts in enumerate((("AIC", "Akaike"), ("CI", "Interval"), ("OR", "Odds")))
+            for x, text in zip((0.05, 0.45), texts, strict=True)
+        ]
+        prediction = decode_table_objects(table_objects(dets), words)
+        assert prediction.n_rows == 3
+        assert not prediction.doubtful
+
+
 class TestPageModel:
     def _recognizer(self, monkeypatch, tmp_path, *, outputs=None, run=None):
         """A recogniser whose ONNX session is a stand-in with the given outputs."""
@@ -1339,9 +1458,20 @@ class TestTableStage:
         assert region["_tsr_gate"] == "accept"
         assert region["_text_layer_table_header_rows"] == 2
         assert region["_text_layer_table_rows"] == _ARM_GRID
+        assert region["_text_layer_table_doubtful"] is False
         assert '<th colspan="2">Arm</th>' in region["content"]
         assert "_text_layer_table_tsr_meta" not in region
         assert not fs.warnings
+
+    async def test_the_stage_says_which_tables_are_doubtful(self):
+        unsure = [(cls, 0.55 if cls in (1, 2) else score, box) for cls, score, box in _ARM]
+        region = _table_region()
+        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: _on_page(unsure)))
+        await run_table_specialist(ctx, [_paper([region])])
+        assert (region["_text_layer_table_rows"], region["_text_layer_table_doubtful"]) == (
+            _ARM_GRID,
+            True,
+        )
 
     @pytest.mark.parametrize(
         ("found", "reason"),

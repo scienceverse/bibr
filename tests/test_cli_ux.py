@@ -396,6 +396,7 @@ def test_processing_notes_keep_every_entry_unless_routine_ones_are_left_out():
         ("VAL_TITLE_GENERIC", "title"),
         ("VAL_DANGLING_REF", "references"),
         ("VAL_XREF_ZERO", "in-text citations"),
+        ("VAL_TABLE_SUSPECT", "tables"),
         ("VAL_PLACEHOLDER", None),
         ("NOT_A_VALIDATION_CODE", None),
         (None, None),

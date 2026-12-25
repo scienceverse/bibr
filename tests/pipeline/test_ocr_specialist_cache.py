@@ -129,6 +129,17 @@ async def test_cache_retries_only_unrecovered_specialist_errors_after_batch_fail
     table.recognize_batch.assert_not_called()
 
 
+async def test_the_cache_keeps_which_tables_are_doubtful(tmp_path):
+    for from_cache in (False, True):
+        ctx, _, table = _context(tmp_path, "one")
+        table.recognize.return_value = [o._replace(score=0.6) for o in _OBJECTS]
+        await OcrStage().run(ctx)
+        [formula_region, table_region] = ctx.file_states[0].ocr_regions[0]
+        assert table_region.text_layer_table_doubtful is True
+        assert formula_region.text_layer_table_doubtful is None
+        assert table.recognize.called != from_cache
+
+
 @pytest.mark.parametrize(
     ("crop", "first"),
     [

@@ -251,6 +251,12 @@ such as one of abbreviations, each entry is a row. The table rebuilt from glyph
 positions stays when the model finds no rows and columns, or when more than a
 fifth of the letters found no cell.
 
+Five signs show that a table was hard: a row or a column that the model is unsure
+about or that bibr added, more than 150 cells, more than three merged cells, and a
+cell with words in a column of numbers. A table with two of them is named in the
+warning `VAL_TABLE_SUSPECT` of the export. So is a table rebuilt from glyph
+positions that has a column of numbers.
+
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the
 corruption gates), or a scan (no text layer, or an invisible OCR layer). Two

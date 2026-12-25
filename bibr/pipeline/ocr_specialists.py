@@ -348,6 +348,7 @@ def _read_table(table: _Table, objects: list[TableObject]) -> str:
     region["content"] = prediction.rebuilt.html
     region["_text_layer_table_rows"] = prediction.rebuilt.grid
     region["_text_layer_table_header_rows"] = prediction.rebuilt.header_rows
+    region["_text_layer_table_doubtful"] = prediction.doubtful
     region["_text_layer_kind"] = "table_tsr"
     return "accept"
 
