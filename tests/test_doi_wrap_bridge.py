@@ -2,6 +2,8 @@
 
 The text sent to the parser must preserve a DOI split across lines. Hyphen-structured prefixes and a complete DOI followed by an unrelated token must keep their boundaries."""
 
+import pytest
+
 from bibr.input.consolidate_text import _bridge_doi_midword_wraps, fix_ocr_artifacts
 from bibr.utils.text import normalize_doi
 
@@ -127,6 +129,80 @@ class TestBridgesDotWrappedDoi:
         assert "1004048.27," not in fix_ocr_artifacts(
             "doi: 10.1371/journal.pgen.1004048. 27, Fischer B."
         )
+
+    def test_does_not_join_bare_numbered_next_reference(self):
+        # One layout box over several entries whose numbers are set off by a space alone.
+        text = (
+            "29 Lind J, Abbot A. A data platform. PLoS ONE. 2021;16:e0253576. "
+            "doi: 10.1371/journal.pone.0253576.\r\n"
+            "30 Thorn J, Tamm C. Thrombosis after infection. Lancet. 2022;4:e10-e20."
+        )
+        assert "10.1371/journal.pone.0253576.\r\n30 Thorn" in fix_ocr_artifacts(text)
+
+    @pytest.mark.parametrize(
+        "following",
+        [
+            "34. von Elm E, Altman DG.",
+            "37 van der Borkulo CD, van Bork R.",
+            "34. el-Guebaly N, Smith A.",
+            "34 d'Alembert J, Smith A.",
+            "34 't Hart P, Smith A.",
+            "34 Öhman A, Smith A.",
+            "34. Øverland S, Smith A.",
+            "12) 山田太郎, 佐藤一郎.",
+        ],
+    )
+    @pytest.mark.parametrize("doi", ["10.1111/jocn.16900.", "10.7326/M14-0697"])
+    def test_does_not_join_the_number_before_any_kind_of_name(self, doi, following):
+        text = f"doi: {doi}\r\n{following} STROBE. 2007."
+        assert fix_ocr_artifacts(text) == text
+
+    def test_does_not_join_the_number_before_an_author_named_like_a_label(self):
+        for following in ("22. Google. (2020).", "22. MedlinePlus [Internet].", "22. Webb T."):
+            text = f"doi: 10.1177/0956797623122288\r\n{following} Bethesda."
+            assert f"3122288\r\n{following}" in fix_ocr_artifacts(text)
+
+    @pytest.mark.parametrize("wrap", ["112.1.\r\n155", "112.1.1\r\n55"])
+    @pytest.mark.parametrize(
+        "label",
+        [
+            "CrossRef",
+            "Google Scholar",
+            "Medline",
+            "PMid:19565683",
+            "Scopus",
+            "Web of Science",
+            "Article CAS PubMed",
+            "CAS PubMed",
+            "View Article",
+            "View in Article",
+            "Full Text",
+            "Epub 1992",
+            "Accessed 5 May 2020",
+            "Viewed 5 May 2020",
+            "Last accessed 5 May 2020",
+        ],
+    )
+    def test_bridges_the_last_digits_before_a_label(self, wrap, label):
+        text = f"Cohen J. A power primer. https://doi.org/10.1037/0033-2909.{wrap} {label}"
+        assert fix_ocr_artifacts(text).endswith(f"10.1037/0033-2909.112.1.155 {label}")
+
+    def test_does_not_join_the_date_of_access(self):
+        for date in ("2025-05-10", "2025-04-8"):
+            text = f"https://doi.org/10.1016/j.avb.2011.02.006. {date}."
+            assert f"02.006. {date}." in fix_ocr_artifacts(text)
+
+    def test_bridges_a_short_last_part_before_a_capitalized_word(self):
+        # "003" is no list number, "08" can be one.
+        text = "https://doi.org/10.1016/j.molonc.2015.08. 003 Elsevier Ltd"
+        assert "10.1016/j.molonc.2015.08.003" in fix_ocr_artifacts(text)
+        text = "https://doi.org/10.1016/j.molonc.2015.08.\r\n003. PubMed PMID: 26365896"
+        assert "10.1016/j.molonc.2015.08.003." in fix_ocr_artifacts(text)
+        text = "https://doi.org/10.1590/0034-7167.20150234\r\n08. Silva MA"
+        assert "20150234\r\n08. Silva" in fix_ocr_artifacts(text)
+        # A list number stands on one line with the name after it.
+        text = "https://doi.org/10.1167/13.10.\r\n11\r\nPublisher's Note"
+        assert "10.1167/13.10.11" in fix_ocr_artifacts(text)
 
     def test_does_not_join_numbered_heading(self):
         assert "abcd.3.1" not in fix_ocr_artifacts("See https://doi.org/10.1234/abcd.\n3.1 Design")

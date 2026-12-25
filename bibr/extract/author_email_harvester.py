@@ -16,8 +16,12 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from functools import partial
+from itertools import islice, takewhile
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+
+from bibr.extract.affiliation_rules import _UNIT, _names_org
 
 if TYPE_CHECKING:
     from bibr.models import PaperAuthor
@@ -157,6 +161,33 @@ def _repair_wrapped_emails(text: str) -> str:
     if ". " in text or ".\t" in text:
         text = _SPACE_WRAPPED_TLD_RE.sub(_join_tld, text)
     return text
+
+
+def _with_drawn_envelopes(sentences: list, contents) -> list:
+    """*sentences*, with the envelopes that the page draws printed as the character.
+
+    See ``bibr.ocr.envelope_icons``.
+    """
+    marked = {
+        email.lower()
+        for region in getattr(contents, "region_summaries", None) or []
+        if region.envelope
+        for email in _EMAIL_RE.findall(_repair_wrapped_emails(region.content or ""))
+    }
+
+    def drawn(text: str) -> bool:
+        return any(m[1].lower() in marked for m in _EMAIL_RE.finditer(_repair_wrapped_emails(text)))
+
+    return [
+        SimpleNamespace(
+            text=f"✉ {s.text}",
+            section_id=s.section_id,
+            page_number=getattr(s, "page_number", None),
+        )
+        if marked and s.text and drawn(s.text)
+        else s
+        for s in sentences
+    ]
 
 
 def _expand_braced_emails(sentences: list) -> list:
@@ -331,6 +362,21 @@ _RECIPIENT_SPLIT_RE = re.compile(
 )
 _DOTTED_RECIPIENT_RE = re.compile(r"(?:[A-Z]\.\s*[-–]?\s*){1,5}[A-Z]")
 _CORRESPONDING_HEADING_RE = re.compile(r"\s*corresponding\s+authors?\s*[:.]?\s*", re.I)
+# A label with nothing behind it but the name it introduces: "Correspondence",
+# "CORRESPONDING AUTHOR: Ada Kell".
+_CONTACT_LABEL_RE = re.compile(
+    r"[\W\d_]*(?:(?:co-?)?corresponding\s+author|correspondence)"
+    r"(?:\s*:\s*(?P<name>[^\d@:]{3,80})|\s*[:.]?\s*)",
+    re.IGNORECASE,
+)
+# An entry of the journal's own staff, and the address of an office: neither is an author's.
+_EDITOR_RE = re.compile(r"\b(?:edit(?:or|ed\s+by)|review(?:er|ed\s+by))\b", re.IGNORECASE)
+_OFFICE_ADDRESS_RE = re.compile(
+    r"(?:^|[._-])(?:editors?|editorial|office|journals?|info|contact|enquiries|support|admin"
+    r"|permissions?|reprints?)(?:[._-]|$)",
+    re.IGNORECASE,
+)
+_CONTACT_WORD_RE = re.compile(r"\b(?:e-?\s?mail|tel(?:ephone)?|phone|fax)\b", re.IGNORECASE)
 _CORRESPONDENCE_WORD_FOLLOW_RE = re.compile(r"correspond", re.IGNORECASE)
 _PLURAL_CORRESPONDENCE_RE = re.compile(
     r"^[\W\d_]*(?:co-?)?corresponding\s+authors\b", re.IGNORECASE | re.MULTILINE
@@ -551,6 +597,30 @@ def _names_another_author(owner: PaperAuthor, email: str, authors: list[PaperAut
     return any(
         a is not owner and _email_name_affinity(a.given, a.family, local_compact) for a in authors
     )
+
+
+def _spells(author: PaperAuthor, email: str) -> bool:
+    """Whether the address's local part holds a name of *author* or opens with their initials."""
+    local = email.split("@", 1)[0].lower()
+    opening = re.split(r"[^a-z]", local, maxsplit=1)[0].upper()
+    return opening in _author_initial_codes(author) or _email_name_affinity(
+        author.given, author.family, re.sub(r"[^a-z0-9]", "", local)
+    )
+
+
+def _can_belong_to(author: PaperAuthor, email: str, authors: list[PaperAuthor]) -> bool:
+    """Whether an address printed with *author*'s name spells no co-author and is no office's."""
+    return not (
+        _names_another_author(author, email, authors)
+        or _OFFICE_ADDRESS_RE.search(email.split("@", 1)[0])
+    )
+
+
+def _is_contact_detail(row: str) -> bool:
+    """Whether a row below a name, up to its address, prints an institution or only numbers."""
+    before = _EMAIL_RE.split(_repair_wrapped_emails(row), maxsplit=1)[0]
+    before = _CONTACT_WORD_RE.sub(" ", before).strip()
+    return not any(map(str.isalpha, before)) or _names_org(before) or bool(_UNIT.search(before))
 
 
 def _is_starred_note_of(author: PaperAuthor, note: str, authors: list[PaperAuthor]) -> bool:
@@ -829,13 +899,7 @@ class AuthorEmailHarvester:
                 or re.fullmatch(r"correspondence\s*[:.]?", header, re.I)
             ):
                 return True
-        scoped = {getattr(s, "text_id", id(s)) for s in self.contents.sentences}
-        for sent in getattr(self._document, "sentences", None) or ():
-            if sent.section_id in ref_sids:
-                continue
-            later = (getattr(sent, "page_number", None) or 0) > front
-            if not later and getattr(sent, "text_id", id(sent)) not in scoped:
-                continue
+        for sent in self._printed_rows():
             txt = sent.text or ""
             if _NON_CORR_STAR_NOTE_RE.search(txt):
                 continue
@@ -899,11 +963,14 @@ class AuthorEmailHarvester:
         # Skip references section so reference URLs/DOIs/emails don't bleed in.
         section_type_by_id = {s.section_id: s.section_type for s in self.contents.sections}
         sentences = _expand_braced_emails(
-            [
-                s
-                for s in self.contents.sentences
-                if section_type_by_id.get(s.section_id) != CanonicalSection.REFERENCES
-            ]
+            _with_drawn_envelopes(
+                [
+                    s
+                    for s in self.contents.sentences
+                    if section_type_by_id.get(s.section_id) != CanonicalSection.REFERENCES
+                ],
+                self._document,
+            )
         )
 
         # A sole author with an explicit correspondence cue is the corresponding author,
@@ -918,6 +985,7 @@ class AuthorEmailHarvester:
         # A labelled, full-name pairing outranks a nearby surname. It can
         # occur after the article in a dedicated correspondence section.
         self._harvest_explicit_contacts(authors)
+        self._harvest_below_labels(authors)
         self._match_starred_contact(authors, sentences)
 
         # Only fill gaps — never overwrite an LLM-extracted email.
@@ -1236,6 +1304,9 @@ class AuthorEmailHarvester:
         self._flag_from_correspondence_blocks(authors, sentences)
         self._flag_from_byline_stars(authors, sentences)
         self._flag_from_back_matter_correspondence(authors)
+        self._harvest_name_rows(authors)
+        self._harvest_affiliation_rows(authors, sentences)
+        self._harvest_sole_author_row(authors, sentences)
         self._promote_sole_author(authors)
 
     def _flag_unexplained_stars(self, authors: list[PaperAuthor], sentences: list) -> bool:
@@ -1785,6 +1856,172 @@ class AuthorEmailHarvester:
             if self._attach_email(matches[0], email, claimed):
                 chosen.append(matches[0])
         self._apply_corresponding_group(authors, chosen, "named correspondence entries")
+
+    def _printed_rows(self) -> list:
+        """The paper's rows outside the references, and on its opening page only those of the
+        selected front matter: another item printed there may have its own contacts."""
+        from bibr.paper_contents import CanonicalSection
+
+        references = {
+            s.section_id
+            for s in getattr(self._document, "sections", None) or ()
+            if s.section_type == CanonicalSection.REFERENCES
+        }
+        scoped = {getattr(s, "text_id", id(s)) for s in self.contents.sentences}
+        front = min(
+            (page for s in self.contents.sentences if (page := getattr(s, "page_number", None))),
+            default=1,
+        )
+        return [
+            s
+            for s in getattr(self._document, "sentences", None) or ()
+            if s.section_id not in references
+            and (
+                (getattr(s, "page_number", None) or 0) > front
+                or getattr(s, "text_id", id(s)) in scoped
+            )
+        ]
+
+    def _harvest_below_labels(self, authors: list[PaperAuthor]) -> None:
+        """Pair each name printed under a correspondence label with the address behind it.
+
+        The label is a row or a heading of its own ("Correspondence", "Corresponding author:",
+        "CORRESPONDING AUTHOR: Ada Kell"). The name has to stand directly behind or below it, in
+        full or as initials and surname, and the address within three rows. The address may spell
+        nobody's name if only contact details stand between them. A label without a name can
+        introduce several such entries. Nothing is read from or behind an entry that names two
+        authors or an editor.
+        """
+        from bibr.paper_contents import CanonicalSection
+
+        rows = self._printed_rows()
+        notes = {
+            s.section_id
+            for s in self._document.sections
+            if s.section_type == CanonicalSection.FOOTNOTE
+        }
+        # Each label with the rows it can introduce.
+        blocks: list[tuple[re.Match[str], list]] = []
+        for section in self._document.sections:
+            if label := _CONTACT_LABEL_RE.fullmatch(getattr(section, "header", "") or ""):
+                blocks.append((label, [r for r in rows if r.section_id == section.section_id]))
+        printed = {id(row) for row in rows}
+
+        def goes_on(first, row) -> bool:
+            # The label can be a footnote of its own, with the name in the page's next one.
+            return row.section_id == first.section_id or (
+                {row.section_id, first.section_id} <= notes and row.page_number == first.page_number
+            )
+
+        document = self._document.sentences
+        for i, row in enumerate(document):
+            if id(row) in printed and (label := _CONTACT_LABEL_RE.fullmatch(row.text or "")):
+                after = islice(document, i + 1, None)
+                blocks.append((label, list(takewhile(partial(goes_on, row), after))))
+
+        index = _index_authors_by_family(authors)
+        claimed = {a.email.lower() for a in authors if a.email}
+        chosen: list[PaperAuthor] = []
+        for label, below in blocks:
+            entry = [label["name"]] if label["name"] else []
+            longest = len(entry) + 3
+            for row in below:
+                entry.append(row.text or "")
+                text = _repair_wrapped_emails(" ".join(entry))
+                emails = _EMAIL_RE.findall(text)
+                if not emails and len(entry) < longest:
+                    continue
+                name = re.split(r"[,;]|\s[\u2013\u2014-]\s", entry[0], maxsplit=1)[0]
+                named = _authors_named(name, index)
+                if not (
+                    len(emails) == len(named) == 1
+                    and len(_authors_named_in_text(text, index)) <= 1
+                    and not _EDITOR_RE.search(text)
+                    and _can_belong_to(named[0], emails[0], authors)
+                    and (_spells(named[0], emails[0]) or all(map(_is_contact_detail, entry[1:])))
+                    and self._attach_email(named[0], emails[0], claimed)
+                ):
+                    break
+                chosen.append(named[0])
+                if label["name"]:
+                    break
+                entry = []
+        self._apply_corresponding_group(authors, chosen, "the name below a correspondence label")
+
+    def _harvest_name_rows(self, authors: list[PaperAuthor]) -> None:
+        """Pair an address with the full name that shares its row, or fills the row above.
+
+        Springer lists every author on the last page like that, so it is no sign of who is
+        corresponding; the envelope it draws beside a name is. Below an address that stands under
+        no name, no other of that section is paired with the row above it: such a list may print
+        each address above its name.
+        """
+        owners: dict[str, list[PaperAuthor]] = {}
+        for author in authors:
+            if author.given and author.family:
+                owners.setdefault(_fold(author.given + author.family), []).append(author)
+        claimed = {a.email.lower() for a in authors if a.email}
+        marked: list[PaperAuthor] = []
+        upside_down: set[int] = set()
+        above = None
+        for row in _with_drawn_envelopes(self._printed_rows(), self._document):
+            text = _repair_wrapped_emails(row.text or "")
+            emails = _EMAIL_RE.findall(text)
+            if len(emails) == 1:
+                name = _fold(_EMAIL_LABEL_RE.sub(" ", _EMAIL_RE.sub(" ", text)))
+                if not name and row.section_id not in upside_down:
+                    if above is not None and above.section_id == row.section_id:
+                        name = _fold(above.text)
+                    if name not in owners:
+                        upside_down.add(row.section_id)
+                named = owners.get(name, [])
+                if (
+                    len(named) == 1
+                    and _can_belong_to(named[0], emails[0], authors)
+                    and self._attach_email(named[0], emails[0], claimed)
+                    and text.lstrip().startswith("✉")
+                ):
+                    marked.append(named[0])
+            above = row
+        self._apply_corresponding_group(authors, marked, "an envelope beside their name")
+
+    def _harvest_affiliation_rows(self, authors: list[PaperAuthor], sentences: list) -> None:
+        """Pair the address behind an affiliation with the author there whom it spells.
+
+        "b Bay Institute, Bergen. E-mail: ..." (RSC). An address that spells nobody can be the
+        institute's. The row has to print nothing else, and every author's affiliation has to be
+        known.
+        """
+        homes = [{_fold(part) for part in (a.affiliation or "").split("; ")} for a in authors]
+        if any("" in home for home in homes):
+            return
+        claimed = {a.email.lower() for a in authors if a.email}
+        for sentence in sentences:
+            text = _EMAIL_LABEL_RE.sub(" ", sentence.text or "")
+            emails = _EMAIL_RE.findall(text)
+            if len(emails) != 1:
+                continue
+            printed = _fold(re.sub(r"^\s*\w{1,2}\s", " ", _EMAIL_RE.sub(" ", text)))
+            owners = [
+                author
+                for author, home in zip(authors, homes, strict=True)
+                if printed in home and _spells(author, emails[0])
+            ]
+            if len(owners) == 1:
+                self._attach_email(owners[0], emails[0], claimed)
+
+    @staticmethod
+    def _harvest_sole_author_row(authors: list[PaperAuthor], sentences: list) -> None:
+        """The only address of the front matter, on a row of its own, is the sole author's.
+
+        It has to spell the author, since the journal's or the publisher's can stand there too.
+        """
+        if len(authors) != 1 or authors[0].email:
+            return
+        printed = {m[1].lower() for s in sentences for m in _EMAIL_RE.finditer(s.text or "")}
+        alone = [s.text for s in sentences if _STANDALONE_EMAIL_LINE_RE.match(s.text or "")]
+        if len(printed) == 1 and alone and _spells(authors[0], alone[0].strip()):
+            authors[0].email = alone[0].strip()
 
     @staticmethod
     def _attach_email(author: PaperAuthor, email: str, claimed: set[str]) -> bool:

@@ -112,16 +112,21 @@ def refuse_public_plaintext(url: str, *, credential: str, opt_out: str) -> None:
 
 
 def refuse_plaintext_llm_key(
-    base_url: str | None, api_key: str | None, *, allow_insecure_http: bool
+    base_url: str | None,
+    api_key: str | None,
+    *,
+    allow_insecure_http: bool,
+    credential: str = "LLM API key",
 ) -> None:
     """:func:`refuse_public_plaintext` for an LLM API key sent to *base_url*.
 
     One rule for every client that carries ``LLM_API_KEY`` (or the provider
-    key) to ``LLM_BASE_URL`` or ``OCR_VISION_BASE_URL``: the pipeline's
+    key) to ``LLM_BASE_URL`` or ``OCR_VISION_BASE_URL``, or
+    ``REF_LLM_API_KEY`` to ``REF_LLM_BASE_URL``: the pipeline's
     clients, ``bibr setup`` and ``bibr doctor``, all overridden by
     ``LLM_ALLOW_INSECURE_HTTP``.
     """
     if base_url and api_key and not allow_insecure_http:
         refuse_public_plaintext(
-            base_url, credential="LLM API key", opt_out="set LLM_ALLOW_INSECURE_HTTP=true"
+            base_url, credential=credential, opt_out="set LLM_ALLOW_INSECURE_HTTP=true"
         )

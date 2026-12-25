@@ -11,7 +11,15 @@ import time
 import pandas as pd
 import pytest
 
-from bibr.paper_contents import PaperFigure, PaperSentence, PaperTable, Provenance
+from bibr.paper_contents import (
+    CanonicalSection,
+    PaperContents,
+    PaperFigure,
+    PaperSection,
+    PaperSentence,
+    PaperTable,
+    Provenance,
+)
 from bibr.structure.float_labels import (
     caption_label,
     is_supplementary_label,
@@ -20,7 +28,7 @@ from bibr.structure.float_labels import (
     normalize_label,
     opening_label,
 )
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import detect_caption_xrefs, detect_xrefs
 
 
 @pytest.mark.parametrize(
@@ -416,6 +424,76 @@ class TestInferredNumber:
         ]
         figures = [_figure(1, page=page), _figure(2, "2", page=12)]
         assert [x.xref_id for x in detect_xrefs(sentences, [], figures)] == [target, target]
+
+
+class TestCaptions:
+    """Figure 2 has a caption, and the paper has a note; both are rows of their own."""
+
+    @staticmethod
+    def _links(text, section_type=CanonicalSection.FIGURE):
+        figures = [_figure(1, "1"), _figure(2, "2"), _figure(3, "3")]
+        if section_type is CanonicalSection.FIGURE:
+            figures[1].section_id = 2
+        contents = PaperContents(
+            sentences=[
+                PaperSentence(1, "Table 1 is in the body.", 1, 1),
+                PaperSentence(2, text, 2, 2),
+            ],
+            sections=[
+                PaperSection(section_id=1, header="Results", level=1, parent_section_id=0),
+                PaperSection(
+                    section_id=2,
+                    header="",
+                    level=1,
+                    parent_section_id=0,
+                    section_type=section_type,
+                    synthetic_kind=section_type.value,
+                ),
+            ],
+            tables=[_table(1, "1")],
+            links=[],
+            sections_text={},
+            figures=figures,
+        )
+        xrefs = detect_caption_xrefs(contents)
+        assert {x.text_id for x in xrefs} <= {2}
+        return [(x.xref_type, x.xref_id, x.contents) for x in xrefs]
+
+    def test_a_caption_refers_to_others_and_not_to_itself(self):
+        text = "Fig. 2 Growth. Groups as in Table 1 and Fig. 1b; see Table S4. Fig. 2A shows men."
+        assert self._links(text) == [
+            ("table", 1, "Table 1"),
+            ("supplementary", 4, "Table S4"),
+            ("figure", 1, "Fig. 1b"),
+        ]
+        assert self._links("Extended Data Fig. 3 | Growth.") == []
+
+    def test_a_note_refers_to_figures_but_does_not_open_with_one(self):
+        note = CanonicalSection.FOOTNOTE
+        assert self._links("a Adjusted for age (Fig. 3).", note) == [("figure", 3, "Fig. 3")]
+        assert self._links("Fig. 3 Growth of the two groups.", note) == []
+
+    @pytest.mark.parametrize(
+        ("text", "own"),
+        [
+            ("Fig. 2 Growth. Adapted from Smith et al., Figure 3.", False),
+            ("Fig. 2 Growth. Reproduced from Figure 3 with permission.", False),
+            ("Fig. 2 Growth. Data from Lee et al. ([15], Table 1).", False),
+            ("Fig. 2 Growth. Data as reported (Lee et al. 2019, Table 1).", False),
+            ("Fig. 2 Growth. Redrawn after Fig. 3 in ref. 14.", False),
+            ("Fig. 2 Growth. The model is that of Fig. 3 in Lee et al. [14].", False),
+            ("Fig. 2 Growth. Note: Taken from Figs. 1 and 3, Lee et al. (2013, p. 470).", False),
+            ("Fig. 2 Growth of men (a), taken from Fig. 3 (p. 11), and women (b).", False),
+            ("Fig. 2 Growth. Copied from Fig. 3, Lee & Kim, 2013.", False),
+            ("Fig. 2 Growth. Values taken from Fig. 3, Group A only.", True),
+            ("Fig. 2 Growth. Values taken from Fig. 3 (N = 11).", True),
+            ("Fig. 2 Growth. Adapted from the values in Fig. 3.", True),
+            ("Fig. 2 Growth. Samples were taken from the sites in Fig. 3.", True),
+            ("Fig. 2 Growth. Data are from Lee et al. [15]. Colours as in Fig. 3.", True),
+        ],
+    )
+    def test_a_figure_of_another_work_is_not_one_of_this_paper(self, text, own):
+        assert bool(self._links(text)) == own
 
 
 @pytest.mark.parametrize(

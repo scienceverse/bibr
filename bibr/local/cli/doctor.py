@@ -557,13 +557,13 @@ def _check_onnx_runtime(ok, warn, fail) -> None:
     ok(f"ONNX Runtime: CPU build {version}")
 
 
-def _check_ref_strategies(ok, fail) -> None:
+def _check_ref_strategies(ok, fail, settings=None) -> None:
     """Doctor check: resolved reference strategies, plus ML deps when needed."""
     import importlib.util
 
     from bibr.run_mode import resolve_ref_strategies
 
-    seg_strategy, parse_strategy = resolve_ref_strategies()
+    seg_strategy, parse_strategy = resolve_ref_strategies(settings=settings)
     if parse_strategy == "off":
         # No segmentation or parsing runs at all — no deps to verify.
         ok("References: extraction disabled (parse=off)")
@@ -596,13 +596,14 @@ def _check_ref_strategies(ok, fail) -> None:
     ok(label)
 
 
-def _check_reference_model(ok, fail) -> None:
+def _check_reference_model(ok, fail, settings=None) -> None:
     """Describe optional reference review without claiming an endpoint probe."""
+    from bibr.clients.ref_llm import refuse_plaintext_key
     from bibr.config import Settings
     from bibr.run_mode import resolve_ref_strategies
 
-    _, parse_strategy = resolve_ref_strategies()
-    settings = Settings
+    _, parse_strategy = resolve_ref_strategies(settings=settings)
+    settings = settings if settings is not None else Settings
     if parse_strategy == "ref-llm" or (parse_strategy == "ner" and settings.REF_NER_LLM_FALLBACK):
         endpoint, model = settings.REF_LLM_BASE_URL, settings.REF_LLM_MODEL
         if bool(endpoint) != bool(model) or (parse_strategy == "ref-llm" and not endpoint):
@@ -611,12 +612,19 @@ def _check_reference_model(ok, fail) -> None:
                 hint="Set both REF_LLM_BASE_URL and REF_LLM_MODEL to the fine-tuned server",
             )
         elif endpoint and model:
+            try:
+                refuse_plaintext_key(settings)
+            except ValueError as e:
+                fail(f"Reference model: {e}", hint="Until then, bibr does not call the server")
+                return
             ok(
                 f"Reference model: {model} configured (reachability and adapter loading unverified); "
                 f"automatic NER review={'on' if parse_strategy == 'ner' else 'off'}"
             )
         else:
             ok("Reference model: not configured; local NER only")
+    elif settings.REF_LLM_BASE_URL or settings.REF_LLM_MODEL:
+        ok("Reference model: configured but not used; automatic NER review=off")
 
 
 def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
@@ -757,23 +765,33 @@ def _provider_message(text: str) -> str:
 
 
 def _check_redis(ok, warn) -> None:
-    import bibr.config
+    from urllib.parse import urlsplit
 
+    from bibr.config import Settings
+
+    url, password = Settings.redis.url, Settings.redis.password
+    if not url:
+        ok(
+            "Redis: not configured "
+            "(optional; for bibr serve and rate limits shared between processes)"
+        )
+        return
     try:
-        redis_url = bibr.config.Settings.redis.url
-        if redis_url and bibr.config.Settings.redis.password:
-            host = redis_url.split("@")[-1] if "@" in redis_url else redis_url
-            ok(f"Redis: configured ({redact_url_secrets(host)})")
-        elif redis_url:
-            warn("Redis: configured (no password)", hint="Set REDIS_PASSWORD for production")
-        else:
-            ok("Redis: not configured (only the bibr serve cache uses it)")
-    except Exception:
-        ok("Redis: not configured (only the bibr serve cache uses it)")
+        password_in_url = urlsplit(url).password
+    except ValueError:
+        warn("Redis: REDIS_URL cannot be read", hint="Write it as redis://host:6379/0")
+        return
+    # A production server asks for REDIS_PASSWORD itself (validate_production_settings).
+    if password or (password_in_url and Settings.ENVIRONMENT != "production"):
+        ok(f"Redis: configured ({redact_url_secrets(url.split('@')[-1])})")
+    else:
+        found = "REDIS_PASSWORD is not set" if password_in_url else "no password"
+        warn(f"Redis: configured ({found})", hint="Set REDIS_PASSWORD for production")
 
 
 def _check_run_mode(settings, backend_setting: str, ok, fail) -> str | None:
     """Report the run mode a plain ``bibr chew`` would take, and why; ``None`` if it can't be told."""
+    from bibr.ocr.registry import TEXT_LAYER_BACKEND, ocr_route_chosen
     from bibr.run_mode import llm_configured, resolve_mode
 
     try:
@@ -794,9 +812,16 @@ def _check_run_mode(settings, backend_setting: str, ok, fail) -> str | None:
     else:
         why = "default"
     if mode == "standard":
-        ok(f"Mode: standard ({why}); local models only, no LLM calls (pass --xl for OCR + LLM)")
+        # A chosen OCR route can send page images to a provider's LLM.
+        what = (
+            "local metadata extraction, no LLM checks"
+            if ocr_route_chosen(settings)
+            else "local models only, no LLM calls"
+        )
+        ok(f"Mode: standard ({why}); {what} (pass --xl for OCR + LLM)")
     else:
-        ok(f"Mode: xl ({why}); adds OCR and the configured LLM for uncertain fields")
+        ocr = "" if settings.ocr.backend == TEXT_LAYER_BACKEND else "OCR and "
+        ok(f"Mode: xl ({why}); adds {ocr}the configured LLM for uncertain fields")
     return mode
 
 
@@ -959,8 +984,11 @@ def _run_doctor() -> None:
     _check_device(ok, warn, fail)
     _check_onnx_runtime(ok, warn, fail)
     if config_ok:
-        _check_ref_strategies(ok, fail)
-        _check_reference_model(ok, fail)
+        from bibr.run_mode import standard_settings
+
+        ref_settings = standard_settings(settings) if mode == "standard" else None
+        _check_ref_strategies(ok, fail, ref_settings)
+        _check_reference_model(ok, fail, ref_settings)
 
     # --- Services --------------------------------------------------------------
     if config_ok:

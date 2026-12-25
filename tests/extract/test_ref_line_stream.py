@@ -12,11 +12,13 @@ from bibr.extract.ref_line_stream import (
     StreamLine,
     _is_dash_start,
     build_line_stream,
+    has_full_numbering,
     is_merged_entry,
     link_dois_for_segments,
     segment_line_stream,
     segmentation_quality,
 )
+from bibr.ocr.pdf_inspection import inspect_pdf
 from bibr.paper_contents import (
     CanonicalSection,
     PaperContents,
@@ -25,6 +27,7 @@ from bibr.paper_contents import (
     Provenance,
     RegionSummary,
 )
+from tests.document._pdfs import serialize_pdf
 
 # ---------------------------------------------------------------------------
 # Fixture builders: a page is 1000 x 1000 in both the layout frame (y down) and
@@ -167,6 +170,37 @@ def test_stream_joins_an_entry_across_the_page_break():
     assert "furniture_removed" in segmentation.reason_flags
     for entry, (start, end) in zip(segmentation.entries, segmentation.spans, strict=True):
         assert segmentation.text[start:end] == entry
+
+
+def test_a_word_cut_at_a_line_end_reads_as_the_document_prints_it():
+    """The dictionary knows neither word and keeps the hyphen of both."""
+    regions = [
+        (
+            1,
+            (45.0, 50.0, 560.0, 70.0),
+            "text",
+            "We built microrobots with a pro-angiogenic drug. Such microrobots are new.",
+        ),
+        (
+            1,
+            (45.0, 95.0, 560.0, 145.0),
+            "reference_content",
+            "Adams, P. (2001). Steering micro-\r\nrobots by light. Journal of Pro-\r\n"
+            "angiogenic Drugs, 1, 2-3.",
+        ),
+    ]
+    lines = [
+        _line("Adams, P. (2001). Steering micro-", 1, 50, 100),
+        _line("robots by light. Journal of Pro-", 1, 70, 115),
+        _line("angiogenic Drugs, 1, 2-3.", 1, 70, 130),
+    ]
+    contents = _contents(regions, lines)
+    ref_df = _ref_df(contents)
+    stream = build_line_stream(contents, ref_df[ref_df["text_id"] == 1])
+
+    assert list(segment_line_stream(stream).entries) == [
+        "Adams, P. (2001). Steering microrobots by light. Journal of Pro-angiogenic Drugs, 1, 2-3."
+    ]
 
 
 def test_region_without_text_layer_lines_is_read_from_its_row():
@@ -833,6 +867,109 @@ async def test_confident_but_merged_geom_result_gives_way_to_the_stream():
     ]
 
 
+_COLUMN_ENTRIES = {
+    "Adams": "Adams, P. (2001). One. J, 1, 2.",
+    "Baker": "Baker, Q. (2002). Two. J, 3, 4.",
+    "Clark": "Clark, R. (2003). Three. J, 5, 6.",
+}
+
+
+@pytest.mark.parametrize(
+    ("boxes", "expected"),
+    [
+        # The layout model read the foot of a page with one column first.
+        (
+            {"Baker": (45.0, 300.0, 560.0, 340.0), "Clark": (45.0, 800.0, 500.0, 840.0)}
+            | {"Adams": (46.0, 60.0, 540.0, 100.0)},
+            ["Adams", "Baker", "Clark"],
+        ),
+        # Two columns: the second one starts higher than the first one ends.
+        (
+            {"Adams": (45.0, 700.0, 480.0, 740.0), "Baker": (45.0, 800.0, 480.0, 840.0)}
+            | {"Clark": (520.0, 60.0, 960.0, 100.0)},
+            ["Adams", "Baker", "Clark"],
+        ),
+    ],
+)
+async def test_entries_of_a_page_with_one_column_run_from_top_to_bottom(boxes, expected):
+    contents = _contents(
+        [(1, box, "reference_content", _COLUMN_ENTRIES[name]) for name, box in boxes.items()], []
+    )
+
+    def spans(ref_text: str) -> list[tuple[int, int]]:
+        found = [(ref_text.find(text), text) for text in _COLUMN_ENTRIES.values()]
+        return [(start, start + len(text)) for start, text in sorted(found)]
+
+    refs, _receipt = await _extract_with_geom_spans(contents, spans)
+
+    assert [ref.title.split(",")[0] for ref in refs] == expected
+    text_ids = {name: index for index, name in enumerate(boxes)}
+    assert [ref.text_id for ref in refs] == [text_ids[name] for name in expected]
+
+
+async def test_an_entry_in_a_paragraph_from_the_page_before_stays_at_the_head_of_its_page():
+    texts = list(_COLUMN_ENTRIES.values())
+    foot, head, below = (45.0, 840.0, 560.0, 890.0), (45.0, 60.0, 560.0, 100.0), (45, 300, 560, 340)
+    contents = _contents(
+        [(1, foot, "text", texts[0]), (2, head, "text", texts[1]), (2, below, "text", texts[2])], []
+    )
+    # A paragraph over a page break: its second row carries both of its boxes.
+    contents.sentences[1].provenance.insert(0, Provenance(page_no=1, bbox=foot))
+
+    def spans(ref_text: str) -> list[tuple[int, int]]:
+        found = [(ref_text.find(text), text) for text in texts]
+        return [(start, start + len(text)) for start, text in sorted(found)]
+
+    refs, _receipt = await _extract_with_geom_spans(contents, spans)
+
+    assert [ref.title.split(",")[0] for ref in refs] == ["Adams", "Baker", "Clark"]
+
+
+async def test_stream_with_the_full_numbering_beats_a_confident_result_with_a_merged_pair():
+    # Entry 10 ends without a full stop and geom misses the start of entry 11.
+    # One pair in twelve costs too little quality for the override margin, but
+    # the printed numbers 1 to 12 say how many entries there are.
+    entries = [
+        f"{i}. Author{chr(64 + i)} A. Study {i} on network systems. "
+        f"IEEE Trans., {2005 + i}, pp. 11-18."
+        for i in range(1, 13)
+    ]
+    entries[9] = "10. Chen Z., Liu Q. Fast image dehazing. 2018. Springer, Berlin, Heidelberg"
+    entries[10] = "11. Rao A., Verma R. Road surface monitoring. Proc. Conf., 2020, pp. 11-18."
+    lines = [_line(text, 1, 50.0, 100.0 + 15.0 * i) for i, text in enumerate(entries)]
+    contents = _contents([(1, (45.0, 95.0, 900.0, 300.0), "text", "\r\n".join(entries))], lines)
+
+    def eleven_spans(ref_text: str) -> list[tuple[int, int]]:
+        starts = [ref_text.find(entry[:12]) for entry in entries if entry != entries[10]]
+        ends = [*starts[1:], len(ref_text)]
+        return [
+            (start, len(ref_text[:end].rstrip())) for start, end in zip(starts, ends, strict=True)
+        ]
+
+    refs, receipt = await _extract_with_geom_spans(contents, eleven_spans)
+
+    strategies = {attempt.strategy: attempt for attempt in receipt.attempts}
+    assert strategies["line_stream"].selected
+    assert "full_numbering" in strategies["line_stream"].reason_flags
+    assert len(refs) == 12
+
+
+@pytest.mark.parametrize(
+    ("entries", "full"),
+    [
+        (["1. A.", "2. B.", "3. C."], True),
+        (["[1] A.", "[2] B.", "[3] C."], True),
+        (["1. A.", "2. B."], False),
+        (["2. A.", "3. B.", "4. C."], False),
+        (["1. A.", "2. B.", "4. C."], False),
+        (["1. A.", "Smith, J. B.", "3. C."], False),
+        (["2. B.", "1. A.", "3. C."], False),
+    ],
+)
+def test_full_numbering_runs_from_one_to_the_number_of_entries(entries, full):
+    assert has_full_numbering(entries) is full
+
+
 async def test_stream_replaces_a_region_recovery_result_unless_clearly_worse():
     contents = _two_page_contents()
     ref_df = _ref_df(contents)
@@ -1067,3 +1204,113 @@ def test_numbered_entry_after_an_open_author_list_still_opens():
     )
 
     assert len(segment_line_stream(stream).entries) == 4
+
+
+async def test_a_complete_numbering_chain_separates_entries_the_segmenter_merged():
+    # Entry 10 ends without a period, and the segmenter misses the start of entry 11.
+    entries = [
+        f"{i}. Author{chr(64 + i)} A. Study {i} on network systems. "
+        f"IEEE Trans., {2005 + i}, pp. 11-18."
+        for i in range(1, 13)
+    ]
+    entries[9] = "10. Chen Z., Liu Q. Fast image dehazing. 2018. Springer, Berlin, Heidelberg"
+    entries[10] = (
+        "11. Rao A., Verma R. Road surface monitoring with scene detection. "
+        "Proc. Conf., 2020, pp. 11-18."
+    )
+    lines = [_line(text, 1, 50.0, 100.0 + 15.0 * i) for i, text in enumerate(entries)]
+    regions = [(1, (45.0, 95.0, 900.0, 300.0), "text", "\r\n".join(entries))]
+    contents = _contents(regions, lines)
+
+    def eleven_spans(ref_text: str) -> list[tuple[int, int]]:
+        starts = [ref_text.find(entries[i][:12]) for i in range(12) if i != 10]
+        ends = [*starts[1:], len(ref_text)]
+        return [
+            (start, len(ref_text[:end].rstrip())) for start, end in zip(starts, ends, strict=True)
+        ]
+
+    refs, _receipt = await _extract_with_geom_spans(contents, eleven_spans)
+
+    assert len(refs) == 12
+    assert refs[10].title.startswith("Rao A., Verma R. Road surface monitoring")
+
+
+_NUMBERED_REFERENCES = [
+    ("1 Adams P, Baker Q. First study of cardiac risk in adults.", 0),
+    ("Circulation. 2020;141:10-20. doi: 10.1000/circ.2020.001.", 18),
+    ("2 World Health Organization. Cardiovascular risk guidelines.", 0),
+    ("Geneva: WHO Press; 2021.", 18),
+    ("3 Carter R, Dunn S. Second study of venous thrombosis.", 0),
+    ("Lancet. 2021;397:30-40. doi: 10.1000/lan.2021.002.", 18),
+    ("4 National Heart Institute. Annual registry report.", 0),
+    ("Bethesda: NHI; 2022.", 18),
+    ("5 Evans T, Fox U. Third study of pulmonary embolism.", 0),
+    ("BMJ. 2022;376:50-60. doi: 10.1000/bmj.2022.003.", 18),
+]
+
+
+def _numbered_references_pdf(rotate: int) -> bytes:
+    """One page of hanging-indent entries that a viewer shows upright under /Rotate."""
+    content = b""
+    for row, (text, indent) in enumerate(_NUMBERED_REFERENCES):
+        matrix = {
+            0: (1, 0, 0, 1, 60 + indent, 700 - row * 18),
+            90: (0, 1, -1, 0, 80 + row * 18, 60 + indent),
+            180: (-1, 0, 0, -1, 540 - indent, 80 + row * 18),
+            270: (0, -1, 1, 0, 710 - row * 18, 550 - indent),
+        }[rotate]
+        content += b"BT /F1 10 Tf %d %d %d %d %d %d Tm (%s) Tj ET\n" % (*matrix, text.encode())
+    size = b"792 612" if rotate in (90, 270) else b"612 792"
+    return serialize_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s] /Rotate %d "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>" % (size, rotate),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        ]
+    )
+
+
+async def _references_when_the_segmenter_merges(pdf: bytes) -> list[str]:
+    """Titles of the references when the segmenter gives two entries for the page's five."""
+    box = (50.0, 50.0, 950.0, 500.0)
+    inspection = inspect_pdf(
+        pdf,
+        [[{"label": "reference", "bbox_2d": list(box), "content": ""}]],
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=True,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+    text = inspection.layout_results[0][0]["content"]
+    contents = _contents([(1, box, "reference", text)], inspection.page_lines)
+    contents.ref_line_geometry = inspection.reference_lines
+    extractor = ReferenceExtractor(
+        contents, file_hash="h", llm_client=MagicMock(), seg_strategy="geom", parse_strategy="ner"
+    )
+
+    async def two_segments(ref_text: str, _strategy: str) -> list[str]:
+        cut = ref_text.find("3 Carter R")
+        segments = [ref_text[:cut].strip(), ref_text[cut:].strip()]
+        extractor._record_segmentation_attempt("region", ref_text, segments=segments, selected=True)
+        return segments
+
+    parser = MagicMock()
+    parser.parse_batch.side_effect = _fake_parser
+    with (
+        patch.object(extractor, "_segment_references", side_effect=two_segments),
+        patch("bibr.extract.ref_extractor._get_ner_parser", return_value=parser),
+        patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=None),
+    ):
+        return [reference.title for reference in await extractor.extract(_ref_df(contents))]
+
+
+@pytest.mark.parametrize("rotate", [90, 180, 270])
+async def test_numbered_references_on_a_rotated_page_are_read_as_on_an_upright_one(rotate):
+    upright = await _references_when_the_segmenter_merges(_numbered_references_pdf(0))
+    assert len(upright) == 5
+
+    assert await _references_when_the_segmenter_merges(_numbered_references_pdf(rotate)) == upright

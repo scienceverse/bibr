@@ -27,6 +27,8 @@ class Page:
     # (x0, y0, x1, y1) in points and the link's URI.
     links: list[tuple[tuple[float, float, float, float], str]] = field(default_factory=list)
     size: tuple[float, float] = (600.0, 800.0)
+    # Path operators drawn after the text ("0 0 m 8 0 l ... f").
+    drawings: list[str] = field(default_factory=list)
 
 
 def _literal(text: str) -> bytes:
@@ -57,6 +59,8 @@ def build_pdf(
                 f"{cos:.4f} {run.x:g} {run.y:g} Tm "
             ).encode()
             content += _literal(run.text) + b" Tj ET\n"
+        for drawing in page.drawings:
+            content += drawing.encode() + b"\n"
         stream = add(
             f"<< /Length {len(content)} >>\nstream\n".encode() + bytes(content) + b"\nendstream"
         )

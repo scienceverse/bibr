@@ -25,13 +25,14 @@ import heapq
 import logging
 import math
 import re
+import statistics
 import threading
 import unicodedata
 import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
@@ -333,6 +334,34 @@ _WORD_GAP_MIN = 0.12
 # heading has no in-word gap smaller than its spacing, so it is never split).
 _WORD_GAP_RATIO = 3.0
 _WORD_GAP_FLOOR = 0.02
+# A tight line and the thin space before a unit ("24 h") have narrower word gaps. A sign, or
+# a capital before its small capitals ("M agnetic"), can stand as far off, so only a gap
+# between two words or numbers can be this narrow, with these around it.
+_TIGHT_GAP_MIN = 0.08
+_TIGHT_GAP_AFTER = frozenset(",;:.)]%")
+_TIGHT_GAP_BEFORE = frozenset("([")
+# A gap from here on is one only before a small letter where the letters next to it touch
+# (their gaps are at most the second number).
+_TIGHTEST_GAP_MIN = 0.072
+_TOUCHING_GAP = 0.01
+# Two words, or two numbers, are at least this part of the line's usual word space apart. A
+# narrower gap between their letters or digits is uneven letter spacing or a thin space.
+_WORD_SPACE_SHARE = 0.5
+# ... and this part where the letter has such a gap behind it nearly everywhere on the line, as
+# "e" has in one font ("inde|pe|nde|nce").
+_WORD_SPACE_SHARE_WIDE_LETTER = 0.75
+# A line with fewer spaces than one in this many glyphs has lost some of them. One that has more
+# than one in the second number has them all: a wide gap that is left is inside a word.
+_GLYPHS_PER_SPACE_MAX = 15
+_GLYPHS_PER_SPACE_FULL = 8
+# The most glyphs looked at to find where a list of raised marks begins.
+_RAISED_LIST_MAX = 24
+# The middle of a raised mark is at least this part of the line height above that of the line.
+_RAISED_MARK_RISE = 0.1
+# The capitals looked at on either side to tell spaced capitals from words.
+_SPACED_CAPITALS_REACH = 8
+# The two gaps around a word of one letter are alike. This is the most by which they differ.
+_ONE_LETTER_WORD_RATIO = 1.1
 # Gaps outside this range (in line heights) are not neighbours on one line.
 _LINE_GAP_RANGE = (-0.3, 1.5)
 # No space is inserted before closing punctuation, next to a slash, hyphen,
@@ -484,6 +513,207 @@ def _rising_script(a: _Box, b: _Box) -> bool:
     )
 
 
+def _is_tight_word_gap(
+    gap: float,
+    before: str,
+    after: str,
+    left: tuple[float, str] | None,
+    right: tuple[float, str] | None,
+) -> bool:
+    """Whether a *gap* under ``_WORD_GAP_MIN`` parts two words or numbers.
+
+    *left* is the gap on the other side of the glyph *before*, with the glyph beyond it, and
+    *right* the same for the glyph *after* (None where no glyph follows directly).
+    """
+    if not (
+        gap >= _TIGHTEST_GAP_MIN
+        and (before.isalnum() or before in _TIGHT_GAP_AFTER)
+        and (after.isalnum() or after in _TIGHT_GAP_BEFORE)
+    ):
+        return False
+    if _is_cjk(before) or _is_cjk(after):
+        return False  # Japanese type sets a quarter of an em around a number ("2010|年").
+    in_word = []
+    for near, glyph in ((left, before), (right, after)):
+        if near is None:
+            continue
+        distance, beyond = near
+        if distance < _TIGHTEST_GAP_MIN:
+            in_word.append(distance)
+        elif glyph.isdigit() and beyond.isdigit():
+            return False  # The digits are spaced out ("doi.org/10.1017/s|0|1|4").
+        elif glyph.isalpha() and beyond.isalpha():
+            # Around "a" or "I" this is a word gap, too. Otherwise the letters are spaced out.
+            alone = glyph == "a" or (glyph in "AI" and beyond.islower())
+            if not alone or max(gap, distance) > _ONE_LETTER_WORD_RATIO * min(gap, distance):
+                return False
+    if not in_word:
+        return False
+    if right is not None and right[0] >= _TIGHTEST_GAP_MIN and right[1] in _NO_SPACE_BEFORE:
+        return False  # "2|0,": no word ends before a comma, so these are spaced out, too.
+    if left is None or left[0] >= _TIGHTEST_GAP_MIN:  # *before* opens its word
+        if after in _TIGHT_GAP_BEFORE:
+            return False  # "f (x)"
+        if before.isupper() and after.isalpha() and (left is None or before not in "AI"):
+            return False  # "M agnetic"
+        if before == "a" and after == "r" and right is not None and right[1] == "X":
+            return False  # "a rXiv"
+    if gap < _TIGHT_GAP_MIN:
+        return (
+            after.islower()
+            and (before.islower() or before.isdigit())
+            and max(map(abs, in_word)) <= _TOUCHING_GAP
+        )
+    return gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR)
+
+
+class _LineSpaces(NamedTuple):
+    """How wide the spaces of a line are, in line heights, and the letters set apart like them."""
+
+    usual: float | None
+    wide_letters: frozenset[str]
+
+
+def _line_spaces(
+    records: list[tuple[str, float, float, bool]],
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
+    k: int,
+    known: dict[int, _LineSpaces],
+) -> _LineSpaces:
+    """The usual space between two words on the line of glyph *k*, and its wide letters.
+
+    The space is the median of the gaps with whitespace in them. A line with hardly any has
+    lost them, so there its other wide gaps count, too. None where fewer than two gaps besides
+    the one behind glyph *k* show how wide the spaces are. A wide letter has a gap behind it
+    in most other places inside the words of the line, and in two at least; only a line that
+    kept its spaces shows that. *known* keeps the answer for all the glyphs of the line, so
+    each line is measured once.
+    """
+    if k in known:
+        return known[k]
+    start = k
+    while start > 0 and _same_line_gap(glyphs[start - 1][2], glyphs[start][2]) is not None:
+        start -= 1
+    spaces: list[float] = []
+    others: list[float] = []
+    seen: Counter[str] = Counter()
+    wide: Counter[str] = Counter()
+    end = start
+    while end + 1 < len(glyphs):
+        (ra, char, la), (rb, _, lb) = glyphs[end], glyphs[end + 1]
+        gap = _same_line_gap(la, lb)
+        if gap is None:
+            break
+        if any(records[index][0].isspace() for index in range(ra + 1, rb)):
+            spaces.append(gap)
+        else:
+            seen[char] += 1
+            if gap >= _TIGHTEST_GAP_MIN:
+                others.append(gap)
+                wide[char] += 1
+        end += 1
+    if _GLYPHS_PER_SPACE_FULL * len(spaces) < end - start:
+        wide.clear()
+    needed = 2
+    if _GLYPHS_PER_SPACE_MAX * len(spaces) < end - start:
+        spaces += others
+        needed += 1  # The gap behind glyph *k* is one of them.
+    line = _LineSpaces(
+        usual=statistics.median(spaces) if len(spaces) >= needed else None,
+        # The gap behind glyph *k* is one of the wide ones.
+        wide_letters=frozenset(
+            char for char, count in wide.items() if 2 * (count - 1) > seen[char] - 1 >= 2
+        ),
+    )
+    known.update(dict.fromkeys(range(start, end + 1), line))
+    return line
+
+
+def _in_spaced_capitals(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
+) -> bool:
+    """Whether the gap behind glyph *k* is inside a word of spaced capitals ("RESULT|S").
+
+    The two letters before it can stand close ("LT"). Most gaps around it are wide then;
+    in "EFFECT OF|ICE" only those between the words are.
+    """
+    if not (glyphs[k][1].isupper() and glyphs[k + 1][1].isupper()):
+        return False
+    wide = tight = 0
+    for j, step in ((k, -1), (k + 1, 1)):
+        for _ in range(_SPACED_CAPITALS_REACH):
+            beyond = j + step
+            if not (0 <= beyond < len(glyphs) and glyphs[beyond][1].isupper()):
+                break
+            (ra, _, la), (rb, _, lb) = glyphs[min(j, beyond)], glyphs[max(j, beyond)]
+            gap = _same_line_gap(la, lb) if rb == ra + 1 else None
+            if gap is None:
+                break
+            wide += gap >= _TIGHTEST_GAP_MIN
+            tight += gap < _TIGHTEST_GAP_MIN
+            j = beyond
+    return wide > tight
+
+
+def _groups_a_number(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
+) -> bool:
+    """Whether the gap behind glyph *k* groups the digits of a number ("11|360", "0.000|12").
+
+    Some journals print a thin space there. Read as a word gap, "n = 11 360" was n = 11.
+    """
+
+    def digits(j: int, step: int) -> tuple[int, str]:
+        """How many digits stand together from glyph *j* on, and what ends them (" ": a gap)."""
+        count = 0
+        while 0 <= j < len(glyphs) and glyphs[j][1].isdecimal():
+            count += 1
+            beyond = j + step
+            if 0 <= beyond < len(glyphs) and glyphs[beyond][1].isdecimal():
+                (ra, _, la), (rb, _, lb) = glyphs[min(j, beyond)], glyphs[max(j, beyond)]
+                gap = _same_line_gap(la, lb) if rb == ra + 1 else None
+                if gap is None or gap >= _TIGHTEST_GAP_MIN:
+                    return count, " "
+            j = beyond
+        return count, glyphs[j][1] if 0 <= j < len(glyphs) else ""
+
+    before, opening = digits(k, -1)
+    after, _ = digits(k + 1, 1)
+    if before == 3 and opening == ".":
+        return after > 0
+    return after == 3 and (before == 3 or (before < 3 and before > 0 and opening not in (" ", ".")))
+
+
+def _in_raised_list(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
+) -> bool:
+    """Whether glyph *k* is a comma in a list of raised marks ("Su¹,²", "Wang ᶜ,ᵈ").
+
+    The gap behind it is the comma's own, and the marks are read as one list.
+    """
+    if glyphs[k][1] not in ",;":
+        return False
+    for j in range(k, max(0, k - _RAISED_LIST_MAX), -1):
+        before, letter, base = glyphs[j - 1]
+        index, _, mark = glyphs[j]
+        if base is None or mark is None:
+            return False
+        if _same_line_gap(base, mark) is None:
+            height = base[3] - base[1]
+            rise = (mark[1] + mark[3] - base[1] - base[3]) / 2
+            # No mark follows a bracket or a sign. They come from a taller font: "(1, 192)".
+            return (
+                (letter.isalnum() or letter in _CLOSING_PUNCTUATION)
+                and 0 < mark[3] - mark[1] < height
+                and rise >= _RAISED_MARK_RISE * height
+                and mark[1] < base[3]
+                and _LINE_GAP_RANGE[0] <= (mark[0] - base[2]) / height <= _LINE_GAP_RANGE[1]
+            )
+        if index != before + 1:
+            return False
+    return False
+
+
 def _repair_word_boundaries(
     records: list[tuple[str, float, float, bool]],
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
@@ -501,7 +731,8 @@ def _repair_word_boundaries(
     same size on the same baseline, a generated break is dropped (replaced by
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
-    ``_WORD_GAP_RATIO`` times an in-word gap next to it. Printed whitespace
+    ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
+    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). Printed whitespace
     and printed line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
@@ -521,6 +752,7 @@ def _repair_word_boundaries(
     # ("mail jane@uni.edu"). Preserve that space inside the matched run.
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
+    lines: dict[int, _LineSpaces] = {}
     for k in range(n_pairs):
         ra, ca, la = glyphs[k]
         rb, cb, lb = glyphs[k + 1]
@@ -552,7 +784,7 @@ def _repair_word_boundaries(
             ha = la[3] - la[1]
             hb = lb[3] - lb[1]
             height = ha if ha >= hb else hb
-            if height <= 0.0 or (lb[0] - la[2]) / height < word_gap_min:
+            if height <= 0.0 or (lb[0] - la[2]) / height < _TIGHTEST_GAP_MIN:
                 continue
         if not (_printable_glyph(ca) and _printable_glyph(cb)):
             continue
@@ -570,10 +802,10 @@ def _repair_word_boundaries(
             if ca.isalnum() and cb.isalnum():
                 marked.add(k)
         else:
-            if gap is None or gap < word_gap_min or not _may_split(ca, cb):
+            if gap is None or not _may_split(ca, cb):
                 continue
-            in_word = []
-            for j in (k - 1, k + 1):
+            near: list[tuple[float, str] | None] = [None, None]
+            for side, j in enumerate((k - 1, k + 1)):
                 if not 0 <= j < n_pairs:
                     continue
                 ri, ci, li = glyphs[j]
@@ -582,10 +814,29 @@ def _repair_word_boundaries(
                     continue
                 if _printable_glyph(ci) and _printable_glyph(cj):
                     neighbour = _same_line_gap(li, lj)
-                    if neighbour is not None and neighbour < word_gap_min:
-                        in_word.append(neighbour)
-            if not in_word or gap < _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
-                continue
+                    if neighbour is not None:
+                        near[side] = neighbour, cj if side else ci
+            if gap < word_gap_min:
+                if (
+                    not _is_tight_word_gap(gap, ca, cb, *near)
+                    or _in_raised_list(glyphs, k)
+                    or _in_spaced_capitals(glyphs, k)
+                    or _groups_a_number(glyphs, k)
+                ):
+                    continue
+                if (ca.isalpha() and cb.isalpha()) or (ca.isdigit() and cb.isdigit()):
+                    line = _line_spaces(records, glyphs, k, lines)
+                    share = (
+                        _WORD_SPACE_SHARE_WIDE_LETTER
+                        if ca in line.wide_letters
+                        else _WORD_SPACE_SHARE
+                    )
+                    if line.usual is None or gap < share * line.usual:
+                        continue
+            else:
+                in_word = [n[0] for n in near if n is not None and n[0] < word_gap_min]
+                if not in_word or gap < _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
+                    continue
         insert[ra] = (
             (la[2] + lb[0]) / 2.0,
             (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
@@ -717,41 +968,55 @@ _ACCENTS_BELOW = frozenset("\u00b8\u02db")
 _DOTLESS = {"\u0131": "i", "\u0237": "j"}
 
 _ACCENT_MIN_OVERLAP = 0.5
+# Some PDFs draw the accents of a line after its words: "Losing ¨" for "Lösing". The letter
+# is then up to a line of glyphs back.
+_ACCENT_REACH = 120
+# What follows a "^" that was typed for a power ("R^2", "10^-4"). TeX's fonts of text have the
+# hat of "ê" at its place.
+_POWER_NEXT = frozenset("0123456789-\u2212\u2013+{(")
+
+
+def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | None) -> float:
+    """How far the middle of *accent* is from that of *letter*; infinite if it is not on it."""
+    if letter_box is None or len(letter) != 1 or not letter.isalpha():
+        return math.inf
+    left, bottom, right, top = letter_box
+    # Most of the narrower ink box lies under (over) the other: a narrow
+    # stem such as a dotless i sits under part of a wider accent.
+    overlap = min(right, box[2]) - max(left, box[0])
+    narrower = min(right - left, box[2] - box[0])
+    if narrower <= 0 or overlap < _ACCENT_MIN_OVERLAP * narrower:
+        return math.inf
+    accent_y, letter_y = (box[1] + box[3]) / 2.0, (bottom + top) / 2.0
+    # Within one letter height: not a letter on the line below.
+    if abs(accent_y - letter_y) > top - bottom:
+        return math.inf
+    if (accent_y < letter_y) != (accent in _ACCENTS_BELOW):
+        return math.inf
+    distance = abs(box[0] + box[2] - left - right) / 2.0
+    if accent == "\u02c6" and distance > 0.75 * narrower:
+        return math.inf  # a "^" typed after the letter: "R^2"
+    return distance
 
 
 def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[int, int]:
-    """Map the index of each spacing accent set on a neighbouring letter to that letter."""
+    """Map the index of each spacing accent set on a letter to that letter."""
     targets: dict[int, int] = {}
     for index, (ch, box) in enumerate(glyphs):
         if ch not in _SPACING_ACCENTS or box is None:
             continue
-        centre_x = (box[0] + box[2]) / 2.0
-        centre_y = (box[1] + box[3]) / 2.0
-        best: tuple[float, int] | None = None
-        for other in (index - 1, index + 1, index - 2, index + 2):
-            if not 0 <= other < len(glyphs):
-                continue
-            letter, letter_box = glyphs[other]
-            if letter_box is None or len(letter) != 1 or not letter.isalpha():
-                continue
-            left, bottom, right, top = letter_box
-            # Most of the narrower ink box lies under (over) the other: a narrow
-            # stem such as a dotless i sits under part of a wider accent.
-            overlap = min(right, box[2]) - max(left, box[0])
-            narrower = min(right - left, box[2] - box[0])
-            if narrower <= 0 or overlap < _ACCENT_MIN_OVERLAP * narrower:
-                continue
-            letter_y = (bottom + top) / 2.0
-            # Within one letter height: not a letter on the line below.
-            if abs(centre_y - letter_y) > top - bottom:
-                continue
-            if (centre_y < letter_y) != (ch in _ACCENTS_BELOW):
-                continue
-            distance = abs(centre_x - (left + right) / 2.0)
-            if best is None or distance < best[0]:
-                best = (distance, other)
-        if best is not None:
-            targets[index] = best[1]
+        beside = (index - 1, index + 1, index - 2, index + 2)
+        before = range(index - 3, index - _ACCENT_REACH, -1)
+        for others in (beside, before):
+            distances = {
+                other: _distance_to_accent(ch, box, *glyphs[other])
+                for other in others
+                if 0 <= other < len(glyphs)
+            }
+            nearest = min(distances, key=distances.__getitem__, default=index)
+            if distances.get(nearest, math.inf) < math.inf:
+                targets[index] = nearest
+                break
     return targets
 
 
@@ -959,7 +1224,7 @@ def _page_char_records(
         except Exception:  # noqa: BLE001 - an unknown angle measures the glyph in page space
             return -1.0
 
-    has_map_error = pdfium_c.FPDFText_HasUnicodeMapError
+    is_hyphen = pdfium_c.FPDFText_IsHyphen
     math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font)
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     n_chars = textpage.count_chars()
@@ -1051,8 +1316,9 @@ def _page_char_records(
             code_unit = math_signs[i]
         consumed = 1
         unmapped_minus = False
-        # pdfium's line-end hyphen is code 2 as well, but without a map error.
-        unmapped_stx = code_unit == 0x02 and is_real_tp and has_map_error(raw_handle, i) == 1
+        # pdfium's line-end hyphen is code 2 as well, and a font's table can give another
+        # glyph that code: an accent then read as a hyphen inside a word.
+        unmapped_stx = code_unit == 0x02 and is_real_tp and is_hyphen(raw_handle, i) != 1
         if bulk is not None:
             box0 = char_boxes[i]
         elif is_real_tp:
@@ -1243,6 +1509,11 @@ def _page_char_records(
         _settle(None)
     misplaced = _generated_spaces_misplaced(spaces_misplaced, spaces_placed)
     accents = _spacing_accent_targets(glyph_boxes) if has_spacing_accent else {}
+    if has_spacing_accent:
+        for k in range(1, len(glyphs) - 1):
+            at = glyphs[k][0]
+            if glyphs[k][1] == "\u02c6" and k not in accents and glyphs[k + 1][1] in _POWER_NEXT:
+                records[at] = ("^", *records[at][1:])
     if not accents:
         repaired = _repair_word_boundaries(
             records,
@@ -1307,13 +1578,15 @@ def _resolve_region_hyphens(
     label: str | None,
     records: list[tuple[str, float, float, bool]] | None = None,
     links: LinkTargets | None = None,
+    printed_words: Mapping[str, int] | None = None,
 ) -> str:
     """Resolve PDFium's line-end hyphens before the control-character gate.
 
-    Internal STX marks have both word fragments available. At a text region's
-    end, keep the hyphen for the join with the next region ("ro-" / "bust").
+    Internal STX marks have both word fragments available. At a text or caption
+    region's end, keep the hyphen for the join with the next region ("ro-" /
+    "bust"), which can be the caption's second column.
     """
-    if label == "text":
+    if label in ("text", "figure_title"):
         end = text.rstrip()
         if end.endswith("\x02") and end[-2:-1].isalpha():
             text = end[:-1] + "-"
@@ -1322,6 +1595,7 @@ def _resolve_region_hyphens(
         reference=label in _REFERENCE_LABELS,
         links=links,
         printed_capitals=_printed_capitals(text, records),
+        printed_words=printed_words,
     )
 
 
@@ -2184,6 +2458,7 @@ def _fill_page_regions_from_textpage(
     page=None,
     page_cache: PageTextCache | None = None,
     links=None,
+    document_words: Mapping[str, int] | None = None,
 ) -> None:
     """Pre-fill eligible regions' ``content`` from an already-open textpage.
 
@@ -2196,6 +2471,8 @@ def _fill_page_regions_from_textpage(
     computed ONCE and reused across every region on the page, avoiding
     O(regions × chars) pdfium calls. A caller that already built them from
     *textpage* (the document layer does) passes them as *records*.
+    *document_words* are the words of all pages, to settle line-end hyphens by
+    (:func:`~bibr.input.consolidate_text.count_printed_words`).
     """
     cache: PageTextCache = {} if page_cache is None else page_cache
     if records is None:
@@ -2251,7 +2528,9 @@ def _fill_page_regions_from_textpage(
         if not native_text:
             continue
         if "\x02" in native_text:
-            native_text = _resolve_region_hyphens(native_text, label, records, links)
+            native_text = _resolve_region_hyphens(
+                native_text, label, records, links, document_words
+            )
         if label in _CITATION_CRITICAL_NATIVE_LABELS and _PRIVATE_USE_RE.search(native_text):
             region["_native_text_candidate"] = native_text
             region["_native_text_rejection_reason"] = _PRIVATE_USE_REJECTION_REASON
