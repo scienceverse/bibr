@@ -40,6 +40,7 @@ def test_part_models_are_trailing_and_preserve_physical_payloads():
         "tbl_html",
         "df",
         "provenance",
+        "doubtful",
     ]
     # Fields added later trail the positional ones, so positional construction
     # keeps working.

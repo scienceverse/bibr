@@ -296,7 +296,14 @@ def test_notes_put_warnings_in_plain_words(export):
         {"code": "REF_SEG_REGION_RECOVERY", "message": "recovered 3 segment(s)"},
     ]
     export["extraction"]["validation"] = {
-        "issues": [{"code": "VAL_ABSTRACT_SUSPECT", "severity": "warning", "message": "x"}]
+        "issues": [
+            {"code": "VAL_ABSTRACT_SUSPECT", "severity": "warning", "message": "x"},
+            {
+                "code": "VAL_TABLE_SUSPECT",
+                "severity": "warning",
+                "message": "check Table 2 (page 5) against the PDF: some values may be misplaced",
+            },
+        ]
     }
 
     notes = local_app._build_notes_md(export)
@@ -306,6 +313,7 @@ def test_notes_put_warnings_in_plain_words(export):
     assert "regex" not in notes
     assert "merged or multi-line cells" in notes
     assert "the authors, the affiliations and the abstract" in notes
+    assert "- Check Table 2 (page 5) against the PDF: some values may be misplaced." in notes
     assert "2 more technical notes" in notes
     assert "REF_SEG" not in notes
 

@@ -80,6 +80,7 @@ _VALIDATION_SUBJECTS = (
     ("VAL_REF", "references"),
     ("VAL_DANGLING_REF", "references"),
     ("VAL_XREF", "in-text citations"),
+    ("VAL_TABLE", "tables"),
     ("VAL_CAPTION", "captions"),
     ("VAL_PANEL_CAPTION", "captions"),
     ("VAL_STATEMENT", "statements"),

@@ -916,6 +916,8 @@ class PaperTablePart:
     tbl_html: str | None
     df: pd.DataFrame
     provenance: list[Provenance] = field(default_factory=list)
+    # True when some values may well stand in the wrong row or column.
+    doubtful: bool = False
 
     @property
     def contents(self) -> list[list[str]]:
@@ -951,6 +953,11 @@ class PaperTable:
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
     label: str | None = None
+
+    @property
+    def doubtful(self) -> bool:
+        """Whether some values of any part may well stand in the wrong row or column."""
+        return any(part.doubtful for part in self.parts)
 
     @property
     def contents(self) -> list[list[str]]:

@@ -117,6 +117,8 @@ class OcrRegionResult:
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
     text_layer_table_rows: list[list[str]] | None = None
     text_layer_table_header_rows: int | None = None
+    # Whether some values of the table may well stand in the wrong row or column.
+    text_layer_table_doubtful: bool | None = None
     # Original layout-space boxes when dehyphenation joins two regions.
     source_boxes: list[list[float]] | None = None
 
@@ -189,6 +191,7 @@ class OcrRegionResult:
             styled=layout.get("_styled") if layout.get("_native_text_used") else styled,
             text_layer_table_rows=layout.get("_text_layer_table_rows"),
             text_layer_table_header_rows=layout.get("_text_layer_table_header_rows"),
+            text_layer_table_doubtful=layout.get("_text_layer_table_doubtful"),
         )
 
     @classmethod
@@ -226,6 +229,7 @@ class OcrRegionResult:
             styled=d.get("_styled"),
             text_layer_table_rows=d.get("_text_layer_table_rows"),
             text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
+            text_layer_table_doubtful=d.get("_text_layer_table_doubtful"),
             source_boxes=d.get("_source_boxes"),
         )
 
@@ -278,6 +282,8 @@ class OcrRegionResult:
             out["_text_layer_table_rows"] = self.text_layer_table_rows
         if self.text_layer_table_header_rows is not None:
             out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
+        if self.text_layer_table_doubtful is not None:
+            out["_text_layer_table_doubtful"] = self.text_layer_table_doubtful
         if self.source_boxes is not None:
             out["_source_boxes"] = self.source_boxes
         return out

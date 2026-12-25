@@ -315,6 +315,7 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
 
     html = read.layout_results[0][0]["content"]
     assert read.layout_results[0][0]["_text_layer_kind"] == "table_rebuilt"
+    assert read.layout_results[0][0]["_text_layer_table_doubtful"] is True
     assert html == (
         "<table><thead>"
         "<tr><th>Name</th><th>Age</th><th>Score</th></tr>"
@@ -327,6 +328,21 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
     assert list(frame.columns) == ["Name", "Age", "Score"]
     assert frame.values.tolist() == [["Ann", "31", "0.82"], ["Bob", "27", "0.75"]]
     assert [w.code for w in read.warnings] == [WarningCode.TEXT_LAYER_TABLE_REBUILT]
+
+
+def test_a_list_of_abbreviations_has_no_values_to_check():
+    names = [("CI", "Confidence interval"), ("OR", "Odds ratio"), ("SD", "Standard deviation")]
+    content = b"".join(
+        text(cell, 100 + 100 * col, 600 - 15 * row)
+        for row, cells in enumerate(names)
+        for col, cell in enumerate(cells)
+    )
+    table = _region("table", _box(90, 560, 360, 615), task="table")
+
+    [[table]] = read_text_layer(build_pdf([PageSpec(content)]), [[table]]).layout_results
+
+    assert table["_text_layer_table_rows"] == [list(row) for row in names]
+    assert table["_text_layer_table_doubtful"] is False
 
 
 @pytest.mark.parametrize(
@@ -652,6 +668,23 @@ def test_caesar_shifted_text_layer_fails():
     assert (page.ok, page.reason) == (False, "implausible_text")
     assert page.metrics["stopword_share"] < 0.04
     assert read.layout_results[0][0]["_text_layer_kind"] == "unread"
+
+
+def test_an_unread_page_keeps_nothing_of_its_table():
+    rows = b"".join(
+        text(cell, 100 + 100 * col, 300 - 15 * row)
+        for row, cells in enumerate(_TABLE_ROWS)
+        for col, cell in enumerate(cells)
+    )
+    pdf = _prose_pdf([_caesar(line) for line in _PROSE], rows)
+    table = _region("table", _box(90, 260, 360, 315), task="table")
+
+    [[_, table]] = read_text_layer(
+        pdf, [[_region("text", _paragraph_box(6)), table]]
+    ).layout_results
+
+    assert (table["_text_layer_kind"], table["content"]) == ("unread", "")
+    assert not [key for key in table if key.startswith("_text_layer_table")]
 
 
 def test_text_layer_without_word_spaces_fails():
