@@ -3,7 +3,7 @@
 import pytest
 
 from bibr.paper_contents import CanonicalSection, PaperSection, Provenance
-from bibr.structure.heading_styles import nest_by_print
+from bibr.structure.heading_styles import nest_below_introduction, nest_by_print
 from bibr.structure.pdf_parser import PDFParser
 from bibr.structure.section_classifier import classify_headers_batch
 from bibr.structure.section_tree import assign_hierarchy_from_top_level, detect_study_markers
@@ -597,6 +597,99 @@ def test_studies_and_topics_in_the_middle_hold_the_headings_at_the_left():
     topics += [("The inferential view", MIDDLE), ("Calibration", MIDDLE), ("Conclusion", CENTRED)]
     levels = [level for _, level, _ in _tree([*topics, ("References", CENTRED)])]
     assert levels == [1, 2, 1, 2, 2, 1, 1]
+
+
+def test_a_heading_that_a_model_takes_for_an_abstract_stays_in_the_body():
+    rows = [("Abstract", CENTRED), ("The null hypothesis", CENTRED), ("Can it be true?", MIDDLE)]
+    rows += [("Can a test show the absence of an effect?", MIDDLE)]
+    rows += [("Can a test show an effect?", MIDDLE), ("Discussion", CENTRED)]
+    sections = _sections([*rows, ("Conclusion", CENTRED), ("References", CENTRED)])
+    sections[3].section_type = CanonicalSection.ABSTRACT
+    sections[3].classification_source = "model"
+    nest_by_print(sections)
+    assert [section.level for section in sections] == [1, 1, 2, 2, 2, 1, 1, 1]
+
+
+# An APA manuscript prints its title again where others print "Introduction".
+UNTITLED_INTRODUCTION = [
+    ("Abstract", CENTRED),
+    ("Two kinds of cue", MIDDLE),
+    ("Cues of memory", ITALIC),
+    ("The present study", MIDDLE),
+    ("Method", CENTRED),
+    ("Participants", MIDDLE),
+    ("Results", CENTRED),
+    ("References", CENTRED),
+]
+
+
+def _add_introduction(sections: list[PaperSection]) -> None:
+    introduction = PaperSection(section_id=99, header="Introduction", level=1, parent_section_id=0)
+    introduction.section_type = CanonicalSection.INTRODUCTION
+    introduction.header_is_synthetic = True
+    abstract = next(i for i, section in enumerate(sections) if section.header == "Abstract")
+    sections.insert(abstract + 1, introduction)
+
+
+async def test_the_added_introduction_gets_its_subsections_in_the_pipeline(monkeypatch):
+    from bibr.pipeline.stages import post_parse as stage
+
+    async def add_introduction(contents, *args, **kwargs):
+        _add_introduction(contents.sections)
+
+    monkeypatch.setattr(stage, "_normalize_section_structure", add_introduction)
+    page = [
+        {
+            "index": index,
+            "label": "paragraph_title",
+            "content": header,
+            "bbox_2d": [100, 40 * index, 500, 40 * index + 20],
+            "_print_style": [*style, False][:4],
+        }
+        for index, (header, style) in enumerate(UNTITLED_INTRODUCTION, start=1)
+    ]
+    contents = PDFParser([page]).parse()
+    await stage.post_parse(contents=contents, file_name="x.pdf", file_hash="0" * 8, no_llm=True)
+    places = {s.header: (s.level, s.parent_section_id, s.section_type) for s in contents.sections}
+    assert places["Two kinds of cue"] == (2, 99, CanonicalSection.INTRODUCTION)
+    assert places["Cues of memory"][0] == 3
+    assert places["Method"][:2] == (1, 0)
+
+
+def test_an_introduction_without_a_heading_gets_its_subsections():
+    sections = _sections(UNTITLED_INTRODUCTION)
+    lower = nest_by_print(sections)
+    before = [(section.level, section.parent_section_id) for section in sections]
+    assert nest_below_introduction(sections, lower) == set()
+    assert [(section.level, section.parent_section_id) for section in sections] == before
+
+    _add_introduction(sections)
+    assert nest_below_introduction(sections, lower) == {2, 3, 4}
+    headers = {section.section_id: section.header for section in sections}
+    assert [
+        (section.header, section.level, headers.get(section.parent_section_id, ""))
+        for section in sections
+    ] == [
+        ("Abstract", 1, ""),
+        ("Introduction", 1, ""),
+        ("Two kinds of cue", 2, "Introduction"),
+        ("Cues of memory", 3, "Two kinds of cue"),
+        ("The present study", 2, "Introduction"),
+        ("Method", 1, ""),
+        ("Participants", 2, "Method"),
+        ("Results", 1, ""),
+        ("References", 1, ""),
+    ]
+
+
+def test_a_heading_printed_like_the_parts_stands_beside_the_introduction():
+    """A paper on theory: "Two kinds of cue" is centred like "Method"."""
+    rows = [(h, CENTRED if h == "Two kinds of cue" else s) for h, s in UNTITLED_INTRODUCTION]
+    sections = _sections(rows)
+    lower = nest_by_print(sections)
+    _add_introduction(sections)
+    assert nest_below_introduction(sections, lower) == set()
+    assert [section.level for section in sections] == [1, 1, 1, 2, 2, 1, 2, 1, 1]
 
 
 def test_a_paper_without_headings_stays_as_it_is():

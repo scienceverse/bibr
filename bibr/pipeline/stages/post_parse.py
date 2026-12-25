@@ -652,10 +652,11 @@ async def _classify_sections(
     *,
     classifier_resources: ClassifierResources | None = None,
     settings: GlobalSettings | None = None,
-) -> None:
+) -> set[int]:
     """Section classification (lookup + LLM fallback), title tagging,
     layout-hint overrides, and scoped hierarchy assignment. Mutates
-    ``contents``. Study-scope ids are transient locals — never serialized."""
+    ``contents``. Study-scope ids are transient locals — never serialized.
+    Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.heading_styles import nest_by_print
     from bibr.structure.section_classifier import (
@@ -786,13 +787,14 @@ async def _classify_sections(
     # see specs/2026-06-15-docx-hierarchy-flattening-issue.md).
     assign_hierarchy_from_top_level(contents.sections, scope_ids=scope_ids, marker_ids=set(markers))
     # The type a heading is printed in shows levels its name and order cannot.
-    nest_by_print(contents.sections, marker_ids=set(markers))
+    lower = nest_by_print(contents.sections, marker_ids=set(markers))
     if structured_abstract is not None:
         abstract, labels = structured_abstract
         for section in labels:
             section.level = min(abstract.level + 1, 6)
             section.parent_section_id = abstract.section_id
     _inherit_child_section_types(contents.sections)
+    return lower
 
 
 async def _normalize_section_structure(
@@ -2098,6 +2100,7 @@ async def post_parse(
     )
     from bibr.extract.ref_extractor import _resolve_ref_strategies
     from bibr.paper import doc_info_candidates
+    from bibr.structure.heading_styles import nest_below_introduction
 
     # Single LLMClient for the entire post-parse pipeline — shared across
     # section classification, implicit section detection, and metadata extraction
@@ -2239,7 +2242,7 @@ async def post_parse(
     with ExitStack() as pending_prefetches, usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
-            await _classify_sections(
+            lower_headings = await _classify_sections(
                 contents,
                 layout_hints,
                 no_llm,
@@ -2260,6 +2263,9 @@ async def post_parse(
                 file_hash,
                 settings=effective_settings,
             )
+            if lower_headings:
+                moved = nest_below_introduction(contents.sections, lower_headings)
+                _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
                 contents.front_matter_resolution, front_matter_issues = None, ()

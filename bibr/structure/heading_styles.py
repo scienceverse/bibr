@@ -24,6 +24,7 @@ from bibr.paper_contents import CanonicalSection, PaperSection, is_section_furni
 from bibr.structure.section_classifier import may_be_ai_topic
 from bibr.structure.section_tree import (
     _CHAPTER_WORD_RE,
+    _GUESSED_TYPE_SOURCES,
     INTERLUDE_TYPES,
     _is_panel_heading,
     body_section_numbers,
@@ -121,14 +122,26 @@ def _next_introduction(
 
 
 def _body(sections: list[PaperSection], marker_ids: Collection[int]) -> list[PaperSection]:
-    """The headings from the introduction on; without one, those after the front matter."""
+    """The headings from the introduction on; without one, those after the front matter.
+
+    Behind the abstract, a heading that a model takes for another one ("Can a test
+    establish the absence of an effect?") is part of the body.
+    """
     start = 0
+    has_abstract = False
     for index, sec in enumerate(sections):
         if _part(sec) == CanonicalSection.INTRODUCTION:
             start = index
             break
-        if index < len(sections) / 2 and sec.section_type in _FRONT_TYPES:
+        guessed = sec.classification_source in _GUESSED_TYPE_SOURCES
+        if (
+            index < len(sections) / 2
+            and sec.section_type in _FRONT_TYPES
+            and not (has_abstract and guessed)
+        ):
             start = index + 1
+        if sec.section_type == CanonicalSection.ABSTRACT and not guessed:
+            has_abstract = True
     if start < len(sections):
         start = _next_introduction(sections, start, marker_ids)
     return [sec for sec in sections[start:] if sec.level > 0]
@@ -295,17 +308,21 @@ def _names_whole_discussion(sec: PaperSection) -> bool:
     return sec.header.casefold().startswith(("general discussion", "overall discussion"))
 
 
-def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()) -> None:
+def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()) -> set[int]:
     """Give the headings without numbers the level and the parent their type shows.
 
     ``marker_ids`` are the study headings ("Study 2"). Changes ``sections`` in
     place. Runs after ``assign_hierarchy_from_top_level``, whose level stays for
     a heading without a readable type and for the back matter: what follows the
     discussion is set in many types, and none of them is a level.
+
+    Returns the headings before the first part that are printed lower than the
+    parts, for :func:`nest_below_introduction`.
     """
+    lower: set[int] = set()
     headings = _body(sections, marker_ids)
     if _numbers_say_levels(headings) or any(sec.outline_level_authoritative for sec in headings):
-        return
+        return lower
     styles = _styles(headings, marker_ids)
     named: defaultdict[_Style, set[str]] = defaultdict(set)
     for sec in headings:
@@ -314,7 +331,7 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             named[style].add(name)
     top = max((style for style, names in named.items() if len(names) >= 2), default=None)
     if top is None or _one_type_for_two_levels(headings, styles, top):
-        return
+        return lower
 
     def rank(style: _Style) -> tuple[int, _Style]:
         # A type above the top one counts as such only where it names a part.
@@ -325,7 +342,7 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
     placed: set[int] = set()
     stack: list[_Open] = []
     smallest = top.size
-    after_discussion = after_references = in_supplement = False
+    after_discussion = after_references = in_supplement = in_body = False
     for sec in headings:
         part = _part(sec)
         style = styles.get(sec.section_id)
@@ -377,6 +394,10 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
                     break
         sec.level = min(len(stack) + 1, _MAX_LEVEL)
         sec.parent_section_id = stack[-1].section.section_id if stack else 0
+        if part is not None or rank(style) >= rank(top):
+            in_body = True
+        elif not in_body and not stack:
+            lower.add(sec.section_id)
         placed.add(sec.section_id)
         stack.append(_Open(sec, style, part))
         if part == CanonicalSection.DISCUSSION and stack[0].section.section_id not in marker_ids:
@@ -390,3 +411,31 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
         if sec.section_id not in placed and parent is not None and parent.section_id in moved:
             sec.level = min(parent.level + 1, _MAX_LEVEL)
             moved.add(sec.section_id)
+    return lower
+
+
+def nest_below_introduction(sections: list[PaperSection], lower: Collection[int]) -> set[int]:
+    """Put the first headings of the body below an introduction that prints no heading.
+
+    A manuscript in APA style prints its title again instead of "Introduction". bibr
+    adds that section only when the levels are set, so what :func:`nest_by_print` found
+    printed lower than the parts (*lower*) stands beside them until then. Returns the
+    headings that got a new place.
+    """
+    introduction: PaperSection | None = None
+    moved: dict[int, PaperSection] = {}
+    for sec in sections:
+        if introduction is None:
+            if sec.section_type == CanonicalSection.INTRODUCTION and sec.header_is_synthetic:
+                introduction = sec
+            continue
+        if sec.section_id in lower:
+            parent = introduction
+        elif sec.parent_section_id in moved:
+            parent = moved[sec.parent_section_id]
+        else:
+            break
+        sec.level = min(parent.level + 1, _MAX_LEVEL)
+        sec.parent_section_id = parent.section_id
+        moved[sec.section_id] = sec
+    return set(moved)
