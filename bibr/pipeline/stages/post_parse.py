@@ -231,6 +231,7 @@ def _inherit_child_section_types(
     inherited type. ``only_ids`` limits the children considered.
     """
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.section_classifier import may_be_ai_topic
     from bibr.structure.section_tree import (
         IMRAD_ANCHORS,
         is_part_heading,
@@ -269,6 +270,16 @@ def _inherit_child_section_types(
         if only_ids is not None and section.section_id not in only_ids:
             continue
         if section.level == 0 or section.section_type not in inheriting:
+            continue
+        if section.section_type == CanonicalSection.ENDNOTE and may_be_ai_topic(section.header):
+            holder = by_id.get(section.parent_section_id or 0)
+            if holder is not None and holder.section_type in (
+                CanonicalSection.METHODS,
+                CanonicalSection.RESULTS,
+            ):
+                section.section_type = holder.section_type
+                section.classification_score = 0.75
+                section.classification_source = "parent_context"
             continue
         if section.classification_source in _HEADING_TYPE_SOURCES:
             continue

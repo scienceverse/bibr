@@ -16,8 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every heading between two parts on level 2: the subsections of "Participants"
   stood beside it, and the "Method" and "Results" of each study beside "Study 1".
   bibr now reads the level from the type a heading is set in: its size, its weight,
-  italics and capitals. That needs a PDF with a text layer. Scans, and papers that
-  number their headings, are read as before.
+  italics and capitals. That needs a PDF with a text layer. Scans, papers that number
+  their headings, theses with chapters, and manuscripts that set parts and subsections
+  in one type (APA style) are read as before.
 - A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
   of that part, not a part of its own.
 - A subsection of a subsection takes the `section_type` of the part it lies in, as a

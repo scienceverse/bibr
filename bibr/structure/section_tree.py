@@ -216,6 +216,9 @@ def _section_number(header: str) -> _SectionNumber | None:
     m = _SECTION_NUMBER_RE.match(header)
     if m:
         path = tuple(int(part) for part in m.group(1).split("."))
+        if len(path) == 2 and path[1] == 0:
+            # "2.0 Experiment 1" is part 2, over "2.1 Method".
+            path = path[:1]
         if len(path) > 1 or path[0] <= _MAX_SECTION_NUMBER:
             return _SectionNumber(path, "arabic", header[m.end() :])
         return None

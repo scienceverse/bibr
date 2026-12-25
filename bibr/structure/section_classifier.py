@@ -295,6 +295,19 @@ _AI_STATEMENT_RE = re.compile(
     rf"|use of {_AI}(?: tools| technologies)? in .*\b(?:manuscript|writing)\b.*"
 )
 
+_AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
+
+
+def may_be_ai_topic(header_text: str) -> bool:
+    """Whether a heading typed as a statement on the use of AI can be a topic as
+    well ("Generative AI use" among the measures of a survey)."""
+    header = normalize_text(header_text)
+    return (
+        _AI_STATEMENT_RE.fullmatch(header) is not None
+        and _AI_STATEMENT_WORD_RE.search(header) is None
+    )
+
+
 # Some topics share the classifier's vocabulary with interest declarations.
 # Retain an explicit reference to interests even under one of these headings.
 _DISCLOSURE_TOPIC = re.compile(

@@ -11,16 +11,21 @@ The largest type on the page is not always the top level: titles, banners and
 boxes are larger still. The top level is the highest type in which the paper
 sets at least two of its parts ("Methods", "Results", "References") or studies
 ("Study 1", "Study 2"). A paper that numbers its headings says the level itself
-and is left alone, and so is one without a type for its parts.
+and is left alone. So are a thesis with its chapters, a paper without a type for
+its parts, and one that sets a part and its subsections in the same type, as
+manuscripts in APA style do.
 """
 
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
-from bibr.paper_contents import CanonicalSection, PaperSection
+from bibr.paper_contents import CanonicalSection, PaperSection, is_section_furniture_heading
+from bibr.structure.section_classifier import may_be_ai_topic
 from bibr.structure.section_tree import (
+    _CHAPTER_WORD_RE,
     INTERLUDE_TYPES,
+    _is_panel_heading,
     body_section_numbers,
     is_part_heading,
 )
@@ -89,6 +94,9 @@ def _numbers_say_levels(headings: list[PaperSection]) -> bool:
     inside each of them: "METHODS", "1. Research design", "2. Participants",
     "RESULTS", "1. General characteristics".
     """
+    if sum(_CHAPTER_WORD_RE.match(sec.header) is not None for sec in headings) >= 2:
+        # A thesis: the rule by name and order reads its chapters.
+        return True
     numbers = body_section_numbers(headings)
     if len(numbers) < _NUMBERED_HEADINGS:
         return False
@@ -129,8 +137,23 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
         if sec.print_style is not None
     }
     styled = [sec for sec in headings if sec.section_id in types]
+    # One word in capitals under the methods or results that names no part is an
+    # acronym ("HADS").
+    by_id = {sec.section_id: sec for sec in headings}
+
+    def is_acronym(sec: PaperSection) -> bool:
+        parent = by_id.get(sec.parent_section_id or 0)
+        return (
+            len(sec.header.split()) == 1
+            and _part(sec) is None
+            and parent is not None
+            and _part(parent) in (CanonicalSection.METHODS, CanonicalSection.RESULTS)
+        )
+
     capitals = {
-        sec.section_id for sec in styled if _is_capitals(sec.header) or sec.section_id in marker_ids
+        sec.section_id
+        for sec in styled
+        if sec.section_id in marker_ids or (_is_capitals(sec.header) and not is_acronym(sec))
     }
     mixed = {types[sec.section_id] for sec in styled if sec.section_id not in capitals} & {
         types[sec.section_id] for sec in styled if sec.section_id in capitals and _part(sec)
@@ -142,6 +165,50 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
         )
         for sec in styled
     }
+
+
+def _one_type_for_two_levels(
+    headings: list[PaperSection], styles: dict[int, _Style], top: _Style
+) -> bool:
+    """Whether the parts and their subsections are set in one type.
+
+    A manuscript in APA style centres "Method" and sets "Participants" to the
+    left, both 12 pt bold. Its type says nothing about the two levels.
+    """
+    by_id = {sec.section_id: sec for sec in headings}
+    names = set()
+    for sec in headings:
+        parent = by_id.get(sec.parent_section_id or 0)
+        if (
+            styles.get(sec.section_id) == top
+            and sec.classification_source == "exact_alias"
+            and sec.section_type == CanonicalSection.METHODS
+            and _part(sec) is None
+            and parent is not None
+            and _part(parent) == CanonicalSection.METHODS
+            and styles.get(parent.section_id) == top
+        ):
+            names.add(sec.header.casefold())
+    return len(names) >= 2
+
+
+def _stands_outside(sec: PaperSection, stack: list[_Open]) -> bool:
+    """A statement or a box printed beside the text: only the methods hold one."""
+    statement = (
+        sec.section_type in INTERLUDE_TYPES | {CanonicalSection.FOOTNOTE}
+        and sec.section_type != CanonicalSection.ETHICS
+        and sec.classification_source == "exact_alias"
+    )
+    if may_be_ai_topic(sec.header):
+        return False
+    box = _is_panel_heading(sec.header) or is_section_furniture_heading(sec.header)
+    return (statement or box) and not any(
+        CanonicalSection.METHODS in (open_.part, open_.section.section_type) for open_ in stack
+    )
+
+
+def _names_whole_discussion(sec: PaperSection) -> bool:
+    return sec.header.casefold().startswith(("general discussion", "overall discussion"))
 
 
 def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()) -> None:
@@ -167,7 +234,7 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
         elif sec.section_id in marker_ids:
             named[style].add(sec.header)
     top = max((style for style, names in named.items() if len(names) >= 2), default=None)
-    if top is None:
+    if top is None or _one_type_for_two_levels(headings, styles, top):
         return
 
     def rank(style: _Style) -> tuple[int, _Style]:
@@ -187,12 +254,18 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             if part is None:
                 continue
             style = top
-        if part == CanonicalSection.REFERENCES or (
-            after_discussion
-            and (
-                (sec.section_type in INTERLUDE_TYPES and style != top)
-                or (part is None and (style.size < smallest or (sec.level == 1 and style != top)))
-            )
+        if part == CanonicalSection.REFERENCES:
+            # The reference list ends the body.
+            after_discussion = True
+            stack.clear()
+            continue
+        if style != top and _stands_outside(sec, stack):
+            continue
+        if _names_whole_discussion(sec):
+            stack.clear()
+        if after_discussion and (
+            (sec.section_type in INTERLUDE_TYPES and style != top)
+            or (part is None and (style.size < smallest or (sec.level == 1 and style != top)))
         ):
             continue
         smallest = min(smallest, style.size)

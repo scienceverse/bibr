@@ -1877,6 +1877,7 @@ def _sample_page_font_metadata(
     rotation: int = 0,
     *,
     page_cache: PageTextCache | None = None,
+    scanned: bool = False,
 ) -> None:
     """Attach per-region font metadata sampled from an already-open textpage.
 
@@ -1899,7 +1900,7 @@ def _sample_page_font_metadata(
         if not bbox:
             continue
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
-        if region.get("label") in _HEADING_LABELS:
+        if region.get("label") in _HEADING_LABELS and not scanned:
             if boxes is None or len(boxes) != n_chars:
                 boxes = _char_boxes(textpage, n_chars)
             style = dominant_type(textpage, (left, bottom, right, top), boxes, cache=types)

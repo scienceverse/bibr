@@ -9,6 +9,7 @@ import pytest
 
 from bibr.ocr.char_styles import dominant_type, font_name_style, font_weight
 from bibr.ocr.native_text import fill_font_metadata
+from bibr.ocr.pdf_inspection import inspect_pdf
 
 PAGE = 400.0
 
@@ -99,3 +100,37 @@ def test_headings_get_their_type_and_text_does_not():
     fill_font_metadata(pdf, [regions])
     assert regions[0]["_print_style"] == (14.0, 7, True)
     assert "_print_style" not in regions[1]
+
+
+def _with_a_picture(pdf: bytes, side: float) -> bytes:
+    """The page with a picture of *side* points on it."""
+    doc = pypdfium2.PdfDocument(pdf)
+    page = doc[0]
+    image = pypdfium2.PdfImage.new(doc)
+    image.set_bitmap(pypdfium2.PdfBitmap.new_native(8, 8, pdfium_raw.FPDFBitmap_BGRx))
+    image.set_matrix(pypdfium2.PdfMatrix().scale(side, side))
+    page.insert_obj(image)
+    page.gen_content()
+    page.close()
+    out = io.BytesIO()
+    doc.save(out)
+    doc.close()
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(("side", "style"), [(100, (14.0, 7, True)), (PAGE, None)])
+def test_the_sizes_an_ocr_engine_guessed_are_no_type(side: float, style):
+    """A scan can hold the recognised text in letters of many sizes."""
+    pdf = _with_a_picture(_pdf(("Methods", b"Helvetica-Bold", 14, 1, 200)), side)
+    region = {"label": "paragraph_title", "bbox_2d": [0, 400, 1000, 600], "content": ""}
+    pages = inspect_pdf(
+        pdf,
+        [[region]],
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=3,
+        min_printable_ratio=0.85,
+        reject_invisible_text_layer=True,
+    ).layout_results
+    assert pages[0][0].get("_print_style") == style

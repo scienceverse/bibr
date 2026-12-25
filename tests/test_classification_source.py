@@ -686,6 +686,27 @@ def test_an_untyped_child_of_an_untyped_scope_follows_the_sibling_before_it():
     assert secs[2].section_type == CanonicalSection.UNKNOWN
 
 
+def test_the_use_of_ai_as_a_topic_has_the_type_of_its_part():
+    """ "Generative AI use" is a statement at the end of a paper and a measure
+    under "Method"."""
+    secs = [
+        _typed(1, "Method", CanonicalSection.METHODS, "exact_alias"),
+        _typed(2, "Generative AI use", CanonicalSection.ENDNOTE, "exact_alias", 1, 2),
+        _typed(
+            3, "Declaration of generative AI use", CanonicalSection.ENDNOTE, "exact_alias", 1, 2
+        ),
+        _typed(4, "Discussion", CanonicalSection.DISCUSSION, "exact_alias"),
+        _typed(5, "Generative AI use", CanonicalSection.ENDNOTE, "exact_alias"),
+    ]
+    _inherit_child_section_types(secs)
+    assert [s.section_type for s in secs[1:]] == [
+        CanonicalSection.METHODS,
+        CanonicalSection.ENDNOTE,
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.ENDNOTE,
+    ]
+
+
 def _typed_hierarchy(secs):
     """The hierarchy with study scopes, then the type inheritance."""
     markers = detect_study_markers(secs)

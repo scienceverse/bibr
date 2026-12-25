@@ -296,6 +296,144 @@ def test_the_rule_by_name_and_order_stands(reason: str):
     assert [(s.level, s.parent_section_id) for s in sections] == before
 
 
+def _place(rows, *headers: str) -> list[tuple[int, str]]:
+    found = {}
+    for header, level, parent in _tree(rows):
+        found.setdefault(header, (level, parent))
+    return [found[header] for header in headers]
+
+
+def test_a_manuscript_in_apa_style_keeps_its_subsections():
+    """APA style centres "Method" and sets "Participants" to the left, both in
+    12 pt bold: the type does not tell the two levels apart."""
+    rows = [
+        ("Method", MIDDLE),
+        ("Participants", MIDDLE),
+        ("Materials", MIDDLE),
+        ("Procedure", MIDDLE),
+        ("Results", MIDDLE),
+        ("Manipulation Check", MIDDLE),
+        ("Discussion", MIDDLE),
+        ("Limitations", MIDDLE),
+        ("References", MIDDLE),
+    ]
+    assert _place(rows, "Method", "Participants", "Procedure", "Manipulation Check") == [
+        (1, ""),
+        (2, "Method"),
+        (2, "Method"),
+        (2, "Results"),
+    ]
+
+
+def test_what_is_printed_beside_the_introduction_is_not_in_it():
+    """A margin column or a box on the first page, in a smaller type."""
+    rows = [
+        ("INTRODUCTION", BIG),
+        ("Funding", SMALL),
+        ("Author Contributions", SMALL),
+        ("WHAT THIS STUDY ADDS", SMALL),
+        ("METHODS", BIG),
+        ("Study population", MIDDLE),
+        ("Patient and public involvement", SMALL),
+        ("RESULTS", BIG),
+        ("DISCUSSION", BIG),
+    ]
+    assert _place(rows, "Funding", "Author Contributions", "WHAT THIS STUDY ADDS") == [(1, "")] * 3
+    assert _place(rows, "Study population", "Patient and public involvement") == [
+        (2, "METHODS"),
+        (3, "Study population"),
+    ]
+
+
+def test_statements_after_results_and_discussion_are_not_in_it():
+    rows = [
+        ("Introduction", MIDDLE),
+        ("Experimental", MIDDLE),
+        ("Chemicals", ITALIC),
+        ("Results and discussion", MIDDLE),
+        ("Yield", ITALIC),
+        ("Acknowledgements", SMALL),
+        ("Conflict of interest", SMALL),
+        ("References", SMALL),
+        ("Supplementary material", SMALL),
+    ]
+    statements = ("Acknowledgements", "Conflict of interest", "Supplementary material")
+    assert _place(rows, *statements) == [(1, "")] * 3
+    assert _place(rows, "Yield") == [(2, "Results and discussion")]
+
+
+def test_the_general_discussion_is_not_in_the_last_study():
+    """Some journals set it in the type of the parts of a study."""
+    rows = [
+        ("Introduction", MIDDLE),
+        ("Experiment 1", MIDDLE),
+        ("Method", SMALL),
+        ("Results", SMALL),
+        ("Experiment 2", MIDDLE),
+        ("Method", SMALL),
+        ("Results", SMALL),
+        ("General Discussion", SMALL),
+        ("Funding", (8.0, 7, True)),
+        ("References", MIDDLE),
+    ]
+    assert _place(rows, "General Discussion", "Funding") == [(1, ""), (1, "")]
+
+
+def test_the_chapters_of_a_thesis_hold_their_own_sections():
+    rows = [
+        ("CHAPTER 1: INTRODUCTION", (16.0, 7, True)),
+        ("Background", BIG),
+        ("CHAPTER 2: LITERATURE REVIEW", (16.0, 7, True)),
+        ("Introduction", BIG),
+        ("Conclusion", BIG),
+        ("CHAPTER 3: METHODOLOGY", (16.0, 7, True)),
+        ("Participants", BIG),
+        ("CHAPTER 4: RESULTS", (16.0, 7, True)),
+        ("Reading speed", BIG),
+    ]
+    assert _place(rows, "Background", "Participants", "Reading speed") == [
+        (2, "CHAPTER 1: INTRODUCTION"),
+        (2, "CHAPTER 3: METHODOLOGY"),
+        (2, "CHAPTER 4: RESULTS"),
+    ]
+
+
+def test_an_acronym_under_parts_in_capitals_is_a_subsection():
+    """BMJ journals print "METHODS" and "Study population" in the same type."""
+    rows = [
+        ("INTRODUCTION", SMALL),
+        ("METHODS", SMALL),
+        ("Study population", SMALL),
+        ("HADS", SMALL),
+        ("Statistical analysis", SMALL),
+        ("RESULTS", SMALL),
+        ("DISCUSSION", SMALL),
+        ("AUTHORSHIP", SMALL),
+    ]
+    assert _place(rows, "HADS", "Statistical analysis", "AUTHORSHIP") == [
+        (2, "METHODS"),
+        (2, "METHODS"),
+        (1, ""),
+    ]
+
+
+def test_a_study_numbered_with_a_zero_holds_its_parts():
+    rows = [
+        ("1.0 Introduction", MIDDLE),
+        ("2.0 Experiment 1", MIDDLE),
+        ("2.1 Method", SMALL),
+        ("2.2 Results", SMALL),
+        ("3.0 Experiment 2", MIDDLE),
+        ("3.1 Method", SMALL),
+    ]
+    assert _place(rows, "1.0 Introduction", "2.0 Experiment 1", "2.2 Results", "3.1 Method") == [
+        (1, ""),
+        (1, ""),
+        (2, "2.0 Experiment 1"),
+        (2, "3.0 Experiment 2"),
+    ]
+
+
 def test_the_parser_keeps_the_type_of_a_heading():
     page = [
         {
