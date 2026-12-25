@@ -107,7 +107,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A review that prints its search strategy ("#1 AND #2 AND (sleep OR …)") in an appendix
   keeps its title, authors and abstract. bibr took the strategy for the title of a second
   paper and left all of them empty.
-- More affiliations and e-mail addresses. Affiliation lists at the end of an article
+- More affiliations and e-mail addresses. Affiliation lists at the end of an article are
+  found in more places: in Nature's journals, where only the page footer points to them, in
+  PNAS, where the letters of the ORCID icon stood in the byline, and in BMJ journals when the
+  list's heading was read as a loose line. Such papers had no affiliation at all. Lists
   that narrow columns break up are read as one list, a marker that cannot be read no
   longer drops the affiliations after it, and an address printed beside, below or
   above a name goes to that author. Affiliations are also found when a dash follows

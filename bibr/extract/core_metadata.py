@@ -3273,7 +3273,9 @@ class CoreMetadataExtractor:
             # Keep the complete frame so affiliation footnotes and repeated-name reconciliation
             # can inspect evidence on later pages.
             affiliations_before = [author.affiliation for author in usable]
-            self._reconcile_numbered_affiliations(usable, self.sentences_df)
+            self._reconcile_numbered_affiliations(
+                usable, self.sentences_df, getattr(self.contents, "detected_footers", None) or ()
+            )
             self._reconcile_repeated_name_affiliations(usable, self.sentences_df)
             _reconcile_back_matter_affiliations(usable, self.sentences_df)
             _reconcile_affiliation_notes(usable, self.sentences_df)
@@ -4347,8 +4349,14 @@ class CoreMetadataExtractor:
         }
 
     @staticmethod
-    def _reconcile_numbered_affiliations(authors: list[PaperAuthor], meta_df: pd.DataFrame) -> None:
-        """Resolve page-one numeric bylines against eligible affiliation blocks."""
+    def _reconcile_numbered_affiliations(
+        authors: list[PaperAuthor], meta_df: pd.DataFrame, footers: Iterable[str] = ()
+    ) -> None:
+        """Resolve page-one numeric bylines against eligible affiliation blocks.
+
+        *footers* are the page footers, which are no rows of the frame: Nature's journals
+        print their pointer to the list there.
+        """
         required = {"text", "page_number"}
         if not authors or not required.issubset(meta_df.columns):
             return
@@ -4539,17 +4547,27 @@ class CoreMetadataExtractor:
         # explicit front-page pointer to such a list. Require the block itself to account for
         # every byline marker, including any numbered equal-contribution note after the
         # addresses. Behind the references the list may also stand in rows under no heading of
-        # its own. There one row may be unreadable, but every definition has to end in a
-        # country, which keeps references out.
+        # its own: under none at all, or under "Additional information" in Nature's journals.
+        # There one row may be unreadable, but every definition has to end in a country, which
+        # keeps references out.
         note_numbers: set[int] = set()
         defined = {*page1_definitions, *backmatter_definitions, *late_definitions}
-        if any(_END_AFFILIATIONS_RE.search(line) for line in marker_lines):
+        if any(_END_AFFILIATIONS_RE.search(line) for line in (*marker_lines, *footers)):
             # The rows of each block, and how many of its definitions may be unreadable.
             blocks = [([row], 0) for row in texts[footnotes]]
             if not headed.any():
                 references = kinds == CanonicalSection.REFERENCES
-                untyped = kinds == CanonicalSection.UNKNOWN
-                closing_rows = texts[later & references.cummax() & (references | untyped)]
+                untyped = kinds.isna() | kinds.isin(
+                    (CanonicalSection.UNKNOWN, CanonicalSection.ENDNOTE)
+                )
+                unheaded = references.cummax() & (references | untyped)
+                # The layout model can take the list's own heading for a loose line. The list
+                # is then in the section that ends on that page.
+                label = later & texts.map(
+                    lambda text: bool(_LATE_AFFILIATION_HEADING_RE.fullmatch(text))
+                ).astype(bool)
+                unheaded |= meta_df["page_number"].isin(meta_df.loc[label, "page_number"])
+                closing_rows = texts[later & unheaded]
                 blocks += [(run, 1) for run in _numbered_runs(closing_rows)]
             for rows, unreadable in blocks:
                 notes: set[int] = set()

@@ -8,6 +8,7 @@ institutions where the real text is not needed).
 """
 
 import re
+from collections.abc import Sequence
 
 import pandas as pd
 import pytest
@@ -1507,19 +1508,22 @@ def test_parse_affiliation_strips_leading_symbol_prefixed_roles():
     assert p2["department"] is None
 
 
-def _numbered(byline: str, *rows: tuple[int, str | None, str], front: str = "") -> list[str]:
+def _numbered(
+    byline: str, *rows: tuple[int, str | None, str], front: str = "", footers: Sequence[str] = ()
+) -> list[str]:
     """What the authors of *byline* ("Ada Kell1, Bo Lund2") get from (page, section, text) rows."""
     names = [re.sub(r"[\d,]", "", name).split() for name in re.split(r", (?=[A-Z])| and ", byline)]
     authors = [_author(n, *name) for n, name in enumerate(names, start=1)]
     kinds = {"Footnote 1": "footnote", "References": "references", "Study sites": "method"}
     # The classifier takes the list for an acknowledgment as well.
     kinds["Acknowledgments"] = kinds["Author information"] = "acknowledgment"
+    kinds["Additional information"] = "endnote"
     frame = _headed_frame(
         (1, "title", "A Study of Tides", byline),
         (1, "title", "A Study of Tides", front),
-        *((page, kinds.get(name, "unknown"), name, text) for page, name, text in rows),
+        *((page, name and kinds.get(name, "unknown"), name, text) for page, name, text in rows),
     )
-    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame, footers)
     return [author.affiliation for author in authors]
 
 
@@ -1716,6 +1720,38 @@ def test_a_front_page_pointer_leads_to_a_list_under_no_heading(pointer, section)
     rows[4] = (9, section, "ii ???")
     assert _numbered(byline, *rows, front=pointer) == [_LAKE, "", _BAY]
     assert _numbered(byline, *rows[:5], front=pointer) == ["", "", ""]
+
+
+@pytest.mark.parametrize("section", ["Additional information", None])
+def test_nature_prints_the_pointer_in_a_footer_and_the_list_among_its_end_notes(section):
+    byline = "Ada Kell1, Bo Lund2,3 and Cy Moe3"
+    pointer = "A full list of affiliations appears at the end of the paper. e-mail: a.kell@lake.no"
+    rows = [
+        (9, "Additional information", "Correspondence should be addressed to Ada Kell."),
+        (9, section, f"1 {_LAKE}."),
+        (9, section, f"2{_HILL}."),
+        (9, section, "3These authors contributed equally: Bo Lund, Cy Moe."),
+    ]
+    assert _numbered(byline, *_WORKS, *rows) == ["", "", ""]
+    assert _numbered(byline, *_WORKS, *rows, footers=["1", pointer]) == [_LAKE, _HILL, ""]
+    # npj journals set the whole list as one paragraph.
+    whole = (9, section, " ".join(text for *_, text in rows[1:]))
+    assert _numbered(byline, *_WORKS, whole, footers=[pointer]) == [_LAKE, _HILL, ""]
+
+
+def test_a_heading_read_as_a_loose_line_announces_the_list_on_its_page():
+    # BMJ journals print the list in the last column of the discussion.
+    byline = "Ada Kell1, Bo Lund2 and Cy Moe3"
+    pointer = "For numbered affiliations see end of article"
+    rows = [
+        *((7, "Study sites", f"{n} {x}") for n, x in enumerate((_LAKE, _HILL, _BAY), 1)),
+        *_WORKS,
+    ]
+    heading = "Author affiliations"
+    assert _numbered(byline, *rows, front=pointer) == ["", "", ""]
+    assert _numbered(byline, *rows, (7, None, heading), front=pointer) == [_LAKE, _HILL, _BAY]
+    assert _numbered(byline, *rows, (7, None, heading)) == ["", "", ""]
+    assert _numbered(byline, *rows, (6, None, heading), front=pointer) == ["", "", ""]
 
 
 def test_a_list_under_no_heading_is_read_almost_whole_or_not_at_all():
