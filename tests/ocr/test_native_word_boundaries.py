@@ -278,6 +278,10 @@ def test_generated_break_between_letters_inside_a_link_joins(line, expected):
         ("G~(r) over the~(r)", "G(r) over the (r)"),
         ("R~E~S~U~L~T~S", "RESULTS"),
         ("SYSTEMAT~I~C", "SYSTEMATIC"),
+        ("R~E~S~U~LT~S and", "RESULTS and"),  # "LT" is kerned
+        ("were matched~with~11~360~of~12~015~664.", "were matched with 11360 of 12015664."),
+        ("(n=11~360)~and~p=0.000~12", "(n=11360) and p=0.00012"),
+        ("in~2019~120 and~1~20", "in 2019 120 and 1 20"),
         ("when~I~was", "when I was"),
         ("at~p~=~0.05~or~−~80", "at p=0.05 or−80"),  # the space around a sign
         ("at~https://osf.io/~abc", "at https://osf.io/abc"),

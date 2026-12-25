@@ -387,6 +387,15 @@ def test_texs_fonts_with_a_table_like_a_font_of_text(first, name, places, text):
     assert _read(repaired_font_tables(pdf)) == text
 
 
+def test_a_typed_power_in_a_tex_font_stays_one():
+    """The sign at the place of the hat is a "^" that the author typed ("R^2", "10^-4")."""
+    signs = {1 + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}
+    for text in ("R^2=0.049", "p=10^-4"):
+        line = [1 + ord(char) for char in text]
+        pdf = repaired_font_tables(_pdf(_table(signs, digits=2), line, b"ABCDEF+TeX_CM_Roman"))
+        assert get_native_text_in_bbox(pdf, 0, [0, 0, 1000, 1000]) == text
+
+
 def test_a_table_that_two_tex_fonts_share():
     """ "Ibá" is in the roman font and "λ < b" in the italic one, by the same table."""
     signs = {1 + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}

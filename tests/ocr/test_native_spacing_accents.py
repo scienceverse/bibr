@@ -12,7 +12,11 @@ from __future__ import annotations
 import pypdfium2
 import pytest
 
-from bibr.ocr.native_text import fill_regions_from_native_text, get_native_text_in_bbox
+from bibr.ocr.native_text import (
+    _spacing_accent_targets,
+    fill_regions_from_native_text,
+    get_native_text_in_bbox,
+)
 from bibr.ocr.pdf_inspection import inspect_pdf
 from bibr.ocr.text_layer import read_text_layer
 from tests.document._pdfs import serialize_pdf
@@ -145,6 +149,17 @@ def test_accents_that_are_drawn_after_their_line():
     parts = [("P", None), ("a", "´"), *_plain("ez and L"), ("o", "¨"), *_plain("sing, 2017")]
 
     assert _text(_name(parts, accents_last=True)) == "Páez and Lösing, 2017"
+
+
+def test_an_accent_finds_its_letter_a_line_of_glyphs_back():
+    """pdfium leaves some accents where the PDF draws them, at the end of the line."""
+    letters = "PaezandLosing"
+    glyphs = [(char, (6.0 * at, 0.0, 6.0 * at + 5.0, 5.0)) for at, char in enumerate(letters)]
+    for char, accent in (("a", "´"), ("o", "¨")):
+        left = 6.0 * letters.index(char)
+        glyphs.append((accent, (left + 1.0, 6.0, left + 4.0, 8.0)))
+
+    assert _spacing_accent_targets(glyphs) == {13: 1, 14: 8}
 
 
 def test_accent_at_a_line_end_does_not_land_on_the_next_line():

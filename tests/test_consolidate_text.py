@@ -274,6 +274,8 @@ class TestStxSoftHyphen:
     def test_stx_inside_a_word_that_ends_in_and_or_or_joins(self):
         for word, rest in (("Zeal", "and"), ("effect", "or"), ("neurotransmitt", "or")):
             assert fix_ocr_artifacts(f"{word}\x02{rest} of") == f"{word}{rest} of"
+        for hyphen in ("\x02", "-\n"):
+            assert fix_ocr_artifacts(f"an either{hyphen}or choice") == "an either-or choice"
         # The document's own spelling decides first.
         printed = count_printed_words("The lightand of the lightand.")
         assert fix_ocr_artifacts("a light\x02and of", printed_words=printed) == "a lightand of"

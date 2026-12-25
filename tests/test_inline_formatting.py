@@ -100,6 +100,13 @@ def test_letters_found_all_over_another_text_carry_no_style():
     assert transfer(kept, source) == kept.replace("in vivo", "<i>in vivo</i>")
 
 
+def test_words_found_far_apart_carry_no_style():
+    gap = " 0123456789" * 8
+    title = "alpha beta gamma delta"
+    assert transfer(title, f"alpha{gap} beta{gap} <b>gamma</b>{gap} delta") is None
+    assert transfer(title, "alpha, beta, <b>gamma</b>, delta") == "alpha beta <b>gamma</b> delta"
+
+
 def test_transfer_matches_ligatures_and_dashes():
     assert transfer("the first test-retest", "the <i>ﬁrst</i> test–retest") == (
         "the <i>first</i> test-retest"

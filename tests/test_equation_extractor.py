@@ -673,6 +673,16 @@ class TestCompleteValues:
             ("Indices (n = 1,2,3) were used.", [("n", "", "=", "1")]),
             ("Indices (k = 1,2,…,K) were used.", [("k", "", "=", "1")]),
             ("The cohort (N = 1,204) was large.", [("N", "", "=", "1,204")]),
+            ("The cohort (N = 11 204) was large.", [("N", "", "=", "11 204")]),
+            ("In all, N = 11 204. They left.", [("N", "", "=", "11 204")]),
+            (
+                "All of them (n = 1\u2009204\u2009733) took part.",
+                [("n", "", "=", "1 204 733")],
+            ),
+            ("Trials (n = 11 2045 mg) and more.", [("n", "", "=", "11")]),
+            ("Group one (n = 12 100% female) and more.", [("n", "", "=", "12")]),
+            ("Group one, n = 12 100 mg of it.", [("n", "", "=", "12")]),
+            ("Group one, n = 12 100.5 of it.", [("n", "", "=", "12")]),
             # "n = 9" is too small to be told from an index, and so is "n = 9,7"
             ("Recordings came from n = 9,7 cells.", []),
             # A 0 before the comma makes it a decimal, not a count

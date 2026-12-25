@@ -91,6 +91,7 @@ _NEXT_ITEM_RE = re.compile(r"\d+(?:[,;–-]\d+)*\.?\)?\s+[A-Z]")
 # The number of a note or an address, alone in front of its text: "1" + "Of course, this".
 _NOTE_NUMBER_RE = re.compile(r"\d{1,2}")
 _WORD_RE = re.compile(r"[^\W_]+")
+_LONGEST_WORD = 60
 
 
 def _inside_word(text: str, at: int, words: Counter[str]) -> bool:
@@ -112,9 +113,9 @@ def _inside_word(text: str, at: int, words: Counter[str]) -> bool:
     if before.isdigit():
         return _PANELS_RE.match(text, at) is not None
     start = end = at
-    while start and text[start - 1].isalnum():
+    while start > 0 and at - start < _LONGEST_WORD and text[start - 1].isalnum():
         start -= 1
-    while end < len(text) and text[end].isalnum():
+    while end < len(text) and end - at < _LONGEST_WORD and text[end].isalnum():
         end += 1
     return words[text[start:end].casefold()] > 1
 

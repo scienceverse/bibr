@@ -359,6 +359,8 @@ def _is_suspended_hyphen(before: str, text: str, i: int, langs: tuple[str, ...])
     """
     if (after := _SUSPENDED_WORD_NEXT_RE.match(text, i)) is None:
         return False
+    if before.lower() in ("either", "neither"):  # "either-or"
+        return False
     joined = _max_zipf((before + after.group()).lower(), langs)
     return joined < 1.5 and _max_zipf(before.lower(), langs) >= joined + 2.0
 

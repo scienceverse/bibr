@@ -364,8 +364,13 @@ _COEFFICIENT_RE = re.compile(
 # Counts are whole numbers, so a comma after a count's digits is no decimal
 # comma: "n = 9,7 cells" lists two sample sizes, "(n=304,3% of ACSs)" runs
 # into a percentage, and "n = 9380,37" into a citation number flattened from
-# a superscript. The comma still groups thousands: "N = 1,204".
+# a superscript. The comma still groups thousands: "N = 1,204", and so does a
+# space: "N = 11 360".
 _COUNT_NAMES = frozenset({"n", "N", "k"})
+_SPACED_THOUSANDS_RE = re.compile(
+    r"(?:[ \u00a0\u2009\u202f]\d{3})++"
+    r"(?!\d|\.\d|\s?(?:[%°]|(?:[cmnkµμ]?[gmlLMs]|Hz|min|h)\b))"  # "n = 12 100 mg"
+)
 _THOUSANDS_RE = re.compile(r"[−–-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 
 
@@ -401,13 +406,16 @@ def _misread(
     return bool(_INTEGER_RE.fullmatch(rhs) and _FRACTION_OR_TIME_RE.match(text, end))
 
 
-def _count_value(lhs: str, rhs: str) -> str:
+def _count_value(lhs: str, rhs: str, text: str, end: int) -> str:
     """*rhs* up to a comma after its digits when *lhs* names a count (see above).
 
-    Not after a 0: "k = 0,75" is a coefficient with a decimal comma.
+    Not after a 0: "k = 0,75" is a coefficient with a decimal comma. Groups of
+    three digits that follow *rhs* in *text*, from *end* on, belong to the count.
     """
     if lhs not in _COUNT_NAMES or _THOUSANDS_RE.match(rhs):
         return rhs
+    if re.fullmatch(r"[1-9]\d{0,2}", rhs) and (m := _SPACED_THOUSANDS_RE.match(text, end)):
+        return rhs + m.group()
     whole = _INTEGER_RE.match(rhs)
     if whole and rhs.startswith((",", "{,}"), whole.end()) and whole.group().strip("−–- 0"):
         return whole.group()
@@ -1355,7 +1363,7 @@ class EquationExtractor:
 
             if _misread(text, raw_lhs, start, rhs, end, cut_power=repair):
                 continue
-            rhs = _count_value(raw_lhs, rhs)
+            rhs = _count_value(raw_lhs, rhs, text, m.end(3))
             end = m.start(3) + len(rhs)
 
             # Skip trivial equations: purely numeric LHS (6 = 24), or
@@ -1486,7 +1494,7 @@ def _structured_component(
     rhs = m.group(3).strip()
     if _misread(text, lhs, m.start(), rhs, m.end(), cut_power=cut_power):
         return None
-    rhs = _count_value(lhs, rhs)
+    rhs = _count_value(lhs, rhs, text, m.end(3))
     name, df = _split_lhs_df(lhs)
     return (m.start(), m.start(3) + len(rhs)), name, df, _normalize_comp(m.group(2).strip()), rhs
 

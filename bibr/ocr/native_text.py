@@ -546,6 +546,48 @@ def _is_tight_word_gap(
     return gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR)
 
 
+def _in_spaced_capitals(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
+) -> bool:
+    """Whether glyph *k* ends a kerned pair in a word of spaced capitals ("RESULT|S")."""
+    if k < 2 or not all(glyphs[j][1].isupper() for j in range(k - 2, k + 2)):
+        return False
+    (ra, _, la), (rb, _, lb) = glyphs[k - 2], glyphs[k - 1]
+    if rb != ra + 1 or la is None or lb is None:
+        return False
+    gap = _same_line_gap(la, lb)
+    return gap is not None and gap >= _TIGHTEST_GAP_MIN
+
+
+def _groups_a_number(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
+) -> bool:
+    """Whether the gap behind glyph *k* groups the digits of a number ("11|360", "0.000|12").
+
+    Some journals print a thin space there. Read as a word gap, "n = 11 360" was n = 11.
+    """
+
+    def digits(j: int, step: int) -> tuple[int, str]:
+        """How many digits stand together from glyph *j* on, and what ends them (" ": a gap)."""
+        count = 0
+        while 0 <= j < len(glyphs) and glyphs[j][1].isdecimal():
+            count += 1
+            beyond = j + step
+            if 0 <= beyond < len(glyphs) and glyphs[beyond][1].isdecimal():
+                (ra, _, la), (rb, _, lb) = glyphs[min(j, beyond)], glyphs[max(j, beyond)]
+                gap = _same_line_gap(la, lb) if rb == ra + 1 else None
+                if gap is None or gap >= _TIGHTEST_GAP_MIN:
+                    return count, " "
+            j = beyond
+        return count, glyphs[j][1] if 0 <= j < len(glyphs) else ""
+
+    before, opening = digits(k, -1)
+    after, _ = digits(k + 1, 1)
+    if before == 3 and opening == ".":
+        return after > 0
+    return after == 3 and (before == 3 or (before < 3 and before > 0 and opening not in (" ", ".")))
+
+
 def _in_raised_list(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
@@ -667,7 +709,12 @@ def _repair_word_boundaries(
                     if neighbour is not None:
                         near[side] = neighbour, cj if side else ci
             if gap < word_gap_min:
-                if not _is_tight_word_gap(gap, ca, cb, *near) or _in_raised_list(glyphs, k):
+                if (
+                    not _is_tight_word_gap(gap, ca, cb, *near)
+                    or _in_raised_list(glyphs, k)
+                    or _in_spaced_capitals(glyphs, k)
+                    or _groups_a_number(glyphs, k)
+                ):
                     continue
             else:
                 in_word = [n[0] for n in near if n is not None and n[0] < word_gap_min]
@@ -807,6 +854,9 @@ _ACCENT_MIN_OVERLAP = 0.5
 # Some PDFs draw the accents of a line after its words: "Losing ¨" for "Lösing". The letter
 # is then up to a line of glyphs back.
 _ACCENT_REACH = 120
+# What follows a "^" that was typed for a power ("R^2", "10^-4"). TeX's fonts of text have the
+# hat of "ê" at its place.
+_POWER_NEXT = frozenset("0123456789-\u2212\u2013+{(")
 
 
 def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | None) -> float:
@@ -826,7 +876,10 @@ def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | 
         return math.inf
     if (accent_y < letter_y) != (accent in _ACCENTS_BELOW):
         return math.inf
-    return abs(box[0] + box[2] - left - right) / 2.0
+    distance = abs(box[0] + box[2] - left - right) / 2.0
+    if accent == "\u02c6" and distance > 0.75 * narrower:
+        return math.inf  # a "^" typed after the letter: "R^2"
+    return distance
 
 
 def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[int, int]:
@@ -1339,6 +1392,11 @@ def _page_char_records(
         _settle(None)
     misplaced = _generated_spaces_misplaced(spaces_misplaced, spaces_placed)
     accents = _spacing_accent_targets(glyph_boxes) if has_spacing_accent else {}
+    if has_spacing_accent:
+        for k in range(1, len(glyphs) - 1):
+            at = glyphs[k][0]
+            if glyphs[k][1] == "\u02c6" and k not in accents and glyphs[k + 1][1] in _POWER_NEXT:
+                records[at] = ("^", *records[at][1:])
     if not accents:
         repaired = _repair_word_boundaries(
             records,
