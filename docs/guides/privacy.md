@@ -26,9 +26,10 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
   with `--ocr paddle` to use [local OCR](windows-gpu.md). Check that
   `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
-- **Offline use.** Download the models first using a non-confidential example.
-  Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This controls Hub
-  downloads only. It leaves OCR, LLM and enrichment choices unchanged.
+- **Offline use.** Download the models first using a non-confidential example that
+  has a table and an equation. bibr downloads the models for these two only when a
+  PDF needs them. Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This
+  controls Hub downloads only. It leaves OCR, LLM and enrichment choices unchanged.
 
 Use `bibr config show --sources` to check settings inherited from your shell
 and `.env` files. [Configuration](configuration.md#pick-a-mode) explains how

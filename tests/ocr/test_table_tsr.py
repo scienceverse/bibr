@@ -1,9 +1,8 @@
-"""Unit and integration tests for Phase 3 TATR v1.1 FP32 gated table-structure specialist."""
+"""The table model's boxes, the rows and columns made of them, and the stage that runs the model."""
 
 from __future__ import annotations
 
-import re
-from html import escape, unescape
+from itertools import accumulate, chain, pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -17,17 +16,20 @@ from bibr.local.cli import dry_run
 from bibr.local.cli.run_config import ResolvedRunConfig
 from bibr.ocr.profiles import text_layer_identity
 from bibr.ocr.table_tsr import (
-    TATR_DEFAULT_MODEL_ID,
-    TatrPrediction,
-    arbitrate_table_structure,
-    crop_table_image_with_norm_box,
-    decode_tatr_predictions,
+    TSR_DEFAULT_MODEL_ID,
+    TSR_MODEL_FILE,
+    TableObject,
+    TableRecognizer,
+    decode_table_objects,
+    join_cell_words,
+    join_cell_words_html,
     normalize_words_to_crop,
-    resolve_tatr_model_file,
-    retag_table_header_rows,
-    tatr_model_cached,
+    objects_in_table,
+    padded_table_box,
+    reason_to_keep_text_layer,
+    resolve_table_model_file,
 )
-from bibr.ocr.text_layer_tables import RebuiltTable
+from bibr.ocr.text_layer_tables import _turn
 from bibr.pipeline.context import RunConfig
 from bibr.pipeline.ocr_cache import _key as ocr_cache_key
 from bibr.pipeline.ocr_specialists import run_table_specialist
@@ -35,35 +37,19 @@ from bibr.processing_warnings import ProcessingWarning, WarningCode
 from evaluation.table_metrics import check_html_contents_consistency
 
 
-def _cells(html: str) -> list[list[str]]:
-    return [
-        [unescape(cell) for cell in re.findall(r"<t[dh]>(.*?)</t[dh]>", row)]
-        for row in re.findall(r"<tr>(.*?)</tr>", html)
-    ]
-
-
-def _make_tatr_outputs(
+def table_objects(
     detections: list[tuple[int, float, tuple[float, float, float, float]]],
-    *,
-    n_queries: int = 125,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Build synthetic ``(logits, boxes)`` tensors from ``(cls_id, prob, (x0, y0, x1, y1))``."""
-    logits = np.full((1, n_queries, 7), -10.0, dtype=np.float32)
-    logits[0, :, 6] = 10.0  # default no-object
-    boxes = np.zeros((1, n_queries, 4), dtype=np.float32)
-    for i, (cls_id, _prob, (x0, y0, x1, y1)) in enumerate(detections):
-        logits[0, i, :] = -10.0
-        logits[0, i, cls_id] = 10.0
-        boxes[0, i] = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0]
-    return logits, boxes
+) -> list[TableObject]:
+    """The model's objects from ``(class, score, (x0, y0, x1, y1))``."""
+    return [TableObject(cls, score, *box) for cls, score, box in detections]
 
 
-class TestTatrDecodingAndGuards:
+class TestDecoding:
     def test_decode_multi_row_header_span_and_numeric_header_guard(self):
         # 4 rows x 3 cols:
         #   Row 0: "" | Treatment (colspan=2)
         #   Row 1: Var | Mean | SD
-        #   Row 2: MF  | −20.4 [−40.5, −0.2] | −1.04 [−2.02, −0.01]a  (TATR falsely overlaps col_hdr -> guarded!)
+        #   Row 2: MF  | −20.4 [−40.5, −0.2] | −1.04 [−2.02, −0.01]a  (header box falsely overlaps it -> guarded!)
         #   Row 3: PF  | −13.8 [−27.6, 0]    | −0.69 [−1.34, 0]a
         dets = [
             # 3 columns
@@ -77,8 +63,9 @@ class TestTatrDecodingAndGuards:
             (2, 0.99, (0.00, 0.75, 1.00, 1.00)),
             # Column header box over-extending down to 0.74 (covers numeric row 2!)
             (3, 0.95, (0.00, 0.00, 1.00, 0.74)),
-            # Spanning cell on row 0 cols 1..2
+            # Spanning cell on row 0 cols 1..2, and an unsure one on row 1
             (5, 0.95, (0.31, 0.00, 1.00, 0.24)),
+            (5, 0.52, (0.31, 0.25, 1.00, 0.49)),
         ]
         words = [
             ("Treatment", 0.55, 0.05, 0.75, 0.18),
@@ -100,35 +87,29 @@ class TestTatrDecodingAndGuards:
             ("[−1.34,", 0.77, 0.80, 0.88, 0.92),
             ("0]a", 0.89, 0.80, 0.96, 0.92),
         ]
-        logits, boxes = _make_tatr_outputs(dets)
-        pred = decode_tatr_predictions(logits, boxes, words)
+        pred = decode_table_objects(table_objects(dets), words)
 
-        assert not pred.failed and pred.rebuilt is not None
-        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (4, 3, 2)
-        assert pred.has_spans is True
+        assert pred.rebuilt is not None
+        assert (pred.n_rows, pred.rebuilt.header_rows, pred.kept) == (4, 2, 1.0)
         assert '<th colspan="2">Treatment</th>' in pred.rebuilt.html
         assert pred.rebuilt.grid[0] == ["", "Treatment", "Treatment"]
         assert pred.rebuilt.grid[1] == ["Var", "Mean", "SD"]
         assert pred.rebuilt.grid[2][0] == "MF"
-        assert pred.char_coverage == 1.0
 
         # Flattened contents vs HTML consistency must be 1.0!
         from bibr.ocr.table_headers import flatten_header_levels
 
-        contents = [
-            flatten_header_levels(pred.rebuilt.grid[: pred.header_rows]),
-            *pred.rebuilt.grid[pred.header_rows :],
-        ]
+        contents = [flatten_header_levels(pred.rebuilt.grid[:2]), *pred.rebuilt.grid[2:]]
         chk = check_html_contents_consistency(
-            {"html": pred.rebuilt.html, "contents": contents, "header_rows": pred.header_rows}
+            {"html": pred.rebuilt.html, "contents": contents, "header_rows": 2}
         )
         assert chk is not None and chk["consistent"] == 1.0
 
-    def test_projected_row_header_and_top_aligned_stub_rowspan_guards(self):
+    def test_a_group_heading_gets_the_whole_width_only_when_its_text_needs_it(self):
         # 5 rows x 3 cols:
         #   Row 0: Header (Metric, A, B)
         #   Row 1: "Demographics" (only in col 0 -> projected_row_header must NOT span!)
-        #   Row 2: "" | "10.0" | "11.0" (blank col 0 below Row 1 -> spurious col-0 rowspan rows 1..2 suppressed!)
+        #   Row 2: "" | "10.0" | "11.0"
         #   Row 3: "Subgroup analysis sites" (crosses col 0 -> projected_row_header SPANS!)
         #   Row 4: "Age" | "12.0" | "14.0"
         dets = [
@@ -143,7 +124,6 @@ class TestTatrDecodingAndGuards:
             (3, 0.95, (0.00, 0.00, 1.00, 0.19)),
             (4, 0.90, (0.00, 0.20, 1.00, 0.39)),  # row 1: text stays in col 0
             (4, 0.90, (0.00, 0.60, 1.00, 0.79)),  # row 3: text crosses past col 0
-            (5, 0.90, (0.00, 0.20, 0.30, 0.59)),  # spurious body rowspan over rows 1..2
         ]
         words = [
             ("Metric", 0.05, 0.04, 0.20, 0.15),
@@ -159,12 +139,61 @@ class TestTatrDecodingAndGuards:
             ("12.0", 0.42, 0.84, 0.54, 0.95),
             ("14.0", 0.78, 0.84, 0.90, 0.95),
         ]
-        logits, boxes = _make_tatr_outputs(dets)
-        pred = decode_tatr_predictions(logits, boxes, words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
-        assert "rowspan=" not in pred.rebuilt.html
         assert '<td colspan="3">Subgroup analysis sites</td>' in pred.rebuilt.html
         assert "<td>Demographics</td><td></td><td></td>" in pred.rebuilt.html
+
+    def test_a_merged_name_in_the_first_column_belongs_to_all_its_rows(self):
+        # "Sham" stands in the first of its two rows; the model says that it covers both.
+        dets = [
+            *((1, 0.99, (x, 0.0, x + 0.3, 1.0)) for x in (0.0, 0.33, 0.66)),
+            *((2, 0.99, (0.0, y, 1.0, y + 0.2)) for y in (0.0, 0.2, 0.4, 0.6)),
+            (3, 0.95, (0.0, 0.0, 1.0, 0.2)),
+            (5, 0.90, (0.0, 0.2, 0.3, 0.6)),
+        ]
+        lines = [
+            ["Arm", "Face", "Time"],
+            ["Sham", "upright", "1090"],
+            ["", "inverted", "1194"],
+            ["Active", "upright", "1156"],
+        ]
+        words = [
+            (text, 0.33 * col + 0.02, 0.2 * row + 0.05, 0.33 * col + 0.2, 0.2 * row + 0.15)
+            for row, texts in enumerate(lines)
+            for col, text in enumerate(texts)
+            if text
+        ]
+        pred = decode_table_objects(table_objects(dets), words)
+        assert pred.rebuilt is not None
+        assert '<td rowspan="2">Sham</td>' in pred.rebuilt.html
+        assert pred.rebuilt.grid == [*lines[:2], ["Sham", "inverted", "1194"], lines[3]]
+
+    def test_raised_letters_stay_raised_and_no_merged_cell_leaves_the_header(self):
+        dets = [
+            *((1, 0.99, (x, 0.0, x + 0.45, 1.0)) for x in (0.0, 0.5)),
+            *((2, 0.99, (0.0, y, 1.0, y + 0.2)) for y in (0.0, 0.2, 0.4)),
+            (3, 0.95, (0.0, 0.0, 1.0, 0.2)),
+            (5, 0.90, (0.0, 0.0, 0.45, 0.4)),
+        ]
+        words = [
+            ("Drug", 0.02, 0.05, 0.20, 0.15),
+            ("Dose", 0.52, 0.05, 0.70, 0.15),
+            ("A", 0.02, 0.25, 0.10, 0.35),
+            ("10a", 0.52, 0.25, 0.70, 0.35),
+            ("B", 0.02, 0.45, 0.10, 0.55),
+            ("20", 0.52, 0.45, 0.70, 0.55),
+            ("a", 0.02, 0.70, 0.04, 0.75),
+            ("mg", 0.06, 0.70, 0.12, 0.80),
+        ]
+        html = [None, None, None, "10<sup>a</sup>", None, None, "<sup>a</sup>", None]
+        pred = decode_table_objects(table_objects(dets), words, words_html=html)
+        assert pred.rebuilt is not None
+        assert pred.rebuilt.html == (
+            "<table><thead><tr><th>Drug</th><th>Dose</th></tr></thead><tbody>"
+            "<tr><td>A</td><td>10<sup>a</sup></td></tr><tr><td>B</td><td>20</td></tr>"
+            '<tr><td colspan="2"><sup>a</sup> mg</td></tr></tbody></table>'
+        )
 
     def test_collapses_degenerate_all_rowspan_empty_header_row_preserving_words(self):
         # All 3 columns have rowspan="2" across rows 0..1 (emitting <tr></tr> without collapse).
@@ -196,12 +225,11 @@ class TestTatrDecodingAndGuards:
             ("0.8", 0.40, 0.80, 0.50, 0.92),
             ("0.1", 0.75, 0.80, 0.85, 0.92),
         ]
-        logits, boxes = _make_tatr_outputs(dets)
-        pred = decode_tatr_predictions(logits, boxes, words)
+        pred = decode_table_objects(table_objects(dets), words)
         assert pred.rebuilt is not None
         assert "<tr></tr>" not in pred.rebuilt.html
         assert "rowspan=" not in pred.rebuilt.html
-        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (3, 3, 1)
+        assert (pred.n_rows, pred.rebuilt.header_rows) == (3, 1)
         assert pred.rebuilt.grid[0] == ["Symptom score", "Vit A", "Vit C"]
         chk = check_html_contents_consistency(
             {"html": pred.rebuilt.html, "contents": pred.rebuilt.grid, "header_rows": 1}
@@ -252,199 +280,918 @@ class TestTatrDecodingAndGuards:
         blank = pd.DataFrame(rows, columns=["", "", "", ""])
         assert [len(p) for p in _continuation_pieces(first, blank)] == [1, 1]
 
-    def test_crop_and_word_normalization_aligns_upright_and_rotated(self):
-        img = Image.new("RGB", (500, 1000), "white")
-        crop, exact_norm = crop_table_image_with_norm_box(
-            img, [100, 200, 900, 600], turn=0, pad_px=4
-        )
-        assert crop.size == (408, 408)
-        words = normalize_words_to_crop([("hello", 500.0, 400.0, 520.0, 420.0)], exact_norm, turn=0)
-        assert 0.48 <= words[0][1] <= 0.52 and 0.48 <= words[0][2] <= 0.52
 
-        crop_rot, exact_rot = crop_table_image_with_norm_box(
-            img, [100, 200, 900, 600], turn=1, pad_px=0
-        )
-        assert crop_rot.size == (400, 400)
-        assert exact_rot == (100.0, 200.0, 900.0, 600.0)
-
-
-class TestArbitrationGateAndRetag:
-    def _tl(self, rows: int = 4, cols: int = 3, hdr: int = 1) -> RebuiltTable:
-        grid = [[f"r{r}c{c}" for c in range(cols)] for r in range(rows)]
-        return self._grid(grid, hdr)
-
-    @staticmethod
-    def _grid(grid: list[list[str]], hdr: int = 1) -> RebuiltTable:
-        head = "".join(
-            "<tr>" + "".join(f"<th>{escape(c)}</th>" for c in row) + "</tr>" for row in grid[:hdr]
-        )
-        body = "".join(
-            "<tr>" + "".join(f"<td>{escape(c)}</td>" for c in row) + "</tr>" for row in grid[hdr:]
-        )
-        return RebuiltTable(f"<table><thead>{head}</thead><tbody>{body}</tbody></table>", grid, hdr)
-
-    def test_only_overlapping_empty_boxes_are_removed_and_header_span_survives(self):
-        tl = self._grid(
-            [["", "Study", ""], ["Group", "n", "p"], ["A", "15", "0.02"], ["B", "18", "0.12"]],
-            hdr=2,
-        )
-        words = [
-            (cell, col / 3 + 0.02, y, col / 3 + 0.20, y + 0.05)
-            for row, y in zip(tl.grid, [0.05, 0.25, 0.48, 0.86], strict=True)
-            for col, cell in enumerate(row)
-            if cell
-        ]
-        for overlap in (False, True):
-            bounds = [(0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1)]
-            if overlap:
-                bounds[2:] = [(0.4, 0.69), (0.56, 0.82), (0.69, 1)]
-            dets = [(1, 0.99, (i / 3, 0, (i + 1) / 3, 1)) for i in range(3)]
-            dets.extend((2, 0.99, (0, lo, 1, hi)) for lo, hi in bounds)
-            dets += [(3, 0.99, (0, 0, 1, 0.4)), (5, 0.99, (0.34, 0, 1, 0.2))]
-            pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
-            assert pred.n_rows == 5 and pred.overlapping_empty_rows == overlap
-            chosen, _, used = arbitrate_table_structure(tl, pred, words_rel=words)
-            assert used and chosen.header_rows == 2 and 'colspan="2"' in chosen.html
-            assert chosen.html.count("<tr>") == len(chosen.grid) == (4 if overlap else 5)
-            assert chosen.grid[-1] == ["B", "18", "0.12"]
-            ruled, _, _ = arbitrate_table_structure(tl, pred, words_rel=words, n_h_rules=6)
-            assert ruled is pred.rebuilt
-
-    def test_preserve_complete_measurements_when_the_pdf_grid_splits_a_cell(self):
-        head = ["Group", "n (%)", "p"]
-        tl = self._grid([head, ["A", "20", "0.02"], ["", "(50%)", ""], ["B", "15", "0.04"]])
-        detected = self._grid(
-            [head, ["A", "20 (50%)", "0.02"], [""] * 3, [""] * 3, ["B", "15", "0.04"]]
-        )
-        pred = TatrPrediction(detected, 5, 3, 1, char_coverage=1.0, overlapping_empty_rows=True)
-        words = [(row[1], 0.4, i / 4, 0.5, i / 4 + 0.08) for i, row in enumerate(tl.grid)]
-        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
-        assert len(chosen.grid) == 3 and chosen.grid[1] == ["A", "20 (50%)", "0.02"]
-
-    def test_gate_rejects_failed_saturated_coverage_drop_and_oversplit(self):
-        tl = self._tl(rows=4, cols=3, hdr=1)
-        words = [(f"r{r}c{c}", 0.1, 0.1, 0.2, 0.2) for r in range(4) for c in range(3)]
-
-        # Failed
-        chosen, reason, used = arbitrate_table_structure(
-            tl, TatrPrediction(None, failed=True), words_rel=words
-        )
-        assert chosen == tl and reason == "reject:failed" and not used
-
-        # Query saturated (120/125 >= 0.92 * 125)
-        pred_sat = TatrPrediction(
-            tl, n_rows=4, n_cols=3, header_rows=1, n_raw_preds=120, n_queries=125, char_coverage=1.0
-        )
-        chosen, reason, used = arbitrate_table_structure(tl, pred_sat, words_rel=words)
-        assert reason == "reject:query_saturated" and not used
-
-        # Char coverage drop
-        pred_cov = TatrPrediction(
-            tl, n_rows=4, n_cols=3, header_rows=1, n_raw_preds=20, char_coverage=0.80
-        )
-        chosen, reason, used = arbitrate_table_structure(tl, pred_cov, words_rel=words)
-        assert reason == "reject:char_coverage_drop" and not used
-
-        # Narrow unruled wrapped-prose oversplit (4 -> 8 rows on 3-col table with 2 h-rules)
-        tl_big = self._tl(rows=8, cols=3, hdr=1)
-        pred_split = TatrPrediction(
-            tl_big, n_rows=8, n_cols=3, header_rows=1, n_raw_preds=20, char_coverage=1.0
-        )
-        chosen, reason, used = arbitrate_table_structure(
-            tl, pred_split, words_rel=words, n_h_rules=2
-        )
-        assert reason == "reject:wrapped_prose_oversplit" and not used
-
-    def test_agreement_fast_path_adopts_header_count_or_spans(self):
-        tl = self._tl(rows=4, cols=3, hdr=1)
-        words = [(f"r{r}c{c}", 0.1, 0.1, 0.2, 0.2) for r in range(4) for c in range(3)]
-
-        # Same shape, no spans -> keeps exact tl cell text, promotes header_rows 1 -> 2.
-        pred_hdr2 = TatrPrediction(
-            self._tl(rows=4, cols=3, hdr=2),
-            n_rows=4,
-            n_cols=3,
-            header_rows=2,
-            has_spans=False,
-            n_raw_preds=10,
-            char_coverage=1.0,
-        )
-        chosen, reason, used = arbitrate_table_structure(tl, pred_hdr2, words_rel=words)
-        assert used and reason == "accept:fast_path_agree"
-        assert chosen.header_rows == 2
-        assert chosen.grid == tl.grid
-        assert chosen.html.count("<th>") == 6
-
-        # Same shape, TATR adds spans that tl lacked -> adopts TATR table.
-        tsr_spanned = RebuiltTable(
-            '<table><thead><tr><th>r0c0</th><th colspan="2">Span</th></tr></thead><tbody><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr><tr><td>g</td><td>h</td><td>i</td></tr></tbody></table>',
-            [["r0c0", "Span", "Span"], ["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]],
-            1,
-        )
-        pred_span = TatrPrediction(
-            tsr_spanned,
-            n_rows=4,
-            n_cols=3,
-            header_rows=1,
-            has_spans=True,
-            n_raw_preds=10,
-            char_coverage=1.0,
-        )
-        chosen2, reason2, used2 = arbitrate_table_structure(
-            tl, pred_span, words_rel=words, tl_has_spans=False
-        )
-        assert used2 and reason2 == "accept:fast_path_spans" and chosen2 == tsr_spanned
-
-        # Direct helper test
-        retagged = retag_table_header_rows(tl, 2)
-        assert retagged.header_rows == 2 and retagged.html.count("<th>") == 6
-
+class TestLinesOfACell:
     @pytest.mark.parametrize(
-        ("read", "detected", "empty_rows", "takes_the_models"),
+        ("words", "text", "html"),
         [
-            # The end of a long name was given to the next column.
-            (["Group", "Mean score P", "value"], ["Group", "Mean score", "P value"], 0, True),
-            (["Group", "Mean score P", "value"], ["Group", "Mean score", "P value"], 2, True),
-            # The same words in every column, in another order.
-            (["Group", "Mean χ 2", "P value"], ["Group", "Mean 2 χ", "P value"], 0, False),
-            # The model lost a word.
-            (["Group", "Mean score P", "value"], ["Group", "Mean", "P value"], 0, False),
+            # A raised mark stands before or after its word, a lowered one between two.
+            ([("χ", 1, 10, 6, 20), ("2", 6, 6, 9, 12)], "χ 2", "χ <sup>2</sup>"),
+            (
+                [("η", 1, 10, 6, 20), ("p", 6, 17, 9, 23), ("2", 10, 7, 13, 13)],
+                "η p 2",
+                "η <sub>p</sub> <sup>2</sup>",
+            ),
+            # An exponent can stand right above an index. LaTeX sets both at 0.7 of the size.
+            (
+                [("η", 1, 10, 6, 20), ("p", 6, 16.7, 9, 23.7), ("2", 5.9, 5, 9, 12)],
+                "η p 2",
+                "η <sub>p</sub> <sup>2</sup>",
+            ),
+            # Beside it, the marks keep their order.
+            (
+                [("x", 1, 10, 6, 20), ("a", 6, 5, 9, 12), ("p", 9.5, 16.7, 12.5, 23.7)],
+                "x a p",
+                "x <sup>a</sup> <sub>p</sub>",
+            ),
+            (
+                [("5", 1, 13, 4, 20), ("(2)", 6, 10, 12, 20), ("7", 1, 25, 4, 32)]
+                + [("(3)", 6, 22, 12, 32)],
+                "5 (2) 7 (3)",
+                None,
+            ),
+            (
+                [("in", 1, 10, 9, 20), ("the", 12, 10, 24, 20), ("past", 1, 22, 15, 32)]
+                + [("a", 15, 18.3, 18, 24.3), ("year", 20, 22, 40, 32)],
+                "in the past a year",
+                "in the past <sup>a</sup> year",
+            ),
+            (
+                [("GFR,", 1, 10, 12, 20), ("mL/min/1.73", 14, 10, 40, 20)]
+                + [("m", 1, 24.5, 5, 29), ("2", 5, 21, 7, 25)],
+                "GFR, mL/min/1.73 m 2",
+                "GFR, mL/min/1.73 m <sup>2</sup>",
+            ),
+            # An underscore lies just below the letters.
+            (
+                [("CEAS", 1, 10, 20, 20), ("_", 20, 20.5, 24, 21.5), ("Self", 24, 10, 40, 20)],
+                "CEAS _ Self",
+                None,
+            ),
+            # A bracket is as high as the lines it holds together, and they stay three lines.
+            (
+                [("{", 1, 10, 3, 44), ("Mean", 10, 10, 20, 20), ("(SD)", 4, 22, 9, 32)]
+                + [("range", 6, 34, 30, 44)],
+                "Mean { (SD) range",
+                None,
+            ),
+            # The boxes of some fonts end where the letters end. "Black" and "KO" are low there.
+            (
+                [("juicy", 1, 13, 14, 23), ("in", 16, 13, 19, 20), ("Japanese", 21, 13, 40, 23)]
+                + [("Black", 3, 22.7, 16, 30), ("beef", 18, 22.7, 28, 30)],
+                "juicy in Japanese Black beef",
+                None,
+            ),
+            (
+                [("Myeloid", 6, 13, 24, 23), ("KO", 1, 23, 8, 30), ("vs.", 10, 25.3, 16, 30)]
+                + [("WT", 18, 23, 26, 30)],
+                "Myeloid KO vs. WT",
+                None,
+            ),
+            (
+                [("Sorgin", 1, 13, 20, 24), ("health", 24, 12.7, 43, 21.4)]
+                + [("centre", 12.5, 28, 31.5, 35.4)],
+                "Sorgin health centre",
+                None,
+            ),
+            # "in" belongs to "juicy", so "one" above it cannot. "means" stands under "I".
+            (
+                [("one", 16, 3, 22, 10), ("juicy", 1, 13, 14, 23), ("in", 16, 13, 19, 20)],
+                "one juicy in",
+                None,
+            ),
+            ([("Group", 10, 10, 22, 20), ("I", 6, 10, 8, 20), ("means", 1, 22, 13, 29)],)
+            + ("I Group means", None),
+            # A sign with more than one character is no bracket.
+            (
+                [("sr", 1, 13, 6, 18), ("2", 6, 8, 8, 12), ("(%)", 10, 10, 18, 20)],
+                "sr 2 (%)",
+                None,
+            ),
+            # Words of this size are not marks.
+            ([("Mean", 10, 10, 20, 20), ("run", 1, 22, 8, 29.5)], "Mean run", None),
+            # Two lines stay two lines, also when the second is set smaller.
+            ([("Mean", 5, 10, 20, 20), ("(SD)", 1, 22, 20, 29)], "Mean (SD)", None),
+            (
+                [("Mean", 5, 10, 20, 20), ("(SD)", 3, 22, 16, 28), ("[min]", 1, 30, 16, 36)],
+                "Mean (SD) [min]",
+                None,
+            ),
+            ([("(n", 1, 22, 8, 29), ("=", 9, 24, 12, 27), ("5)", 13, 22, 20, 29)], "(n = 5)", None),
         ],
     )
-    def test_a_header_word_goes_to_the_column_the_model_gives_it(
-        self, read, detected, empty_rows, takes_the_models
-    ):
-        rows = [["A", "12.5", "0.02"], ["B", "15.1", "0.04"], ["C", "18.3", "0.12"]]
-        tl = self._grid([read, *rows])
-        model = self._grid([detected, *([[""] * 3] * empty_rows), *rows])
-        pred = TatrPrediction(
-            model, len(model.grid), 3, 1, char_coverage=1.0, overlapping_empty_rows=empty_rows > 0
-        )
+    def test_a_small_mark_stays_on_the_line_of_its_word(self, words, text, html):
+        assert join_cell_words(words[::-1]) == text
+        if html:
+            tags = {"2": "<sup>2</sup>", "p": "<sub>p</sub>", "a": "<sup>a</sup>"}
+            assert join_cell_words_html(text, words, [tags.get(w[0]) for w in words]) == html
+
+
+class TestPlaceOnThePage:
+    def test_the_padded_box_keeps_its_margin_and_stays_on_the_page(self):
+        assert padded_table_box([100, 200, 900, 600], (500, 1000)) == (92.0, 196.0, 908.0, 604.0)
+        assert padded_table_box([2, 0, 999, 1000], (500, 1000)) == (0.0, 0.0, 1000.0, 1000.0)
+
+    @pytest.mark.parametrize("turn", [-1, 0, 1])
+    def test_boxes_and_words_of_a_turned_table_meet(self, turn):
+        table = (100.0, 200.0, 900.0, 600.0)
+        printed = (300.0, 250.0, 500.0, 450.0)
+        # The model sees the turned page and gives shares of it.
+        _, *seen = _turn(("", *printed), turn) if turn else ("", *printed)
+        on_page = TableObject(1, 0.9, *(v / 1000.0 for v in seen))
+        [found] = objects_in_table([on_page], table, turn)
+        [word] = normalize_words_to_crop([("a", *seen)], table, turn)
+        assert found[2:] == pytest.approx(word[1:])
+        assert found[:2] == (1, 0.9)
+
+    def test_only_objects_that_lie_mostly_in_the_table_belong_to_it(self):
+        table = (0.0, 0.0, 1000.0, 500.0)
+        inside = TableObject(2, 0.9, 0.1, 0.38, 0.9, 0.58)  # 60% of it
+        other_table = TableObject(2, 0.9, 0.1, 0.41, 0.9, 0.61)  # 45%
+        empty = TableObject(2, 0.9, 0.1, 0.30, 0.1, 0.30)
+        found = objects_in_table([inside, other_table, empty], table)
+        assert [round(o.y0, 6) for o in found] == [0.76]
+
+
+_A = ["A", "12.5", "0.02"]
+_C = ["C", "18.3", "0.12"]
+
+
+class TestRowsOfPrintedLines:
+    """Each line is (y, texts), a text for each column; rows are the model's boxes."""
+
+    @staticmethod
+    def _table(lines, rows, *, header=0.1, height=0.04, missed_columns=(), unsure_columns=()):
+        """The table that is read from *lines* with boxes of the model for *rows* and the *header*."""
+        header = header if isinstance(header, tuple) else (0.0, header)
+        n = len(lines[0][1])
+        found = [i for i in range(n) if i not in missed_columns]
+        dets = [(1, 0.99, (i / n, 0.0, (i + 1) / n, 1.0)) for i in found]
+        dets += [
+            (1, 0.2 + i / 100, (x0, 0.0, x1, 1.0)) for i, (x0, x1) in enumerate(unsure_columns)
+        ]
+        dets += [(2, 0.99, (0.0, top, 1.0, bottom)) for top, bottom in rows]
+        dets.append((3, 0.99, (0.0, header[0], 1.0, header[1])))
         words = [
-            (cell, col / 3 + 0.02, y / 4, col / 3 + 0.2, y / 4 + 0.08)
-            for y, row in enumerate(tl.grid)
-            for col, cell in enumerate(row)
+            (text, (col + 0.1) / n, y, (col + 0.6) / n, y + height)
+            for y, texts in lines
+            for col, text in enumerate(texts)
+            if text
+        ]
+        return decode_table_objects(table_objects(dets), words).rebuilt
+
+    def _read(self, lines, rows, **kwargs):
+        return self._table(lines, rows, **kwargs).grid
+
+    def test_two_printed_rows_in_one_box_are_divided(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.22, ["B", "15.1", "0.04"]),
+            (0.32, ["C", "18.3", "0.12"]),
+            (0.42, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5)]
+        assert self._read(lines, rows) == [texts for _, texts in lines]
+
+    def test_a_line_belongs_to_the_box_that_it_lies_in(self):
+        # The middle of the third line is nearer to the thin row below than to its own box.
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.25, ["B", "15.1", "0.04"]),
+            (0.31, ["C", "18.3", "0.12"]),
+            (0.42, ["D", "19.8", "0.31"]),
+            (0.52, ["E", "20.4", "0.44"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.35), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows) == [texts for _, texts in lines]
+
+    def test_a_cell_with_two_values_on_purpose_stays_one(self):
+        # Every row has the mean and, below it, the median.
+        lines = [
+            (0.02, ["Group", "Score", "p"]),
+            (0.12, ["Age", "12.5", "0.02"]),
+            (0.18, ["(years)", "13.0", ""]),
+            (0.32, ["Weight", "70.1", "0.04"]),
+            (0.38, ["(kg)", "69.0", ""]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)]
+        grid = self._read(lines, rows)
+        assert grid[1:] == [
+            ["Age (years)", "12.5 13.0", "0.02"],
+            ["Weight (kg)", "70.1 69.0", "0.04"],
         ]
 
-        chosen, _, _ = arbitrate_table_structure(tl, pred, words_rel=words)
+    @pytest.mark.parametrize(
+        ("women", "men", "divided"),
+        [
+            # Whatever the number of decimals.
+            ([("Women", "9 (45.5)")], [("Men", "10 (50)")], True),
+            # More lines of the lower row: a p-value, a second line of the name.
+            ([("Women", "9 (45)"), ("", "0.02")], [("Men", "10 (50)"), ("", "0.04")], True),
+            ([("Women", "9 (45)"), ("in all", "(1.2)")], [("Men", "10 (50)")], True),
+            # Other numbers below: a p-value and its estimate.
+            ([("Women", "0.027")], [("Men", "0.638")], False),
+            # The names go on.
+            ([("women", "9 (45)")], [("(men)", "10 (50)")], False),
+            # The numbers stand beside the heading, a line above their names.
+            ([("Low", "9 (45)"), ("High", "")], [("Low", "10 (50)"), ("High", "")], False),
+            ([("Women", "9 (45)"), ("65-74", "")], [("Men", "10 (50)"), ("65-74", "")], False),
+            # One box of two is not enough.
+            ([("Women", "9 (45)")], [("Men", "0.638")], False),
+            ([("Women", "9 (45)")], [("men", "10 (50)")], False),
+            ([("Women", "9 (45)")], [("Low", "10 (50)"), ("High", "")], False),
+        ],
+    )
+    def test_boxes_with_rows_of_their_own_are_divided(self, women, men, divided):
+        boxes = [[("Young", "11 (55)"), *women], [("Old", "6 (30)"), *men]]
+        lines = [(0.02, ["Group", "n (%)"])]
+        for top, box in zip((0.12, 0.32), boxes, strict=True):
+            lines += [(top + 0.06 * i, list(texts)) for i, texts in enumerate(box)]
+        grid = self._read(lines, [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)])
+        names = [row[0] for row in grid[1:]]
+        if divided:
+            assert names[0::2] == ["Young", "Old"]
+            assert [row[1][:2] for row in grid[1:]] == ["11", "9 ", "6 ", "10"]
+        else:
+            assert names == [" ".join(name for name, _ in box) for box in boxes]
 
-        head = detected if takes_the_models else read
-        assert chosen.grid == [head, *rows]
-        assert _cells(chosen.html) == [head, *rows]
+    @pytest.mark.parametrize("name", ["", "2018 [35]", "et al."])
+    def test_a_box_whose_lines_have_no_name_of_their_own_stays_one_row(self, name):
+        # A list of studies with the sample size and, below it, the mean age.
+        lines = [
+            (0.02, ["Study", "Country", "Sample"]),
+            (0.12, ["Kumar", "India", "135"]),
+            (0.18, [name, "Low income", "60"]),
+            (0.32, ["Park", "Korea", "3615"]),
+            (0.38, [name, "High income", "72.5"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.5)]
+        assert self._read(lines, rows)[1:] == [
+            [f"Kumar {name}".strip(), "India Low income", "135 60"],
+            [f"Park {name}".strip(), "Korea High income", "3615 72.5"],
+        ]
+
+    @pytest.mark.parametrize(
+        ("second", "joined"),
+        [
+            (["(years)", "(4.1)", ""], ["Age (years)", "12.5 (4.1)", "0.02"]),
+            (["(years)", "P = 0.3", ""], ["Age (years)", "12.5 P = 0.3", "0.02"]),
+            (["", "14.8", ""], ["Age", "12.5 14.8", "0.02"]),
+            (["", "0.31", "***"], ["Age", "12.5 0.31", "0.02 ***"]),
+        ],
+    )
+    def test_the_second_line_of_a_row_stays_with_it(self, second, joined):
+        # An interval in brackets, a p-value, and a line without a name of its own.
+        lines = [
+            (0.02, ["Group", "Score", "p"]),
+            (0.12, ["Age", "12.5", "0.02"]),
+            (0.18, second),
+            (0.32, ["B", "15.1", "0.04"]),
+            (0.42, ["C", "18.3", "0.12"]),
+            (0.52, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows)[1] == joined
+
+    def test_the_rest_of_a_value_that_breaks_after_a_sign_stays_with_it(self):
+        lines = [
+            (0.02, ["Group", "Score", "p"]),
+            (0.12, ["Peak", "868.8 ±", "0.02"]),
+            (0.18, ["power", "85.8", ""]),
+            (0.32, ["B", "15.1", "0.04"]),
+            (0.42, ["C", "18.3", "0.12"]),
+            (0.52, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows)[1] == ["Peak power", "868.8 ± 85.8", "0.02"]
+
+    def test_a_header_of_two_lines_is_not_divided(self):
+        lines = [
+            (0.02, ["Year", "2019", "2020"]),
+            (0.08, ["n", "120", "130"]),
+            (0.22, ["A", "12.5", "14.8"]),
+            (0.32, ["B", "15.1", "16.2"]),
+            (0.42, ["C", "18.3", "19.4"]),
+            (0.52, ["D", "19.8", "20.1"]),
+        ]
+        rows = [(0.0, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, header=0.2)[0] == ["Year n", "2019 120", "2020 130"]
+
+    @pytest.mark.parametrize(
+        ("header", "read"),
+        [
+            # The model's box is right about years and other numbers in a header,
+            (0.2, 2),
+            # also when it ends above the names, unless these are the first group of the rows,
+            (0.1, 1),
+            # but a row of numbers with a name is data.
+            (0.3, 2),
+            (0.5, 2),
+        ],
+    )
+    def test_numbers_in_the_header(self, header, read):
+        lines = [
+            (0.02, ["", "Women", "Men"]),
+            (0.12, ["", "2019", "2020"]),
+            (0.22, ["A", "12.5", "14.8"]),
+            (0.32, ["B", "15.1", "16.2"]),
+            (0.42, ["C", "18.3", "19.4"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)]
+        assert self._table(lines, rows, header=header).header_rows == read
+        # The name can stand in the first of several rows.
+        lines[3] = (0.32, ["", "15.1", "16.2"])
+        assert self._table(lines, rows, header=header).header_rows == read
+
+    @pytest.mark.parametrize(
+        ("second", "read"),
+        [
+            (["", "lnTIS", "THEIL"], 2),
+            (["Outcome", "lnTIS", "THEIL"], 1),  # it can be a row of data
+            (["", "lnTIS", ""], 1),
+            (["", "year 1", "year 2"], 1),
+        ],
+    )
+    def test_the_header_goes_on_with_a_row_that_only_names_columns(self, second, read):
+        lines = [
+            (0.02, ["", "OLS", "GMM"]),
+            (0.12, second),
+            (0.22, ["Age", "12.5", "14.8"]),
+            (0.32, ["", "(0.46)", "(0.33)"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)]
+        assert self._table(lines, rows).header_rows == read
+        # Column numbers name nothing, so the names stand below them.
+        lines[0] = (0.02, ["", "(1)", "(2)"])
+        assert self._table(lines, rows).header_rows == (2 if read == 2 or second[0] else 1)
+        # Without numbers below it the row is one of the table's texts.
+        words = [(y, [text and "text" for text in texts]) for y, texts in lines[2:]]
+        assert self._table([*lines[:2], *words], rows).header_rows == 1
+
+    @pytest.mark.parametrize(
+        ("first", "names", "read"),
+        [
+            # A column without a name shows that the header goes on.
+            (["", "Diabetes", ""], ["Age", "uOR (95% CI)", "aOR (95 CI)"], 2),
+            (["", "Diabetes", ""], ["Age", "uOR (99.9%-CI)", "aOR"], 2),
+            (["", "Diabetes", ""], ["Age", "uOR 95", "aOR"], 1),
+            (["", "Diabetes", "Stroke"], ["Age", "uOR (95% CI)", "aOR (95% CI)"], 1),
+        ],
+    )
+    def test_the_header_goes_on_until_every_column_has_a_name(self, first, names, read):
+        lines = [
+            (0.02, first),
+            (0.12, names),
+            (0.22, ["Women", "", ""]),  # a heading, not the first row with numbers
+            (0.32, ["15-24", "2.69", "1.83"]),
+            (0.42, ["25-34", "9.63", "6.94"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)]
+        assert self._table(lines, rows).header_rows == read
+
+    @pytest.mark.parametrize(
+        ("texts", "header", "read"),
+        [
+            ([["A", "12.5"]], 0.1, 0),
+            ([["Group", "Mean"], ["A", "12.5"]], 0.1, 1),
+            ([["Group", ""], ["", "Mean"], ["A", "12.5"]], 0.1, 2),
+            # A row counts when more than half of it lies in the model's header.
+            ([["Group", ""], ["", "year 1"], ["A", "12.5"]], 0.16, 2),
+            ([["Group", ""], ["", "year 1"], ["A", "12.5"]], 0.14, 1),
+        ],
+    )
+    def test_the_header_of_a_small_table(self, texts, header, read):
+        lines = [(0.1 * n + 0.02, row) for n, row in enumerate(texts)]
+        rows = [(0.1 * n, 0.1 * n + 0.1) for n in range(len(texts))]
+        assert self._table(lines, rows, header=header).header_rows == read
+
+    def test_a_row_that_the_model_missed_is_added(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.22, ["B with a", "15.1", "0.04"]),
+            (0.34, ["long name", "", ""]),
+            (0.42, ["C", "18.3", "0.12"]),
+            (0.52, ["D", "19.8", "0.31"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.4, 0.5)]
+        assert self._read(lines, rows)[1:] == [
+            ["A", "12.5", "0.02"],
+            ["B with a long name", "15.1", "0.04"],
+            ["C", "18.3", "0.12"],
+            ["D", "19.8", "0.31"],
+        ]
+
+    def _between(self, *lines, header=0.0):
+        """The rows that are read when the model has a box for the first and the last line only."""
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        last = 0.1 * len(lines)
+        return self._read(placed, [(0.0, 0.1), (last - 0.1, last)], header=header)
+
+    @pytest.mark.parametrize(
+        ("between", "last", "read"),
+        [
+            # A heading of one line, one of two lines, a line of standard errors, one of dashes.
+            ([["Duration", "", ""]], _C, [_A, ["Duration", "", ""], _C]),
+            ([["Sex", "", ""]], ["male", "9", "1"], [_A, ["Sex", "", ""], ["male", "9", "1"]]),
+            (
+                [["Duration", "", ""], ["(weeks)", "", ""]],
+                _C,
+                [_A, ["Duration (weeks)", "", ""], _C],
+            ),
+            ([["", "(0.5)", "(0.01)"]], _C, [_A, ["", "(0.5)", "(0.01)"], _C]),
+            ([["", "(0.5)", ""]], _C, [_A, ["", "(0.5)", ""], _C]),
+            ([["B", "-", "-"]], _C, [_A, ["B", "-", "-"], _C]),
+            # The rest of the row above: a bracket, a small letter, some of its columns.
+            ([["(all)", "", ""]], _C, [["A (all)", "12.5", "0.02"], _C]),
+            ([["(all)", "", ""], ["(new)", "", ""]], _C, [["A (all) (new)", "12.5", "0.02"], _C]),
+            (
+                [["(all)", "", ""]],
+                ["(new)", "", ""],
+                [["A (all)", "12.5", "0.02"], ["(new)", "", ""]],
+            ),
+            ([["and B", "", ""]], _C, [["A and B", "12.5", "0.02"], _C]),
+            ([["", "Low", ""]], _C, [["A", "12.5 Low", "0.02"], _C]),
+            ([["Low", "", "(n = 5)"]], _C, [["A Low", "12.5", "0.02 (n = 5)"], _C]),
+            # A row of its own although a text starts with a small letter or a bracket.
+            ([["B", "in part", ""]], _C, [_A, ["B", "in part", ""], _C]),
+            ([["B", "High", "(low)"]], _C, [_A, ["B", "High", "(low)"], _C]),
+            ([["", "Low", "0.04"]], _C, [_A, ["", "Low", "0.04"], _C]),
+            # The start of the row below: a hyphen, an open bracket, some of its columns.
+            ([["Con-", "", ""]], ["trol", "9", "1"], [_A, ["Control", "9", "1"]]),
+            (
+                [["Con-", "", ""], ["trol (US", "", ""]],
+                ["Dollar)", "9", "1"],
+                [_A, ["Control (US Dollar)", "9", "1"]],
+            ),
+            ([["Cost (US", "", ""]], ["Dollar)", "9", "1"], [_A, ["Cost (US Dollar)", "9", "1"]]),
+            ([["C", "High", "0.12"]], ["", "Low", ""], [_A, ["C", "High Low", "0.12"]]),
+            # All three.
+            (
+                [["(all)", "", ""], ["Duration", "", ""], ["Con-", "", ""]],
+                ["trol", "9", "1"],
+                [["A (all)", "12.5", "0.02"], ["Duration", "", ""], ["Control", "9", "1"]],
+            ),
+        ],
+    )
+    def test_a_line_between_two_rows(self, between, last, read):
+        assert self._between(_A, *between, last) == read
+
+    def test_lines_between_two_rows_of_other_tables(self):
+        # The same columns twice are two rows.
+        lines = [["", "Any", "All"], ["", "Yes", "No"], _C]
+        assert self._between(*lines) == lines
+        # So are the same brackets.
+        lines = [["A", "High", "(n = 7)"], ["B", "", "(n = 5)"], _C]
+        assert self._between(*lines) == lines
+        # And a name below a row without one.
+        lines = [["", "(0.5)", "(0.01)"], ["Duration", "", ""], _C]
+        assert self._between(*lines) == lines
+        lines = [["A"], ["Duration"], ["(weeks)"], ["C"]]
+        assert self._between(*lines) == [["A"], ["Duration (weeks)"], ["C"]]
+        # The model has a row below the last line.
+        lines = [(0.02, _A), (0.12, ["Duration", "", ""])]
+        assert self._read(lines, [(0.0, 0.1), (0.3, 0.4)], header=0.0) == [t for _, t in lines]
+
+    def test_texts_in_empty_columns_go_on(self):
+        lines = [["Dose", "", ""], ["", "12.5", "0.02"], _C]
+        assert self._between(*lines) == [["Dose", "12.5", "0.02"], _C]
+        # But not when the row above has other texts in these columns.
+        lines = [["B", "15.1", "0.04"], ["with a long name", "", ""], ["", "18.3", "0.12"], _C]
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        read = [["B with a long name", "15.1", "0.04"], *lines[2:]]
+        assert self._read(placed, [(0.0, 0.2), (0.3, 0.4)], header=0.0) == read
+        assert self._between(_A, *lines) == [_A, *read]
+        # Nor in a row that has a text for them in its next line.
+        lines = [_A, ["B", "High", ""], ["", "", "0.04"], ["C", "Low", ""]]
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        read = [_A, ["B", "High", ""], ["C", "Low", "0.04"]]
+        assert self._read(placed, [(0.0, 0.1), (0.2, 0.4)], header=0.0) == read
+
+    @pytest.mark.parametrize(
+        ("rows", "goes_on"),
+        [
+            # The model joins such numbers with those above them, or gives them a row, or both.
+            ([(0.0, 0.2), (0.2, 0.3), (0.3, 0.4)], True),
+            ([(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)], False),
+            ([(0.0, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)], False),
+        ],
+    )
+    def test_numbers_in_brackets_stand_as_in_the_other_rows(self, rows, goes_on):
+        lines = [_A, ["", "[1.5]", "[0.01]"], ["(weeks)", "", ""], _C, ["", "(1.7)", "(0.02)"]]
+        lines += [["D", "19.8", "0.31"], ["", "(1.9)", "(0.03)"], ["E", "20.2", "0.44"]]
+        placed = [(0.02 + 0.1 * n, texts) for n, texts in enumerate(lines)]
+        read = self._read(placed, [*rows, (0.5, 0.6), (0.7, 0.8)], header=0.0)
+        joined = [["D", "19.8 (1.9)", "0.31 (0.03)"]]
+        assert read[-3:-1][-1:] == (joined if goes_on else lines[6:7])
+        assert read[-1] == lines[-1]
+
+    def test_the_header_does_not_go_on_in_the_first_row(self):
+        # A header that a page repeats is dropped, and with it all words that stand in it.
+        header = ["Group", "Mean", "p"]
+        read = self._between(header, ["Con-", "", ""], ["trol", "9", "1"], header=0.1)
+        assert read == [header, ["Control", "9", "1"]]
+        read = self._between(header, ["(all)", "", ""], _C, header=0.1)
+        assert read == [header, ["(all)", "", ""], _C]
+
+    def test_words_far_from_the_table_are_kept_in_the_note(self):
+        lines = [
+            (0.02, ["Appendix", "", ""]),
+            (0.32, ["Group", "Mean", "p"]),
+            (0.42, _A),
+            (0.52, _C),
+        ]
+        rows = [(0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        read = self._read(lines, rows, header=(0.3, 0.4))
+        assert read == [*(t for _, t in lines[1:]), ["Appendix"] * 3]
+
+    @pytest.mark.parametrize(
+        ("last", "is_row"),
+        [(["", "12", ""], True), (["", "", "12"], True), (["12", "", ""], False)],
+    )
+    def test_a_number_below_the_last_row(self, last, is_row):
+        # In the first column it is the number of the page.
+        lines = [(0.02, ["Group", "Mean", "p"]), (0.12, _A), (0.22, _C), (0.32, last)]
+        read = self._read(lines, [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)])
+        assert read[3:] == [last if is_row else ["12"] * 3]
+
+    def test_a_merged_cell_outside_the_rows_is_ignored(self):
+        dets = [(1, 0.99, (0.0, 0.0, 0.5, 1.0)), (1, 0.99, (0.5, 0.0, 1.0, 1.0))]
+        dets += [(2, 0.99, (0.0, top, 1.0, top + 0.2)) for top in (0.2, 0.4)]
+        dets.append((5, 0.99, (0.0, 0.7, 1.0, 0.9)))
+        words = [
+            (text, x, top + 0.05, x + 0.1, top + 0.15)
+            for top, texts in ((0.2, ("A", "12.5")), (0.4, ("C", "18.3")))
+            for x, text in zip((0.1, 0.6), texts, strict=True)
+        ]
+        grid = decode_table_objects(table_objects(dets), words).rebuilt.grid
+        assert grid == [["A", "12.5"], ["C", "18.3"]]
+
+    def test_names_of_columns_without_a_row_are_the_header(self):
+        lines = [
+            (0.12, ["", "Mean", ""]),
+            (0.15, ["Group", "", "p"]),
+            (0.18, ["", "(SD)", ""]),
+            (0.32, ["Duration", "", ""]),
+            (0.42, _A),
+            (0.52, _C),
+        ]
+        table = self._table(lines, [(0.4, 0.5), (0.5, 0.6)], header=(0.1, 0.24))
+        assert table.grid == [["Group", "Mean (SD)", "p"], ["Duration", "", ""], _A, _C]
+        assert table.html.count("<th>") == 3
+
+    @pytest.mark.parametrize(
+        ("header", "last", "is_list"),
+        # Not below a header, nor when a number leaves fewer than two thirds as entries.
+        [(0.0, "Interval", True), (0.1, "Interval", False), (0.0, "0.95", False)],
+    )
+    def test_each_entry_of_a_list_is_a_row(self, header, last, is_list):
+        # Among them a title, a text and a name of two lines, and a name with a small letter.
+        entries = [["Names", ""], ["AIC", "Akaike"], ["", "criterion"], ["aBIC", "adjusted"]]
+        entries += [["(new)", "one"], ["BIC", "Bayesian"], ["CI", last], ["SD", "Deviation"]]
+        entries += [["SE", "Error"], ["RR", "Risk"], ["OR", "Odds"], ["HR", "Hazard"]]
+        # A second line can stand nearer to the entry below it.
+        lines = [(0.02 + 0.08 * n + 0.02 * (n == 2), entry) for n, entry in enumerate(entries)]
+        read = self._read(lines, [(0.0, 0.08), (0.08, 1.0)], header=header)
+        if is_list:
+            joined = [["AIC", "Akaike criterion"], ["aBIC (new)", "adjusted one"]]
+            assert read == [entries[0], *joined, *entries[5:]]
+        else:
+            assert len(read) == 2
+
+    def test_a_list_can_explain_its_names_in_small_letters(self):
+        entries = [["AIC", "akaike criterion"], ["CI", "interval"], ["OR", "odds ratio"]]
+        lines = [(0.1 * n + 0.02, entry) for n, entry in enumerate(entries)]
+        assert self._read(lines, [(0.0, 1.0)], header=0.0) == entries
+
+    def test_a_bracket_that_closes_in_the_next_row_joins_them(self):
+        # The model takes each line of the long intervals for a row. The short ones stand between.
+        lines = [
+            (0.02, ["Call", "Plain", "Contrast", "Other"]),
+            (0.12, ["", "13.6 (8.5–", "28.3 (23.3–", ""]),
+            (0.15, ["Urgent", "", "", "4.4 (1.2–5.1)"]),
+            (0.18, ["", "18.7)", "33.3)", ""]),
+            (0.32, ["Planned (by", "3.2 (0.7–", "21.2 (11.7–", "6.6 (2.1–8.4)"]),
+            (0.38, ["phone)", "12.1)", "30.8)", ""]),
+            (0.52, ["Late", "2.7 (0.9–4.4)", "17.1 (7.6–22.3)", "NA"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.17), (0.17, 0.3), (0.3, 0.37), (0.37, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows) == [
+            lines[0][1],
+            ["Urgent", "13.6 (8.5– 18.7)", "28.3 (23.3– 33.3)", "4.4 (1.2–5.1)"],
+            ["Planned (by phone)", "3.2 (0.7– 12.1)", "21.2 (11.7– 30.8)", "6.6 (2.1–8.4)"],
+            lines[-1][1],
+        ]
+
+    def _read_rows(self, *rows):
+        """The rows that are read below a header; each is given with the lines in its box."""
+        rows = ([["Name", "Group", "Mean"]], *rows)
+        ends = list(accumulate(map(len, rows), initial=0))
+        lines = [(0.005 + n / 20, line) for n, line in enumerate(chain.from_iterable(rows))]
+        boxes = [(top / 20, bottom / 20) for top, bottom in pairwise(ends)]
+        return self._read(lines, boxes, header=0.05)[1:]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            [[["Boys", "all", "5.1 [4.0–"]], [["", "", "6.0]"]]],
+            [[["Team (led by", "", "12"]], [["Smith)", "", ""]]],
+            # A number above or below a text is not a number in both rows.
+            [[["Cost (in", "all", "over"]], [["euros)", "", "15.4"]]],
+            [[["Age (in", "all", "12.1"]], [["years)", "", "or more"]]],
+            # The end of the bracket is not all that a box holds.
+            [[["", "", "12.1 (3–"]], [["Age", "all", "15)"]]],
+            [[["Age", "all", "12.1 (3–"]], [["", "", "15)"], ["(years)", "", ""]]],
+            [[["", "", "12.1 (3–"], ["Age", "all", ""]], [["", "", "15)"]]],
+            # The name goes on over three rows, the interval over two.
+            [[["Sent (by", "", "3.2 (1–"]], [["mail or", "", "12.1)"]], [["phone)", "", ""]]],
+            # The second row opens a bracket, too.
+            [[["", "", "5.1 (4–"]], [["", "", "6), 7 (5–"]], [["", "", "9)"]]],
+        ],
+    )
+    def test_the_rest_of_a_text_in_brackets_is_no_row(self, rows):
+        columns = zip(*chain.from_iterable(rows), strict=True)
+        joined = [" ".join(filter(None, texts)) for texts in columns]
+        last = ["Total", "all", "13.3"]
+        assert self._read_rows(*rows, [last]) == [joined, last]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            # The name in brackets belongs to a merged cell beside two rows.
+            [[["Score (of", "boys", "12.1"]], [["nine items)", "girls", "15.4"]]],
+            [[["Theme (in", "Too little time", ""]], [["our words)", "No quiet room", ""]]],
+            # The bracket ends in the same line, in the next column, or in the same row.
+            [[["Survey (at the", "end) for all", ""]], [["1) staff", "", "4.4"]]],
+            [[["Age (years)", "all", "12.1"]], [["1) boys", "", ""]]],
+            [[["Age [years]", "all", "12.1"]], [["1] boys", "", ""]]],
+            [[["Age (in", "all", "12.1"], ["years)", "", ""]], [["1) boys", "", ""]]],
+            # The second row has brackets of its own.
+            [[["Score (of", "all", "12.1"]], [["(new) items", "", ""]]],
+            [[["Score (of", "all", "12.1"]], [["items (in", "", ""], ["all)", "", ""]]],
+        ],
+    )
+    def test_other_rows_with_brackets_stay_apart(self, rows):
+        assert len(self._read_rows(*rows, [["Total", "all", "13.3"]])) == 3
+
+    def test_a_line_over_the_end_of_the_header_belongs_to_it(self):
+        lines = [
+            (0.02, ["Group", "2019"]),
+            (0.075, ["(sent in)", "2020"]),
+            (0.12, ["Boys", "12.1"]),
+            (0.22, ["Girls", "15.4"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)]
+        assert self._read(lines, rows)[0] == ["Group (sent in)", "2019 2020"]
+
+    def test_a_box_without_a_line_is_not_between_two_rows(self):
+        # The model finds a row twice, the second time as a small part of the first.
+        lines = [
+            (0.02, ["Group", "Answers"]),
+            (0.12, ["Boys", "how often"]),
+            (0.22, ["", "(never, seldom,"]),
+            (0.32, ["", "often)"]),
+            (0.42, ["Girls", "how often"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.3), (0.21, 0.28), (0.3, 0.4), (0.4, 0.5)]
+        assert self._read(lines, rows) == [
+            lines[0][1],
+            ["Boys", "how often (never, seldom, often)"],
+            lines[-1][1],
+        ]
+
+    def test_a_bracket_joins_no_rows_of_the_header(self):
+        lines = [
+            (0.02, ["Group", "Mean (95%"]),
+            (0.12, ["", "interval)"]),
+            (0.22, ["Boys", "5.1 (4.0–6.0)"]),
+            (0.32, ["Girls", "4.2 (3.1–5.5)"]),
+        ]
+        table = self._table(lines, [(n / 10, (n + 1) / 10) for n in range(4)], header=0.2)
+        assert table.grid == [texts for _, texts in lines]
+        assert table.header_rows == 2
+
+    def test_a_blank_word_is_no_text(self):
+        texts = [["AIC", "Akaike"], [" ", "criterion"], ["CI", "Interval"], ["OR", "Odds"]]
+        lines = [(0.02 + 0.1 * n, line) for n, line in enumerate(texts)]
+        read = self._read(lines, [(0.0, 0.4)], header=0.0)
+        assert [[text.strip() for text in row] for row in read] == [
+            ["AIC", "Akaike criterion"],
+            *texts[2:],
+        ]
+
+    def test_a_text_in_one_column_is_no_list(self):
+        lines = [(0.02 + 0.1 * n, [f"Line {n}"]) for n in range(6)]
+        assert len(self._read(lines, [(0.0, 0.3), (0.3, 0.6)], header=0.0)) == 2
+
+    @pytest.mark.parametrize("missed", [0, 1, 2, 3])
+    def test_a_column_that_the_model_missed_is_added(self, missed):
+        lines = [
+            (0.02, ["Place", "Kind", "Mean", "p"]),
+            (0.12, ["Amusement", "Playground", "12.5", "0.02"]),
+            (0.22, ["", "Beach", "15.1", "0.04"]),
+            (0.32, ["Work", "Office", "18.3", ""]),
+            (0.42, ["", "", "19.8", ""]),
+            (0.52, ["", "", "20.4", ""]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6)]
+        assert self._read(lines, rows, missed_columns=[missed]) == [texts for _, texts in lines]
+
+    def test_an_unsure_column_fills_a_gap(self):
+        # A long text has many lines, and its number and name only one.
+        lines = [
+            (0.02, ["No.", "Study", "Findings"]),
+            (0.12, ["1", "Ames", "Fewer"]),
+            *((0.17 + 0.05 * n, ["", "", f"text {n}"]) for n in range(6)),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.5)]
+        findings = "Fewer text 0 text 1 text 2 text 3 text 4 text 5"
+        third = 1 / 3
+        read = self._read(
+            lines, rows, missed_columns=[0, 1], unsure_columns=[(third, 2 * third), (0.0, third)]
+        )
+        assert read == [["No.", "Study", "Findings"], ["1", "Ames", findings]]
+        # The surest first, and that is the last one in _table().
+        unsure = [(0.0, 0.65), (third, 2 * third), (0.0, third)]
+        read = self._read(lines, rows, missed_columns=[0, 1], unsure_columns=unsure)
+        assert read == [["No.", "Study", "Findings"], ["1", "Ames", findings]]
+        # Not one that lies over a sure one, nor one without words of its own.
+        unsure = [(0.0, 0.5), (0.27, third), (0.6, 0.7), (0.55, 0.66)]
+        read = self._read(lines, rows, missed_columns=[1], unsure_columns=unsure)
+        assert read == [["No. Study", "Findings"], ["1 Ames", findings]]
+        # Two words without a name reach over from the text on their left, three do not.
+        for count, columns in ((2, 2), (3, 3)):
+            lines = [(0.02, ["Risk", "", "Findings"])]
+            lines += [(0.12 + 0.05 * n, ["", "or" * (n < count), f"text {n}"]) for n in range(6)]
+            read = self._read(lines, rows, missed_columns=[1], unsure_columns=[(third, 2 * third)])
+            assert len(read[0]) == columns
+
+    @pytest.mark.parametrize("between", [["Beach", "", "", "", ""], ["—", "—", "—", "—", "—"]])
+    def test_a_few_words_or_signs_between_two_columns_are_not_a_column(self, between):
+        lines = [(0.02, ["Place", "", "Mean"])]
+        lines += [(0.12 + 0.1 * n, [f"Place {n}", t, f"{n}.5"]) for n, t in enumerate(between)]
+        rows = [(0.1 * n, 0.1 * n + 0.1) for n in range(6)]
+        assert {len(row) for row in self._read(lines, rows, missed_columns=[1])} == {2}
+
+    def test_words_that_reach_into_a_gap_make_no_column(self):
+        columns = [(0.0, 0.25), (0.5, 0.75), (0.75, 1.0)]
+        dets = [(1, 0.99, (x0, 0.0, x1, 1.0)) for x0, x1 in columns]
+        dets += [(2, 0.99, (0.0, n / 10, 1.0, (n + 1) / 10)) for n in range(5)]
+        words = [
+            (text, x0, n / 10 + 0.02, x1, n / 10 + 0.06)
+            for n in range(5)
+            for text, x0, x1 in (("Patients", 0.02, 0.2), ("treated", 0.22, 0.35))
+            + (("12", 0.6, 0.65), ("15", 0.8, 0.85))
+        ]
+        grid = decode_table_objects(table_objects(dets), words).rebuilt.grid
+        assert grid == [["Patients treated", "12", "15"]] * 5
+
+    @pytest.mark.parametrize("missed", [0, 1])
+    def test_a_note_below_the_table_stands_in_a_row_of_its_own(self, missed):
+        lines = [
+            (0.02, ["Group", "Mean", "SD", "p"]),
+            (0.12, ["A", "12.5", "3.1", "0.02"]),
+            (0.22, ["B", "15.1", "2.9", "0.04"]),
+            (0.32, ["C", "18.3", "2.7", "0.12"]),
+            (0.42, ["D", "19.8", "3.3", "0.31"]),
+            (0.47, ["Note.", "95", "patients", "in all;"]),
+            (0.52, ["SD,", "standard", "devi-", ""]),
+            (0.57, ["ation.", "", "", ""]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.465)]
+        table = self._table(lines, rows[: len(rows) - missed])
+        note = "Note. 95 patients in all; SD, standard deviation."
+        assert table.grid == [*(texts for _, texts in lines[:5]), [note] * 4]
+        assert table.html.endswith(f'<tr><td colspan="4">{note}</td></tr></tbody></table>')
+
+    def test_a_row_without_text_is_dropped(self):
+        lines = [
+            (0.02, ["Group", "Mean", "p"]),
+            (0.12, ["A", "12.5", "0.02"]),
+            (0.32, ["B", "15.1", "0.04"]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4)]
+        assert self._read(lines, rows) == [texts for _, texts in lines]
 
 
-class TestTsrModelResolutionConfigAndOcrStage:
-    def test_resolve_local_paths_and_offline_fallback(self, tmp_path, monkeypatch):
-        assert resolve_tatr_model_file(str(tmp_path), None) is None
-        assert not tatr_model_cached(str(tmp_path), None)
+class TestWhichReadingIsKept:
+    @staticmethod
+    def _choice(*, rows=4, cols=3, last_column=4, notes=()):
+        """Boxes for the first *rows* and *cols* only, and *last_column* texts in the last column."""
+        dets = [(1, 0.99, (c / 3, 0.0, (c + 1) / 3 - 0.2, 1.0)) for c in range(cols)]
+        dets += [(2, 0.99, (0.0, r / 4, 1.0, r / 4 + 0.12)) for r in range(rows)]
+        words = [
+            (f"r{r}c{c}", c / 3, r / 4, c / 3 + 0.1, r / 4 + 0.1)
+            for r in range(4)
+            for c in range(3)
+            if c < 2 or r < last_column
+        ]
+        return reason_to_keep_text_layer(
+            decode_table_objects(table_objects(dets), [*words, *notes])
+        )
 
-        onnx_dir = tmp_path / "onnx"
-        onnx_dir.mkdir()
-        model_file = onnx_dir / "model.onnx"
-        model_file.write_bytes(b"stub")
-        assert resolve_tatr_model_file(str(tmp_path), None) == model_file
-        assert resolve_tatr_model_file(str(model_file), None) == model_file
-        assert tatr_model_cached(str(tmp_path), None)
+    def test_the_model_is_trusted_when_it_has_all_words(self):
+        assert self._choice() is None
+
+    def test_no_grid(self):
+        assert self._choice(rows=0) == "no_grid"
+        # One row with everything else below it is no table either, but two rows are one.
+        assert self._choice(rows=1) == "no_grid"
+        assert self._choice(rows=2) is None
+
+    @pytest.mark.parametrize(("letters", "choice"), [(4, None), (5, "words_lost")])
+    def test_a_fifth_of_the_words_can_stand_outside_all_columns(self, letters, choice):
+        # Two columns have 32 letters in all, the third has a text of four and this one.
+        notes = [("x" * letters, 0.8, 0.0, 0.9, 0.1)]
+        assert self._choice(cols=2, last_column=1, notes=notes) == choice
+
+    def test_a_column_that_is_added_loses_no_words(self):
+        assert self._choice(cols=2) is None
+
+    def test_a_note_below_the_last_row_is_no_loss(self):
+        notes = [("Notes", 0.0, 0.93, 0.2, 0.96), ("on" * 20, 0.0, 0.97, 0.9, 1.0)]
+        assert self._choice(notes=notes) is None
+
+
+class TestPageModel:
+    def _recognizer(self, monkeypatch, tmp_path, *, outputs=None, run=None):
+        """A recogniser whose ONNX session is a stand-in with the given outputs."""
+        model = tmp_path / "model.onnx"
+        model.write_bytes(b"stub")
+        outputs = outputs or {"logits": ["batch", 300, 16], "boxes": ["batch", 300, 4]}
+        session = SimpleNamespace(
+            get_outputs=lambda: [SimpleNamespace(name=n, shape=s) for n, s in outputs.items()],
+            get_inputs=lambda: [SimpleNamespace(name="images")],
+            run=run,
+        )
+        monkeypatch.setattr(
+            "bibr.utils.onnx_providers.create_session", lambda *a, **kw: (session, "cpu")
+        )
+        return TableRecognizer(model_id=str(model), revision=None)
+
+    def test_another_kind_of_model_is_refused(self, monkeypatch, tmp_path):
+        # TATR, the table model up to bibr 0.10.0, has other classes and reads cut-out tables.
+        with pytest.raises(ValueError, match="not an AE3-TL page model"):
+            self._recognizer(
+                monkeypatch,
+                tmp_path,
+                outputs={"logits": ["batch", 125, 7], "pred_boxes": ["batch", 125, 4]},
+            )
+
+    def test_each_page_becomes_a_square_and_its_objects_shares_of_it(self, monkeypatch, tmp_path):
+        seen = []
+
+        def run(names, feed):
+            assert names == ["logits", "boxes"]
+            seen.append(feed["images"])
+            logits = np.full((1, 300, 16), -8.0, dtype=np.float32)
+            boxes = np.zeros((1, 300, 4), dtype=np.float32)
+            boxes[0, 5] = [0.5, 0.25, 0.8, 0.1]
+            logits[0, 5, 2] = 3.0  # a row that is also the heading of a group
+            logits[0, 5, 4] = 0.5
+            logits[0, 6, 2] = -0.1  # just below one half
+            logits[0, 8, 1] = -0.1  # a column can still fill a gap,
+            logits[0, 9, 1] = -3.0  # but not with a score below 0.1
+            logits[0, 7, 10] = 5.0  # a row of a turned table
+            return [logits, boxes]
+
+        rec = self._recognizer(monkeypatch, tmp_path, run=run)
+        page = Image.new("L", (850, 1100), 255)
+        [first, second] = rec.recognize_batch([(page, 0), (page, 0)])
+        assert first == second == rec.recognize(page)
+        assert [obj.cls for obj in first] == [2, 4, 1]
+        assert first[0].score == pytest.approx(0.953, abs=1e-3)
+        assert first[0][2:] == pytest.approx((0.1, 0.2, 0.9, 0.3))
+        assert all(x.shape == (1, 3, 768, 768) and x.dtype == np.float32 for x in seen)
+        assert all(x.min() == x.max() == 1.0 for x in seen)
+
+    @pytest.mark.parametrize(("turn", "corner"), [(0, (0, 0)), (1, (0, -1)), (-1, (-1, 0))])
+    def test_a_turned_page_stands_upright_for_the_model(self, turn, corner):
+        page = Image.new("RGB", (600, 800), "white")
+        page.paste((255, 0, 0), (0, 0, 60, 80))
+        pixels = TableRecognizer.preprocess(page, turn)[0]
+        assert pixels[:, corner[0], corner[1]].tolist() == [1.0, 0.0, 0.0]
+        # The layout's own turn moves the same corner to the same place.
+        if turn:
+            _, x0, y0, _, _ = _turn(("", 0.0, 0.0, 100.0, 100.0), turn)
+            assert (int(y0 > 500), int(x0 > 500)) == (-corner[0], -corner[1])
+
+
+class TestModelFileAndSettings:
+    def test_local_paths_and_a_missing_download(self, tmp_path, monkeypatch):
+        assert resolve_table_model_file("", None) is None
+        assert resolve_table_model_file(str(tmp_path), None) is None
+
+        plain = tmp_path / "model.onnx"
+        plain.write_bytes(b"stub")
+        assert resolve_table_model_file(str(tmp_path), None) == plain
+        assert resolve_table_model_file(str(plain), None) == plain
+        pinned = tmp_path / TSR_MODEL_FILE
+        pinned.parent.mkdir()
+        pinned.write_bytes(b"stub")
+        assert resolve_table_model_file(str(tmp_path), None) == pinned
 
         from bibr.utils import hf_cache
 
@@ -453,8 +1200,9 @@ class TestTsrModelResolutionConfigAndOcrStage:
             "hf_download_or_cached",
             lambda *a, **kw: (_ for _ in ()).throw(OSError("offline")),
         )
-        monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
-        assert resolve_tatr_model_file(TATR_DEFAULT_MODEL_ID, "0" * 40) is None
+        for offline in (True, False):
+            monkeypatch.setattr(hf_cache, "hub_offline", lambda offline=offline: offline)
+            assert resolve_table_model_file(TSR_DEFAULT_MODEL_ID, "0" * 40) is None
 
     def test_settings_cache_key_and_dry_run_specs(self, monkeypatch):
         assert OcrOptions().table_specialist == "auto"
@@ -486,298 +1234,154 @@ class TestTsrModelResolutionConfigAndOcrStage:
         )
         monkeypatch.setattr(Settings.ocr, "table_specialist", "auto")
         specs_on = dict(dry_run._dry_run_model_specs(rcfg, "geom", "ner", needs_ocr=True))
-        assert specs_on.get("table specialist (TATR v1.1)") == TATR_DEFAULT_MODEL_ID
+        assert specs_on.get("table specialist (AE3-TL)") == TSR_DEFAULT_MODEL_ID
 
         monkeypatch.setattr(Settings.ocr, "table_specialist", "off")
         specs_off = dict(dry_run._dry_run_model_specs(rcfg, "geom", "ner", needs_ocr=True))
-        assert "table specialist (TATR v1.1)" not in specs_off
+        assert "table specialist (AE3-TL)" not in specs_off
 
-    async def test_ocr_stage_table_specialist_upgrade_warning_cleanup_and_lazy_skip(self):
-        # 1. Zero-table paper never loads TATR.
-        rm_skip = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=None))
-        ctx_skip = SimpleNamespace(settings=GlobalSettings(), resources=rm_skip, scratch={})
-        fs_plain = SimpleNamespace(
-            path=Path("prose.pdf"),
-            layout_results=[[{"label": "text", "content": "Hello", "_native_text_used": True}]],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[],
-        )
-        await run_table_specialist(ctx_skip, [fs_plain])
-        rm_skip.ensure_table_tsr.assert_not_called()
 
-        # 2. Table paper upgraded by TATR -> read_as="table_tsr", warning dropped, meta popped.
-        upgraded = RebuiltTable(
-            '<table><thead><tr><th></th><th colspan="2">Arm</th></tr><tr><th>Var</th><th>Mean</th><th>SD</th></tr></thead><tbody><tr><td>Age</td><td>30</td><td>4</td></tr></tbody></table>',
-            [["", "Arm", "Arm"], ["Var", "Mean", "SD"], ["Age", "30", "4"]],
-            2,
+_BOX = (100.0, 100.0, 900.0, 400.0)
+# Columns, rows, the header and a merged header cell, as shares of the table's box.
+_ARM = [
+    (1, 0.99, (0.00, 0.00, 0.31, 1.00)),
+    (1, 0.99, (0.31, 0.00, 0.68, 1.00)),
+    (1, 0.99, (0.68, 0.00, 1.00, 1.00)),
+    (2, 0.99, (0.00, 0.00, 1.00, 0.15)),
+    (2, 0.99, (0.00, 0.15, 1.00, 0.33)),
+    (2, 0.99, (0.00, 0.33, 1.00, 0.53)),
+    (3, 0.95, (0.00, 0.00, 1.00, 0.33)),
+    (5, 0.95, (0.31, 0.00, 1.00, 0.15)),
+]
+_ARM_GRID = [["", "Arm", "Arm"], ["Var", "Mean", "SD"], ["Age", "30", "4"]]
+
+
+def _on_page(detections, box=_BOX):
+    """Objects as the model gives them: shares of the whole page."""
+    x, y, width, height = box[0], box[1], box[2] - box[0], box[3] - box[1]
+    return [
+        TableObject(
+            cls,
+            score,
+            (x + x0 * width) / 1000.0,
+            (y + y0 * height) / 1000.0,
+            (x + x1 * width) / 1000.0,
+            (y + y1 * height) / 1000.0,
         )
-        pred = TatrPrediction(
-            upgraded,
-            n_rows=3,
-            n_cols=3,
-            header_rows=2,
-            has_spans=True,
-            n_raw_preds=12,
-            char_coverage=1.0,
+        for cls, score, (x0, y0, x1, y1) in detections
+    ]
+
+
+def _table_region(top=100.0, *, turn=0):
+    """A table that the text layer read with one header row; its box starts at *top*."""
+    words = [
+        ("Arm", 500.0, 10.0, 560.0, 30.0),
+        ("Var", 120.0, 60.0, 180.0, 80.0),
+        ("Mean", 400.0, 60.0, 480.0, 80.0),
+        ("SD", 700.0, 60.0, 740.0, 80.0),
+        ("Age", 120.0, 120.0, 180.0, 140.0),
+        ("30", 400.0, 120.0, 440.0, 140.0),
+        ("4", 700.0, 120.0, 720.0, 140.0),
+    ]
+    return {
+        "label": "table",
+        "task_type": "table",
+        "bbox_2d": [100, int(top), 900, int(top) + 300],
+        "content": "<table><tr><td>Var</td><td>Mean</td><td>SD</td></tr></table>",
+        "_native_text_used": True,
+        "_text_layer_table": True,
+        "_text_layer_kind": "table_rebuilt",
+        "_text_layer_table_rows": [["Arm Var", "Mean", "SD"], ["Age", "30", "4"]],
+        "_text_layer_table_header_rows": 1,
+        "_text_layer_table_tsr_meta": {
+            "words_turned": [(t, x0, y0 + top, x1, y1 + top) for t, x0, y0, x1, y1 in words],
+            "crop_bbox": [100.0, top, 900.0, top + 300.0],
+            "turn": turn,
+        },
+    }
+
+
+def _paper(*pages, warnings=()):
+    return SimpleNamespace(
+        path=Path("paper.pdf"),
+        layout_results=[list(regions) for regions in pages],
+        page_images=[Image.new("RGB", (600, 800), "white") for _ in pages],
+        page_indices=list(range(len(pages))),
+        pdf_inspection=SimpleNamespace(
+            pages=[SimpleNamespace(index=i, text_layer_ok=True) for i in range(len(pages))]
+        ),
+        warnings=list(warnings),
+    )
+
+
+def _stage(recognizer):
+    resources = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=recognizer))
+    return SimpleNamespace(settings=GlobalSettings(), resources=resources, scratch={})
+
+
+class TestTableStage:
+    async def test_a_paper_without_tables_does_not_load_the_model(self):
+        ctx = _stage(None)
+        text = {"label": "text", "content": "Hello", "_native_text_used": True}
+        assert await run_table_specialist(ctx, [_paper([text])]) == set()
+        ctx.resources.ensure_table_tsr.assert_not_called()
+
+    async def test_the_models_table_replaces_the_rebuilt_one_and_its_warning(self):
+        region = _table_region()
+        rebuilt = ProcessingWarning(
+            WarningCode.TEXT_LAYER_TABLE_REBUILT,
+            "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model",
         )
-        rm = SimpleNamespace(
-            ensure_table_tsr=MagicMock(
-                return_value=SimpleNamespace(recognize=lambda crop, words: pred)
-            )
-        )
-        ctx = SimpleNamespace(settings=GlobalSettings(), resources=rm, scratch={})
-        tbl_region = {
-            "label": "table",
-            "task_type": "table",
-            "bbox_2d": [100, 100, 900, 400],
-            "content": "<table><thead><tr><th>Var</th><th>Mean</th><th>SD</th></tr></thead><tbody><tr><td>Age</td><td>30</td><td>4</td></tr></tbody></table>",
-            "_native_text_used": True,
-            "_text_layer_table": True,
-            "_text_layer_kind": "table_rebuilt",
-            "_text_layer_table_rows": [["Var", "Mean", "SD"], ["Age", "30", "4"]],
-            "_text_layer_table_header_rows": 1,
-            "_text_layer_table_tsr_meta": {
-                "words_turned": [
-                    ("Arm", 500.0, 110.0, 560.0, 130.0),
-                    ("Var", 120.0, 160.0, 180.0, 180.0),
-                    ("Mean", 400.0, 160.0, 480.0, 180.0),
-                    ("SD", 700.0, 160.0, 740.0, 180.0),
-                    ("Age", 120.0, 220.0, 180.0, 240.0),
-                    ("30", 400.0, 220.0, 440.0, 240.0),
-                    ("4", 700.0, 220.0, 720.0, 240.0),
-                ],
-                "crop_bbox": [100.0, 100.0, 900.0, 400.0],
-                "turn": 0,
-                "n_h_rules": 3,
-                "tl_has_spans": False,
-            },
-        }
-        fs = SimpleNamespace(
-            path=Path("table.pdf"),
-            layout_results=[[tbl_region]],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[
-                ProcessingWarning(
-                    WarningCode.TEXT_LAYER_TABLE_REBUILT,
-                    "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model",
-                )
-            ],
-        )
-        await run_table_specialist(ctx, [fs])
-        assert tbl_region["_text_layer_kind"] == "table_tsr"
-        assert tbl_region["_text_layer_table_header_rows"] == 2
-        assert tbl_region["_text_layer_table_rows"] == upgraded.grid
-        assert "_text_layer_table_tsr_meta" not in tbl_region
+        fs = _paper([region], warnings=[rebuilt])
+        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: _on_page(_ARM)))
+        assert await run_table_specialist(ctx, [fs]) == set()
+        assert region["_text_layer_kind"] == "table_tsr"
+        assert region["_tsr_gate"] == "accept"
+        assert region["_text_layer_table_header_rows"] == 2
+        assert region["_text_layer_table_rows"] == _ARM_GRID
+        assert '<th colspan="2">Arm</th>' in region["content"]
+        assert "_text_layer_table_tsr_meta" not in region
         assert not fs.warnings
 
-        # 3. Offline missing model -> only the candidate file must be retried.
-        rm_off = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=None))
-        ctx_off = SimpleNamespace(settings=GlobalSettings(), resources=rm_off, scratch={})
-        tbl_region2 = dict(tbl_region)
-        tbl_region2["_text_layer_kind"] = "table_rebuilt"
-        tbl_region2["_text_layer_table_tsr_meta"] = {
-            "words_turned": [("Var", 120.0, 160.0, 180.0, 180.0)],
-            "crop_bbox": [100.0, 100.0, 900.0, 400.0],
-            "turn": 0,
-            "n_h_rules": 0,
-            "tl_has_spans": False,
-        }
-        fs_off = SimpleNamespace(
-            path=Path("offline.pdf"),
-            layout_results=[[tbl_region2]],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[],
+    @pytest.mark.parametrize(
+        ("found", "reason"),
+        [([], "no_grid"), ([d for d in _ARM if d[:2] != (1, 0.99)] + _ARM[2:3], "words_lost")],
+    )
+    async def test_a_refused_table_keeps_the_text_layers_reading(self, found, reason):
+        region = _table_region()
+        before = region["content"]
+        ctx = _stage(SimpleNamespace(recognize=lambda page, turn: _on_page(found)))
+        # This is a decision, so the paper is complete and can be cached.
+        assert await run_table_specialist(ctx, [_paper([region])]) == set()
+        assert region["_tsr_gate"] == f"reject:{reason}"
+        assert (region["_text_layer_kind"], region["content"]) == ("table_rebuilt", before)
+        assert "_text_layer_table_tsr_meta" not in region
+
+    async def test_a_missing_model_leaves_the_paper_incomplete(self):
+        fs = _paper([_table_region()])
+        assert await run_table_specialist(_stage(None), [fs]) == {id(fs)}
+
+    async def test_the_tables_of_a_page_share_one_run_of_the_model(self):
+        both = [*_on_page(_ARM), *_on_page(_ARM, (100.0, 550.0, 900.0, 850.0))]
+        rec = SimpleNamespace(
+            recognize=MagicMock(return_value=both),
+            recognize_batch=MagicMock(side_effect=lambda pages: [both for _ in pages]),
         )
-        assert await run_table_specialist(ctx_off, [fs_off]) == {id(fs_off)}
+        upper, lower = _table_region(), _table_region(550.0)
+        await run_table_specialist(_stage(rec), [_paper([upper, lower])])
+        assert rec.recognize.call_count == 1
+        assert upper["_text_layer_table_rows"] == lower["_text_layer_table_rows"] == _ARM_GRID
 
-    async def test_preprocess_lut_bit_exact_and_uses_recognize_batch(self):
-        from bibr.ocr.table_tsr import _IMAGENET_MEAN, _IMAGENET_STD, TatrTableRecognizer
+        # Several pages go to the model together, four at a time.
+        regions = [_table_region() for _ in range(6)]
+        await run_table_specialist(_stage(rec), [_paper(*([r] for r in regions))])
+        assert [len(call.args[0]) for call in rec.recognize_batch.call_args_list] == [4, 2]
+        assert rec.recognize.call_count == 1
+        assert all(r["_text_layer_table_rows"] == _ARM_GRID for r in regions)
 
-        arr = np.arange(400 * 800 * 3, dtype=np.uint8).reshape(400, 800, 3)
-        img = Image.fromarray(arr, mode="RGB")
-        got = TatrTableRecognizer.preprocess(img)
-        ref = np.ascontiguousarray(
-            np.transpose(
-                (arr.astype(np.float32) / 255.0 - _IMAGENET_MEAN) / _IMAGENET_STD,
-                (2, 0, 1),
-            )[None, ...]
+    async def test_an_upright_and_a_turned_table_need_two_runs(self):
+        rec = SimpleNamespace(recognize=MagicMock(return_value=[]))
+        await run_table_specialist(
+            _stage(rec), [_paper([_table_region(), _table_region(550.0, turn=1)])]
         )
-        assert np.array_equal(got, ref)
-
-        upgraded = RebuiltTable(
-            "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
-            [["A", "B"], ["1", "2"]],
-            1,
-        )
-        pred = TatrPrediction(
-            upgraded, n_rows=2, n_cols=2, header_rows=1, n_raw_preds=6, char_coverage=1.0
-        )
-        batch_calls: list[int] = []
-
-        def _rec_batch(items):
-            batch_calls.append(len(items))
-            return [pred for _ in items]
-
-        rec = SimpleNamespace(recognize=MagicMock(), recognize_batch=_rec_batch)
-        rm = SimpleNamespace(ensure_table_tsr=MagicMock(return_value=rec))
-        ctx = SimpleNamespace(settings=GlobalSettings(), resources=rm, scratch={})
-        regs = [
-            {
-                "label": "table",
-                "task_type": "table",
-                "bbox_2d": [100, 100 + i * 350, 900, 400 + i * 350],
-                "content": upgraded.html,
-                "_native_text_used": True,
-                "_text_layer_table": True,
-                "_text_layer_kind": "table_rebuilt",
-                "_text_layer_table_rows": upgraded.grid,
-                "_text_layer_table_header_rows": 1,
-                "_text_layer_table_tsr_meta": {
-                    "words_turned": [
-                        ("A", 150.0, 120.0 + i * 350, 200.0, 150.0 + i * 350),
-                        ("B", 550.0, 120.0 + i * 350, 600.0, 150.0 + i * 350),
-                        ("1", 150.0, 220.0 + i * 350, 200.0, 250.0 + i * 350),
-                        ("2", 550.0, 220.0 + i * 350, 600.0, 250.0 + i * 350),
-                    ],
-                    "crop_bbox": [100.0, 100.0 + i * 350, 900.0, 400.0 + i * 350],
-                    "turn": 0,
-                    "n_h_rules": 2,
-                    "tl_has_spans": False,
-                },
-            }
-            for i in range(2)
-        ]
-        fs = SimpleNamespace(
-            path=Path("two_tables.pdf"),
-            layout_results=[regs],
-            page_images=[Image.new("RGB", (600, 800), "white")],
-            page_indices=[0],
-            pdf_inspection=SimpleNamespace(pages=[SimpleNamespace(index=0, text_layer_ok=True)]),
-            warnings=[],
-        )
-        await run_table_specialist(ctx, [fs])
-        assert batch_calls == [2]
-        rec.recognize.assert_not_called()
-        assert [r["_text_layer_kind"] for r in regs] == ["table_tsr", "table_tsr"]
-
-
-class TestRowspanAndStackedContinuationStability:
-    def test_decode_collapses_phantom_empty_and_stacked_paren_rows_under_col0_rowspan(self):
-        # 5 rows x 3 cols:
-        #   Row 0: Header ("Group", "Mean", "SD")
-        #   Row 1: "A (N=34)" (rowspan=3!) | "6.5" | "11.9"
-        #   Row 2: (covered)               | "(2.2)" | "(2.1)"  -> merged into Row 1!
-        #   Row 3: (covered)               | ""      | ""       -> phantom empty row dropped!
-        #   Row 4: "D (N=54)"              | "6.4"   | "10.5"
-        dets = [
-            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
-            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
-            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
-            (2, 0.99, (0.00, 0.00, 1.00, 0.19)),
-            (2, 0.99, (0.00, 0.20, 1.00, 0.39)),
-            (2, 0.99, (0.00, 0.40, 1.00, 0.59)),
-            (2, 0.99, (0.00, 0.60, 1.00, 0.79)),
-            (2, 0.99, (0.00, 0.80, 1.00, 1.00)),
-            (3, 0.95, (0.00, 0.00, 1.00, 0.19)),
-            (5, 0.92, (0.00, 0.20, 0.32, 0.79)),  # col 0 rowspan across rows 1..3
-        ]
-        words = [
-            ("Group", 0.05, 0.05, 0.22, 0.15),
-            ("Mean", 0.40, 0.05, 0.55, 0.15),
-            ("SD", 0.75, 0.05, 0.85, 0.15),
-            ("A", 0.05, 0.40, 0.10, 0.52),
-            ("(N=34)", 0.12, 0.40, 0.28, 0.52),
-            ("6.5", 0.40, 0.24, 0.52, 0.35),
-            ("11.9", 0.75, 0.24, 0.88, 0.35),
-            ("(2.2)", 0.40, 0.44, 0.52, 0.55),
-            ("(2.1)", 0.75, 0.44, 0.88, 0.55),
-            ("D", 0.05, 0.84, 0.10, 0.95),
-            ("(N=54)", 0.12, 0.84, 0.28, 0.95),
-            ("6.4", 0.40, 0.84, 0.52, 0.95),
-            ("10.5", 0.75, 0.84, 0.88, 0.95),
-        ]
-        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
-        assert pred.rebuilt is not None
-        assert (pred.n_rows, pred.n_cols, pred.header_rows) == (3, 3, 1)
-        assert "rowspan=" not in pred.rebuilt.html
-        assert pred.rebuilt.grid == [
-            ["Group", "Mean", "SD"],
-            ["A (N=34)", "6.5 (2.2)", "11.9 (2.1)"],
-            ["D (N=54)", "6.4", "10.5"],
-        ]
-
-    def test_decode_does_not_merge_standalone_paren_row_without_col0_rowspan(self):
-        # Without a col-0 rowspan, a separate "(0.024)" row stays its own row.
-        dets = [
-            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
-            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
-            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
-            (2, 0.99, (0.00, 0.00, 1.00, 0.32)),
-            (2, 0.99, (0.00, 0.33, 1.00, 0.66)),
-            (2, 0.99, (0.00, 0.67, 1.00, 1.00)),
-            (3, 0.95, (0.00, 0.00, 1.00, 0.32)),
-        ]
-        words = [
-            ("Var", 0.05, 0.10, 0.20, 0.22),
-            ("B1", 0.40, 0.10, 0.50, 0.22),
-            ("B2", 0.75, 0.10, 0.85, 0.22),
-            ("Age", 0.05, 0.42, 0.18, 0.55),
-            ("0.12", 0.40, 0.42, 0.52, 0.55),
-            ("0.34", 0.75, 0.42, 0.88, 0.55),
-            ("(0.02)", 0.40, 0.75, 0.55, 0.88),
-            ("(0.04)", 0.75, 0.75, 0.90, 0.88),
-        ]
-        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
-        assert pred.rebuilt is not None
-        assert pred.n_rows == 3
-        assert pred.rebuilt.grid[2] == ["", "(0.02)", "(0.04)"]
-
-    def test_decode_does_not_merge_sporadic_col0_rowspan_when_other_paren_rows_are_unspanned(self):
-        # Regression tables (e.g., econometrics coef + separate (t-stat) rows) may
-        # have one spurious col-0 rowspan across a (t-stat) row while other (t-stat)
-        # rows in the same table are unspanned; keep all rows consistently separate.
-        dets = [
-            (1, 0.99, (0.00, 0.00, 0.32, 1.00)),
-            (1, 0.99, (0.33, 0.00, 0.66, 1.00)),
-            (1, 0.99, (0.67, 0.00, 1.00, 1.00)),
-            (2, 0.99, (0.00, 0.00, 1.00, 0.13)),  # r0: header
-            (2, 0.99, (0.00, 0.14, 1.00, 0.27)),  # r1: Var1 coef (unspanned)
-            (2, 0.99, (0.00, 0.28, 1.00, 0.41)),  # r2: Var1 (t-stat) (unspanned)
-            (2, 0.99, (0.00, 0.42, 1.00, 0.55)),  # r3: Var2 coef (spurious col-0 rowspan)
-            (2, 0.99, (0.00, 0.56, 1.00, 0.69)),  # r4: Var2 (t-stat)
-            (2, 0.99, (0.00, 0.70, 1.00, 0.84)),  # r5: Var3 coef (unspanned)
-            (2, 0.99, (0.00, 0.85, 1.00, 1.00)),  # r6: Var3 (t-stat) (unspanned)
-            (3, 0.95, (0.00, 0.00, 1.00, 0.13)),
-            (5, 0.92, (0.00, 0.42, 0.32, 0.69)),  # spurious col-0 rowspan over r3..r4
-        ]
-        words = [
-            ("Var", 0.05, 0.03, 0.20, 0.10),
-            ("M1", 0.42, 0.03, 0.55, 0.10),
-            ("M2", 0.76, 0.03, 0.88, 0.10),
-            ("Age", 0.05, 0.17, 0.18, 0.24),
-            ("0.12", 0.42, 0.17, 0.55, 0.24),
-            ("0.34", 0.76, 0.17, 0.88, 0.24),
-            ("(1.10)", 0.42, 0.31, 0.55, 0.38),
-            ("(2.20)", 0.76, 0.31, 0.88, 0.38),
-            ("Size", 0.05, 0.52, 0.18, 0.59),  # vertically centered across r3..r4 so rowspan holds
-            ("0.56", 0.42, 0.45, 0.55, 0.52),
-            ("0.78", 0.76, 0.45, 0.88, 0.52),
-            ("(3.30)", 0.42, 0.59, 0.55, 0.66),
-            ("(4.40)", 0.76, 0.59, 0.88, 0.66),
-            ("Cash", 0.05, 0.73, 0.18, 0.80),
-            ("0.91", 0.42, 0.73, 0.55, 0.80),
-            ("0.22", 0.76, 0.73, 0.88, 0.80),
-            ("(0.50)", 0.42, 0.88, 0.55, 0.96),
-            ("(0.80)", 0.76, 0.88, 0.88, 0.96),
-        ]
-        pred = decode_tatr_predictions(*_make_tatr_outputs(dets), words)
-        assert pred.rebuilt is not None
-        assert pred.n_rows == 7
-        assert pred.rebuilt.grid[3] == ["Size", "0.56", "0.78"]
-        assert pred.rebuilt.grid[4] == ["Size", "(3.30)", "(4.40)"]
+        assert [call.args[1] for call in rec.recognize.call_args_list] == [0, 1]

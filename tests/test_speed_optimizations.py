@@ -261,12 +261,12 @@ def test_cuda_provider_uses_tf32_and_heuristic_conv_search():
         from bibr.utils.onnx_providers import get_ort_providers
 
         layout_p = get_ort_providers(enable_cuda=True, model_name="PP-DocLayoutV4")
-        tatr_p = get_ort_providers(enable_cuda=True, model_name="table_tsr")
+        table_p = get_ort_providers(enable_cuda=True, model_name="table_tsr")
 
     assert layout_p[0][1]["use_tf32"] == 1
     assert layout_p[0][1]["cudnn_conv_algo_search"] == "HEURISTIC"
-    assert tatr_p[0][1]["use_tf32"] == 1
-    assert tatr_p[0][1]["cudnn_conv_algo_search"] == "HEURISTIC"
+    assert table_p[0][1]["use_tf32"] == 1
+    assert table_p[0][1]["cudnn_conv_algo_search"] == "HEURISTIC"
 
 
 def test_cuda_arena_shrinkage_throttling_and_mem_limit(monkeypatch):

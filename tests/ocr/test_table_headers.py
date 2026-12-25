@@ -3,12 +3,7 @@
 import pytest
 
 from bibr.ocr.table_headers import complete_header, detect_header_rows
-from bibr.ocr.table_tsr import (
-    TatrPrediction,
-    arbitrate_table_structure,
-    retag_table_header_rows,
-)
-from bibr.ocr.text_layer_tables import RebuiltTable, RulingLine, build_table_structure
+from bibr.ocr.text_layer_tables import RulingLine, build_table_structure
 from tests.ocr.test_phase1_tables_and_math_fonts import _placed
 
 
@@ -209,27 +204,3 @@ def test_a_title_over_ruled_columns_names_none_of_them():
     table = build_table_structure(_placed(lines, [100.0, 120.0, 140.0, 160.0]), rules=rules)
     assert table.grid == [["Item", "Summer", "Summer", "Winter", "Winter"], *rows]
     assert table.header_rows == 2
-
-
-def _table(grid, header_rows):
-    rows = ["".join(f"<td>{text}</td>" for text in row) for row in grid]
-    html = "<table>" + "".join(f"<tr>{row}</tr>" for row in rows) + "</table>"
-    return retag_table_header_rows(RebuiltTable(html, grid, 0), header_rows)
-
-
-@pytest.mark.parametrize("names", [["Model", "N", "mean"], ["Model", "Mean", "SD"]])
-def test_the_lines_of_the_text_layer_decide_when_the_model_joined_them(names):
-    grid = [["", "Girls", "Boys"], names, ["lnA", "638.0", "0.6"], ["lnB", "1", "2"]]
-    joined = [[f"{a} {b}".strip() for a, b in zip(*grid[:2], strict=True)], *grid[2:]]
-    model = TatrPrediction(
-        _table(joined, 1),
-        n_rows=4,
-        n_cols=3,
-        header_rows=1,
-        n_raw_preds=10,
-        char_coverage=1.0,
-    )
-    words = [(text, 0.1, 0.1, 0.2, 0.2) for row in grid for text in row if text]
-    table, _, used = arbitrate_table_structure(_table(grid, 1), model, words_rel=words)
-    assert used and table.header_rows == 2
-    assert table.html.count("<th>") == 6

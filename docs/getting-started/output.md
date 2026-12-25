@@ -218,6 +218,10 @@ the section where the table appears. The sample has one header row.
               ["Control", "12", "0.42", "0.16"]]}
 ```
 
+`contents` repeats a merged cell in every row and column that it covers. A
+p-value printed once for three rows is there three times. `html` has the cell
+once, with `rowspan` or `colspan`.
+
 The first row of `contents` is the header. If a PDF, HTML or ePub table
 prints several header rows, bibr joins them into that row, as in
 `Group A / Mean`. `header_rows` is the number of printed header rows that bibr
