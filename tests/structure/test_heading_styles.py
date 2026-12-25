@@ -2,7 +2,7 @@
 
 import pytest
 
-from bibr.paper_contents import CanonicalSection, PaperSection
+from bibr.paper_contents import CanonicalSection, PaperSection, Provenance
 from bibr.structure.heading_styles import nest_by_print
 from bibr.structure.pdf_parser import PDFParser
 from bibr.structure.section_classifier import classify_headers_batch
@@ -506,6 +506,21 @@ def test_a_study_numbered_with_a_zero_holds_its_parts():
         (2, "2.0 Experiment 1"),
         (2, "3.0 Experiment 2"),
     ]
+
+
+@pytest.mark.parametrize("pages", [(1, 2), (1, 5)])
+def test_the_headings_of_an_abstract_are_not_the_top_level(pages: tuple[int, int]):
+    """PLOS sets them half a point larger. Some pages on, it is the introduction of a part."""
+    larger, large = (11.5, 7, True), (11.0, 7, True)
+    abstract = [("Introduction", larger), ("Methods", larger), ("Trial registration", larger)]
+    body = [("Introduction", large), ("Methods", large), ("Sample", SMALL)]
+    sections = _sections([*abstract, *body])
+    for index, section in enumerate(sections):
+        page = pages[index >= len(abstract)]
+        section.provenance = [Provenance(page_no=page, bbox=None)]
+    nest_by_print(sections)
+    levels = [section.level for section in sections[len(abstract) :]]
+    assert levels == ([1, 1, 2] if pages == (1, 2) else [2, 2, 3])
 
 
 def test_the_parser_keeps_the_type_of_a_heading():

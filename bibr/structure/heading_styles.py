@@ -78,7 +78,31 @@ def _part(sec: PaperSection) -> CanonicalSection | None:
     return sec.section_type if is_part_heading(sec.header.partition(":")[0]) else None
 
 
-def _body(sections: list[PaperSection]) -> list[PaperSection]:
+def _page(sec: PaperSection) -> int | None:
+    return sec.provenance[0].page_no if sec.provenance else None
+
+
+def _next_introduction(
+    sections: list[PaperSection], start: int, marker_ids: Collection[int]
+) -> int:
+    """Where the body begins when the introduction at *start* is the one of the abstract.
+
+    The body has the same heading again, on the same page or the one after,
+    often in another type.
+    """
+    first = sections[start]
+    page = _page(first)
+    if page is None or _part(first) != CanonicalSection.INTRODUCTION:
+        return start
+    for index, sec in enumerate(sections[start + 1 :], start + 1):
+        if sec.section_id in marker_ids:
+            break  # a study can have an introduction, too
+        if sec.header.casefold() == first.header.casefold() and _page(sec) in (page, page + 1):
+            return index
+    return start
+
+
+def _body(sections: list[PaperSection], marker_ids: Collection[int]) -> list[PaperSection]:
     """The headings from the introduction on; without one, those after the front matter."""
     start = 0
     for index, sec in enumerate(sections):
@@ -87,6 +111,8 @@ def _body(sections: list[PaperSection]) -> list[PaperSection]:
             break
         if index < len(sections) / 2 and sec.section_type in _FRONT_TYPES:
             start = index + 1
+    if start < len(sections):
+        start = _next_introduction(sections, start, marker_ids)
     return [sec for sec in sections[start:] if sec.level > 0]
 
 
@@ -235,7 +261,7 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
     a heading without a readable type and for the back matter: what follows the
     discussion is set in many types, and none of them is a level.
     """
-    headings = _body(sections)
+    headings = _body(sections, marker_ids)
     if _numbers_say_levels(headings) or any(sec.outline_level_authoritative for sec in headings):
         return
     styles = _styles(headings, marker_ids)
